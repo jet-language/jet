@@ -49,7 +49,6 @@ use jet_foundation.[
     DURATION_SOURCE_METHODS,
     duration_source_method,
     duration_source_method_takes,
-    expr_span,
     effect_scope_base,
     OWNED_TRAITS,
     owned_trait,
@@ -72,6 +71,27 @@ use jet_foundation.[
     type_name,
     checked_symbol_local,
     foundation_byte_text,
+    ASTTables,
+    ExprNode,
+    ast_add_expr_bool,
+    ast_add_expr_call,
+    ast_add_expr_ident,
+    ast_add_expr_lambda,
+    ast_add_expr_method_call,
+    ast_add_expr_ok,
+    ast_add_expr_or_fallback,
+    ast_add_expr_str,
+    ast_add_stmt_expr,
+    ast_add_stmt_val,
+    ast_over_expr_enum_lit,
+    ast_over_expr_field,
+    ast_over_expr_ident,
+    ast_over_expr_int,
+    ast_over_expr_kind,
+    ast_over_expr_lambda,
+    ast_over_expr_paren,
+    ast_over_expr_span,
+    ast_over_expr_str,
 ]
 
 SemaMethodSpecialCheck: struct {
@@ -104,24 +124,26 @@ sema_call_try_distinct_raw_value: fn(receiver_value: TExpr, args: [CallArg], spa
     finished
 }
 
-sema_call_try_transaction_hook: fn(receiver: Expr, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_try_transaction_hook: fn(tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     if receiver_value.ty != (Type.Named{name: "Transaction"}) {
         return SemaMethodSpecialCheck{handled: false, value: None}
     }
     if method != "on_commit" && method != "on_rollback" {
         return SemaMethodSpecialCheck{handled: false, value: None}
     }
-    if !sema_ownership_check_call_receiver(program, environment, ^check, receiver, AccessConvention.Read, span) {
+    if !sema_ownership_check_call_receiver(tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     if args.len() != 1 {
-        loop argument in args { ^_: sema_check_expression(argument.expr, None, program, environment, ^check) }
+        loop argument in args { ^_: sema_check_expression(tables, argument.expr, None, program, environment, ^check) }
         check.diagnostics.push(sema_error("E0104", span, "`{method}` takes one lambda, got {args.len()}", if method == "on_commit" { "a post-commit hook registers a single cleanup lambda" } else { "a rollback hook registers a single undo lambda" }, "write `<handle>.{method}(fn() {{ … }})`"))
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    if args[0].expr == .Lambda(lambda, _) {
+    if ast_over_expr_kind(tables, check.tables_own, args[0].expr) == .Lambda {
+        lambda_view: ast_over_expr_lambda(tables, check.tables_own, args[0].expr)
+        lambda: lambda_view.lambda
         if lambda.params.len() != 0 {
-            check.diagnostics.push(sema_error("E0104", expr_span(args[0].expr), "`{method}` needs a zero-parameter lambda, got {lambda.params.len()} parameter{if lambda.params.len() == 1 { "" } else { "s" }}", "the hook body takes no arguments — it captures what it needs via closure", "write `<handle>.{method}(fn() {{ … }})` with no parameters"))
+            check.diagnostics.push(sema_error("E0104", ast_over_expr_span(tables, check.tables_own, args[0].expr), "`{method}` needs a zero-parameter lambda, got {lambda.params.len()} parameter{if lambda.params.len() == 1 { "" } else { "s" }}", "the hook body takes no arguments — it captures what it needs via closure", "write `<handle>.{method}(fn() {{ … }})` with no parameters"))
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
     }
@@ -130,10 +152,11 @@ sema_call_try_transaction_hook: fn(receiver: Expr, receiver_value: TExpr, method
     check.scopes.transaction_depth = 0
     check.scopes.transaction_wall_depth = 0
     checked: sema_check_expression_with_lambda_escapes(
+        tables,
         args[0].expr,
-        if args[0].expr == {
-            .Lambda(_, _) -> Val(Type.Fn{params: [Type]{}, ret: None, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
-            .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
+        if ast_over_expr_kind(tables, check.tables_own, args[0].expr) == {
+            .Lambda -> Val(Type.Fn{params: [Type]{}, ret: None, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
+            .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
         },
         program,
         environment,
@@ -147,12 +170,16 @@ sema_call_try_transaction_hook: fn(receiver: Expr, receiver_value: TExpr, method
         .Lambda(value) -> Val(value)
         .IntLit(_, _) | .StrLit(_) | .Local(_) | .InlineBlock(_) | .CtLit(_) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .FnValue(_) | .Flat(_) -> None
     } ?? {
-        check.diagnostics.push(sema_error("E0112", expr_span(args[0].expr), "`{method}` needs a lambda, not {sema_type_show(callback.ty)}", if method == "on_commit" { "a post-commit hook runs a lambda only after the transaction commits" } else { "a rollback hook runs a lambda only when the transaction rolls back" }, "write `<handle>.{method}(fn() {{ … }})`"))
+        check.diagnostics.push(sema_error("E0112", ast_over_expr_span(tables, check.tables_own, args[0].expr), "`{method}` needs a lambda, not {sema_type_show(callback.ty)}", if method == "on_commit" { "a post-commit hook runs a lambda only after the transaction commits" } else { "a rollback hook runs a lambda only when the transaction rolls back" }, "write `<handle>.{method}(fn() {{ … }})`"))
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    handle_name: if receiver == {
-        .Ident(name, _, _) -> name
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> ""
+    handle_name: if ast_over_expr_kind(tables, check.tables_own, receiver) == {
+        .Ident -> {
+            ident_view: ast_over_expr_ident(tables, check.tables_own, receiver)
+            name: ident_view.name
+            name
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> ""
     }
     if handle_name == "" { return SemaMethodSpecialCheck{handled: true, value: None} }
     kind: if method == "on_commit" { TCoreClosureKind.OnCommit{handle_name: handle_name, executable: executable} } else { TCoreClosureKind.OnRollback{handle_name: handle_name, executable: executable} }
@@ -173,18 +200,18 @@ sema_call_builtin_host_lambda_diagnostic: fn(method: String, ty: Type, span: Spa
     sema_error("E0112", span, "`{method}` needs a lambda, not {type_name(ty)}", "`.{method}` runs a short function against the locked value", "write `.{method}(fn(value) {{ … }})`")
 }
 
-sema_call_try_builtin_host_route: fn(receiver: Expr, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_try_builtin_host_route: fn(tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     if !sema_shared_access_host_method(receiver_value.ty, method) {
         return SemaMethodSpecialCheck{handled: false, value: None}
     }
-    if !sema_ownership_check_call_receiver(program, environment, ^check, receiver, AccessConvention.Read, span) {
+    if !sema_ownership_check_call_receiver(tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     if sema_shared_access_is_shared_type(receiver_value.ty) && (method == "read" || method == "edit") && !sema_shared_access_is_desugar(args) {
         check.diagnostics.push(sema_call_shared_access_forbidden_diagnostic(method, span))
     }
     if args.len() != 1 {
-        loop argument in args { ^_: sema_check_expression(argument.expr, None, program, environment, ^check) }
+        loop argument in args { ^_: sema_check_expression(tables, argument.expr, None, program, environment, ^check) }
         check.diagnostics.push(sema_call_builtin_host_arity_diagnostic(method, args.len(), span))
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
@@ -195,13 +222,13 @@ sema_call_try_builtin_host_route: fn(receiver: Expr, receiver_value: TExpr, meth
     host_stored: sema_shared_access_is_shared_type(receiver_value.ty) && method == "edit" && check.scopes.transaction_depth > 0
     // A host read or edit runs its callback once, where the call is written,
     // so the callback may move a capture; a transaction's edit stores it.
-    if !host_stored && args[0].expr == .Lambda(lambda, _) {
-        sema_ownership_note_direct_call_lambda(^check.state, lambda.span)
+    if !host_stored && ast_over_expr_kind(tables, check.tables_own, args[0].expr) == .Lambda {
+        sema_ownership_note_direct_call_lambda(^check.state, ast_over_expr_lambda(tables, check.tables_own, args[0].expr).lambda.span)
     }
-    callback: if args[0].expr == {
-        .Lambda(_, _) -> if host_stored { sema_expression_lambda_host_callback_stored(args[0].expr, callback_expected, method == "edit", program, environment, ^check) } else { sema_expression_lambda_host_callback(args[0].expr, callback_expected, method == "edit", program, environment, ^check) }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {
-            checked: sema_check_expression(args[0].expr, None, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    callback: if ast_over_expr_kind(tables, check.tables_own, args[0].expr) == {
+        .Lambda -> if host_stored { sema_expression_lambda_host_callback_stored(tables, args[0].expr, callback_expected, method == "edit", program, environment, ^check) } else { sema_expression_lambda_host_callback(tables, args[0].expr, callback_expected, method == "edit", program, environment, ^check) }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {
+            checked: sema_check_expression(tables, args[0].expr, None, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
             check.diagnostics.push(sema_call_builtin_host_lambda_diagnostic(method, checked.ty, args[0].span))
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
@@ -224,7 +251,7 @@ sema_call_try_builtin_host_route: fn(receiver: Expr, receiver_value: TExpr, meth
     }
     // Every write to a cell's value, assignments into it included, is an edit.
     if sema_shared_access_host_method_writes(receiver_value.ty, method) {
-        sema_scope_record_module_write(receiver, span, program, environment, ^check)
+        sema_scope_record_module_write(tables, receiver, span, program, environment, ^check)
     }
     value: sema_tree_node(result_type, TExprKind.HostCall{call: THostCall.Method{receiver: receiver_value, method: callback_name, args: [TExpr]{callback_value}}}, span)
     checked: sema_expr_expected(value, expected, environment, program, ^check.diagnostics)
@@ -235,7 +262,7 @@ sema_call_try_builtin_host_route: fn(receiver: Expr, receiver_value: TExpr, meth
 // handle: the narrowing family, each a new handle from the runtime route. A
 // `with` that sema can answer, and whose answer is no, is refused here
 // (sema_call_authority_narrowing).
-sema_call_try_authority_method: fn(receiver: Expr, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_try_authority_method: fn(tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     if method != "with" && method != "without" {
         return SemaMethodSpecialCheck{handled: false, value: None}
     }
@@ -243,19 +270,19 @@ sema_call_try_authority_method: fn(receiver: Expr, receiver_value: TExpr, method
     if receiver_type == .Named(name) {
         if name != "Authority" { return SemaMethodSpecialCheck{handled: false, value: None} }
     } else { return SemaMethodSpecialCheck{handled: false, value: None} }
-    if !sema_ownership_check_call_receiver(program, environment, ^check, receiver, AccessConvention.Read, span) {
+    if !sema_ownership_check_call_receiver(tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     if args.len() != 1 {
-        loop argument in args { ^_: sema_check_expression(argument.expr, None, program, environment, ^check) }
+        loop argument in args { ^_: sema_check_expression(tables, argument.expr, None, program, environment, ^check) }
         check.diagnostics.push(sema_call_arity_diagnostic("Authority.{method}", 1, args.len(), false, span))
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    right: sema_check_expression(args[0].expr, Val(Type.String), program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    right: sema_check_expression(tables, args[0].expr, Val(Type.String), program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     if !sema_effect_record_intrinsic_effects(program, environment, ^check, "Authority.{method}", span, [EffectRowEntry]{}) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    if method == "with" && !sema_call_authority_narrowing(receiver, receiver_value, right, args[0].span, program, environment, ^check) {
+    if method == "with" && !sema_call_authority_narrowing(tables, receiver, receiver_value, right, args[0].span, program, environment, ^check) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     handle: TCallArg{value: receiver_value, template_items: [SymbolID]{}, borrow: true, mut_borrow: false, fn_coerce: None, widen_to_vec: false, widen_to_union: None, box_as_trait: None, label: None, spread: false}
@@ -270,24 +297,24 @@ sema_call_try_authority_method: fn(receiver: Expr, receiver_value: TExpr, method
 // refused here (E0712) and nothing runs. Any other `with` is the runtime's to
 // answer, which stops at the asking line under the same code. False when it
 // reports.
-sema_call_authority_narrowing: fn(receiver: Expr, receiver_value: TExpr, right: TExpr, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+sema_call_authority_narrowing: fn(tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, right: TExpr, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     requested: sema_call_authority_text(right) ?? return true
     if sema_call_authority_binding(receiver_value, check.scopes) == .Val(index) {
         if check.scopes.bindings[index].authority_rights == .Val(held) {
-            return sema_call_authority_refuse(receiver, held, requested, span, ^check.diagnostics)
+            return sema_call_authority_refuse(tables, check.tables_own, receiver, held, requested, span, ^check.diagnostics)
         }
         return true
     }
     held: sema_call_authority_rights(receiver_value, program, environment, check) ?? return true
-    sema_call_authority_refuse(receiver, held, requested, span, ^check.diagnostics)
+    sema_call_authority_refuse(tables, check.tables_own, receiver, held, requested, span, ^check.diagnostics)
 }
 
 // Reports E0712 when none of `held`'s rights covers `requested`, the right
 // `with` asks `receiver` for. False when it reports.
-sema_call_authority_refuse: fn(receiver: Expr, held: SemaAuthorityRights, requested: String, span: Span, diagnostics: ^[Diagnostic]) -> Bool {
+sema_call_authority_refuse: fn(tables: ASTTables, own: ASTTables, receiver: ExprNode, held: SemaAuthorityRights, requested: String, span: Span, diagnostics: ^[Diagnostic]) -> Bool {
     if authority_covers_any(held.rights, requested) { return true }
     ^subject: "the authority"
-    if receiver == .Ident(written, _, _) { subject = "`{written}`" }
+    if ast_over_expr_kind(tables, own, receiver) == .Ident { subject = "`{ast_over_expr_ident(tables, own, receiver).name}`" }
     bare: effect_scope_base(requested) == requested
     // The held right whose unscoped form would cover the request: the one to
     // ask for instead.
@@ -448,7 +475,7 @@ sema_call_authority_note_scope_head: fn(program: SemaProgramTables, environment:
 
 // Only the canonical primitive selects this route. Nominal types named Int
 // and the Complex magnitude method retain their own method namespaces.
-sema_call_try_int_abs_source: fn(receiver: Expr, receiver_value: TExpr, method: String, type_args: [Type], args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_try_int_abs_source: fn(tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, type_args: [Type], args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     if receiver_value.ty != Type.Int || method != "abs" {
         return SemaMethodSpecialCheck{handled: false, value: None}
     }
@@ -464,9 +491,9 @@ sema_call_try_int_abs_source: fn(receiver: Expr, receiver_value: TExpr, method: 
         check.diagnostics.push(sema_error("E0003", span, "Int.abs source function is not available", "this receiver operation requires the canonical core.math.abs declaration", "load the registered Core math source function"))
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    source_args: [CallArg]{CallArg{convention: AccessConvention.Read, expr: receiver, span: expr_span(receiver), flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}}
+    source_args: [CallArg]{CallArg{convention: AccessConvention.Read, expr: receiver, span: ast_over_expr_span(tables, check.tables_own, receiver), flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}}
     check.scopes.ownership_call_depth += 1
-    value: sema_call_core_check_source_owned(target, "Int.abs", type_args, source_args, span, expected, program, environment, ^check)
+    value: sema_call_core_check_source_owned(tables, target, "Int.abs", type_args, source_args, span, expected, program, environment, ^check)
     check.scopes.ownership_call_depth -= 1
     SemaMethodSpecialCheck{handled: true, value: value}
 }
@@ -476,7 +503,7 @@ sema_call_try_int_abs_source: fn(receiver: Expr, receiver_value: TExpr, method: 
 // DURATION_SOURCE_METHODS row's), with `d` its first argument and the call's
 // own (labeled) arguments after it. Another name or argument count is no
 // Duration method; E1015 when core.time is loaded and nothing fills the role.
-sema_call_try_duration_source: fn(receiver: Expr, receiver_value: TExpr, method: String, type_args: [Type], args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_try_duration_source: fn(tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, type_args: [Type], args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     if sema_expr_unwrap_tag(receiver_value.ty) != (Type.Named{name: SEMA_CORE_DURATION}) {
         return SemaMethodSpecialCheck{handled: false, value: None}
     }
@@ -497,10 +524,10 @@ sema_call_try_duration_source: fn(receiver: Expr, receiver_value: TExpr, method:
         check.diagnostics.push(sema_error("E0003", span, "{api} source function is not available", "this receiver operation requires the core.time function that fills the {row.role} role", "load the registered Core time source function"))
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    ^source_args: [CallArg]{CallArg{convention: AccessConvention.Read, expr: receiver, span: expr_span(receiver), flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}}
+    ^source_args: [CallArg]{CallArg{convention: AccessConvention.Read, expr: receiver, span: ast_over_expr_span(tables, check.tables_own, receiver), flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}}
     loop argument in args { source_args.push(argument.copy()) }  // copy: the method call keeps its arguments.
     check.scopes.ownership_call_depth += 1
-    value: sema_call_core_check_source_owned(target, api, type_args, source_args, span, expected, program, environment, ^check)
+    value: sema_call_core_check_source_owned(tables, target, api, type_args, source_args, span, expected, program, environment, ^check)
     check.scopes.ownership_call_depth -= 1
     SemaMethodSpecialCheck{handled: true, value: value}
 }
@@ -508,31 +535,31 @@ sema_call_try_duration_source: fn(receiver: Expr, receiver_value: TExpr, method:
 // One pre-candidate seam for compiler-owned method routes. Callers must pass
 // the already checked receiver so builtin identity comes from its Type rather
 // than from a user spelling or a basename.
-sema_call_try_builtin_method: fn(receiver: Expr, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    hook: sema_call_try_type_param_hook_method(receiver_value, method, args, span, expected, program, environment, ^check)
+sema_call_try_builtin_method: fn(tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+    hook: sema_call_try_type_param_hook_method(tables, receiver_value, method, args, span, expected, program, environment, ^check)
     if hook.handled { return hook }
-    compiler: sema_call_try_compiler_method(receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+    compiler: sema_call_try_compiler_method(tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
     if compiler.handled { return compiler }
-    dev: sema_call_try_dev_context_method(receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+    dev: sema_call_try_dev_context_method(tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
     if dev.handled { return dev }
-    task_control: sema_taskgroup_check_task_control(receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+    task_control: sema_taskgroup_check_task_control(tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
     if task_control.handled { return task_control }
     if method == "raw" {
-        if !sema_ownership_check_call_receiver(program, environment, ^check, receiver, AccessConvention.Read, span) {
+        if !sema_ownership_check_call_receiver(tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
         return sema_call_try_distinct_raw_value(receiver_value, args, span, expected, program, environment, ^check)
     }
-    measurement: sema_call_try_measurement_method(receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+    measurement: sema_call_try_measurement_method(tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
     if measurement.handled { return measurement }
-    authority: sema_call_try_authority_method(receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+    authority: sema_call_try_authority_method(tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
     if authority.handled { return authority }
     graph: program.registration_graph
-    plugin: sema_call_try_plugin_method(receiver, receiver_value, method, args, span, expected, graph.plugin_facts, program, environment, ^check)
+    plugin: sema_call_try_plugin_method(tables, receiver, receiver_value, method, args, span, expected, graph.plugin_facts, program, environment, ^check)
     if plugin.handled { return plugin }
-    transaction: sema_call_try_transaction_hook(receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+    transaction: sema_call_try_transaction_hook(tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
     if transaction.handled { return transaction }
-    sema_call_try_builtin_host_route(receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+    sema_call_try_builtin_host_route(tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
 }
 
 // Type-parameter dispatch over the compiler's synthetic hook traits: inside a
@@ -544,7 +571,7 @@ sema_call_try_builtin_method: fn(receiver: Expr, receiver_value: TExpr, method: 
 // method decides, so a registered trait bound keeps its candidate path. When no
 // bound declares it, the trait with the least name that does is the missing
 // bound (E0901).
-sema_call_try_type_param_hook_method: fn(receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_try_type_param_hook_method: fn(tables: ASTTables, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     unhandled: SemaMethodSpecialCheck{handled: false, value: None}
     rejected: SemaMethodSpecialCheck{handled: true, value: None}
     receiver_name: if receiver_value.ty == {
@@ -599,10 +626,10 @@ sema_call_try_type_param_hook_method: fn(receiver_value: TExpr, method: String, 
         check.diagnostics.push(sema_error("E0104", span, "`{method}` expects 1 argument, got {args.len()}", "every argument must match a parameter (not counting `self`)", "check the definition of `{method}` on the trait"))
         return rejected
     }
-    argument: sema_check_expression(args[0].expr, Val(receiver_value.ty), program, environment, ^check) ?? return rejected
+    argument: sema_check_expression(tables, args[0].expr, Val(receiver_value.ty), program, environment, ^check) ?? return rejected
     assignable: sema_call_type_assignable(receiver_value.ty, argument.ty, program, environment, check) ?? return rejected
     if !assignable {
-        check.diagnostics.push(sema_error("E0112", expr_span(args[0].expr), "`{method}` wants {sema_type_show(receiver_value.ty)}, but this is {sema_type_show(argument.ty)}", "every argument must match its parameter's type", sema_type_fix_hint(receiver_value.ty, argument.ty)))
+        check.diagnostics.push(sema_error("E0112", ast_over_expr_span(tables, check.tables_own, args[0].expr), "`{method}` wants {sema_type_show(receiver_value.ty)}, but this is {sema_type_show(argument.ty)}", "every argument must match its parameter's type", sema_type_fix_hint(receiver_value.ty, argument.ty)))
         return rejected
     }
     line: sema_source_line_at(environment.source_segments, span) ?? 0
@@ -652,11 +679,11 @@ sema_call_method_owner_type: fn(name: String, type_args: [Type]) -> Type {
 
 // A local declaration's method: its id is the key the graph registered, or
 // the snapshot's table interned (sema_register_item).
-sema_call_method_candidate_from_func: fn(func: Func, module_name: String, owner_name: String, owner_type: Type, trait_name: String?, type_args: [Type], fallback_source_file: String, fallback_origin: SemaSourceOrigin, source_segments: [SemaSourceSegment], program: SemaProgramTables) -> SemaCallMethodCandidate? {
+sema_call_method_candidate_from_func: fn(tables: ASTTables, own: ASTTables, func: Func, module_name: String, owner_name: String, owner_type: Type, trait_name: String?, type_args: [Type], fallback_source_file: String, fallback_origin: SemaSourceOrigin, source_segments: [SemaSourceSegment], program: SemaProgramTables) -> SemaCallMethodCandidate? {
     if func.params.len() == 0 || func.params[0].name != "self" { return None }
     key: symbol_key_text(SymbolKind.Function, module_name, owner_name, func.name)
     symbol: sema_symbol_find(program, key) ?? symbol_none()
-    raw_signature: sema_function_symbol_type(func, sema_raw_protocol_function_return(trait_name, false, func), key, fallback_source_file, fallback_origin, source_segments)
+    raw_signature: sema_function_symbol_type(tables, own, func, sema_raw_protocol_function_return(trait_name, false, func), key, fallback_source_file, fallback_origin, source_segments)
     ^signature: raw_signature
     if raw_signature == {
         .Fn(params, ret, effects, contract, metadata, provenance) -> {
@@ -701,30 +728,30 @@ sema_call_method_candidate_from_func: fn(func: Func, module_name: String, owner_
     }
 }
 
-sema_call_append_local_methods: fn(output: ^[SemaCallMethodCandidate], methods: [Func], module_name: String, owner_name: String, owner_type: Type, trait_name: String?, type_args: [Type], fallback_source_file: String, fallback_origin: SemaSourceOrigin, source_segments: [SemaSourceSegment], program: SemaProgramTables) {
+sema_call_append_local_methods: fn(tables: ASTTables, own: ASTTables, output: ^[SemaCallMethodCandidate], methods: [Func], module_name: String, owner_name: String, owner_type: Type, trait_name: String?, type_args: [Type], fallback_source_file: String, fallback_origin: SemaSourceOrigin, source_segments: [SemaSourceSegment], program: SemaProgramTables) {
     loop method in methods {
-        if sema_call_method_candidate_from_func(method, module_name, owner_name, owner_type, trait_name, type_args, fallback_source_file, fallback_origin, source_segments, program) == .Val(candidate_value) {
+        if sema_call_method_candidate_from_func(tables, own, method, module_name, owner_name, owner_type, trait_name, type_args, fallback_source_file, fallback_origin, source_segments, program) == .Val(candidate_value) {
             output.push(candidate_value)
         }
     }
 }
 
-sema_call_local_method_candidates: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, method: String, owner_type_args: [Type], type_args: [Type]) -> [SemaCallMethodCandidate] {
+sema_call_local_method_candidates: fn(tables: ASTTables, own: ASTTables, environment: SemaScopeEnvironment, program: SemaProgramTables, method: String, owner_type_args: [Type], type_args: [Type]) -> [SemaCallMethodCandidate] {
     module_name: sema_scope_environment_module_text(environment, program)
     ^candidates: [SemaCallMethodCandidate]{}
     loop declaration_index in 0..<environment.declarations.len() {
         if environment.declarations[declaration_index].item == {
             .Struct(value) -> {
                 owner_type: sema_call_method_owner_type(value.name, owner_type_args)
-                sema_call_append_local_methods(^candidates, value.methods, module_name, value.name, owner_type, None, type_args, environment.source_file, environment.source_origin, environment.source_segments, program)
+                sema_call_append_local_methods(tables, own, ^candidates, value.methods, module_name, value.name, owner_type, None, type_args, environment.source_file, environment.source_origin, environment.source_segments, program)
             }
             .Enum(value) -> {
                 owner_type: sema_call_method_owner_type(value.name, owner_type_args)
-                sema_call_append_local_methods(^candidates, value.methods, module_name, value.name, owner_type, None, type_args, environment.source_file, environment.source_origin, environment.source_segments, program)
+                sema_call_append_local_methods(tables, own, ^candidates, value.methods, module_name, value.name, owner_type, None, type_args, environment.source_file, environment.source_origin, environment.source_segments, program)
             }
             .Impl(value) -> {
                 owner_type: sema_call_method_owner_type(value.type_name, owner_type_args)
-                sema_call_append_local_methods(^candidates, value.methods, module_name, value.type_name, owner_type, value.trait_name, type_args, environment.source_file, environment.source_origin, environment.source_segments, program)
+                sema_call_append_local_methods(tables, own, ^candidates, value.methods, module_name, value.type_name, owner_type, value.trait_name, type_args, environment.source_file, environment.source_origin, environment.source_segments, program)
             }
             .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
@@ -775,7 +802,7 @@ sema_call_method_callable_abi: fn(candidate: SemaCallMethodCandidate, program: S
     Val(sema_registration_callable_abi_for_func(func))
 }
 
-sema_call_local_method_defaults: fn(candidate: SemaCallMethodCandidate, binding: SemaCallBinding, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> [SemaCallDefaultValue]? {
+sema_call_local_method_defaults: fn(tables: ASTTables, candidate: SemaCallMethodCandidate, binding: SemaCallBinding, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> [SemaCallDefaultValue]? {
     if binding.default_refs.len() == 0 { return Val([SemaCallDefaultValue]{}) }
     func: sema_call_method_function_for_symbol(candidate.method.symbol, program, environment, check) ?? return None
     ^defaults: [SemaCallDefaultValue]{}
@@ -785,7 +812,7 @@ sema_call_local_method_defaults: fn(candidate: SemaCallMethodCandidate, binding:
         parameter_index: reference.parameter_index
         if parameter_index < 0 || parameter_index >= func.params.len() { return None }
         expression: func.params[parameter_index].default ?? return None
-        expression_span: expr_span(expression)
+        expression_span: ast_over_expr_span(tables, check.tables_own, expression)
         if expression_span.start != reference.span.start || expression_span.end != reference.span.end {
             return None
         }
@@ -830,14 +857,14 @@ sema_call_infer_method_candidate_from_types: fn(candidate: SemaCallMethodCandida
     sema_call_method_candidate_with_inference(candidate, result)
 }
 
-sema_call_collect_method_inference_facts: fn(candidate: SemaCallMethodCandidate, receiver_value: TExpr, params: [SemaCallParam], binding: SemaCallBinding, args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaCallInferenceFacts {
+sema_call_collect_method_inference_facts: fn(tables: ASTTables, candidate: SemaCallMethodCandidate, receiver_value: TExpr, params: [SemaCallParam], binding: SemaCallBinding, args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaCallInferenceFacts {
     ^receiver_type: sema_call_method_receiver_type(candidate.signature, candidate.receiver_offset)
     if receiver_type == None { receiver_type = candidate.receiver_type }
     // A lambda filling a method's failure parameter `E` binds it as it does
     // for a direct call.
-    ^facts: sema_call_collect_inference_facts(params, binding, args, program, environment, ^check)
-    sema_call_lambda_failure_facts(^facts, candidate.generic_params, params, binding, args, program, environment, ^check)
-    returns: sema_call_lambda_open_returns(candidate.generic_params, receiver_type, Val(receiver_value.ty), facts.parameter_types, facts.argument_types, params, binding, args, program, environment, ^check)
+    ^facts: sema_call_collect_inference_facts(tables, params, binding, args, program, environment, ^check)
+    sema_call_lambda_failure_facts(tables, ^facts, candidate.generic_params, params, binding, args, program, environment, ^check)
+    returns: sema_call_lambda_open_returns(tables, candidate.generic_params, receiver_type, Val(receiver_value.ty), facts.parameter_types, facts.argument_types, params, binding, args, program, environment, ^check)
     ^parameter_types: [Type]{}
     ^argument_types: [Type]{}
     if receiver_type == .Val(receiver_ty) {
@@ -859,7 +886,7 @@ sema_call_collect_method_inference_facts: fn(candidate: SemaCallMethodCandidate,
 // `apply_list(xs, fn(item) { item.n })` types the closure parameter from the
 // container's element/value type, and the lambda's return fills the output
 // type parameter.
-sema_call_lambda_open_returns: fn(generic_params: [SemaInferenceTypeParam], receiver_type: Type?, receiver_value: Type?, fact_parameters: [Type], fact_arguments: [Type], params: [SemaCallParam], binding: SemaCallBinding, args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> [SemaCallLambdaReturn] {
+sema_call_lambda_open_returns: fn(tables: ASTTables, generic_params: [SemaInferenceTypeParam], receiver_type: Type?, receiver_value: Type?, fact_parameters: [Type], fact_arguments: [Type], params: [SemaCallParam], binding: SemaCallBinding, args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> [SemaCallLambdaReturn] {
     ^returns: [SemaCallLambdaReturn]{}
     if generic_params.len() == 0 { return returns }
     caller_module: check.scopes.module_identity
@@ -878,7 +905,7 @@ sema_call_lambda_open_returns: fn(generic_params: [SemaInferenceTypeParam], rece
     }
     loop index in 0..<args.len() {
         slot: if index < binding.slots.len() { binding.slots[index] } else { -1 }
-        if slot < 0 || slot >= params.len() || !(args[index].expr == .Lambda(_, _)) || sema_call_lambda_params_written(args[index].expr) { skip }
+        if slot < 0 || slot >= params.len() || !(ast_over_expr_kind(tables, check.tables_own, args[index].expr) == .Lambda) || sema_call_lambda_params_written(tables, check.tables_own, args[index].expr) { skip }
         declared: sema_call_parameter_type(params[slot]) ?? skip
         required: sema_inference_substitute_type_bindings(declared, bindings)
         if required == .Fn(required_params, required_ret, bound, _, _, _) {
@@ -894,7 +921,7 @@ sema_call_lambda_open_returns: fn(generic_params: [SemaInferenceTypeParam], rece
             if open_params || !open_return { skip }
             hint: Type.Fn{params: required_params, ret: None, effect_bound: bound, param_contract: None, call_metadata: None, return_view_provenance: None}
             ^probe_diagnostics: [Diagnostic]{}
-            probed: sema_probe_callback(args[index].expr, hint, program, environment, ^check, ^probe_diagnostics) ?? skip
+            probed: sema_probe_callback(tables, args[index].expr, hint, program, environment, ^check, ^probe_diagnostics) ?? skip
             fact: sema_call_lambda_return_fact(index, required, probed.ty) ?? skip
             resolved_val: sema_call_resolved_type(fact.value, environment, program)
             _: sema_inference_unify_inner(context, fact.required, resolved_val, ^bindings, "argument {index + 1}", ^conflict)
@@ -935,7 +962,7 @@ sema_call_method_candidate_types_compatible: fn(candidate: SemaCallMethodCandida
     true
 }
 
-sema_call_resolve_method_with_inference: fn(receiver_type: Type, method: String, args: [CallArg], argument_types: [Type?], expected: Type?, candidates: [SemaCallMethodCandidate], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, span: Span) -> SemaCallMethodCandidate? {
+sema_call_resolve_method_with_inference: fn(tables: ASTTables, receiver_type: Type, method: String, args: [CallArg], argument_types: [Type?], expected: Type?, candidates: [SemaCallMethodCandidate], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, span: Span) -> SemaCallMethodCandidate? {
     ^shape_matches: [Int]{}
     ^receiver_matches: [Int]{}
     loop (index, candidate) in candidates {
@@ -943,7 +970,7 @@ sema_call_resolve_method_with_inference: fn(receiver_type: Type, method: String,
             if sema_call_method_receiver_candidate_type(candidate) == .Val(expected_value) {
                 receiver_compatible: sema_call_type_assignable(expected_value, receiver_type, program, environment, check) ?? false
                 if receiver_compatible { receiver_matches.push(index) }
-                if receiver_compatible && sema_call_method_shape_matches(candidate, method, args, span) {
+                if receiver_compatible && sema_call_method_shape_matches(tables, check.tables_own, candidate, method, args, span) {
                     shape_matches.push(index)
                 }
             }
@@ -953,7 +980,7 @@ sema_call_resolve_method_with_inference: fn(receiver_type: Type, method: String,
         if receiver_matches.len() == 1 {
             reported: check.diagnostics.len()
             ^probe: args
-            _: sema_call_bind_method(method, candidates[receiver_matches[0]].signature, candidates[receiver_matches[0]].receiver_offset, ^probe, span, ^check.diagnostics)
+            _: sema_call_bind_method(tables, check.tables_own, method, candidates[receiver_matches[0]].signature, candidates[receiver_matches[0]].receiver_offset, ^probe, span, ^check.diagnostics)
             if check.diagnostics.len() > reported { return None }
         }
         check.diagnostics.push(sema_call_missing_method_diagnostic(receiver_type, method, args.len(), span, environment, program))
@@ -964,7 +991,7 @@ sema_call_resolve_method_with_inference: fn(receiver_type: Type, method: String,
         candidate: candidates[match_index]
         ^probe_args: args
         ^probe_diagnostics: [Diagnostic]{}
-        if sema_call_bind_method(method, candidate.signature, candidate.receiver_offset, ^probe_args, span, ^probe_diagnostics) == .Val(binding) {
+        if sema_call_bind_method(tables, check.tables_own, method, candidate.signature, candidate.receiver_offset, ^probe_args, span, ^probe_diagnostics) == .Val(binding) {
             if sema_call_params_from_type_after(candidate.signature, candidate.receiver_offset) == .Val(params) {
                 ^parameter_types: [Type]{}
                 ^actual_types: [Type]{}
@@ -1027,7 +1054,7 @@ sema_call_host_callback_assignable: fn(required: Type, offered: Type, program: S
     sema_call_type_assignable(required, offered, program, environment, check)
 }
 
-sema_call_typecheck_host_bound_arguments: fn(callee: String, params: [SemaCallParam], abi: SemaRegistrationCallableABI?, apply_lambda_escape_override: Bool, binding: SemaCallBinding, args: ^[CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, span: Span, host_write: Bool, host_stored: Bool) -> SemaCallTypedArguments? {
+sema_call_typecheck_host_bound_arguments: fn(tables: ASTTables, callee: String, params: [SemaCallParam], abi: SemaRegistrationCallableABI?, apply_lambda_escape_override: Bool, binding: SemaCallBinding, args: ^[CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, span: Span, host_write: Bool, host_stored: Bool) -> SemaCallTypedArguments? {
     if !sema_call_validate_binding(callee, params, binding, args, span, ^check.diagnostics) {
         return None
     }
@@ -1042,11 +1069,11 @@ sema_call_typecheck_host_bound_arguments: fn(callee: String, params: [SemaCallPa
             return None
         }
         required: sema_call_resolved_type(required_declared, environment, program)
-        decision: sema_call_argument_convention(parameter, args[index])
+        decision: sema_call_argument_convention(tables, check.tables_own, parameter, args[index])
         if decision != SemaCallConventionDecision.Accepted { return None }
-        checked_argument: if args[index].expr == {
-            .Lambda(_, _) -> if host_stored { sema_expression_lambda_host_callback_stored(args[index].expr, Val(required), host_write, program, environment, ^check) } else { sema_expression_lambda_host_callback(args[index].expr, Val(required), host_write, program, environment, ^check) }
-            .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> if apply_lambda_escape_override { sema_check_expression_with_lambda_escapes(args[index].expr, Val(required), program, environment, ^check, sema_call_lambda_escape_policy(parameter, abi)) } else { sema_check_expression(args[index].expr, Val(required), program, environment, ^check) }
+        checked_argument: if ast_over_expr_kind(tables, check.tables_own, args[index].expr) == {
+            .Lambda -> if host_stored { sema_expression_lambda_host_callback_stored(tables, args[index].expr, Val(required), host_write, program, environment, ^check) } else { sema_expression_lambda_host_callback(tables, args[index].expr, Val(required), host_write, program, environment, ^check) }
+            .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> if apply_lambda_escape_override { sema_check_expression_with_lambda_escapes(tables, args[index].expr, Val(required), program, environment, ^check, sema_call_lambda_escape_policy(parameter, abi)) } else { sema_check_expression(tables, args[index].expr, Val(required), program, environment, ^check) }
         }
         value: checked_argument ?? return None
         compatible: sema_call_host_callback_assignable(required_declared, value.ty, program, environment, check) ?? return None
@@ -1092,7 +1119,7 @@ sema_call_method_header_poisoned: fn(graph: SemaRegistrationGraph, id: SymbolID)
     false
 }
 
-sema_call_method_checked_from_value: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, receiver: Expr, receiver_value: TExpr, candidate: SemaCallMethodCandidate, args: [CallArg], defaults: [SemaCallDefaultValue], expected: Type?, span: Span) -> SemaCallChecked? {
+sema_call_method_checked_from_value: fn(tables: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, receiver: ExprNode, receiver_value: TExpr, candidate: SemaCallMethodCandidate, args: [CallArg], defaults: [SemaCallDefaultValue], expected: Type?, span: Span) -> SemaCallChecked? {
     // Declaration existence selects the method namespace. Check the chosen
     // registered identity's visibility here, never while filtering candidates.
     graph: program.registration_graph
@@ -1135,7 +1162,7 @@ sema_call_method_checked_from_value: fn(program: SemaProgramTables, environment:
     // markers before its arguments bind (Calls/CheckRules.jet), or, with a
     // lambda argument, once they have bound.
     if sema_recorded_here(program, environment, check, candidate.method.symbol) {
-        sema_recorded_note(program, environment, ^check, candidate.method.symbol, candidate.method.name, span, args, candidate.type_args, Val(receiver_value))
+        sema_recorded_note(tables, program, environment, ^check, candidate.method.symbol, candidate.method.name, span, args, candidate.type_args, Val(receiver_value))
     }
     ^rules: [SemaCallRule]{}
     if sema_call_rules_heard_here(check.scopes) {
@@ -1143,25 +1170,25 @@ sema_call_method_checked_from_value: fn(program: SemaProgramTables, environment:
     }
     ^bound: [Type?]{}
     if rules.len() == 0 {
-        return sema_call_method_checked_visible(program, environment, ^check, receiver, receiver_value, candidate, args, defaults, expected, span, ^bound)
+        return sema_call_method_checked_visible(tables, program, environment, ^check, receiver, receiver_value, candidate, args, defaults, expected, span, ^bound)
     }
-    if sema_call_rules_wait_for_binding(args) {
+    if sema_call_rules_wait_for_binding(tables, check.tables_own, args) {
         from: check.context.comptime_body_sources.len()
         ^held: [Diagnostic]{}
         sema_body_check_swap_diagnostics(^check, ^held)
-        checked: sema_call_method_checked_visible(program, environment, ^check, receiver, receiver_value, candidate, args, defaults, expected, span, ^bound, binds_for_rules: true)
+        checked: sema_call_method_checked_visible(tables, program, environment, ^check, receiver, receiver_value, candidate, args, defaults, expected, span, ^bound, binds_for_rules: true)
         sema_body_check_swap_diagnostics(^check, ^held)
-        hearing: sema_call_rules_hear(rules, Val(candidate.method.symbol), candidate.method.name, span, args, bound, candidate.type_args, Val(receiver), Val(receiver_value.ty), sema_rule_known(receiver_value, program, environment, check), receiver_value.span, None, "", check.scopes.current, program, environment, ^check)
+        hearing: sema_call_rules_hear(tables, rules, Val(candidate.method.symbol), candidate.method.name, span, args, bound, candidate.type_args, Val(receiver), Val(receiver_value.ty), sema_rule_known(tables, receiver_value, program, environment, check), receiver_value.span, None, "", check.scopes.current, program, environment, ^check)
         return sema_call_rules_after_binding(hearing, from, held, checked, ^check)
     }
-    hearing: sema_call_rules_hear(rules, Val(candidate.method.symbol), candidate.method.name, span, args, bound, candidate.type_args, Val(receiver), Val(receiver_value.ty), sema_rule_known(receiver_value, program, environment, check), receiver_value.span, None, "", check.scopes.current, program, environment, ^check)
+    hearing: sema_call_rules_hear(tables, rules, Val(candidate.method.symbol), candidate.method.name, span, args, bound, candidate.type_args, Val(receiver), Val(receiver_value.ty), sema_rule_known(tables, receiver_value, program, environment, check), receiver_value.span, None, "", check.scopes.current, program, environment, ^check)
     if hearing.rejected { return None }
     if !hearing.staged {
-        return sema_call_method_checked_visible(program, environment, ^check, receiver, receiver_value, candidate, args, defaults, expected, span, ^bound)
+        return sema_call_method_checked_visible(tables, program, environment, ^check, receiver, receiver_value, candidate, args, defaults, expected, span, ^bound)
     }
     ^held: [Diagnostic]{}
     sema_body_check_swap_diagnostics(^check, ^held)
-    checked: sema_call_method_checked_visible(program, environment, ^check, receiver, receiver_value, candidate, args, defaults, expected, span, ^bound)
+    checked: sema_call_method_checked_visible(tables, program, environment, ^check, receiver, receiver_value, candidate, args, defaults, expected, span, ^bound)
     sema_body_check_swap_diagnostics(^check, ^held)
     if sema_call_rules_hold(hearing, held, ^check) { return None }
     checked
@@ -1170,16 +1197,16 @@ sema_call_method_checked_from_value: fn(program: SemaProgramTables, environment:
 // sema_call_method_checked_from_value past its visibility check and rules.
 // With `binds_for_rules`, `bound_types` gets the type of the parameter each
 // argument binds to (sema_call_rules_bound_types).
-sema_call_method_checked_visible: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, receiver: Expr, receiver_value: TExpr, candidate: SemaCallMethodCandidate, args: [CallArg], defaults: [SemaCallDefaultValue], expected: Type?, span: Span, bound_types: ^[Type?], binds_for_rules: Bool{false}) -> SemaCallChecked? {
+sema_call_method_checked_visible: fn(tables: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, receiver: ExprNode, receiver_value: TExpr, candidate: SemaCallMethodCandidate, args: [CallArg], defaults: [SemaCallDefaultValue], expected: Type?, span: Span, bound_types: ^[Type?], binds_for_rules: Bool{false}) -> SemaCallChecked? {
     ^resolved_candidate: candidate
     ^params: sema_call_params_from_type_after(resolved_candidate.signature, resolved_candidate.receiver_offset) ?? return None
     ^checked_args: args
-    ^binding: sema_call_bind_method(resolved_candidate.method.name, resolved_candidate.signature, resolved_candidate.receiver_offset, ^checked_args, span, ^check.diagnostics) ?? return None
+    ^binding: sema_call_bind_method(tables, check.tables_own, resolved_candidate.method.name, resolved_candidate.signature, resolved_candidate.receiver_offset, ^checked_args, span, ^check.diagnostics) ?? return None
     if resolved_candidate.generic_params.len() > 0 && resolved_candidate.generic_substitutions.len() != resolved_candidate.generic_params.len() {
-        inferred_facts: sema_call_collect_method_inference_facts(resolved_candidate, receiver_value, params, binding, args, program, environment, ^check)
+        inferred_facts: sema_call_collect_method_inference_facts(tables, resolved_candidate, receiver_value, params, binding, args, program, environment, ^check)
         ^inference_diagnostics: [Diagnostic]{}
         inferred: sema_call_infer_method_candidate_from_types(resolved_candidate, inferred_facts.parameter_types, inferred_facts.argument_types, expected, environment, program, check.scopes, span, ^inference_diagnostics) ?? {
-            if sema_call_inference_failed_argument(inferred_facts, args, program, environment, ^check) {
+            if sema_call_inference_failed_argument(tables, inferred_facts, args, program, environment, ^check) {
                 return None
             }
             loop diagnostic in inference_diagnostics { check.diagnostics.push(diagnostic) }
@@ -1189,7 +1216,7 @@ sema_call_method_checked_visible: fn(program: SemaProgramTables, environment: Se
         resolved_candidate = inferred
         params = sema_call_params_from_type_after(resolved_candidate.signature, resolved_candidate.receiver_offset) ?? return None
         checked_args = args
-        binding = sema_call_bind_method(resolved_candidate.method.name, resolved_candidate.signature, resolved_candidate.receiver_offset, ^checked_args, span, ^check.diagnostics) ?? return None
+        binding = sema_call_bind_method(tables, check.tables_own, resolved_candidate.method.name, resolved_candidate.signature, resolved_candidate.receiver_offset, ^checked_args, span, ^check.diagnostics) ?? return None
     }
     if !sema_call_method_candidate_ready(resolved_candidate, ^check.diagnostics, span) { return None }
     if binds_for_rules { bound_types.extend(sema_call_rules_bound_types(params, binding, args)) }
@@ -1216,7 +1243,7 @@ sema_call_method_checked_visible: fn(program: SemaProgramTables, environment: Se
             if {
                 // Snapshot: a lone program's defaults are its own declarations' (sema_call_local_method_defaults).
                 program.registration_graph.mode == .Snapshot -> {
-                    local_defaults: sema_call_local_method_defaults(resolved_candidate, binding, program, environment, check) ?? {
+                    local_defaults: sema_call_local_method_defaults(tables, resolved_candidate, binding, program, environment, check) ?? {
                         check.diagnostics.push(sema_error("E0906", span, "a default argument for this method could not be resolved", "callable defaults retain their owning declaration and source identity", "resolve the declaration before checking this method"))
                         return None
                     }
@@ -1237,12 +1264,12 @@ sema_call_method_checked_visible: fn(program: SemaProgramTables, environment: Se
     }
     abi: sema_call_method_callable_abi(resolved_candidate, program, environment, check)
     host_stored: sema_shared_access_is_shared_type(receiver_value.ty) && resolved_candidate.method.name == "edit" && check.scopes.transaction_depth > 0
-    typed_option: if host_method { sema_call_typecheck_host_bound_arguments(resolved_candidate.method.name, params, abi, true, resolved_binding, ^checked_args, program, environment, ^check, span, sema_shared_access_host_method_writes(receiver_value.ty, resolved_candidate.method.name), host_stored) } else { sema_call_typecheck_bound_arguments(resolved_candidate.method.name, params, abi, true, resolved_binding, ^checked_args, program, environment, ^check, span, false) }
+    typed_option: if host_method { sema_call_typecheck_host_bound_arguments(tables, resolved_candidate.method.name, params, abi, true, resolved_binding, ^checked_args, program, environment, ^check, span, sema_shared_access_host_method_writes(receiver_value.ty, resolved_candidate.method.name), host_stored) } else { sema_call_typecheck_bound_arguments(tables, resolved_candidate.method.name, params, abi, true, resolved_binding, ^checked_args, program, environment, ^check, span, false) }
     ^typed: typed_option ?? {
         if resolved_candidate.receiver_convention == AccessConvention.Write {
-            sema_ownership_note_possible_write(^check.state, receiver, check.scopes)
+            sema_ownership_note_possible_write(tables, check.tables_own, ^check.state, receiver, check.scopes)
         }
-        sema_call_note_possible_bound_writes(params, resolved_binding, checked_args, ^check)
+        sema_call_note_possible_bound_writes(tables, params, resolved_binding, checked_args, ^check)
         return None
     }
     consumer: "`{sema_call_method_leaf(sema_call_receiver_method_label(receiver_type))}.{resolved_candidate.method.name}`"
@@ -1253,17 +1280,17 @@ sema_call_method_checked_visible: fn(program: SemaProgramTables, environment: Se
     if resolved_candidate.receiver_convention == AccessConvention.Move && !sema_copy_site_refuse_resource_copy(receiver_value, program, environment, ^check) {
         return None
     }
-    ownership: sema_ownership_check_method_call_with_footprint(program, environment, ^check, resolved_candidate.method.name, consumer, receiver, resolved_candidate.receiver_convention, resolved_candidate.receiver_footprint, true, resolved_candidate.receiver_convention == AccessConvention.Write, true, params, ^checked_args, span, span)
+    ownership: sema_ownership_check_method_call_with_footprint(tables, program, environment, ^check, resolved_candidate.method.name, consumer, receiver, resolved_candidate.receiver_convention, resolved_candidate.receiver_footprint, true, resolved_candidate.receiver_convention == AccessConvention.Write, true, params, ^checked_args, span, span)
     if !ownership.accepted || !ownership.complete { return None }
     ^lowered: sema_call_lower_bound_arguments(^typed, params, checked_args, program, environment, check)
-    if !sema_call_prepare_variadic_elements(typed, params, checked_args, ^lowered, program, environment, ^check) {
+    if !sema_call_prepare_variadic_elements(tables, typed, params, checked_args, ^lowered, program, environment, ^check) {
         return None
     }
     ^pins: [TStmt]{}
     ^pinned_receiver: receiver_value
     if typed.pin_arguments {
         access: resolved_candidate.receiver_convention
-        borrowed: access != AccessConvention.Move && sema_ownership_places_from_expr_in_state(receiver, check.scopes, check.state).len() > 0
+        borrowed: access != AccessConvention.Move && sema_ownership_places_from_expr_in_state(tables, check.tables_own, receiver, check.scopes, check.state).len() > 0
         pin_slot: -lowered.len() - 1
         owner: sema_scope_function_owner_key(check.scopes)
         symbol: sema_call_binder_ref_symbol(environment, program, ^check.context, owner, typed.binder_site, pin_slot, "receiver", receiver_value.ty, span)
@@ -1302,7 +1329,7 @@ sema_call_method_checked_visible: fn(program: SemaProgramTables, environment: Se
         receiver_slot: resolved_candidate.receiver_offset - 1
         ^slots: [Int]{receiver_slot}
         loop slot in 0..<params.len() { slots.push(slot + resolved_candidate.receiver_offset) }
-        checked_contract: sema_contract_check_call(contract, resolved_candidate.method.symbol, None, ^all_args, slots, span, program, environment, ^check) ?? return None
+        checked_contract: sema_contract_check_call(tables, contract, resolved_candidate.method.symbol, None, ^all_args, slots, span, program, environment, ^check) ?? return None
         call_receiver = all_args[0].value
         lowered = [TCallArg]{}
         loop index in 1..<all_args.len() { lowered.push(all_args[index]) }
@@ -1341,8 +1368,8 @@ sema_call_method_checked_visible: fn(program: SemaProgramTables, environment: Se
         facts.effect_bound = Val(sema_shared_access_effect_row(receiver_value.ty, resolved_candidate.method.name, span))
     }
     return_view_facts: if sema_call_method_summary_signature(resolved_candidate, check.scopes) == {
-        .Val(summary_signature) -> sema_call_return_view_facts(summary_signature, Val(receiver), checked_args, resolved_binding, ^check, span)
-        .None -> sema_call_return_view_facts(resolved_candidate.signature, Val(receiver), checked_args, resolved_binding, ^check, span)
+        .Val(summary_signature) -> sema_call_return_view_facts(tables, summary_signature, Val(receiver), checked_args, resolved_binding, ^check, span)
+        .None -> sema_call_return_view_facts(tables, resolved_candidate.signature, Val(receiver), checked_args, resolved_binding, ^check, span)
     }
     Val(SemaCallChecked{value: checked, binding: resolved_binding, facts: facts, return_view_facts: return_view_facts})
 }
@@ -1364,24 +1391,24 @@ sema_call_method_summary_signature: fn(candidate: SemaCallMethodCandidate, scope
     None
 }
 
-sema_call_check_method_candidate_from_value_owned: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, receiver: Expr, receiver_value: TExpr, candidate: SemaCallMethodCandidate, args: [CallArg], defaults: [SemaCallDefaultValue], span: Span, expected: Type?) -> SemaCallChecked? {
-    sema_call_method_checked_from_value(program, environment, ^check, receiver, receiver_value, candidate, args, defaults, expected, span)
+sema_call_check_method_candidate_from_value_owned: fn(tables: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, receiver: ExprNode, receiver_value: TExpr, candidate: SemaCallMethodCandidate, args: [CallArg], defaults: [SemaCallDefaultValue], span: Span, expected: Type?) -> SemaCallChecked? {
+    sema_call_method_checked_from_value(tables, program, environment, ^check, receiver, receiver_value, candidate, args, defaults, expected, span)
 }
 
-sema_call_check_method_candidate_owned: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, receiver: Expr, candidate: SemaCallMethodCandidate, args: [CallArg], defaults: [SemaCallDefaultValue], span: Span, expected: Type?) -> SemaCallChecked? {
-    receiver_value: sema_check_expression(receiver, None, program, environment, ^check) ?? return None
-    sema_call_method_checked_from_value(program, environment, ^check, receiver, receiver_value, candidate, args, defaults, expected, span)
+sema_call_check_method_candidate_owned: fn(tables: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, receiver: ExprNode, candidate: SemaCallMethodCandidate, args: [CallArg], defaults: [SemaCallDefaultValue], span: Span, expected: Type?) -> SemaCallChecked? {
+    receiver_value: sema_check_expression(tables, receiver, None, program, environment, ^check) ?? return None
+    sema_call_method_checked_from_value(tables, program, environment, ^check, receiver, receiver_value, candidate, args, defaults, expected, span)
 }
 
-sema_call_check_method: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, receiver: Expr, method: String, method_span: Span, owner_type_args: [Type], type_args: [Type], args: [CallArg], span: Span, expected: Type?) -> TExpr? {
-    receiver_value: sema_check_expression(receiver, None, program, environment, ^check) ?? return None
+sema_call_check_method: fn(tables: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, receiver: ExprNode, method: String, method_span: Span, owner_type_args: [Type], type_args: [Type], args: [CallArg], span: Span, expected: Type?) -> TExpr? {
+    receiver_value: sema_check_expression(tables, receiver, None, program, environment, ^check) ?? return None
     routed_method: core_source_receiver_method(if core_source_receiver_method_routes(method, args.len()) { sema_expr_receiver_nominal_identity(program, environment, check, receiver_value.ty) } else { type_name(receiver_value.ty) }, method, args.len())
-    ^candidates: sema_call_local_method_candidates(environment, program, routed_method, owner_type_args, type_args)
+    ^candidates: sema_call_local_method_candidates(tables, check.tables_own, environment, program, routed_method, owner_type_args, type_args)
     graph: program.registration_graph
     trait_candidates: sema_call_trait_method_candidates(graph, receiver_value.ty, routed_method, type_args, environment.module_identity, environment.package_identity, environment.generic_params, method_span, ^check.diagnostics)
     if trait_candidates.len() > 0 { candidates = trait_candidates }
-    candidate: sema_call_resolve_method(receiver_value.ty, routed_method, args, method_span, candidates, program, environment, ^check) ?? return None
-    checked: sema_call_method_checked_from_value(program, environment, ^check, receiver, receiver_value, candidate, args, [SemaCallDefaultValue]{}, expected, span) ?? return None
+    candidate: sema_call_resolve_method(tables, receiver_value.ty, routed_method, args, method_span, candidates, program, environment, ^check) ?? return None
+    checked: sema_call_method_checked_from_value(tables, program, environment, ^check, receiver, receiver_value, candidate, args, [SemaCallDefaultValue]{}, expected, span) ?? return None
     Val(checked.value)
 }
 
@@ -1402,20 +1429,21 @@ sema_app_handler_arity: fn(method: String, actual: Int) -> Int {
     }
 }
 
-sema_app_ident: fn(name: String, span: Span) -> Expr {
-    Expr.Ident{name: name, span: span, id: AST_NODE_GENERATED}
+sema_app_ident: fn(tables: ^ASTTables, name: String, span: Span) -> ExprNode {
+    ast_add_expr_ident(^tables, "{name}", span, AST_NODE_GENERATED)
 }
 
-sema_app_text: fn(text: String, span: Span) -> Expr {
-    Expr.Str{parts: [StrPart]{StrPart.Lit{text: text}}, span: span, id: AST_NODE_GENERATED}
+sema_app_text: fn(tables: ^ASTTables, text: String, span: Span) -> ExprNode {
+    ast_add_expr_str(^tables, [StrPart]{StrPart.Lit{text: text}}, span, AST_NODE_GENERATED)
 }
 
-sema_app_arg: fn(expr: Expr, convention: AccessConvention, span: Span) -> CallArg {
+sema_app_arg: fn(expr: ExprNode, convention: AccessConvention, span: Span) -> CallArg {
     CallArg{convention: convention, expr: expr, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
 }
 
-sema_app_call_method: fn(call: String, method: String, type_args: [Type], args: [CallArg], span: Span) -> Expr {
-    Expr.MethodCall{receiver: sema_app_ident(call, span), method: method, method_span: span, owner_type_args: [Type]{}, type_args: type_args, args: args, id: AST_NODE_GENERATED}
+sema_app_call_method: fn(tables: ^ASTTables, call: String, method: ^^String, type_args: ^^[Type], args: ^^[CallArg], span: Span) -> ExprNode {
+    method_call_receiver: sema_app_ident(^tables, call, span)
+    ast_add_expr_method_call(^tables, method_call_receiver, method, span, [Type]{}, type_args, args, AST_NODE_GENERATED)
 }
 
 sema_app_returns_unit: fn(ty: Type?) -> Bool {
@@ -1445,9 +1473,11 @@ sema_app_success_type: fn(ty: Type) -> Type {
 
 // `input ?? return Ok(call.__rejected("name"))`: an input that is missing or
 // does not decode answers the request without entering the handler.
-sema_app_or_rejected: fn(input: Expr, call: String, name: String, span: Span) -> Expr {
-    rejected: sema_app_call_method(call, "__rejected", [Type]{}, [CallArg]{sema_app_arg(sema_app_text(name, span), AccessConvention.Read, span)}, span)
-    Expr.OrFallback{value: input, fallback: OrFallback.Return{value: Val(Expr.Ok{value: rejected, span: span, id: AST_NODE_GENERATED}), span: span}, is_option: true, span: span, id: AST_NODE_GENERATED}
+sema_app_or_rejected: fn(tables: ^ASTTables, input: ^^ExprNode, call: String, name: String, span: Span) -> ExprNode {
+    rejected_name: sema_app_text(^tables, name, span)
+    rejected: sema_app_call_method(^tables, call, "__rejected", [Type]{}, [CallArg]{sema_app_arg(rejected_name, AccessConvention.Read, span)}, span)
+    or_fallback_fallback: OrFallback.Return{value: Val(ast_add_expr_ok(^tables, rejected, span, AST_NODE_GENERATED)), span: span}
+    ast_add_expr_or_fallback(^tables, input, or_fallback_fallback, true, span, AST_NODE_GENERATED)
 }
 
 // The parameter of the adapter lambda over an App handler.
@@ -1455,7 +1485,7 @@ SEMA_APP_ADAPTER_PARAM: "__jet_app_call"
 
 // The adapter over the named handler `name`. `None` after an E2810 when the
 // handler's inputs cannot come from an App call.
-sema_app_handler_adapter: fn(method: String, name: String, function: SemaRegistrationFunction, graph: SemaRegistrationGraph, span: Span, diagnostics: ^[Diagnostic]) -> Expr? {
+sema_app_handler_adapter: fn(tables: ^ASTTables, method: String, name: String, function: SemaRegistrationFunction, graph: SemaRegistrationGraph, span: Span, diagnostics: ^[Diagnostic]) -> ExprNode? {
     call: SEMA_APP_ADAPTER_PARAM
     params: function.declaration.params
     boundary: method == "pending" || method == "not_found" || method == "error"
@@ -1473,7 +1503,7 @@ sema_app_handler_adapter: fn(method: String, name: String, function: SemaRegistr
     ^handler_args: [CallArg]{}
     loop (index, parameter) in params {
         if method == "mount" {
-            handler_args.push(sema_app_arg(sema_app_call_method(call, "__path", [Type]{}, [CallArg]{}, span), AccessConvention.Read, span))
+            handler_args.push(sema_app_arg(sema_app_call_method(^tables, call, "__path", [Type]{}, [CallArg]{}, span), AccessConvention.Read, span))
             skip
         }
         ty: sema_type_resolve_declared(graph, parameter.ty, function.symbol.module_identity)
@@ -1486,16 +1516,16 @@ sema_app_handler_adapter: fn(method: String, name: String, function: SemaRegistr
             parameter.name == "data" && method != "loader" -> "__data"
             else -> "__input"
         }
-        decoder_args: if decoder == "__input" { [CallArg]{sema_app_arg(sema_app_text(parameter.name, span), AccessConvention.Read, span)} } else { [CallArg]{} }
-        input: sema_app_call_method(call, decoder, [Type]{optional ?? ty}, decoder_args, span)
+        decoder_args: if decoder == "__input" { [CallArg]{sema_app_arg(sema_app_text(^tables, parameter.name, span), AccessConvention.Read, span)} } else { [CallArg]{} }
+        input: sema_app_call_method(^tables, call, decoder, [Type]{optional ?? ty}, decoder_args, span)
         local: "__jet_app_input_{index}"
         // An optional input stays optional: an absent one is `None`, not a
         // rejection.
-        value: if optional == None { sema_app_or_rejected(input, call, parameter.name, span) } else { input }
-        body.push(Stmt.Val{binding: ast_binding(local, span, false, value, None)})
-        handler_args.push(sema_app_arg(sema_app_ident(local, span), AccessConvention.Read, span))
+        value: if optional == None { sema_app_or_rejected(^tables, input, call, parameter.name, span) } else { input }
+        body.push(ast_add_stmt_val(^tables, ast_binding(local, span, false, value, None)))
+        handler_args.push(sema_app_arg(sema_app_ident(^tables, local, span), AccessConvention.Read, span))
     }
-    direct_call: Expr.Call{call: Call{name: name, name_span: span, type_args: [Type]{}, args: handler_args}, id: AST_NODE_GENERATED}
+    direct_call: ast_add_expr_call(^tables, Call{name: name, name_span: span, type_args: [Type]{}, args: handler_args}, AST_NODE_GENERATED)
     // A handler's own failure domain (`-> T OrderError!`) has no conversion
     // into the adapter's `Err`; it answers the request as a failed reply,
     // which the route's error boundary renders.
@@ -1503,28 +1533,35 @@ sema_app_handler_adapter: fn(method: String, name: String, function: SemaRegistr
         .Val(declared) -> sema_app_typed_failure(sema_type_resolve_declared(graph, declared, function.symbol.module_identity))
         .None -> false
     }
-    failure_text: Expr.Str{parts: [StrPart]{StrPart.Lit{text: "the `{name}` handler failed: "}, StrPart.Interp{expr: sema_app_ident("err", span), format: None}}, span: span, id: AST_NODE_GENERATED}
-    failed: sema_app_call_method(call, "__failed", [Type]{}, [CallArg]{sema_app_arg(failure_text, AccessConvention.Read, span)}, span)
-    handler_call: if typed_failure { Expr.OrFallback{value: direct_call, fallback: OrFallback.Return{value: Val(Expr.Ok{value: failed, span: span, id: AST_NODE_GENERATED}), span: span}, is_option: false, span: span, id: AST_NODE_GENERATED} } else { direct_call }
-    ^reply: sema_app_call_method(call, "__done", [Type]{}, [CallArg]{}, span)
+    err_read: sema_app_ident(^tables, "err", span)
+    failure_text: ast_add_expr_str(^tables, [StrPart]{StrPart.Lit{text: "the `{name}` handler failed: "}, StrPart.Interp{expr: err_read, format: None}}, span, AST_NODE_GENERATED)
+    failed: sema_app_call_method(^tables, call, "__failed", [Type]{}, [CallArg]{sema_app_arg(failure_text, AccessConvention.Read, span)}, span)
+    handler_call: if {
+        typed_failure -> {
+            or_fallback_fallback: OrFallback.Return{value: Val(ast_add_expr_ok(^tables, failed, span, AST_NODE_GENERATED)), span: span}
+            ast_add_expr_or_fallback(^tables, direct_call, or_fallback_fallback, false, span, AST_NODE_GENERATED)
+        }
+        else -> direct_call
+    }
+    ^reply: sema_app_call_method(^tables, call, "__done", [Type]{}, [CallArg]{}, span)
     if method == "mount" || sema_app_returns_unit(function.declaration.return_type) {
-        body.push(Stmt.Expr{expr: handler_call})
+        body.push(ast_add_stmt_expr(^tables, handler_call))
     } else {
         wrap: if method == "loader" || server { "__json" } else { "__page" }
         // `__json` encodes the handler's success value; naming it keeps a
         // failing handler (`-> T E!`) from leaving `Value` uninferred.
         wrap_types: if wrap == "__json" && function.declaration.return_type == .Val(declared) { [Type]{sema_app_success_type(sema_type_resolve_declared(graph, declared, function.symbol.module_identity))} } else { [Type]{} }
-        reply = sema_app_call_method(call, wrap, wrap_types, [CallArg]{sema_app_arg(handler_call, AccessConvention.Read, span)}, span)
+        reply = sema_app_call_method(^tables, call, wrap, wrap_types, [CallArg]{sema_app_arg(handler_call, AccessConvention.Read, span)}, span)
     }
-    body.push(Stmt.Expr{expr: reply})
+    body.push(ast_add_stmt_expr(^tables, reply))
     call_param: LambdaParam{name: call, name_span: span, ty: None, ty_span: None, convention: AccessConvention.Read}
-    Val(Expr.Lambda{lambda: Lambda{take_names: [NamedSpan]{}, params: [LambdaParam]{call_param}, effects: None, body: LambdaBody.Block{body: body}, span: span, meta: ast_empty_lambda_meta()}, id: AST_NODE_GENERATED})
+    Val(ast_add_expr_lambda(^tables, Lambda{take_names: [NamedSpan]{}, params: [LambdaParam]{call_param}, effects: None, body: LambdaBody.Block{body: body}, span: span, meta: ast_empty_lambda_meta()}, AST_NODE_GENERATED))
 }
 
 // The named function an App registration argument passes, after an E2810
 // when it is not one.
-sema_app_named_handler: fn(method: String, argument: CallArg, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> {name: String, function: SemaRegistrationFunction}? {
-    name: sema_http_mux_callee(argument.expr) ?? {
+sema_app_named_handler: fn(tables: ASTTables, method: String, argument: CallArg, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> {name: String, function: SemaRegistrationFunction}? {
+    name: sema_http_mux_callee(tables, check.tables_own, argument.expr) ?? {
         check.diagnostics.push(sema_error("E2810", argument.span, "App `{method}` requires a named handler", "the statically checked App graph retains the handler's typed input and effect contract", "declare the handler as a function and pass its name"))
         return None
     }
@@ -1547,8 +1584,8 @@ sema_app_route_wire_type: fn(ty: Type) -> String {
     }
 }
 
-sema_app_route_binding: fn(method: String, handler: Expr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> String {
-    shape: sema_http_route_shape(handler, program, environment, check, None) ?? return ""
+sema_app_route_binding: fn(tables: ASTTables, method: String, handler: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> String {
+    shape: sema_http_route_shape(tables, handler, program, environment, check, None) ?? return ""
     ^parts: [String]{}
     loop parameter in shape.params {
         if parameter.name == "data" && method != "loader" {
@@ -1582,8 +1619,10 @@ sema_app_route_binding: fn(method: String, handler: Expr, program: SemaProgramTa
 }
 
 // The text of a plain string literal with no interpolation.
-sema_app_literal_text: fn(expression: Expr) -> String? {
-    if expression == .Str(parts, _, _) {
+sema_app_literal_text: fn(tables: ASTTables, own: ASTTables, expression: ExprNode) -> String? {
+    if ast_over_expr_kind(tables, own, expression) == .Str {
+        str_view: ast_over_expr_str(tables, own, expression)
+        parts: str_view.parts
         ^text: ""
         loop part in parts {
             if part == .Lit(value) { text = "{text}{value}" } else { return None }
@@ -1695,15 +1734,15 @@ sema_app_routes_overlap: fn(left_path: String, right_path: String) -> Bool {
 // with the file as its source (sema_call_rules_hear_stand_in), so its rows
 // join the App's other registrations of the one route table. The files the
 // root cannot route are reported here (E2806).
-sema_call_app_route_root: fn(receiver: Expr, receiver_value: TExpr, args: [CallArg], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+sema_call_app_route_root: fn(tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, args: [CallArg], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
     if args.len() != 1 || !sema_app_is_route_table(receiver_value.ty, environment, program) {
         return
     }
-    text: sema_app_literal_text(args[0].expr) ?? return
+    text: sema_app_literal_text(tables, check.tables_own, args[0].expr) ?? return
     graph: program.registration_graph
     loop registration in sema_app_expand_route_root(sema_app_route_roots(environment, graph), text, span, ^check.diagnostics) {
-        path: sema_http_mount_arg(Expr.Str{parts: [StrPart]{StrPart.Lit{text: registration.path}}, span: span, id: AST_NODE_GENERATED}, span)
-        ^_: sema_call_rules_hear_stand_in(receiver, receiver_value, "page", span, [CallArg]{path}, Val(registration.provenance), "routes.{registration.provenance}", check.scopes.current, program, environment, ^check)
+        path: sema_http_mount_arg(ast_add_expr_str(^check.tables_own, [StrPart]{StrPart.Lit{text: registration.path}}, span, AST_NODE_GENERATED), span)
+        ^_: sema_call_rules_hear_stand_in(tables, receiver, receiver_value, "page", span, [CallArg]{path}, Val(registration.provenance), "routes.{registration.provenance}", check.scopes.current, program, environment, ^check)
     }
 }
 
@@ -1795,14 +1834,14 @@ sema_app_feature_target: fn(environment: SemaScopeEnvironment, graph: SemaRegist
 // needs its purpose (sema_call_app_permission_purpose): `ask` those its
 // argument names, the photo the camera's, the location's calls its, a
 // notification its own.
-sema_call_app_device: fn(module_name: String, member: String, alias: String, span: Span, args: [CallArg], environment: SemaScopeEnvironment, program: SemaProgramTables, function_name: String, diagnostics: ^[Diagnostic]) {
+sema_call_app_device: fn(tables: ASTTables, own: ASTTables, module_name: String, member: String, alias: String, span: Span, args: [CallArg], environment: SemaScopeEnvironment, program: SemaProgramTables, function_name: String, diagnostics: ^[Diagnostic]) {
     if module_name != SEMA_APP_MARKER_MODULE {
         return
     }
     if member == {
         "ask" -> {
             if args.len() == 1 {
-                sema_call_app_permission_purpose(member, alias, sema_app_permission_case(args[0].expr), expr_span(args[0].expr), program, ^diagnostics)
+                sema_call_app_permission_purpose(member, alias, sema_app_permission_case(tables, own, args[0].expr), ast_over_expr_span(tables, own, args[0].expr), program, ^diagnostics)
             }
         }
         "take_photo" -> {
@@ -1890,16 +1929,24 @@ sema_call_app_permission_purpose: fn(member: String, alias: String, named: Strin
 
 // The `Permission` case a literal argument names (`.Camera`,
 // `app.Permission.Camera`), or None for any other expression.
-sema_app_permission_case: fn(arg: Expr) -> String? {
-    if arg == .Paren(inner, _, _) { return sema_app_permission_case(inner) }
-    if arg == .EnumLit(type_name, variant, _, payload, leading_dot, _, _) {
+sema_app_permission_case: fn(tables: ASTTables, own: ASTTables, arg: ExprNode) -> String? {
+    if ast_over_expr_kind(tables, own, arg) == .Paren { return sema_app_permission_case(tables, own, ast_over_expr_paren(tables, own, arg).value) }
+    if ast_over_expr_kind(tables, own, arg) == .EnumLit {
+        enum_lit_view: ast_over_expr_enum_lit(tables, own, arg)
+        type_name: enum_lit_view.type_name
+        variant: enum_lit_view.variant
+        payload: enum_lit_view.args
+        leading_dot: enum_lit_view.leading_dot
         if payload.len() == 0 && (leading_dot || type_name == "Permission" || type_name.ends_with(".Permission")) {
             return Val(variant)
         }
     }
-    if arg == .Field(base, member, _, _) {
-        if base == .Ident(name, _, _) && name == "Permission" { return Val(member) }
-        if base == .Field(_, owner, _, _) && owner == "Permission" { return Val(member) }
+    if ast_over_expr_kind(tables, own, arg) == .Field {
+        field_view: ast_over_expr_field(tables, own, arg)
+        base: field_view.base
+        member: field_view.member
+        if ast_over_expr_kind(tables, own, base) == .Ident && ast_over_expr_ident(tables, own, base).name == "Permission" { return Val(member) }
+        if ast_over_expr_kind(tables, own, base) == .Field && ast_over_expr_field(tables, own, base).member == "Permission" { return Val(member) }
     }
     None
 }
@@ -1907,15 +1954,15 @@ sema_app_permission_case: fn(arg: Expr) -> String? {
 // `app.images` takes each setting as literal data: the image variants are
 // facts of the application graph, which is read from the source. A setting
 // the method doesn't declare is the declared method check's to refuse.
-sema_call_app_image_settings: fn(receiver_value: TExpr, args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+sema_call_app_image_settings: fn(tables: ASTTables, receiver_value: TExpr, args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
     if !sema_app_is_route_table(receiver_value.ty, environment, program) {
         return
     }
     loop argument in args {
         setting: if argument.label == .Val(given) { "{given.name}" } else { "" }
-        if setting == "" || sema_checked_module_literal(argument.expr) { skip }
+        if setting == "" || sema_checked_module_literal(tables, check.tables_own, argument.expr) { skip }
         entry: sema_diagnostic_row("E2811")
-        check.diagnostics.push(sema_error("E2811", expr_span(argument.expr), entry.what.replace("{{setting}}", setting), entry.why, entry.fix.replace("{{setting}}", setting)))
+        check.diagnostics.push(sema_error("E2811", ast_over_expr_span(tables, check.tables_own, argument.expr), entry.what.replace("{{setting}}", setting), entry.why, entry.fix.replace("{{setting}}", setting)))
     }
 }
 
@@ -1933,27 +1980,27 @@ sema_app_module_row: fn(environment: SemaScopeEnvironment, graph: SemaRegistrati
 // `app.mount(value)` and `app.mount(prefix, value)` mount a struct's marked
 // methods; `app.mount(prefix, handler[, effect[, policy]])` names a handler
 // function. A struct value is a literal or a local binding.
-sema_app_mounts_struct: fn(args: [CallArg], scopes: SemaScopeTable) -> Bool {
+sema_app_mounts_struct: fn(tables: ASTTables, own: ASTTables, args: [CallArg], scopes: SemaScopeTable) -> Bool {
     if args.len() == 1 { return true }
     if args.len() != 2 { return false }
-    name: sema_http_mux_callee(args[1].expr) ?? return true
+    name: sema_http_mux_callee(tables, own, args[1].expr) ?? return true
     sema_scope_resolve_index(scopes, name) != None
 }
 
-sema_call_try_app_method: fn(receiver: Expr, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_try_app_method: fn(tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     if !sema_app_is_route_table(receiver_value.ty, environment, program) {
         return SemaMethodSpecialCheck{handled: false, value: None}
     }
     // Single routes, marked methods and middleware: the App's one route
     // table takes them as the HTTP registrations they are.
     if method == sema_http_route_custom_verb() || sema_http_route_verbs().contains(method) {
-        return sema_call_try_http_router(receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+        return sema_call_try_http_router(tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
     }
     if method == "middleware" {
-        return sema_call_http_middleware(receiver, receiver_value, args, span, expected, program, environment, ^check)
+        return sema_call_http_middleware(tables, receiver, receiver_value, args, span, expected, program, environment, ^check)
     }
-    if method == "mount" && sema_app_mounts_struct(args, check.scopes) {
-        return sema_call_http_mount(receiver, receiver_value, args, span, expected, program, environment, ^check)
+    if method == "mount" && sema_app_mounts_struct(tables, check.tables_own, args, check.scopes) {
+        return sema_call_http_mount(tables, receiver, receiver_value, args, span, expected, program, environment, ^check)
     }
     arity: sema_app_handler_arity(method, args.len())
     if arity < 0 { return SemaMethodSpecialCheck{handled: false, value: None} }
@@ -1964,24 +2011,25 @@ sema_call_try_app_method: fn(receiver: Expr, receiver_value: TExpr, method: Stri
     }
     boundary: method == "pending" || method == "not_found" || method == "error"
     handler_index: if boundary { 0 } else { 1 }
-    if (method == "route" || method == "page" || method == "layout") && sema_http_mux_callee(args[handler_index].expr) == None {
+    if (method == "route" || method == "page" || method == "layout") && sema_http_mux_callee(tables, check.tables_own, args[handler_index].expr) == None {
         row: sema_diagnostic_row("E2810")
-        path: sema_app_literal_text(args[0].expr) ?? "/"
+        path: sema_app_literal_text(tables, check.tables_own, args[0].expr) ?? "/"
         check.diagnostics.push(sema_error("E2810", span, "`{method}` `{path}` is not a statically known handler", row.why, row.fix))
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    handler: sema_app_named_handler(method, args[handler_index], program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    adapter_expr: sema_app_handler_adapter(method, handler.name, handler.function, graph, args[handler_index].span, ^check.diagnostics) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    handler: sema_app_named_handler(tables, method, args[handler_index], program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    adapter_expr: sema_app_handler_adapter(^check.tables_own, method, handler.name, handler.function, graph, args[handler_index].span, ^check.diagnostics) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     adapter: sema_app_arg(adapter_expr, AccessConvention.Move, args[handler_index].span)
-    identity: sema_app_arg(sema_app_text(handler.name, span), AccessConvention.Read, span)
-    kind: sema_app_arg(sema_app_text(method, span), AccessConvention.Read, span)
+    identity: sema_app_arg(sema_app_text(^check.tables_own, handler.name, span), AccessConvention.Read, span)
+    kind: sema_app_arg(sema_app_text(^check.tables_own, method, span), AccessConvention.Read, span)
     ^registration: [CallArg]{}
     ^target: ""
     if method == {
         "route" | "page" | "layout" -> {
             target = "__route"
-            binding: sema_app_route_binding(method, args[1].expr, program, environment, check)
-            registration = [CallArg]{args[0].copy(), adapter, identity, sema_app_arg(sema_app_text(binding, span), AccessConvention.Read, span)}
+            binding: sema_app_route_binding(tables, method, args[1].expr, program, environment, check)
+            // copy: the literal holds its own `args[0]`; the caller keeps `args`.
+            registration = [CallArg]{args[0].copy(), adapter, identity, sema_app_arg(sema_app_text(^check.tables_own, binding, span), AccessConvention.Read, span)}
         }
         "pending" | "not_found" | "error" -> {
             target = "__boundary"
@@ -1994,23 +2042,26 @@ sema_call_try_app_method: fn(receiver: Expr, receiver_value: TExpr, method: Stri
         "loader" -> {
             // The first argument names the route handler the loader feeds;
             // the loader attaches to the route registered just before it.
-            _: sema_app_named_handler(method, args[0], program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+            _: sema_app_named_handler(tables, method, args[0], program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
             target = "__loader"
             data_type: if handler.function.declaration.return_type == {
                 .Val(declared) -> type_name(sema_app_success_type(sema_type_resolve_declared(graph, declared, handler.function.symbol.module_identity)))
                 .None -> "Unit"
             }
-            preload: if args.len() == 3 { args[2].copy() } else { sema_app_arg(Expr.Bool{value: false, span: span, id: AST_NODE_GENERATED}, AccessConvention.Read, span) }
-            registration = [CallArg]{adapter, identity, sema_app_arg(sema_app_text(data_type, span), AccessConvention.Read, span), preload}
+            // copy: the literal holds its own `args[2]`; the caller keeps `args`.
+            preload: if args.len() == 3 { args[2].copy() } else { sema_app_arg(ast_add_expr_bool(^check.tables_own, false, span, AST_NODE_GENERATED), AccessConvention.Read, span) }
+            registration = [CallArg]{adapter, identity, sema_app_arg(sema_app_text(^check.tables_own, data_type, span), AccessConvention.Read, span), preload}
         }
         else -> {
             target = "__mount"
-            effect_text: if args.len() >= 3 { args[2].copy() } else { sema_app_arg(sema_app_text("", span), AccessConvention.Read, span) }
-            policy: if args.len() == 4 { args[3].copy() } else { sema_app_arg(sema_app_text("", span), AccessConvention.Read, span) }
+            // copy: the literal holds its own `args[2]`; the caller keeps `args`.
+            effect_text: if args.len() >= 3 { args[2].copy() } else { sema_app_arg(sema_app_text(^check.tables_own, "", span), AccessConvention.Read, span) }
+            // copy: the literal holds its own `args[3]`; the caller keeps `args`.
+            policy: if args.len() == 4 { args[3].copy() } else { sema_app_arg(sema_app_text(^check.tables_own, "", span), AccessConvention.Read, span) }
             registration = [CallArg]{args[0].copy(), adapter, effect_text, policy}
         }
     }
-    value: sema_expr_check_declared_method(receiver, receiver_value, target, target, span, [Type]{}, [Type]{}, registration, expected, program, environment, ^check)
+    value: sema_expr_check_declared_method(tables, receiver, receiver_value, target, target, span, [Type]{}, [Type]{}, registration, expected, program, environment, ^check)
     SemaMethodSpecialCheck{handled: true, value: value}
 }
 
@@ -2386,9 +2437,9 @@ sema_call_method_idiom_rename: fn(receiver: Type, method: String) -> String? {
 
 // The text of a call argument a free-function idiom can carry into its
 // spelling: a name or an integer literal; None for any other argument.
-sema_call_idiom_argument_text: fn(expr: Expr) -> String? {
-    if expr == .Ident(name, _, _) { return Val("{name}") }
-    if expr == .Int(value, _, _, _, _) { return Val("{value}") }
+sema_call_idiom_argument_text: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> String? {
+    if ast_over_expr_kind(tables, own, expr) == .Ident { return Val("{ast_over_expr_ident(tables, own, expr).name}") }
+    if ast_over_expr_kind(tables, own, expr) == .Int { return Val("{ast_over_expr_int(tables, own, expr).value}") }
     None
 }
 
@@ -2452,25 +2503,28 @@ sema_source_word_span: fn(graph: SemaRegistrationGraph, row: Int, span: Span, wo
 // E0102 for a one-argument call of a function another language has and Jet
 // spells another way (`len(items)`): the row's spelling, as an edit over the
 // whole call when the argument is a name or a number.
-sema_call_free_idiom_error: fn(index: Int, call: Call, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Diagnostic {
+sema_call_free_idiom_error: fn(tables: ASTTables, index: Int, call: Call, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Diagnostic {
     idiom: SEMA_METHOD_IDIOMS[index]
-    argument: sema_call_idiom_argument_text(call.args[0].expr) ?? {
+    argument: sema_call_idiom_argument_text(tables, check.tables_own, call.args[0].expr) ?? {
         return sema_error("E0102", call.name_span, "`{call.name}(…)` isn't a Jet function", idiom.note, "write `{idiom.spelling}`")
     }
     written: idiom.spelling.replace("value", argument)
     diagnostic: sema_error("E0102", call.name_span, "`{call.name}(…)` isn't a Jet function", idiom.note, "write `{written}`")
-    end: sema_call_close_paren_end(program, environment, check, expr_span(call.args[0].expr).end) ?? return diagnostic
+    end: sema_call_close_paren_end(program, environment, check, ast_over_expr_span(tables, check.tables_own, call.args[0].expr).end) ?? return diagnostic
     diagnostic_with_edit(diagnostic, TextEdit{span: Span{start: call.name_span.start, end: end}, new_text: written})
 }
 
 // A dotted call another language makes on a name nothing declares
 // (`console.log(x)`): the E0107 its receiver just reported gets the row's
 // Fix, and its edit writes the row's rename for the dotted name.
-sema_call_dotted_idiom_edit: fn(receiver: Expr, method: String, method_span: Span, diagnostics: ^[Diagnostic]) {
+sema_call_dotted_idiom_edit: fn(tables: ASTTables, own: ASTTables, receiver: ExprNode, method: String, method_span: Span, diagnostics: ^[Diagnostic]) {
     if diagnostics.len() == 0 {
         return
     }
-    if receiver == .Ident(name, span, _) {
+    if ast_over_expr_kind(tables, own, receiver) == .Ident {
+        ident_view: ast_over_expr_ident(tables, own, receiver)
+        name: ident_view.name
+        span: ident_view.span
         last: diagnostics.len() - 1
         if diagnostics[last].code != "E0107" || diagnostics[last].span != (Span?{Val(span)}) {
             return
@@ -2825,17 +2879,17 @@ sema_builtin_stream_receiver_leaf: fn(ty: Type) -> String {
 
 // Called before ordinary method lookup for canonical builtin stream, reader,
 // and cursor handle types.
-sema_call_try_builtin_stream_method: fn(receiver: Expr, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_try_builtin_stream_method: fn(tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     leaf: sema_builtin_stream_receiver_leaf(receiver_value.ty)
     if (leaf == "ProcessStdoutStream" || leaf == "ProcessStderrStream") && method == "lines" {
         if args.len() != 0 {
             check.diagnostics.push(sema_call_core_arity_diagnostic(method, 0, args.len(), span))
-            sema_handle_infer_args(args, program, environment, ^check)
+            sema_handle_infer_args(tables, args, program, environment, ^check)
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
         api: "{leaf}.lines"
         ^updated_args: args
-        ownership: sema_ownership_check_method_call(program, environment, ^check, api, receiver, AccessConvention.Read, [SemaCallParam]{}, ^updated_args, span)
+        ownership: sema_ownership_check_method_call(tables, program, environment, ^check, api, receiver, AccessConvention.Read, [SemaCallParam]{}, ^updated_args, span)
         if !ownership.accepted || !ownership.complete {
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
@@ -2851,26 +2905,26 @@ sema_call_try_builtin_stream_method: fn(receiver: Expr, receiver_value: TExpr, m
     }
     if (owner == "FileReader" && method == "lines") || (owner == "StdinHandle" && method == "lines") {
         if args.len() != 0 {
-            sema_handle_infer_args(args, program, environment, ^check)
+            sema_handle_infer_args(tables, args, program, environment, ^check)
             check.diagnostics.push(sema_call_arity_diagnostic("{owner}.{method}", 0, args.len(), false, span))
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
-        ^_: sema_ownership_check_call_receiver(program, environment, ^check, receiver, AccessConvention.Read, span)
+        ^_: sema_ownership_check_call_receiver(tables, program, environment, ^check, receiver, AccessConvention.Read, span)
         if sema_builtin_handle_reports_no_receiver_convention(owner) {
-            sema_receiver_mark_forget(^check.state, receiver)
+            sema_receiver_mark_forget(tables, check.tables_own, ^check.state, receiver)
         }
         return sema_builtin_stream_lines_value(receiver_value, owner, span, expected, program, environment, ^check)
     }
     spec: sema_builtin_stream_spec(owner, method) ?? return SemaMethodSpecialCheck{handled: false, value: None}
     if args.len() != spec.params.len() {
-        sema_handle_infer_args(args, program, environment, ^check)
+        sema_handle_infer_args(tables, args, program, environment, ^check)
         check.diagnostics.push(sema_call_arity_diagnostic("{owner}.{method}", spec.params.len(), args.len(), false, span))
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     shift_argument: if owner == "Reader" && (method == "seek" || method == "skip" || method == "take") { 0 } else { -1 }
-    checked_args: sema_handle_checked_args("{owner}.{method}", spec.params, args, Val(receiver), receiver_value, spec.receiver_convention, shift_argument, span, program, environment, ^check)
+    checked_args: sema_handle_checked_args(tables, "{owner}.{method}", spec.params, args, Val(receiver), receiver_value, spec.receiver_convention, shift_argument, span, program, environment, ^check)
     if sema_builtin_handle_reports_no_receiver_convention(owner) {
-        sema_receiver_mark_forget(^check.state, receiver)
+        sema_receiver_mark_forget(tables, check.tables_own, ^check.state, receiver)
     }
     typed_args: checked_args ?? return SemaMethodSpecialCheck{handled: true, value: None}
     sema_handle_finish(receiver_value, spec.operation, typed_args, spec.result_type, spec.effect_name, "{owner}.{method}", span, expected, program, environment, ^check)

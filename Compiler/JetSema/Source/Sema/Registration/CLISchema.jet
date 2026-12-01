@@ -10,6 +10,7 @@
 use {
     unicode: core.text
     jet_foundation.[
+        ASTTables,
         CLICommandSchema,
         CLIDefault,
         CLIInputSchema,
@@ -34,19 +35,22 @@ sema_cli_command_record: fn(graph: SemaRegistrationGraph) -> [U8] {
 
 sema_cli_command_schema: fn(graph: SemaRegistrationGraph) -> CLICommandSchema {
     ^schema: CLICommandSchema{entry_type: "", description: None, inputs: [CLIInputSchema]{}, commands: [CLISubcommandSchema]{}, jobs: [JobFact]{}, standard: false, version: None}
-    loop module_row in graph.modules {
+    loop (entry_index, module_row) in graph.modules {
         if module_row.module_identity != graph.entry_module_identity { skip }
         items: module_row.declarations
         schema.jobs = JobRegistry.from_items(items).jobs
         ty: sema_cli_entry_param(items, "run") ?? return schema
         type_name: sema_registration_cli_named_leaf(ty) ?? return schema
-        definition: sema_cli_schema_struct(graph, items, type_name) ?? return schema
-        commands: sema_cli_schema_commands(definition, items) ?? return schema
+        found: sema_cli_schema_struct(graph, entry_index, type_name) ?? return schema
+        definition: found.definition
+        // The struct's markers, defaults and bound members are its own module's.
+        tables: graph.modules[found.module_index].program.tables
+        commands: sema_cli_schema_commands(tables, definition, graph.modules[found.module_index].declarations) ?? return schema
         schema.entry_type = definition.name
-        schema.description = sema_cli_entry_doc(definition.type_markers)
-        schema.inputs = sema_cli_schema_fields(definition)
+        schema.description = sema_cli_entry_doc(tables, definition.type_markers)
+        schema.inputs = sema_cli_schema_fields(tables, definition)
         schema.commands = commands
-        schema.standard = sema_registration_cli_standard(definition.type_markers)
+        schema.standard = sema_registration_cli_standard(tables, definition.type_markers)
         // `#CLI(Standard)` answers `--version` with the package version.
         if schema.standard { schema.version = Val(graph.build_facts.package_version.copy()) }
         return schema
@@ -54,13 +58,16 @@ sema_cli_command_schema: fn(graph: SemaRegistrationGraph) -> CLICommandSchema {
     schema
 }
 
-// The `#CLI` struct `type_name`: the entry module's own, else the one an
-// imported module declares (CliEntry.jet sema_cli_entry_expand_imported).
-sema_cli_schema_struct: fn(graph: SemaRegistrationGraph, entry_items: [Item], type_name: String) -> StructDef? {
-    if sema_cli_entry_struct(entry_items, type_name) == .Val(definition) { return Val(definition) }
-    loop module_row in graph.modules {
+// The `#CLI` struct `type_name` and the index of its module: the entry
+// module's own, else the one an imported module declares (CliEntry.jet
+// sema_cli_entry_expand_imported).
+sema_cli_schema_struct: fn(graph: SemaRegistrationGraph, entry_index: Int, type_name: String) -> {definition: StructDef, module_index: Int}? {
+    if sema_cli_entry_struct(graph.modules[entry_index].declarations, type_name) == .Val(definition) {
+        return Val({definition: definition, module_index: entry_index})
+    }
+    loop (module_index, module_row) in graph.modules {
         if sema_cli_entry_struct(module_row.declarations, type_name) == .Val(definition) {
-            return Val(definition)
+            return Val({definition: definition, module_index: module_index})
         }
     }
     None
@@ -69,19 +76,19 @@ sema_cli_schema_struct: fn(graph: SemaRegistrationGraph, entry_items: [Item], ty
 // The inputs of `definition`'s stored fields (CliEntry.jet
 // sema_cli_entry_spec): a required value fills the next position unless
 // `#Arg(flag_only: true)` keeps it a flag.
-sema_cli_schema_fields: fn(definition: StructDef) -> [CLIInputSchema] {
+sema_cli_schema_fields: fn(tables: ASTTables, definition: StructDef) -> [CLIInputSchema] {
     ^inputs: [CLIInputSchema]{}
     ^positional: 0
     loop field in definition.fields {
         if field.computed != None { skip }
         kind: sema_registration_cli_field_kind(field) ?? skip
-        flag: sema_checked_field_shape_names(definition, field).args
-        flag_only: sema_registration_cli_arg_flag_only(field.serde_markers)
+        flag: sema_checked_field_shape_names(tables, tables, definition, field).args
+        flag_only: sema_registration_cli_arg_flag_only(tables, field.serde_markers)
         ^at: U16?{None}
         shape: if kind == {
             .Flag -> CLIInputShape.Flag
             .OptionalOption -> CLIInputShape.Value{kind: sema_cli_schema_kind(if field.ty == .Option(inner) { inner } else { field.ty }), optional: true, default: None}
-            .DefaultedOption -> CLIInputShape.Value{kind: sema_cli_schema_kind(field.ty), optional: false, default: Val(sema_cli_schema_field_default(field))}
+            .DefaultedOption -> CLIInputShape.Value{kind: sema_cli_schema_kind(field.ty), optional: false, default: Val(sema_cli_schema_field_default(tables, field))}
             .RequiredOption -> {
                 if !flag_only {
                     at = Val(U16{positional})
@@ -90,14 +97,14 @@ sema_cli_schema_fields: fn(definition: StructDef) -> [CLIInputSchema] {
                 CLIInputShape.Value{kind: sema_cli_schema_kind(field.ty), optional: false, default: None}
             }
         }
-        help: sema_cli_entry_doc(field.serde_markers) ?? "value for --{flag}"
+        help: sema_cli_entry_doc(tables, field.serde_markers) ?? "value for --{flag}"
         metavar: if field.ty == .Bool { None } else { Val(unicode.upper(flag.replace("-", "_"))) }
         inputs.push(
             CLIInputSchema{
                 field: field.name.copy(),
                 flag: flag,
-                short: sema_registration_cli_arg_text(field.serde_markers, "short"),
-                env: sema_registration_cli_arg_text(field.serde_markers, "env"),
+                short: sema_registration_cli_arg_text(tables, tables, field.serde_markers, "short"),
+                env: sema_registration_cli_arg_text(tables, tables, field.serde_markers, "env"),
                 help: help,
                 metavar: metavar,
                 shape: shape,
@@ -110,27 +117,27 @@ sema_cli_schema_fields: fn(definition: StructDef) -> [CLIInputSchema] {
 
 // A defaulted field's recorded default: its literal's text, or the type
 // default when the default is not a literal.
-sema_cli_schema_field_default: fn(field: Field) -> CLIDefault {
+sema_cli_schema_field_default: fn(tables: ASTTables, field: Field) -> CLIDefault {
     if field.default == .Val(expr) {
-        if sema_cli_entry_default(expr) == .Val(text) { return CLIDefault.Recorded{value: text} }
+        if sema_cli_entry_default(tables, expr) == .Val(text) { return CLIDefault.Recorded{value: text} }
     }
     CLIDefault.TypeDefault
 }
 
 // The commands of `definition`: its methods, then its bound functions among
-// `items` (CliEntry.jet sema_cli_entry_spec). None when one has no
-// command shape, as the generated parser has none.
-sema_cli_schema_commands: fn(definition: StructDef, items: [Item]) -> [CLISubcommandSchema]? {
+// `items`, its module's declarations (CliEntry.jet sema_cli_entry_spec). None
+// when one has no command shape, as the generated parser has none.
+sema_cli_schema_commands: fn(tables: ASTTables, definition: StructDef, items: [Item]) -> [CLISubcommandSchema]? {
     ^commands: [CLISubcommandSchema]{}
     loop function in definition.methods {
         if sema_computed_field_getter_function(function) { skip }
-        inputs: sema_cli_schema_params(function.params, "") ?? return None
-        commands.push(CLISubcommandSchema{name: unicode.lower(function.name), description: sema_cli_entry_doc(function.markers), inputs: inputs})
+        inputs: sema_cli_schema_params(tables, function.params, "") ?? return None
+        commands.push(CLISubcommandSchema{name: unicode.lower(function.name), description: sema_cli_entry_doc(tables, function.markers), inputs: inputs})
     }
     loop binding in definition.cli_bindings {
-        target: sema_registration_cli_binding_target(items, binding.target) ?? return None
-        inputs: sema_cli_schema_params(target.params, definition.name) ?? return None
-        commands.push(CLISubcommandSchema{name: unicode.lower(binding.name), description: sema_cli_entry_doc(binding.markers), inputs: inputs})
+        target: sema_registration_cli_binding_target(tables, items, binding.target) ?? return None
+        inputs: sema_cli_schema_params(tables, target.params, definition.name) ?? return None
+        commands.push(CLISubcommandSchema{name: unicode.lower(binding.name), description: sema_cli_entry_doc(tables, binding.markers), inputs: inputs})
     }
     Val(commands)
 }
@@ -138,7 +145,7 @@ sema_cli_schema_commands: fn(definition: StructDef, items: [Item]) -> [CLISubcom
 // The inputs of one command's parameters (CliEntry.jet
 // sema_cli_entry_command): a bound function's first parameter of the program
 // type `shared_type` takes the shared program value, not an input.
-sema_cli_schema_params: fn(params: [Param], shared_type: String) -> [CLIInputSchema]? {
+sema_cli_schema_params: fn(tables: ASTTables, params: [Param], shared_type: String) -> [CLIInputSchema]? {
     ^inputs: [CLIInputSchema]{}
     ^positional: 0
     loop (index, param) in params {
@@ -155,7 +162,7 @@ sema_cli_schema_params: fn(params: [Param], shared_type: String) -> [CLIInputSch
         } else if param.ty != .Bool {
             ^default: CLIDefault?{None}
             if param.default == .Val(expr) {
-                text: sema_cli_entry_default(expr) ?? return None
+                text: sema_cli_entry_default(tables, expr) ?? return None
                 default = Val(CLIDefault.Recorded{value: text})
             } else {
                 at = Val(U16{positional})

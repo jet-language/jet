@@ -5,7 +5,7 @@ use {
     textparse: core.text.parse
     jet_canvas.[is_space_byte, line_after, line_start, lvalue_span, pattern_arm_edit_span, snippet, stmt_execution_anchor, stmt_is_terminal, switch_was_classic_if]
     jet_driver.[JetDriverDocModule, JetDriverSourceDocument, jet_driver_apply_edits, jet_driver_has_errors]
-    jet_foundation.[ASTTables, DIAGNOSTIC_ERROR, Diagnostic, ExprNode, Func, Item, Span, StmtNode, SwitchArm, TextEdit, ast_call_close_end, ast_expr, ast_expr_span, ast_stmt, ast_visit_body, foundation_byte_text, type_name]
+    jet_foundation.[ASTTables, DIAGNOSTIC_ERROR, Diagnostic, ExprNode, Func, Item, Span, StmtNode, SwitchArm, TextEdit, ast_call_close_end, ast_expr_call, ast_expr_kind, ast_expr_list_lit, ast_expr_method_call, ast_expr_or_fallback, ast_expr_pattern_test, ast_expr_span, ast_expr_try, ast_stmt_assign, ast_stmt_assume_det, ast_stmt_authority_scope, ast_stmt_break_label_value, ast_stmt_break_value, ast_stmt_comptime_block, ast_stmt_comptime_if, ast_stmt_comptime_switch, ast_stmt_context_block, ast_stmt_counted_loop, ast_stmt_defer, ast_stmt_expr, ast_stmt_for, ast_stmt_impure, ast_stmt_kind, ast_stmt_layout, ast_stmt_live, ast_stmt_loop, ast_stmt_policy, ast_stmt_reactive, ast_stmt_region, ast_stmt_return, ast_stmt_scope_member, ast_stmt_shield, ast_stmt_switch, ast_stmt_switched, ast_stmt_task_group, ast_stmt_transact, ast_stmt_unsafe, ast_stmt_val, ast_stmt_while, ast_visit_body, foundation_byte_text, type_name]
     jet_lsp.[LSPChecker]
     jet_parser.[jet_format_source, jfmt_is_subjectless_guard, jfmt_stmt_span, jfmt_uses_classic_if_spelling]
     jet_semindex.[SemIndex]
@@ -280,7 +280,9 @@ expression_selection_in_block: fn(tables: ASTTables, stmts: [StmtNode], target: 
     ^first: -1
     ^last: -1
     loop (at, stmt) in stmts {
-        if ast_stmt(tables, stmt) == .Expr(expression) {
+        if ast_stmt_kind(tables, stmt) == .Expr {
+            expr_view: ast_stmt_expr(tables, stmt)
+            expression: expr_view.expr
             anchor: ast_expr_span(tables, expression)
             span: source_expression_span(tables, src, expression)
             if same_span(anchor, target) || same_span(span, target) || span_within(target, span) || span_within(span, target) || spans_cross(span, target) {
@@ -295,8 +297,8 @@ expression_selection_in_block: fn(tables: ASTTables, stmts: [StmtNode], target: 
     stop: last + 1
     loop at in first..<stop {
         if {
-            ast_stmt(tables, stmts[at]) == .Expr(expression) -> {
-                span: source_expression_span(tables, src, expression)
+            ast_stmt_kind(tables, stmts[at]) == .Expr -> {
+                span: source_expression_span(tables, src, ast_stmt_expr(tables, stmts[at]).expr)
                 if at == first { start = span.start }
                 end = span.end
             }
@@ -316,7 +318,7 @@ find_exec_insertion: fn(tables: ASTTables, src: String, stmts: [StmtNode], scan:
         }
         if exec_branch_node_matches(tables, stmt, scan.node_span) {
             wanted: exec_branch_index(tables, stmt, scan.pin_name) ?? -1
-            owner: branch_source_span(src, stmt)
+            owner: branch_source_span(tables, src, stmt)
             stmt_each_branch(tables, stmt, fn(branch: Int, body: [StmtNode]) { note_branch_insertion(tables, ^scan, src, body, owner, branch == wanted) })
             if scan.found == None && scan.problem == None {
                 scan.problem = Val("Canvas convergence pin has no source-backed branch body")
@@ -351,7 +353,7 @@ note_branch_insertion: fn(tables: ASTTables, scan: ^InsertionScan, src: String, 
     }
     full: stmt_text_span(tables, src, last)
     if full.end > owner.end {
-        last_end: if ast_stmt(tables, last) == .Expr(expression) { source_expression_span(tables, src, expression).end } else { stmt_source_span(tables, last).end }
+        last_end: if ast_stmt_kind(tables, last) == .Expr { source_expression_span(tables, src, ast_stmt_expr(tables, last).expr).end } else { stmt_source_span(tables, last).end }
         close: find_unquoted_byte(src, last_end, 125) ?? -1
         if close < 0 || close >= owner.end {
             scan.problem = Val("Canvas could not locate the source-backed branch body boundary")
@@ -364,12 +366,21 @@ note_branch_insertion: fn(tables: ASTTables, scan: ^InsertionScan, src: String, 
 }
 
 exec_branch_node_matches: fn(tables: ASTTables, stmt: StmtNode, node_span: Span) -> Bool {
-    view: ast_stmt(tables, stmt)
-    if view == .ComptimeIf(_, _, _, _, span, _) { return same_span(span, node_span) }
-    if view == .Switch(_, arms, _, span) {
+    if ast_stmt_kind(tables, stmt) == .ComptimeIf {
+        comptime_if_view: ast_stmt_comptime_if(tables, stmt)
+        span: comptime_if_view.span
+        return same_span(span, node_span)
+    }
+    if ast_stmt_kind(tables, stmt) == .Switch {
+        switch_view: ast_stmt_switch(tables, stmt)
+        arms: switch_view.arms.move()
+        span: switch_view.span
         return switch_node_matches(tables, arms, span, node_span)
     }
-    if view == .ComptimeSwitch(_, arms, _, span) {
+    if ast_stmt_kind(tables, stmt) == .ComptimeSwitch {
+        comptime_switch_view: ast_stmt_comptime_switch(tables, stmt)
+        arms: comptime_switch_view.arms.move()
+        span: comptime_switch_view.span
         return switch_node_matches(tables, arms, span, node_span)
     }
     false
@@ -386,15 +397,22 @@ switch_node_matches: fn(tables: ASTTables, arms: [SwitchArm], span: Span, node_s
 // The stmt_each_branch index of the branch a convergence pin names: `then`
 // and `else` of a comptime if, else `then` (the first arm), `armN` and `else`.
 exec_branch_index: fn(tables: ASTTables, stmt: StmtNode, pin_name: String) -> Int? {
-    view: ast_stmt(tables, stmt)
-    if view == .ComptimeIf(_, _, _, _, _, _) {
+    if ast_stmt_kind(tables, stmt) == .ComptimeIf {
         if pin_name == "then" { return Val(0) }
         if pin_name == "else" { return Val(1) }
         return None
     }
     ^arm_count: 0
-    if view == .Switch(_, arms, _, _) { arm_count = arms.len() }
-    if view == .ComptimeSwitch(_, arms, _, _) { arm_count = arms.len() }
+    if ast_stmt_kind(tables, stmt) == .Switch {
+        switch_view: ast_stmt_switch(tables, stmt)
+        arms: switch_view.arms
+        arm_count = arms.len()
+    }
+    if ast_stmt_kind(tables, stmt) == .ComptimeSwitch {
+        comptime_switch_view: ast_stmt_comptime_switch(tables, stmt)
+        arms: comptime_switch_view.arms
+        arm_count = arms.len()
+    }
     if pin_name == "else" { return Val(arm_count) }
     if pin_name == "then" {
         if arm_count > 0 { return Val(0) }
@@ -408,8 +426,8 @@ exec_branch_index: fn(tables: ASTTables, stmt: StmtNode, pin_name: String) -> In
 
 // The source of a branch statement from its `if` through the last `else`
 // block's closing brace.
-branch_source_span: fn(src: String, stmt: StmtNode) -> Span {
-    stmt_span: jfmt_stmt_span(stmt)
+branch_source_span: fn(tables: ASTTables, src: String, stmt: StmtNode) -> Span {
+    stmt_span: jfmt_stmt_span(tables, tables, stmt)
     keyword: find_word(src, line_start(src, stmt_span.start), "if") ?? stmt_span.start
     open: find_unquoted_byte(src, keyword, 123) ?? return stmt_span
     ^close: matching_delimiter(src, open, 123, 125) ?? stmt_span.end
@@ -423,9 +441,9 @@ branch_source_span: fn(src: String, stmt: StmtNode) -> Span {
 }
 
 stmt_is_structured: fn(tables: ASTTables, stmt: StmtNode) -> Bool {
-    if ast_stmt(tables, stmt) == {
-        .While(_, _, _, _, _) | .For(_, _, _, _, _, _, _, _, _) | .Loop(_, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .Switch(_, _, _, _) | .ComptimeSwitch(_, _, _, _) | .ComptimeIf(_, _, _, _, _, _) -> true
-        .Expr(_) | .Val(_) | .Assign(_, _, _, _) | .Return(_, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .Unsafe(_, _, _, _) | .Impure(_, _, _, _) | .Reactive(_, _) | .Shield(_, _) | .Switched(_, _, _) | .Region(_, _, _, _) | .Policy(_, _, _) | .TaskGroup(_, _, _, _, _) | .Layout(_, _, _, _) | .AuthorityScope(_, _, _, _, _) | .ComptimeBlock(_, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .AssumeDet(_, _, _, _) | .Transact(_, _, _, _, _) | .Yield(_, _) | .ScopeMember(_, _, _, _, _, _, _, _) | .DeferClose(_, _) | .Defer(_, _) -> false
+    if ast_stmt_kind(tables, stmt) == {
+        .While | .For | .Loop | .CountedLoop | .Switch | .ComptimeSwitch | .ComptimeIf -> true
+        .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Unsafe | .Impure | .Reactive | .Shield | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose | .Defer -> false
     }
 }
 
@@ -475,8 +493,8 @@ expression_body_source: fn(tables: ASTTables, src: String, body: [StmtNode]) -> 
     ^end: 0
     loop (at, stmt) in body {
         if {
-            ast_stmt(tables, stmt) == .Expr(expression) -> {
-                span: source_expression_span(tables, src, expression)
+            ast_stmt_kind(tables, stmt) == .Expr -> {
+                span: source_expression_span(tables, src, ast_stmt_expr(tables, stmt).expr)
                 if at == 0 { start = span.start }
                 end = span.end
             }
@@ -604,26 +622,34 @@ find_arm_insert: fn(tables: ASTTables, src: String, stmts: [StmtNode], scan: ^Ar
         if scan.found != None {
             return
         }
-        view: ast_stmt(tables, stmt)
         if {
-            view == .Switch(subject, arms, else_body, span) -> {
+            ast_stmt_kind(tables, stmt) == .Switch -> {
+                switch_view: ast_stmt_switch(tables, stmt)
+                subject: switch_view.subject.move()
+                arms: switch_view.arms.move()
+                else_body: switch_view.else_body.move()
+                span: switch_view.span
                 if {
-                    jfmt_is_subjectless_guard(subject, span) && switch_was_classic_if(tables, src, arms, span) -> {
+                    jfmt_is_subjectless_guard(tables, tables, subject, span) && switch_was_classic_if(tables, src, arms, span) -> {
                         first: arms[0]
-                        if ast_expr(tables, first.cond) == .PatternTest(_, _, _, _) && (same_span(ast_expr_span(tables, first.cond), scan.node_span) || same_span(span, scan.node_span)) {
+                        if ast_expr_kind(tables, first.cond) == .PatternTest && (same_span(ast_expr_span(tables, first.cond), scan.node_span) || same_span(span, scan.node_span)) {
                             scan.found = Val(edit(stmt_text_span(tables, src, stmt), classic_switch_source(tables, src, first, else_body, scan.head, scan.fresh)))
                             return
                         }
                     }
                     same_span(span, scan.node_span) -> {
-                        scan.found = Val(switch_arm_insert(src, arms, else_body, span, scan.head, scan.fresh))
+                        scan.found = Val(switch_arm_insert(tables, src, arms, else_body, span, scan.head, scan.fresh))
                         return
                     }
                 }
             }
-            view == .ComptimeSwitch(_, arms, else_body, span) -> {
+            ast_stmt_kind(tables, stmt) == .ComptimeSwitch -> {
+                comptime_switch_view: ast_stmt_comptime_switch(tables, stmt)
+                arms: comptime_switch_view.arms.move()
+                else_body: comptime_switch_view.else_body.move()
+                span: comptime_switch_view.span
                 if same_span(span, scan.node_span) {
-                    scan.found = Val(switch_arm_insert(src, arms, else_body, span, scan.head, scan.fresh))
+                    scan.found = Val(switch_arm_insert(tables, src, arms, else_body, span, scan.head, scan.fresh))
                     return
                 }
             }
@@ -632,14 +658,14 @@ find_arm_insert: fn(tables: ASTTables, src: String, stmts: [StmtNode], scan: ^Ar
     }
 }
 
-switch_arm_insert: fn(src: String, arms: [SwitchArm], else_body: [StmtNode]?, span: Span, head: String, fresh: String) -> TextEdit {
+switch_arm_insert: fn(tables: ASTTables, src: String, arms: [SwitchArm], else_body: [StmtNode]?, span: Span, head: String, fresh: String) -> TextEdit {
     ^insert: dispatch_body_insert_offset(src, span)
     if {
         arms.len() > 0 -> { insert = line_after(src, arms[arms.len() - 1].span.end) }
         else_body == .Val(body) -> {
             insert = if {
                 body.len() > 0 -> {
-                    line_start(src, jfmt_stmt_span(body[0]).start)
+                    line_start(src, jfmt_stmt_span(tables, tables, body[0]).start)
                 }
                 else -> {
                     line_start(src, span.end)
@@ -655,7 +681,9 @@ switch_arm_insert: fn(src: String, arms: [SwitchArm], else_body: [StmtNode]?, sp
 // classic single-pattern branch.
 classic_switch_source: fn(tables: ASTTables, src: String, arm: SwitchArm, else_body: [StmtNode]?, new_head: String, fresh: String) -> String {
     ^subject_src: ""
-    if ast_expr(tables, arm.cond) == .PatternTest(subject, _, _, _) {
+    if ast_expr_kind(tables, arm.cond) == .PatternTest {
+        pattern_test_view: ast_expr_pattern_test(tables, arm.cond)
+        subject: pattern_test_view.subject
         subject_src = snippet(src, ast_expr_span(tables, subject))
     }
     head_span: pattern_arm_edit_span(tables, src, arm.cond)
@@ -710,10 +738,14 @@ find_arm_span: fn(tables: ASTTables, src: String, stmts: [StmtNode], scan: ^ArmS
         if scan.found {
             return
         }
-        view: ast_stmt(tables, stmt)
         if {
-            view == .Switch(subject, arms, else_body, span) -> {
-                guard: jfmt_is_subjectless_guard(subject, span)
+            ast_stmt_kind(tables, stmt) == .Switch -> {
+                switch_view: ast_stmt_switch(tables, stmt)
+                subject: switch_view.subject.move()
+                arms: switch_view.arms.move()
+                else_body: switch_view.else_body.move()
+                span: switch_view.span
+                guard: jfmt_is_subjectless_guard(tables, tables, subject, span)
                 loop arm in arms {
                     classic: guard && jfmt_uses_classic_if_spelling(src.bytes(), span, ast_expr_span(tables, arm.cond))
                     arm_span: if {
@@ -739,7 +771,10 @@ find_arm_span: fn(tables: ASTTables, src: String, stmts: [StmtNode], scan: ^ArmS
                     }
                 }
             }
-            view == .ComptimeSwitch(_, arms, else_body, _) -> {
+            ast_stmt_kind(tables, stmt) == .ComptimeSwitch -> {
+                comptime_switch_view: ast_stmt_comptime_switch(tables, stmt)
+                arms: comptime_switch_view.arms.move()
+                else_body: comptime_switch_view.else_body.move()
                 loop arm in arms {
                     if same_span(ast_expr_span(tables, arm.cond), scan.pattern_span) {
                         scan.found = true
@@ -785,7 +820,7 @@ apply_toggle_switch_state: fn(checker: LSPChecker, path: String, src: String, gr
     if scan.nested {
         return Err(edit_error("bad_request", "Canvas node is already inside a statement state"))
     }
-    if !statement_contains_span(func.body, node_span) || same_span(func.name_span, node_span) {
+    if !statement_contains_span(func.tables, func.body, node_span) || same_span(func.name_span, node_span) {
         return Err(edit_error("not_found", "Canvas statement node no longer exists"))
     }
     insert: line_start(src, node_span.start)
@@ -798,7 +833,10 @@ find_switched_node: fn(tables: ASTTables, stmts: [StmtNode], scan: ^SwitchedScan
         if scan.marker != None || scan.nested {
             return
         }
-        if ast_stmt(tables, stmt) == .Switched(marker, _, span) {
+        if ast_stmt_kind(tables, stmt) == .Switched {
+            switched_view: ast_stmt_switched(tables, stmt)
+            marker: switched_view.marker
+            span: switched_view.span
             if same_span(span, scan.node_span) {
                 scan.marker = Val(Span{start: marker.span.start, end: marker.span.end})
                 return
@@ -812,9 +850,9 @@ find_switched_node: fn(tables: ASTTables, stmts: [StmtNode], scan: ^SwitchedScan
     }
 }
 
-statement_contains_span: fn(stmts: [StmtNode], node_span: Span) -> Bool {
+statement_contains_span: fn(tables: ASTTables, stmts: [StmtNode], node_span: Span) -> Bool {
     loop stmt in stmts {
-        if span_within(node_span, jfmt_stmt_span(stmt)) { return true }
+        if span_within(node_span, jfmt_stmt_span(tables, tables, stmt)) { return true }
     }
     false
 }
@@ -856,7 +894,7 @@ apply_remove_multi_input_element: fn(checker: LSPChecker, path: String, src: Str
 // The list literal at `node_span` in `body`, with its element spans.
 find_list_literal: fn(tables: ASTTables, body: [StmtNode], node_span: Span) -> ListScan {
     ^scan: ListScan{node_span: node_span, found: false, items: [Span]{}}
-    ast_visit_body(tables, body, fn(expression: ExprNode) { note_list_literal(tables, ^scan, expression) }, true)
+    ast_visit_body(tables, tables, body, fn(expression: ExprNode) { note_list_literal(tables, ^scan, expression) }, true)
     scan
 }
 
@@ -864,7 +902,10 @@ note_list_literal: fn(tables: ASTTables, scan: ^ListScan, expression: ExprNode) 
     if scan.found {
         return
     }
-    if ast_expr(tables, expression) == .ListLit(elements, span, _) {
+    if ast_expr_kind(tables, expression) == .ListLit {
+        list_lit_view: ast_expr_list_lit(tables, expression)
+        elements: list_lit_view.elements
+        span: list_lit_view.span
         if !same_span(span, scan.node_span) {
             return
         }
@@ -1053,23 +1094,25 @@ collect_branch_locs: fn(tables: ASTTables, src: String, body: [StmtNode], block:
 }
 
 stmt_is_switch: fn(tables: ASTTables, stmt: StmtNode) -> Bool {
-    view: ast_stmt(tables, stmt)
-    if view == .Switch(_, _, _, _) { return true }
-    if view == .ComptimeSwitch(_, _, _, _) { return true }
+    if ast_stmt_kind(tables, stmt) == .Switch { return true }
+    if ast_stmt_kind(tables, stmt) == .ComptimeSwitch { return true }
     false
 }
 
 stmt_is_expr: fn(tables: ASTTables, stmt: StmtNode) -> Bool {
-    if ast_stmt(tables, stmt) == .Expr(_) { return true }
+    if ast_stmt_kind(tables, stmt) == .Expr { return true }
     false
 }
 
 stmt_guard_span: fn(tables: ASTTables, stmt: StmtNode) -> Span? {
-    view: ast_stmt(tables, stmt)
-    if view == .Switch(_, arms, _, _) {
+    if ast_stmt_kind(tables, stmt) == .Switch {
+        switch_view: ast_stmt_switch(tables, stmt)
+        arms: switch_view.arms.move()
         if arms.len() > 0 { return Val(ast_expr_span(tables, arms[0].cond)) }
     }
-    if view == .ComptimeSwitch(_, arms, _, _) {
+    if ast_stmt_kind(tables, stmt) == .ComptimeSwitch {
+        comptime_switch_view: ast_stmt_comptime_switch(tables, stmt)
+        arms: comptime_switch_view.arms.move()
         if arms.len() > 0 { return Val(ast_expr_span(tables, arms[0].cond)) }
     }
     None
@@ -1077,31 +1120,48 @@ stmt_guard_span: fn(tables: ASTTables, stmt: StmtNode) -> Span? {
 
 // The whole lines a statement's source takes.
 stmt_text_span: fn(tables: ASTTables, src: String, stmt: StmtNode) -> Span {
-    span: if ast_stmt(tables, stmt) == .Expr(expression) { source_expression_span(tables, src, expression) } else { stmt_source_span(tables, stmt) }
+    span: if ast_stmt_kind(tables, stmt) == .Expr { source_expression_span(tables, src, ast_stmt_expr(tables, stmt).expr) } else { stmt_source_span(tables, stmt) }
     Span{start: line_start(src, span.start), end: line_after(src, span.end)}
 }
 
 stmt_source_span: fn(tables: ASTTables, stmt: StmtNode) -> Span {
-    view: ast_stmt(tables, stmt)
-    if view == .Val(binding) {
+    if ast_stmt_kind(tables, stmt) == .Val {
+        val_view: ast_stmt_val(tables, stmt)
+        binding: val_view.binding
         return Span{start: binding.name_span.start, end: ast_expr_span(tables, binding.init).end}
     }
-    if view == .Assign(target, _, _, value) {
+    if ast_stmt_kind(tables, stmt) == .Assign {
+        assign_view: ast_stmt_assign(tables, stmt)
+        target: assign_view.target.move()
+        value: assign_view.value.move()
         return Span{start: lvalue_span(target).start, end: ast_expr_span(tables, value).end}
     }
-    if view == .Expr(expression) { return ast_expr_span(tables, expression) }
-    if view == .Return(value, span) {
+    if ast_stmt_kind(tables, stmt) == .Expr {
+        expr_view: ast_stmt_expr(tables, stmt)
+        expression: expr_view.expr
+        return ast_expr_span(tables, expression)
+    }
+    if ast_stmt_kind(tables, stmt) == .Return {
+        return_view: ast_stmt_return(tables, stmt)
+        value: return_view.value
+        span: return_view.span
         if value == .Val(expression) {
             return Span{start: span.start, end: ast_expr_span(tables, expression).end}
         }
     }
-    if view == .BreakValue(value, span) {
+    if ast_stmt_kind(tables, stmt) == .BreakValue {
+        break_value_view: ast_stmt_break_value(tables, stmt)
+        value: break_value_view.value.move()
+        span: break_value_view.span
         return Span{start: span.start, end: ast_expr_span(tables, value).end}
     }
-    if view == .BreakLabelValue(_, _, value, span) {
+    if ast_stmt_kind(tables, stmt) == .BreakLabelValue {
+        break_label_value_view: ast_stmt_break_label_value(tables, stmt)
+        value: break_label_value_view.value.move()
+        span: break_label_value_view.span
         return Span{start: span.start, end: ast_expr_span(tables, value).end}
     }
-    jfmt_stmt_span(stmt)
+    jfmt_stmt_span(tables, tables, stmt)
 }
 
 // An expression's source from its first through its last byte: a call
@@ -1109,26 +1169,34 @@ stmt_source_span: fn(tables: ASTTables, stmt: StmtNode) -> Span {
 // file was parsed from `src`, so every call in it has its CallClose row.
 source_expression_span: fn(tables: ASTTables, src: String, expression: ExprNode) -> Span {
     span: ast_expr_span(tables, expression)
-    view: ast_expr(tables, expression)
     ^start: span.start
     ^end: span.end
     if {
-        view == .Call(call, _) -> {
+        ast_expr_kind(tables, expression) == .Call -> {
+            call: ast_expr_call(tables, expression).call
             start = call.name_span.start
-            end = ast_call_close_end(tables, call.name_span.start) ?? span.end
+            end = ast_call_close_end(tables, tables, call.name_span.start) ?? span.end
         }
-        view == .MethodCall(receiver, _, method_span, _, _, _, _) -> {
+        ast_expr_kind(tables, expression) == .MethodCall -> {
+            method_call_view: ast_expr_method_call(tables, expression)
+            receiver: method_call_view.receiver.move()
+            method_span: method_call_view.method_span
             start = source_expression_span(tables, src, receiver).start
-            end = ast_call_close_end(tables, method_span.start) ?? span.end
+            end = ast_call_close_end(tables, tables, method_span.start) ?? span.end
         }
-        view == .Try(value, try_span, _, _, _, _) -> {
+        ast_expr_kind(tables, expression) == .Try -> {
+            try_view: ast_expr_try(tables, expression)
+            value: try_view.value.move()
+            try_span: try_view.span
             inner: source_expression_span(tables, src, value)
             start = inner.start
             end = if inner.end > try_span.end { inner.end } else { try_span.end }
             bytes: src.bytes()
             if end < bytes.len() && (Int{bytes[end]}) == 63 { end += 1 }
         }
-        view == .OrFallback(value, _, _, _, _) -> {
+        ast_expr_kind(tables, expression) == .OrFallback -> {
+            or_fallback_view: ast_expr_or_fallback(tables, expression)
+            value: or_fallback_view.value.move()
             start = source_expression_span(tables, src, value).start
         }
     }
@@ -1137,19 +1205,134 @@ source_expression_span: fn(tables: ASTTables, src: String, expression: ExprNode)
 
 // Each statement body directly inside `stmt`.
 stmt_each_body: fn(tables: ASTTables, stmt: StmtNode, visit: fn([StmtNode]) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
-    if ast_stmt(tables, stmt) == {
-        .While(_, body, _, _, _) | .For(_, _, _, _, body, _, _, _, _) | .Loop(body, _, _, _) | .CountedLoop(_, _, _, body, _, _, _) | .Unsafe(_, _, body, _) | .Impure(_, _, body, _) | .Reactive(body, _) | .Shield(body, _) | .Switched(_, body, _) | .Region(_, _, body, _) | .Policy(_, body, _) | .TaskGroup(_, _, _, body, _) | .Layout(_, _, body, _) | .AuthorityScope(_, _, _, body, _) | .ComptimeBlock(body, _, _) | .ContextBlock(_, body, _) | .Live(body, _) | .AssumeDet(_, _, body, _) | .Transact(_, _, body, _, _) | .ScopeMember(_, _, _, _, body, _, _, _) | .Defer(body, _) -> {
+    if ast_stmt_kind(tables, stmt) == {
+        .While -> {
+            while_view: ast_stmt_while(tables, stmt)
+            body: while_view.body
             visit(body)
         }
-        .Switch(_, arms, else_body, _) | .ComptimeSwitch(_, arms, else_body, _) -> {
+        .For -> {
+            for_view: ast_stmt_for(tables, stmt)
+            body: for_view.body
+            visit(body)
+        }
+        .Loop -> {
+            loop_view: ast_stmt_loop(tables, stmt)
+            body: loop_view.body
+            visit(body)
+        }
+        .CountedLoop -> {
+            counted_loop_view: ast_stmt_counted_loop(tables, stmt)
+            body: counted_loop_view.body
+            visit(body)
+        }
+        .Unsafe -> {
+            unsafe_view: ast_stmt_unsafe(tables, stmt)
+            body: unsafe_view.body
+            visit(body)
+        }
+        .Impure -> {
+            impure_view: ast_stmt_impure(tables, stmt)
+            body: impure_view.body
+            visit(body)
+        }
+        .Reactive -> {
+            reactive_view: ast_stmt_reactive(tables, stmt)
+            body: reactive_view.body
+            visit(body)
+        }
+        .Shield -> {
+            shield_view: ast_stmt_shield(tables, stmt)
+            body: shield_view.body
+            visit(body)
+        }
+        .Switched -> {
+            switched_view: ast_stmt_switched(tables, stmt)
+            body: switched_view.body
+            visit(body)
+        }
+        .Region -> {
+            region_view: ast_stmt_region(tables, stmt)
+            body: region_view.body
+            visit(body)
+        }
+        .Policy -> {
+            policy_view: ast_stmt_policy(tables, stmt)
+            body: policy_view.body
+            visit(body)
+        }
+        .TaskGroup -> {
+            task_group_view: ast_stmt_task_group(tables, stmt)
+            body: task_group_view.body
+            visit(body)
+        }
+        .Layout -> {
+            layout_view: ast_stmt_layout(tables, stmt)
+            body: layout_view.body
+            visit(body)
+        }
+        .AuthorityScope -> {
+            authority_scope_view: ast_stmt_authority_scope(tables, stmt)
+            body: authority_scope_view.body
+            visit(body)
+        }
+        .ComptimeBlock -> {
+            comptime_block_view: ast_stmt_comptime_block(tables, stmt)
+            body: comptime_block_view.body
+            visit(body)
+        }
+        .ContextBlock -> {
+            context_block_view: ast_stmt_context_block(tables, stmt)
+            body: context_block_view.body
+            visit(body)
+        }
+        .Live -> {
+            live_view: ast_stmt_live(tables, stmt)
+            body: live_view.body
+            visit(body)
+        }
+        .AssumeDet -> {
+            assume_det_view: ast_stmt_assume_det(tables, stmt)
+            body: assume_det_view.body
+            visit(body)
+        }
+        .Transact -> {
+            transact_view: ast_stmt_transact(tables, stmt)
+            body: transact_view.body
+            visit(body)
+        }
+        .ScopeMember -> {
+            scope_member_view: ast_stmt_scope_member(tables, stmt)
+            body: scope_member_view.body
+            visit(body)
+        }
+        .Defer -> {
+            defer_view: ast_stmt_defer(tables, stmt)
+            body: defer_view.body
+            visit(body)
+        }
+        .Switch -> {
+            switch_view: ast_stmt_switch(tables, stmt)
+            arms: switch_view.arms
+            else_body: switch_view.else_body
             loop arm in arms { visit(arm.body) }
             if else_body == .Val(body) { visit(body) }
         }
-        .ComptimeIf(_, _, then_body, else_body, _, _) -> {
+        .ComptimeSwitch -> {
+            comptime_switch_view: ast_stmt_comptime_switch(tables, stmt)
+            arms: comptime_switch_view.arms
+            else_body: comptime_switch_view.else_body
+            loop arm in arms { visit(arm.body) }
+            if else_body == .Val(body) { visit(body) }
+        }
+        .ComptimeIf -> {
+            comptime_if_view: ast_stmt_comptime_if(tables, stmt)
+            then_body: comptime_if_view.then_body
+            else_body: comptime_if_view.else_body
             visit(then_body)
             if else_body == .Val(body) { visit(body) }
         }
-        .Expr(_) | .Val(_) | .Assign(_, _, _, _) | .Return(_, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .Yield(_, _) | .DeferClose(_, _) -> {}
+        .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Yield | .DeferClose -> {}
     }
 }
 
@@ -1157,19 +1340,134 @@ stmt_each_body: fn(tables: ASTTables, stmt: StmtNode, visit: fn([StmtNode]) -[Me
 // single body, the arm's position or the arm count for `else`, 0 and 1 for
 // a comptime if's then and else.
 stmt_each_branch: fn(tables: ASTTables, stmt: StmtNode, visit: fn(Int, [StmtNode]) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
-    if ast_stmt(tables, stmt) == {
-        .While(_, body, _, _, _) | .For(_, _, _, _, body, _, _, _, _) | .Loop(body, _, _, _) | .CountedLoop(_, _, _, body, _, _, _) | .Unsafe(_, _, body, _) | .Impure(_, _, body, _) | .Reactive(body, _) | .Shield(body, _) | .Switched(_, body, _) | .Region(_, _, body, _) | .Policy(_, body, _) | .TaskGroup(_, _, _, body, _) | .Layout(_, _, body, _) | .AuthorityScope(_, _, _, body, _) | .ComptimeBlock(body, _, _) | .ContextBlock(_, body, _) | .Live(body, _) | .AssumeDet(_, _, body, _) | .Transact(_, _, body, _, _) | .ScopeMember(_, _, _, _, body, _, _, _) | .Defer(body, _) -> {
+    if ast_stmt_kind(tables, stmt) == {
+        .While -> {
+            while_view: ast_stmt_while(tables, stmt)
+            body: while_view.body
             visit(0, body)
         }
-        .Switch(_, arms, else_body, _) | .ComptimeSwitch(_, arms, else_body, _) -> {
+        .For -> {
+            for_view: ast_stmt_for(tables, stmt)
+            body: for_view.body
+            visit(0, body)
+        }
+        .Loop -> {
+            loop_view: ast_stmt_loop(tables, stmt)
+            body: loop_view.body
+            visit(0, body)
+        }
+        .CountedLoop -> {
+            counted_loop_view: ast_stmt_counted_loop(tables, stmt)
+            body: counted_loop_view.body
+            visit(0, body)
+        }
+        .Unsafe -> {
+            unsafe_view: ast_stmt_unsafe(tables, stmt)
+            body: unsafe_view.body
+            visit(0, body)
+        }
+        .Impure -> {
+            impure_view: ast_stmt_impure(tables, stmt)
+            body: impure_view.body
+            visit(0, body)
+        }
+        .Reactive -> {
+            reactive_view: ast_stmt_reactive(tables, stmt)
+            body: reactive_view.body
+            visit(0, body)
+        }
+        .Shield -> {
+            shield_view: ast_stmt_shield(tables, stmt)
+            body: shield_view.body
+            visit(0, body)
+        }
+        .Switched -> {
+            switched_view: ast_stmt_switched(tables, stmt)
+            body: switched_view.body
+            visit(0, body)
+        }
+        .Region -> {
+            region_view: ast_stmt_region(tables, stmt)
+            body: region_view.body
+            visit(0, body)
+        }
+        .Policy -> {
+            policy_view: ast_stmt_policy(tables, stmt)
+            body: policy_view.body
+            visit(0, body)
+        }
+        .TaskGroup -> {
+            task_group_view: ast_stmt_task_group(tables, stmt)
+            body: task_group_view.body
+            visit(0, body)
+        }
+        .Layout -> {
+            layout_view: ast_stmt_layout(tables, stmt)
+            body: layout_view.body
+            visit(0, body)
+        }
+        .AuthorityScope -> {
+            authority_scope_view: ast_stmt_authority_scope(tables, stmt)
+            body: authority_scope_view.body
+            visit(0, body)
+        }
+        .ComptimeBlock -> {
+            comptime_block_view: ast_stmt_comptime_block(tables, stmt)
+            body: comptime_block_view.body
+            visit(0, body)
+        }
+        .ContextBlock -> {
+            context_block_view: ast_stmt_context_block(tables, stmt)
+            body: context_block_view.body
+            visit(0, body)
+        }
+        .Live -> {
+            live_view: ast_stmt_live(tables, stmt)
+            body: live_view.body
+            visit(0, body)
+        }
+        .AssumeDet -> {
+            assume_det_view: ast_stmt_assume_det(tables, stmt)
+            body: assume_det_view.body
+            visit(0, body)
+        }
+        .Transact -> {
+            transact_view: ast_stmt_transact(tables, stmt)
+            body: transact_view.body
+            visit(0, body)
+        }
+        .ScopeMember -> {
+            scope_member_view: ast_stmt_scope_member(tables, stmt)
+            body: scope_member_view.body
+            visit(0, body)
+        }
+        .Defer -> {
+            defer_view: ast_stmt_defer(tables, stmt)
+            body: defer_view.body
+            visit(0, body)
+        }
+        .Switch -> {
+            switch_view: ast_stmt_switch(tables, stmt)
+            arms: switch_view.arms
+            else_body: switch_view.else_body
             loop (at, arm) in arms { visit(at, arm.body) }
             if else_body == .Val(body) { visit(arms.len(), body) }
         }
-        .ComptimeIf(_, _, then_body, else_body, _, _) -> {
+        .ComptimeSwitch -> {
+            comptime_switch_view: ast_stmt_comptime_switch(tables, stmt)
+            arms: comptime_switch_view.arms
+            else_body: comptime_switch_view.else_body
+            loop (at, arm) in arms { visit(at, arm.body) }
+            if else_body == .Val(body) { visit(arms.len(), body) }
+        }
+        .ComptimeIf -> {
+            comptime_if_view: ast_stmt_comptime_if(tables, stmt)
+            then_body: comptime_if_view.then_body
+            else_body: comptime_if_view.else_body
             visit(0, then_body)
             if else_body == .Val(body) { visit(1, body) }
         }
-        .Expr(_) | .Val(_) | .Assign(_, _, _, _) | .Return(_, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .Yield(_, _) | .DeferClose(_, _) -> {}
+        .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Yield | .DeferClose -> {}
     }
 }
 

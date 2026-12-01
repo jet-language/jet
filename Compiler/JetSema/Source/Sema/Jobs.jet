@@ -15,7 +15,10 @@ use {
         Type,
         ast_job_metadata,
         diagnostic_with_label,
-        expr_span,
+        ASTTables,
+        ast_expr_span,
+        ast_expr_ident,
+        ast_expr_kind,
     ]
 }
 
@@ -120,11 +123,11 @@ sema_job_resolve_every_arg: fn(argument: EveryArg, environment: SemaScopeEnviron
     }
 }
 
-sema_job_every_error_span: fn(argument: EveryArg) -> Span {
+sema_job_every_error_span: fn(tables: ASTTables, argument: EveryArg) -> Span {
     if argument == {
         .Duration(_, _, _, suffix_span) -> suffix_span
         .WallClock(_, text_span) -> text_span
-        .Expression(expression) -> expr_span(expression)
+        .Expression(expression) -> ast_expr_span(tables, expression)
     }
 }
 
@@ -260,20 +263,20 @@ sema_check_job_names: fn(items: [Item]) -> [Diagnostic] {
 /// E0926: a job's `every:` schedule must resolve to one fixed cadence. A function
 /// parameter of a type other than `Duration` is the marker's argument-type
 /// error (E0930), so it is not also reported as a dynamic schedule.
-sema_check_job_schedules: fn(items: [Item], environment: SemaScopeEnvironment, program: SemaProgramTables) -> [Diagnostic] {
+sema_check_job_schedules: fn(tables: ASTTables, items: [Item], environment: SemaScopeEnvironment, program: SemaProgramTables) -> [Diagnostic] {
     ^diagnostics: [Diagnostic]{}
     loop item in items {
         if item == {
             .Func(function) -> {
                 marker: function.every ?? skip
                 if marker.arg == .Expression(expression) {
-                    if expression == .Ident(name, _, _) && sema_job_mistyped_parameter(function.params, name) {
+                    if ast_expr_kind(tables, expression) == .Ident && sema_job_mistyped_parameter(function.params, ast_expr_ident(tables, expression).name) {
                         skip
                     }
                 }
                 resolution: sema_job_resolve_every_arg(marker.arg, environment, program)
                 if resolution.error == .Val(reason) {
-                    diagnostics.push(sema_job_schedule_error(reason, sema_job_every_error_span(marker.arg)))
+                    diagnostics.push(sema_job_schedule_error(reason, sema_job_every_error_span(tables, marker.arg)))
                 }
             }
             .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}

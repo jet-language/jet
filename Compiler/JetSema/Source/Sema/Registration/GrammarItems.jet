@@ -46,7 +46,10 @@ use {
         Variant,
         VariantField,
         VariantPayload,
-        expr_span,
+        ASTTables,
+        ast_expr_span,
+        ast_add_expr_ident,
+        ast_add_expr_int,
     ]
 }
 
@@ -175,8 +178,8 @@ sema_grammar_items_expand: fn(program: ^Program, plans: ^^[NamedCtValue], diagno
         removed: program.items.remove(index, .Slot) ?? skip
         if removed == .Const(definition) {
             if read.plan.rules.len() > 0 { parsers = true }
-            span: expr_span(definition.value)
-            expanded: sema_grammar_items(definition, read.plan.move(), read.scanner_entries.move(), read.printer_value.move())
+            span: ast_expr_span(program.tables, definition.value)
+            expanded: sema_grammar_items(^program.tables, definition, read.plan.move(), read.scanner_entries.move(), read.printer_value.move())
             ^generated: [Item]{}
             sema_user_rule_accept(program.items, "Grammar", None, span, expanded.move(), ^generated, ^diagnostics)
             loop item in generated.move() { program.items.push(item) }
@@ -199,8 +202,8 @@ sema_grammar_start_report: fn(definition: ConstDef, plan: SemaGrammarItemsPlan) 
 
 // The items of grammar binding `definition` with plan `plan` and moved
 // scanner/printer values.
-sema_grammar_items: fn(definition: ^^ConstDef, plan: ^^SemaGrammarItemsPlan, scanner_entries: ^^[NamedCtValue], printer_value: ^^CtValue?) -> [Item] {
-    span: expr_span(definition.value)
+sema_grammar_items: fn(tables: ^ASTTables, definition: ^^ConstDef, plan: ^^SemaGrammarItemsPlan, scanner_entries: ^^[NamedCtValue], printer_value: ^^CtValue?) -> [Item] {
+    span: ast_expr_span(tables, definition.value)
     is_pub: definition.is_pub
     is_package_pub: definition.is_package_pub
     ^rule_types: [String]{}
@@ -217,18 +220,18 @@ sema_grammar_items: fn(definition: ^^ConstDef, plan: ^^SemaGrammarItemsPlan, sca
     loop shape in plan.shapes {
         ^methods: [Func]{}
         if parses {
-            methods.push(sema_grammar_parse_method(gen, plan, shape, is_pub, is_package_pub))
-            sema_grammar_print_methods(gen, plan, shape, is_pub, is_package_pub, ^methods)
-            methods.push(sema_grammar_into_method(gen, plan, shape, is_pub, is_package_pub))
+            methods.push(sema_grammar_parse_method(^tables, gen, plan, shape, is_pub, is_package_pub))
+            sema_grammar_print_methods(^tables, gen, plan, shape, is_pub, is_package_pub, ^methods)
+            methods.push(sema_grammar_into_method(^tables, gen, plan, shape, is_pub, is_package_pub))
             if holes {
-                methods.push(sema_grammar_parse_parts_method(gen, plan, shape, is_pub, is_package_pub))
-                methods.push(sema_grammar_check_method(gen, plan, shape, is_pub, is_package_pub))
+                methods.push(sema_grammar_parse_parts_method(^tables, gen, plan, shape, is_pub, is_package_pub))
+                methods.push(sema_grammar_check_method(^tables, gen, plan, shape, is_pub, is_package_pub))
             }
         }
         shape_methods.push(methods)
     }
     ^rules: [Variant]{}
-    loop shape in plan.shapes { rules.push(sema_grammar_numbered(shape.name, shape.rule, span)) }
+    loop shape in plan.shapes { rules.push(sema_grammar_numbered(^tables, shape.name, shape.rule, span)) }
     ^slots: [Variant]{}
     loop (kind, is_hole) in plan.holes {
         if is_hole {
@@ -237,9 +240,9 @@ sema_grammar_items: fn(definition: ^^ConstDef, plan: ^^SemaGrammarItemsPlan, sca
     }
     ^extra_items: [Item]{}
     if parses {
-        sema_grammar_parser_items(gen, plan, scanner_entries.move(), ^extra_items)
-        sema_grammar_printer_items(gen, plan, printer_value.move(), ^extra_items)
-        sema_grammar_walk_items(gen, plan, ^extra_items)
+        sema_grammar_parser_items(^tables, gen, plan, scanner_entries.move(), ^extra_items)
+        sema_grammar_printer_items(^tables, gen, plan, printer_value.move(), ^extra_items)
+        sema_grammar_walk_items(^tables, gen, plan, ^extra_items)
     }
     shape_methods.reverse()
     ^items: [Item]{}
@@ -272,12 +275,12 @@ sema_grammar_items: fn(definition: ^^ConstDef, plan: ^^SemaGrammarItemsPlan, sca
             items.push(Item.Struct{value: sema_grammar_struct(is_pub, is_package_pub, span, shape.name, fields, methods.move())})
         }
     }
-    items.push(Item.Enum{value: sema_grammar_enum(is_pub, is_package_pub, span, "{gen.start}Rule", rules, [Marker]{sema_grammar_layout(span)}, [Func]{})})
+    items.push(Item.Enum{value: sema_grammar_enum(is_pub, is_package_pub, span, "{gen.start}Rule", rules, [Marker]{sema_grammar_layout(^tables, span)}, [Func]{})})
     ^kinds: [Variant]{}
     loop (kind, name) in plan.kind_names.move() {
-        kinds.push(sema_grammar_numbered(name, kind, span))
+        kinds.push(sema_grammar_numbered(^tables, name, kind, span))
     }
-    items.push(Item.Enum{value: sema_grammar_enum(is_pub, is_package_pub, span, "{gen.start}Token", kinds, [Marker]{sema_grammar_layout(span)}, [Func]{})})
+    items.push(Item.Enum{value: sema_grammar_enum(is_pub, is_package_pub, span, "{gen.start}Token", kinds, [Marker]{sema_grammar_layout(^tables, span)}, [Func]{})})
     if slots.len() > 0 {
         items.push(Item.Enum{value: sema_grammar_enum(is_pub, is_package_pub, span, sema_grammar_slot_type(gen), slots, [Marker]{}, [Func]{})})
     }
@@ -300,14 +303,14 @@ sema_grammar_field_type: fn(field: SemaGrammarField, rule_types: [String]) -> Ty
 }
 
 // Case `name` of a numbered enum, numbered `number`.
-sema_grammar_numbered: fn(name: String, number: Int, span: Span) -> Variant {
-    written: Expr.Int{value: number, span: span, width: None, raw: None, id: AST_NODE_GENERATED}
+sema_grammar_numbered: fn(tables: ^ASTTables, name: String, number: Int, span: Span) -> Variant {
+    written: ast_add_expr_int(^tables, number, span, None, None, AST_NODE_GENERATED)
     Variant{name: name, name_span: span, payload: VariantPayload.Unit, discriminant: Val(number), discriminant_expr: Val(written), serde_markers: [Marker]{}}
 }
 
 // `#Layout(U32)`, which numbers an enum's cases (EnumNumbers.jet).
-sema_grammar_layout: fn(span: Span) -> Marker {
-    backing: Expr.Ident{name: "U32", span: span, id: AST_NODE_GENERATED}
+sema_grammar_layout: fn(tables: ^ASTTables, span: Span) -> Marker {
+    backing: ast_add_expr_ident(^tables, "U32", span, AST_NODE_GENERATED)
     Marker{name: "Layout", negated: false, name_span: span, args: [MarkerCallArg]{MarkerCallArg.Expr{value: backing}}, arg_labels: [CallLabel?]{None}, span: span, ct: None}
 }
 

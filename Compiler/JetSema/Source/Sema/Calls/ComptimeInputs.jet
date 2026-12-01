@@ -23,14 +23,17 @@ use jet_foundation.[
     CallArg,
     Diagnostic,
     EffectRowEntry,
-    Expr,
     FunctionDefaultRef,
     JET_COMPTIME_TOOLCHAIN_PREFIX,
     Span,
     TFailureCarrier,
     Type,
-    expr_span,
     foundation_byte_text,
+    ExprNode,
+    ASTTables,
+    ast_over_expr_kind,
+    ast_over_expr_span,
+    ast_over_expr_str,
 ]
 
 sema_comptime_input_type: fn(name: String) -> Type {
@@ -40,8 +43,9 @@ sema_comptime_input_type: fn(name: String) -> Type {
 }
 
 // The argument's source string literal, or None when it is computed.
-sema_comptime_input_literal: fn(expression: Expr) -> String? {
-    if expression == .Str(parts, _, _) {
+sema_comptime_input_literal: fn(tables: ASTTables, own: ASTTables, expression: ExprNode) -> String? {
+    if ast_over_expr_kind(tables, own, expression) == .Str {
+        parts: ast_over_expr_str(tables, own, expression).parts
         ^value: ""
         loop part in parts {
             if part == .Lit(text) { value = "{value}{text}" } else { return None }
@@ -92,7 +96,7 @@ sema_comptime_input_value_problem: fn(builtin: String, named: String, span: Span
     Val(sema_error("E0957", span, "`{builtin}` {noun} `{named}` can't use `..`", "comptime inputs are named from this file's own directory down, so a build can audit them; `..` is refused in a computed {noun} too", "compute a {noun} under this file's directory, without `..`"))
 }
 
-sema_call_check_comptime_input: fn(call: Call, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
+sema_call_check_comptime_input: fn(tables: ASTTables, call: Call, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
     builtin: call.name
     failed: SemaDirectSpecialCheck{handled: true, value: None}
     noun: sema_comptime_input_noun(builtin)
@@ -100,7 +104,7 @@ sema_call_check_comptime_input: fn(call: Call, expected: Type?, program: SemaPro
         check.diagnostics.push(sema_error("E0104", call.name_span, "`{builtin}` expects 1 argument, got {call.args.len()}", "a comptime input names exactly one {noun}", "pass one String {noun}"))
         return failed
     }
-    path: sema_comptime_input_path_value(call, program, environment, ^check) ?? return failed
+    path: sema_comptime_input_path_value(tables, call, program, environment, ^check) ?? return failed
     result_type: sema_comptime_input_type(builtin)
     if !sema_comptime_input_record_effect(builtin, "FS.Read", result_type, call.name_span, program, environment, ^check) {
         return failed
@@ -113,9 +117,9 @@ sema_call_check_comptime_input: fn(call: Call, expected: Type?, program: SemaPro
 // normalized and held to the path law here, or the computed String
 // expression, whose value the driver holds to it when the evaluation reaches
 // the call. None after a reported problem.
-sema_comptime_input_path_value: fn(call: Call, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_comptime_input_path_value: fn(tables: ASTTables, call: Call, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     builtin: call.name
-    if sema_comptime_input_literal(call.args[0].expr) == .Val(literal) {
+    if sema_comptime_input_literal(tables, check.tables_own, call.args[0].expr) == .Val(literal) {
         named: sema_comptime_input_named(literal)
         if sema_comptime_input_path_law(named) == .Val(problem) {
             check.diagnostics.push(sema_comptime_input_path_error(builtin, problem, call.name_span))
@@ -123,7 +127,7 @@ sema_comptime_input_path_value: fn(call: Call, program: SemaProgramTables, envir
         }
         return Val(sema_tree_node(Type.String, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Literal{text: named}}}, call.args[0].span))
     }
-    checked: sema_check_expression(call.args[0].expr, Val(Type.String), program, environment, ^check) ?? return None
+    checked: sema_check_expression(tables, call.args[0].expr, Val(Type.String), program, environment, ^check) ?? return None
     if sema_expr_unwrap_tag(checked.ty) != Type.String {
         noun: sema_comptime_input_noun(builtin)
         example: if builtin == "find" { "content/**/*.jet" } else { "data/file" }
@@ -155,7 +159,7 @@ sema_comptime_input_record_effect: fn(api: String, row_effect: String, result_ty
 // `Net`. The compiler fetches the URL while it builds (the driver's
 // jet_driver_build_fetch), and content that misses the pin is E3413. Another
 // `core.net` member is not handled here.
-sema_call_try_comptime_fetch: fn(module_name: String, member: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
+sema_call_try_comptime_fetch: fn(tables: ASTTables, module_name: String, member: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
     if module_name != "core.net" || member != "fetch" {
         return SemaDirectSpecialCheck{handled: false, value: None}
     }
@@ -165,12 +169,12 @@ sema_call_try_comptime_fetch: fn(module_name: String, member: String, args: [Cal
         if args[1].label == .Val(label) { pinned = label.name == "sha256" }
     }
     ^pin: String?{None}
-    if pinned { pin = sema_comptime_input_literal(args[1].expr) }
+    if pinned { pin = sema_comptime_input_literal(tables, check.tables_own, args[1].expr) }
     sha256: pin ?? {
         check.diagnostics.push(sema_error("E3414", span, "`net.fetch` takes a URL and a literal `sha256:` pin", "a compile-time download is pinned by the content hash written in the source", "write `net.fetch(\"https://example.com/data.txt\", sha256: \"<64 hex digits>\")`"))
         return failed
     }
-    url: sema_check_expression(args[0].expr, Val(Type.String), program, environment, ^check) ?? return failed
+    url: sema_check_expression(tables, args[0].expr, Val(Type.String), program, environment, ^check) ?? return failed
     if sema_expr_unwrap_tag(url.ty) != Type.String {
         check.diagnostics.push(sema_error("E3414", args[0].span, "`net.fetch` URL must be a String, not {sema_type_show(url.ty)}", "the compiler downloads the URL the String names while it builds", "pass a String URL, e.g. `net.fetch(\"https://example.com/data.txt\", sha256: \"…\")`"))
         return failed
@@ -186,12 +190,12 @@ sema_call_try_comptime_fetch: fn(module_name: String, member: String, args: [Cal
 // own directory: a literal path that breaks that path law is E0957, and one
 // the driver found no file for (Program.app_missing_assets) is E2822 naming
 // the path it resolved to, both at the path.
-sema_ui_asset_refused: fn(args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+sema_ui_asset_refused: fn(tables: ASTTables, args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     if args.len() != 1 { return false }
-    path: sema_comptime_input_literal(args[0].expr) ?? return false
+    path: sema_comptime_input_literal(tables, check.tables_own, args[0].expr) ?? return false
     named: sema_comptime_input_named(path)
     if sema_comptime_input_path_law(named) == .Val(problem) {
-        check.diagnostics.push(sema_comptime_input_path_error("ui.asset", problem, expr_span(args[0].expr)))
+        check.diagnostics.push(sema_comptime_input_path_error("ui.asset", problem, ast_over_expr_span(tables, check.tables_own, args[0].expr)))
         return true
     }
     graph: program.registration_graph
@@ -200,7 +204,7 @@ sema_ui_asset_refused: fn(args: [CallArg], program: SemaProgramTables, environme
     file: graph.modules[row].source_file
     resolved: if file.cut_last("/") == .Val(parts) { "{parts.before}/{named}" } else { named }
     entry: sema_diagnostic_row("E2822")
-    check.diagnostics.push(sema_error("E2822", expr_span(args[0].expr), sema_ui_asset_text(entry.what, path, resolved), sema_ui_asset_text(entry.why, path, resolved), sema_ui_asset_text(entry.fix, path, resolved)))
+    check.diagnostics.push(sema_error("E2822", ast_over_expr_span(tables, check.tables_own, args[0].expr), sema_ui_asset_text(entry.what, path, resolved), sema_ui_asset_text(entry.why, path, resolved), sema_ui_asset_text(entry.fix, path, resolved)))
     true
 }
 

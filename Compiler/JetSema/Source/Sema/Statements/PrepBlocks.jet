@@ -8,16 +8,34 @@ use jet_foundation.[
     Expr,
     BodyTree,
     body_each_node_kind_child,
-    Pattern,
     Span,
     Stmt,
     SwitchArm,
     TComptimeValue,
     TARGET_OS_ALL,
     Type,
-    expr_span,
     target_os_name,
     type_name,
+    ASTTables,
+    ExprNode,
+    PatternNode,
+    StmtNode,
+    ast_add_expr_bool,
+    ast_add_expr_if,
+    ast_add_expr_unit,
+    ast_add_stmt_comptime_if,
+    ast_over_expr_binary,
+    ast_over_expr_bool,
+    ast_over_expr_char,
+    ast_over_expr_enum_lit,
+    ast_over_expr_int,
+    ast_over_expr_kind,
+    ast_over_expr_pattern_test,
+    ast_over_expr_span,
+    ast_over_expr_str,
+    ast_over_pattern_kind,
+    ast_over_pattern_or,
+    ast_over_pattern_variant,
 ]
 
 // `#if` selects a branch while building. Its condition is compile-time
@@ -32,12 +50,13 @@ use jet_foundation.[
 // are checked, and each instance selects by the value it gives the
 // condition (sema_comptime_generic_site_read). False while the arm is
 // unselected or incomplete.
-sema_stmt_check_prep_if: fn(cond: Expr, cond_span: Span, then_body: [Stmt], else_body: [Stmt]?, span: Span, return_type: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, loop_depth: Int, output: ^[TStmt]) -> Bool {
+sema_stmt_check_prep_if: fn(tables: ASTTables, cond: ExprNode, cond_span: Span, then_body: [StmtNode], else_body: [StmtNode]?, span: Span, return_type: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, loop_depth: Int, output: ^[TStmt]) -> Bool {
     // `#if T == Int { … }` is the one-arm type test,
     // which already keeps its arm only in the `Int` instance.
-    if sema_expression_type_table_param(cond, program, environment, check) != None {
+    if sema_expression_type_table_param(tables, cond, program, environment, check) != None {
         arm: SwitchArm{cond: cond, body: then_body, span: cond_span}
-        return sema_stmt_check_prep_type_table(Expr.Bool{value: true, span: span, id: AST_NODE_GENERATED}, [SwitchArm]{arm}, else_body, span, return_type, program, environment, ^check, loop_depth, ^output)
+        selected: ast_add_expr_bool(^check.tables_own, true, span, AST_NODE_GENERATED)
+        return sema_stmt_check_prep_type_table(tables, selected, [SwitchArm]{arm}, else_body, span, return_type, program, environment, ^check, loop_depth, ^output)
     }
     fact_start: check.context.call_facts.len()
     reference_start: check.context.name_references.len()
@@ -45,7 +64,7 @@ sema_stmt_check_prep_if: fn(cond: Expr, cond_span: Span, then_body: [Stmt], else
     outer_site: check.context.generic_site
     check.context.generic_site = true
     check.scopes.comptime_execution_depth += 1
-    checked: sema_check_expression(cond, None, program, environment, ^check)
+    checked: sema_check_expression(tables, cond, None, program, environment, ^check)
     check.scopes.comptime_execution_depth -= 1
     check.context.generic_site = outer_site
     condition: checked ?? return false
@@ -67,7 +86,7 @@ sema_stmt_check_prep_if: fn(cond: Expr, cond_span: Span, then_body: [Stmt], else
     }
     params: sema_comptime_generic_site_params(check.context, reflection_start)
     if params.len() > 0 {
-        return sema_stmt_check_generic_prep_if(cond, condition.ty, params, cond_span, then_body, else_body, span, return_type, program, environment, ^check, loop_depth, ^output)
+        return sema_stmt_check_generic_prep_if(tables, cond, condition.ty, params, cond_span, then_body, else_body, span, return_type, program, environment, ^check, loop_depth, ^output)
     }
     ^value: sema_expr_comptime_value(condition, check.context)
     if value == None { value = sema_fact_constant_path_value(condition, check.context) }
@@ -93,15 +112,15 @@ sema_stmt_check_prep_if: fn(cond: Expr, cond_span: Span, then_body: [Stmt], else
     owner: "prep-if@{span.start}"
     ^nested: SemaStatementResult{value: [TStmt]{}, complete: true}
     if selected {
-        nested = sema_stmt_check_block(then_body, return_type, program, environment, ^check, owner, loop_depth)
+        nested = sema_stmt_check_block(tables, then_body, return_type, program, environment, ^check, owner, loop_depth)
         if else_body == .Val(dropped) {
-            sema_stmt_check_dropped_prep_arm(dropped, return_type, program, environment, ^check, owner, loop_depth)
+            sema_stmt_check_dropped_prep_arm(tables, dropped, return_type, program, environment, ^check, owner, loop_depth)
         }
     } else {
         if else_body == .Val(chosen) {
-            nested = sema_stmt_check_block(chosen, return_type, program, environment, ^check, owner, loop_depth)
+            nested = sema_stmt_check_block(tables, chosen, return_type, program, environment, ^check, owner, loop_depth)
         }
-        sema_stmt_check_dropped_prep_arm(then_body, return_type, program, environment, ^check, owner, loop_depth)
+        sema_stmt_check_dropped_prep_arm(tables, then_body, return_type, program, environment, ^check, owner, loop_depth)
     }
     if !nested.complete { return false }
     output.push(TStmt.Inline{body: nested.value, span: span})
@@ -111,7 +130,7 @@ sema_stmt_check_prep_if: fn(cond: Expr, cond_span: Span, then_body: [Stmt], else
 // A `#if` of a generic body whose condition reads the records of type
 // parameters `params` (sema_stmt_check_prep_if): an ordinary `if` on the
 // value each instance gives the condition, so both arms are checked.
-sema_stmt_check_generic_prep_if: fn(
+sema_stmt_check_generic_prep_if: fn(tables: ASTTables, 
     cond: Expr,
     ty: Type,
     params: [Type],
@@ -133,8 +152,9 @@ sema_stmt_check_generic_prep_if: fn(
     value: sema_comptime_generic_site_read(program, environment, ^check, "#if", cond, ty, params, cond_span, span)
     condition: sema_expression_condition_checked(SemaCheckedCondition{condition: TIfCond.Plain{value: value}, value: value, bindings: [SemaConditionBinding]{}})
     if !sema_enter_source_nesting(^check, span) { return false }
-    unit: Expr.Unit{span: span, id: AST_NODE_GENERATED}
-    checked: sema_stmt_check_unit_if_arms(condition, None, None, then_body, unit, else_body ?? [Stmt]{}, unit, span, return_type, program, environment, ^check, loop_depth)
+    then_unit: ast_add_expr_unit(^check.tables_own, span, AST_NODE_GENERATED)
+    else_unit: ast_add_expr_unit(^check.tables_own, span, AST_NODE_GENERATED)
+    checked: sema_stmt_check_unit_if_arms(tables, condition, None, None, then_body, then_unit, else_body ?? [Stmt]{}, else_unit, span, return_type, program, environment, ^check, loop_depth)
     if !checked.complete { return false }
     output.extend(checked.value)
     true
@@ -145,7 +165,7 @@ sema_stmt_check_generic_prep_if: fn(
 // once the run lands, the owner body is checked again and the block leaves
 // nothing behind. A failed check or a panic stops the build.
 // False while the block is staged.
-sema_stmt_check_comptime_block: fn(body: [Stmt], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+sema_stmt_check_comptime_block: fn(tables: ASTTables, body: [StmtNode], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     if sema_runtime_policy_only(check.context.runtime_policy) {
         check.diagnostics.push(sema_runtime_only_build_time_diagnostic("This `#run` block runs its code", span))
         return false
@@ -153,15 +173,11 @@ sema_stmt_check_comptime_block: fn(body: [Stmt], span: Span, program: SemaProgra
     if sema_comptime_body_value_find(check.context, environment.module_identity, sema_scope_function_owner_key(check.scopes), span, span) != None {
         return true
     }
-    block: Expr.If{
-        cond: Expr.Bool{value: true, span: span, id: AST_NODE_GENERATED},
-        then_body: body,
-        then_value: Expr.Unit{span: span, id: AST_NODE_GENERATED},
-        else_body: [Stmt]{},
-        else_value: Expr.Unit{span: span, id: AST_NODE_GENERATED},
-        span: span,
-        id: AST_NODE_GENERATED,
-    }
+    selected: ast_add_expr_bool(^check.tables_own, true, span, AST_NODE_GENERATED)
+    then_unit: ast_add_expr_unit(^check.tables_own, span, AST_NODE_GENERATED)
+    else_unit: ast_add_expr_unit(^check.tables_own, span, AST_NODE_GENERATED)
+    // copy: `body` is a read parameter the caller keeps; the run block owns its statements
+    block: ast_add_expr_if(^check.tables_own, selected, body.copy(), then_unit, [StmtNode]{}, else_unit, span, AST_NODE_GENERATED)
     fact_start: check.context.call_facts.len()
     reference_start: check.context.name_references.len()
     check.scopes.comptime_execution_depth += 1
@@ -170,7 +186,7 @@ sema_stmt_check_comptime_block: fn(body: [Stmt], span: Span, program: SemaProgra
     // row, so its seal is set here rather than read from a row's `jumps`.
     outer_sealed: check.scopes.sealed_body
     check.scopes.sealed_body = Val(SemaSealedFrame{construct: "#run", loop_depth: check.scopes.loop_depth, labels: check.scopes.loop_labels.len()})
-    checked: sema_check_expression(block, None, program, environment, ^check)
+    checked: sema_check_expression(tables, block, None, program, environment, ^check)
     check.scopes.sealed_body = outer_sealed
     check.scopes.comptime_execution_depth -= 1
     checked_block: checked ?? return false
@@ -208,13 +224,13 @@ sema_stmt_prep_if_not_bool: fn(cond_span: Span) -> Diagnostic {
 // The dropped arm is not a path through this code.
 // It is walked for name resolution only: unknown names (E0107, E0102) are
 // reported, and nothing else it reports or does survives it.
-sema_stmt_check_dropped_prep_arm: fn(body: [Stmt], return_type: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, owner: String, loop_depth: Int) {
+sema_stmt_check_dropped_prep_arm: fn(tables: ASTTables, body: [StmtNode], return_type: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, owner: String, loop_depth: Int) {
     scope_mark: sema_scope_mark(^check.scopes)
     context_mark: sema_check_context_mark(^check.context)
     fork: sema_ownership_fork(^check.state)
     ^arm_diagnostics: [Diagnostic]{}
     sema_body_check_swap_diagnostics(^check, ^arm_diagnostics)
-    ^_: sema_stmt_check_block(body, return_type, program, environment, ^check, "{owner}.dropped", loop_depth)
+    ^_: sema_stmt_check_block(tables, body, return_type, program, environment, ^check, "{owner}.dropped", loop_depth)
     sema_body_check_swap_diagnostics(^check, ^arm_diagnostics)
     sema_ownership_fork_rollback(^check.state, fork)
     sema_ownership_fork_close(^check.state, fork)
@@ -229,8 +245,8 @@ sema_stmt_check_dropped_prep_arm: fn(body: [Stmt], return_type: Type?, program: 
 
 // `#run` on a type table or type test changes nothing: it is checked
 // as the plain form (sema_stmt_check_switch).
-sema_stmt_check_prep_type_table: fn(subject: Expr, arms: [SwitchArm], else_body: [Stmt]?, span: Span, return_type: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, loop_depth: Int, output: ^[TStmt]) -> Bool {
-    table: sema_stmt_check_switch(subject, arms, else_body, span, return_type, program, environment, ^check, loop_depth)
+sema_stmt_check_prep_type_table: fn(tables: ASTTables, subject: ExprNode, arms: [SwitchArm], else_body: [StmtNode]?, span: Span, return_type: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, loop_depth: Int, output: ^[TStmt]) -> Bool {
+    table: sema_stmt_check_switch(tables, subject, arms, else_body, span, return_type, program, environment, ^check, loop_depth)
     loop statement in table.value { output.push(statement) }
     table.complete
 }
@@ -243,19 +259,19 @@ sema_stmt_check_prep_type_table: fn(subject: Expr, arms: [SwitchArm], else_body:
 // whatever the target: `OS` is a closed set, so an `else` is E0641. A
 // `#build.settings.<key>` dispatch folds against the declared setting's value
 // (sema_stmt_check_setting_switch).
-sema_stmt_check_prep_switch: fn(subject: Expr, arms: [SwitchArm], else_body: [Stmt]?, span: Span, return_type: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, loop_depth: Int, output: ^[TStmt]) -> Bool {
+sema_stmt_check_prep_switch: fn(tables: ASTTables, subject: ExprNode, arms: [SwitchArm], else_body: [StmtNode]?, span: Span, return_type: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, loop_depth: Int, output: ^[TStmt]) -> Bool {
     // `#if T == { … }` over a type parameter is the
     // type table, which already keeps one arm per instance.
-    if sema_stmt_type_switch_param(subject, program, environment, check) != None {
-        return sema_stmt_check_prep_type_table(subject, arms, else_body, span, return_type, program, environment, ^check, loop_depth, ^output)
+    if sema_stmt_type_switch_param(tables, subject, program, environment, check) != None {
+        return sema_stmt_check_prep_type_table(tables, subject, arms, else_body, span, return_type, program, environment, ^check, loop_depth, ^output)
     }
-    subject_span: expr_span(subject)
-    path: sema_fact_expr_path(subject)
+    subject_span: ast_over_expr_span(tables, check.tables_own, subject)
+    path: sema_fact_expr_path(tables, check.tables_own, subject)
     if path != (Val("#build.target.os")) {
         if path == .Val(text) {
             if sema_fact_build_setting_key(text) == .Val(key) {
                 setting: sema_fact_build_setting(key, subject_span, environment, program, ^check.diagnostics) ?? return false
-                return sema_stmt_check_setting_switch(key, setting.value, arms, else_body, span, return_type, program, environment, ^check, loop_depth, ^output)
+                return sema_stmt_check_setting_switch(tables, key, setting.value, arms, else_body, span, return_type, program, environment, ^check, loop_depth, ^output)
             }
         }
         check.diagnostics.push(sema_error("E-OSTARGET-BUILD-CONTEXT", subject_span, "a `#if … == {{ … }}` dispatch branches on `#build.target.os`", "`#build.target.os` is the one compiler-known value this dispatch folds on — it selects the arm matching the build's target OS at compile time", "write `#if #build.target.os == {{ .Linux -> … }}` with an arm for every OS, or use a plain runtime `if` for a value that isn't known at compile time"))
@@ -274,13 +290,13 @@ sema_stmt_check_prep_switch: fn(subject: Expr, arms: [SwitchArm], else_body: [St
     ^valid: true
     loop arm in arms {
         ^heads: [String]{}
-        ^fresh: sema_stmt_os_dispatch_heads(arm.cond, ^heads)
+        ^fresh: sema_stmt_os_dispatch_heads(tables, check.tables_own, arm.cond, ^heads)
         loop head in heads {
             if !oses.contains(head) || seen.contains(head) { fresh = false }
             seen.push(head)
         }
         if !fresh {
-            check.diagnostics.push(sema_stmt_os_dispatch_arm(sema_stmt_os_dispatch_arm_head(arm.cond), arm.span))
+            check.diagnostics.push(sema_stmt_os_dispatch_arm(sema_stmt_os_dispatch_arm_head(tables, check.tables_own, arm.cond), arm.span))
             valid = false
             skip
         }
@@ -302,7 +318,7 @@ sema_stmt_check_prep_switch: fn(subject: Expr, arms: [SwitchArm], else_body: [St
     // Only an `else` arm: it always runs.
     if arms.len() == 0 {
         fallback: else_body ?? return true
-        nested: sema_stmt_check_block(fallback, return_type, program, environment, ^check, "prep-switch@{span.start}", loop_depth)
+        nested: sema_stmt_check_block(tables, fallback, return_type, program, environment, ^check, "prep-switch@{span.start}", loop_depth)
         if !nested.complete { return false }
         output.push(TStmt.Inline{body: nested.value, span: span})
         return true
@@ -313,56 +329,76 @@ sema_stmt_check_prep_switch: fn(subject: Expr, arms: [SwitchArm], else_body: [St
     loop index > 1 {
         index -= 1
         arm: arms[index]
-        node: Stmt.ComptimeIf{cond: Expr.Bool{value: selects[index], span: arm.span, id: AST_NODE_GENERATED}, cond_span: arm.span, then_body: arm.body, else_body: tail, span: arm.span, selected_then: None}
+        arm_selected: ast_add_expr_bool(^check.tables_own, selects[index], arm.span, AST_NODE_GENERATED)
+        // copy: `arms` is a read parameter the caller keeps; the nested `#if` owns this arm's body
+        node: ast_add_stmt_comptime_if(^check.tables_own, arm_selected, arm.span, arm.body.move(), tail, arm.span, None)
         tail = Val([Stmt]{node})
     }
     first: arms[0]
-    sema_stmt_check_prep_if(Expr.Bool{value: selects[0], span: first.span, id: AST_NODE_GENERATED}, first.span, first.body, tail, first.span, return_type, program, environment, ^check, loop_depth, ^output)
+    first_selected: ast_add_expr_bool(^check.tables_own, selects[0], first.span, AST_NODE_GENERATED)
+    sema_stmt_check_prep_if(tables, first_selected, first.span, first.body, tail, first.span, return_type, program, environment, ^check, loop_depth, ^output)
 }
 
 // Whether a setting dispatch arm head names `value`: a literal or `.Variant`
 // the dispatch compares against (`true ->`, `8 ->`, `"eu" ->`, `.Fast ->`).
 // None when the head is no value of the setting's kind.
-sema_stmt_setting_arm_matches: fn(cond: Expr, value: TComptimeValue) -> Bool? {
-    if cond == {
-        .Binary(op, _, right, _, _) -> {
+sema_stmt_setting_arm_matches: fn(tables: ASTTables, own: ASTTables, cond: ExprNode, value: TComptimeValue) -> Bool? {
+    if ast_over_expr_kind(tables, own, cond) == {
+        .Binary -> {
+            binary_view: ast_over_expr_binary(tables, own, cond)
+            op: binary_view.op
+            right: binary_view.right
             if op != BinOp.Eq { return None }
-            if right == {
-                .Bool(flag, _, _) -> {
+            if ast_over_expr_kind(tables, own, right) == {
+                .Bool -> {
+                    bool_view: ast_over_expr_bool(tables, own, right)
+                    flag: bool_view.value
                     if value == .Bool(held) { return Val(flag == held) }
                 }
-                .Int(number, _, _, _, _) -> {
+                .Int -> {
+                    int_view: ast_over_expr_int(tables, own, right)
+                    number: int_view.value
                     if value == .Int(held) { return Val(number == held) }
                 }
-                .Char(text, _, _) -> {
+                .Char -> {
+                    char_view: ast_over_expr_char(tables, own, right)
+                    text: char_view.value.move()
                     if value == .Char(held) {
                         return Val((sema_checked_const_char(text) ?? -1) == held)
                     }
                 }
-                .Str(parts, _, _) -> {
+                .Str -> {
+                    str_view: ast_over_expr_str(tables, own, right)
+                    parts: str_view.parts.move()
                     if value == .String(held) {
                         if parts.len() == 0 { return Val(held == "") }
                         if parts.len() == 1 && parts[0] == .Lit(text) { return Val(text == held) }
                     }
                 }
-                .EnumLit(_, variant, _, args, _, _, _) -> {
+                .EnumLit -> {
+                    enum_lit_view: ast_over_expr_enum_lit(tables, own, right)
+                    variant: enum_lit_view.variant.move()
+                    args: enum_lit_view.args.move()
                     if value == .Enum(_, held, _) {
                         if args.len() == 0 { return Val(variant == held) }
                     }
                 }
-                .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Float(_, _, _, _, _) | .Unit(_, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
+                .StrMatchLit | .BinMatchLit | .Float | .Unit | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
             }
             None
         }
-        .PatternTest(_, pattern, _, _) -> {
-            if pattern == .Variant(variant, bindings, _, _) {
+        .PatternTest -> {
+            pattern_test_view: ast_over_expr_pattern_test(tables, own, cond)
+            pattern: pattern_test_view.pattern
+            if ast_over_pattern_kind(tables, own, pattern) == .Variant {
+                variant_view: ast_over_pattern_variant(tables, own, pattern)
                 if value == .Enum(_, held, _) {
-                    if bindings.len() == 0 { return Val(variant == held) }
+                    if variant_view.bindings.len() == 0 { return Val(variant_view.variant == held) }
                 }
             }
             None
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
     }
 }
 
@@ -371,20 +407,20 @@ sema_stmt_setting_arm_matches: fn(cond: Expr, value: TComptimeValue) -> Bool? {
 // select the arm through the `#if` chain, as the `#build.target.os`
 // dispatch does. Over an enum setting the table is over a closed set, so an
 // `else` is E0641 (#6281); a Bool, number or text setting keeps its `else`.
-sema_stmt_check_setting_switch: fn(key: String, value: TComptimeValue, arms: [SwitchArm], else_body: [Stmt]?, span: Span, return_type: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, loop_depth: Int, output: ^[TStmt]) -> Bool {
+sema_stmt_check_setting_switch: fn(tables: ASTTables, key: String, value: TComptimeValue, arms: [SwitchArm], else_body: [StmtNode]?, span: Span, return_type: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, loop_depth: Int, output: ^[TStmt]) -> Bool {
     ^matched: [Bool]{}
     ^valid: true
     loop arm in arms {
-        if sema_stmt_setting_arm_matches(arm.cond, value) == .Val(flag) { matched.push(flag) } else {
+        if sema_stmt_setting_arm_matches(tables, check.tables_own, arm.cond, value) == .Val(flag) { matched.push(flag) } else {
             check.diagnostics.push(sema_error("E0302", arm.span, "this arm doesn't name a value of the setting `{key}`", "a `#build.settings.{key}` dispatch compares each arm head with the setting's value for this build", "write each arm head as a literal or `.Variant` of the setting's declared type"))
             valid = false
         }
     }
     if !valid { return false }
-    if else_body != None { sema_stmt_setting_switch_closed_else(value, arms, span, program, environment, ^check) }
+    if else_body != None { sema_stmt_setting_switch_closed_else(tables, value, arms, span, program, environment, ^check) }
     if arms.len() == 0 {
         fallback: else_body ?? return true
-        nested: sema_stmt_check_block(fallback, return_type, program, environment, ^check, "prep-switch@{span.start}", loop_depth)
+        nested: sema_stmt_check_block(tables, fallback, return_type, program, environment, ^check, "prep-switch@{span.start}", loop_depth)
         if !nested.complete { return false }
         output.push(TStmt.Inline{body: nested.value, span: span})
         return true
@@ -394,15 +430,18 @@ sema_stmt_check_setting_switch: fn(key: String, value: TComptimeValue, arms: [Sw
     loop index > 1 {
         index -= 1
         arm: arms[index]
-        node: Stmt.ComptimeIf{cond: Expr.Bool{value: matched[index], span: arm.span, id: AST_NODE_GENERATED}, cond_span: arm.span, then_body: arm.body, else_body: tail, span: arm.span, selected_then: None}
+        arm_matched: ast_add_expr_bool(^check.tables_own, matched[index], arm.span, AST_NODE_GENERATED)
+        // copy: `arms` is a read parameter the caller keeps; the nested `#if` owns this arm's body
+        node: ast_add_stmt_comptime_if(^check.tables_own, arm_matched, arm.span, arm.body.move(), tail, arm.span, None)
         tail = Val([Stmt]{node})
     }
     first: arms[0]
-    sema_stmt_check_prep_if(Expr.Bool{value: matched[0], span: first.span, id: AST_NODE_GENERATED}, first.span, first.body, tail, first.span, return_type, program, environment, ^check, loop_depth, ^output)
+    first_matched: ast_add_expr_bool(^check.tables_own, matched[0], first.span, AST_NODE_GENERATED)
+    sema_stmt_check_prep_if(tables, first_matched, first.span, first.body, tail, first.span, return_type, program, environment, ^check, loop_depth, ^output)
 }
 
 // E0641: the variants of an enum setting that a dispatch's `else` stands for.
-sema_stmt_setting_switch_closed_else: fn(value: TComptimeValue, arms: [SwitchArm], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+sema_stmt_setting_switch_closed_else: fn(tables: ASTTables, value: TComptimeValue, arms: [SwitchArm], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
     ^type_name_value: ""
     if value == .Enum(held_type, _, _) { type_name_value = held_type }
     if type_name_value == "" {
@@ -415,7 +454,7 @@ sema_stmt_setting_switch_closed_else: fn(value: TComptimeValue, arms: [SwitchArm
     else_arm: sema_coverage_else_arm_at(environment, span.start) ?? return
     ^named: [String]{}
     loop arm in arms {
-        if sema_stmt_setting_arm_variant(arm.cond) == .Val(variant) { named.push(variant) }
+        if sema_stmt_setting_arm_variant(tables, check.tables_own, arm.cond) == .Val(variant) { named.push(variant) }
     }
     ^patterns: [String]{}
     loop name in sema_coverage_missing(ty, named, program, environment, check) {
@@ -425,12 +464,18 @@ sema_stmt_setting_switch_closed_else: fn(value: TComptimeValue, arms: [SwitchArm
 }
 
 // The variant a setting dispatch arm names, written `.Fast` or `== .Fast`.
-sema_stmt_setting_arm_variant: fn(cond: Expr) -> String? {
-    if cond == .PatternTest(_, pattern, _, _) {
-        if pattern == .Variant(variant, _, _, _) { return Val(variant.copy()) }
+sema_stmt_setting_arm_variant: fn(tables: ASTTables, own: ASTTables, cond: ExprNode) -> String? {
+    if ast_over_expr_kind(tables, own, cond) == .PatternTest {
+        pattern_test_view: ast_over_expr_pattern_test(tables, own, cond)
+        pattern: pattern_test_view.pattern
+        // copy: the result owns its `variant`; the view it is read from is a borrowed node's.
+        if ast_over_pattern_kind(tables, own, pattern) == .Variant { return Val(ast_over_pattern_variant(tables, own, pattern).variant.copy()) }
     }
-    if cond == .Binary(_, _, right, _, _) {
-        if right == .EnumLit(_, variant, _, _, _, _, _) { return Val(variant.copy()) }
+    if ast_over_expr_kind(tables, own, cond) == .Binary {
+        binary_view: ast_over_expr_binary(tables, own, cond)
+        right: binary_view.right
+        // copy: the result owns its `variant`; the view it is read from is a borrowed node's.
+        if ast_over_expr_kind(tables, own, right) == .EnumLit { return Val(ast_over_expr_enum_lit(tables, own, right).variant.copy()) }
     }
     None
 }
@@ -441,34 +486,43 @@ sema_stmt_os_dispatch_arm: fn(found: String, span: Span) -> Diagnostic {
 
 // The OSes a `#build.target.os` arm head names into `heads`: a bare `.Linux`
 // or an or-pattern of them (`.MacOS | .Windows`). False for any other head.
-sema_stmt_os_dispatch_heads: fn(cond: Expr, heads: ^[String]) -> Bool {
-    if cond == .PatternTest(_, pattern, _, _) {
-        return sema_stmt_os_dispatch_pattern_heads(pattern, ^heads)
+sema_stmt_os_dispatch_heads: fn(tables: ASTTables, own: ASTTables, cond: ExprNode, heads: ^[String]) -> Bool {
+    if ast_over_expr_kind(tables, own, cond) == .PatternTest {
+        pattern_test_view: ast_over_expr_pattern_test(tables, own, cond)
+        pattern: pattern_test_view.pattern
+        return sema_stmt_os_dispatch_pattern_heads(tables, own, pattern, ^heads)
     }
     false
 }
 
-sema_stmt_os_dispatch_pattern_heads: fn(pattern: Pattern, heads: ^[String]) -> Bool {
-    if pattern == {
-        .Variant(name, bindings, _, _) -> {
+sema_stmt_os_dispatch_pattern_heads: fn(tables: ASTTables, own: ASTTables, pattern: PatternNode, heads: ^[String]) -> Bool {
+    if ast_over_pattern_kind(tables, own, pattern) == {
+        .Variant -> {
+            variant_view: ast_over_pattern_variant(tables, own, pattern)
+            name: variant_view.variant
+            bindings: variant_view.bindings
             if bindings.len() != 0 { return false }
             heads.push(name.copy())
             true
         }
-        .Or(alternatives, _) -> {
+        .Or -> {
+            or_view: ast_over_pattern_or(tables, own, pattern)
+            alternatives: or_view.alternatives
             loop alternative in alternatives {
-                if !sema_stmt_os_dispatch_pattern_heads(alternative, ^heads) { return false }
+                if !sema_stmt_os_dispatch_pattern_heads(tables, own, alternative, ^heads) { return false }
             }
             true
         }
-        .Present(_, _, _, _) | .Absent(_) | .Ok(_, _, _, _) | .Err(_, _, _, _) | .Range(_, _, _) | .Struct(_, _, _, _) | .List(_, _, _) | .Map(_, _, _) | .StrMatch(_, _) | .BinMatch(_, _) -> false
+        .Present | .Absent | .Ok | .Err | .Range | .Struct | .List | .Map | .StrMatch | .BinMatch -> false
     }
 }
 
 // A short display of a refused `#build.target.os` arm head.
-sema_stmt_os_dispatch_arm_head: fn(cond: Expr) -> String {
-    if cond == .PatternTest(_, pattern, _, _) {
-        if pattern == .Variant(variant, _, _, _) { return ".{variant}" }
+sema_stmt_os_dispatch_arm_head: fn(tables: ASTTables, own: ASTTables, cond: ExprNode) -> String {
+    if ast_over_expr_kind(tables, own, cond) == .PatternTest {
+        pattern_test_view: ast_over_expr_pattern_test(tables, own, cond)
+        pattern: pattern_test_view.pattern
+        if ast_over_pattern_kind(tables, own, pattern) == .Variant { return ".{ast_over_pattern_variant(tables, own, pattern).variant}" }
         return "this pattern"
     }
     "this arm head"

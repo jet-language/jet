@@ -7,10 +7,11 @@ use jet_foundation.[
     AccessConvention,
     CallArg,
     Diagnostic,
-    Expr,
     ParamZone,
     Span,
     Type,
+    ExprNode,
+    ASTTables,
 ]
 
 sema_event_unit: fn() -> Type { Type.Named{name: "Unit"} }
@@ -202,7 +203,7 @@ sema_event_route_symbol: fn(owner: String, method: String) -> String {
     "jet_std.Jet{owner}.{member}"
 }
 
-sema_call_try_event_handle_method: fn(receiver: Expr, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_try_event_handle_method: fn(tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     receiver_type: sema_call_resolved_type(receiver_value.ty, environment, program)
     owner: sema_event_handle_owner(receiver_type, program, environment, check) ?? return SemaMethodSpecialCheck{handled: false, value: None}
     ^type_args: [Type]{}
@@ -214,7 +215,7 @@ sema_call_try_event_handle_method: fn(receiver: Expr, receiver_value: TExpr, met
     arity: sema_event_method_arity(owner, method) ?? return SemaMethodSpecialCheck{handled: false, value: None}
     callee: "{owner}.{method}"
     if args.len() != arity {
-        ^_: sema_reactive_infer_args(args, program, environment, ^check)
+        ^_: sema_reactive_infer_args(tables, args, program, environment, ^check)
         check.diagnostics.push(sema_call_arity_diagnostic(callee, arity, args.len(), false, span))
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
@@ -222,18 +223,18 @@ sema_call_try_event_handle_method: fn(receiver: Expr, receiver_value: TExpr, met
     params: sema_event_value_parameters(owner, method, type_args)
     ^checked_args: [CallArg]{}
     loop index in 0..<params.len() { checked_args.push(args[index]) }
-    binding: sema_call_bind_args(callee, params, ^checked_args, span, ^check.diagnostics) ?? {
-        ^_: sema_reactive_infer_args(args, program, environment, ^check)
+    binding: sema_call_bind_args(tables, check.tables_own, callee, params, ^checked_args, span, ^check.diagnostics) ?? {
+        ^_: sema_reactive_infer_args(tables, args, program, environment, ^check)
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    typed: sema_call_typecheck_bound_arguments(callee, params, None, false, binding, ^checked_args, program, environment, ^check, span, true) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    ownership: sema_ownership_check_method_call(program, environment, ^check, callee, receiver, AccessConvention.Read, params, ^checked_args, span)
+    typed: sema_call_typecheck_bound_arguments(tables, callee, params, None, false, binding, ^checked_args, program, environment, ^check, span, true) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    ownership: sema_ownership_check_method_call(tables, program, environment, ^check, callee, receiver, AccessConvention.Read, params, ^checked_args, span)
     if !ownership.accepted || !ownership.complete {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     ^values: typed.values
     result_type: if registers {
-        handler: sema_expression_lambda_host_callback_stored(args[args.len() - 1].expr, Val(sema_event_handler_type(owner, type_args.move())), false, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+        handler: sema_expression_lambda_host_callback_stored(tables, args[args.len() - 1].expr, Val(sema_event_handler_type(owner, type_args.move())), false, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
         values.push(handler)
         Type.Named{name: SEMA_CORE_SUBSCRIPTION}
     } else { sema_event_method_result(owner, method, type_args.move()) }

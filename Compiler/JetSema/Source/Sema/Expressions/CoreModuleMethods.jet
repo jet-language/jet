@@ -5,14 +5,20 @@ use jet_foundation.[
     AccessConvention,
     Call,
     CallArg,
-    Expr,
     Span,
     SymbolKind,
     Type,
     core_module_export,
-    expr_source_start,
-    expr_span,
     PlaceAccess,
+    ASTTables,
+    ExprNode,
+    ast_add_expr_place,
+    ast_over_expr_field,
+    ast_over_expr_ident,
+    ast_over_expr_kind,
+    ast_over_expr_method_call,
+    ast_over_expr_source_start,
+    ast_over_expr_span,
 ]
 
 sema_expr_core_module_alias_visible: fn(alias: String, scopes: SemaScopeTable) -> Bool {
@@ -24,23 +30,27 @@ sema_expr_core_module_alias_visible: fn(alias: String, scopes: SemaScopeTable) -
 // A receiver that names a declared type (`Recipe.copy()`, `Tally<Int>.copy()`,
 // `alias.Type.copy()`) keeps associated-function lookup; every other receiver
 // is a value.
-sema_expr_copy_receiver_names_type: fn(receiver: Expr, owner_type_args: [Type], scopes: SemaScopeTable) -> Bool {
+sema_expr_copy_receiver_names_type: fn(tables: ASTTables, own: ASTTables, receiver: ExprNode, owner_type_args: [Type], scopes: SemaScopeTable) -> Bool {
     if owner_type_args.len() > 0 { return true }
-    if receiver == .Ident(name, _, _) {
+    if ast_over_expr_kind(tables, own, receiver) == .Ident {
+        ident_view: ast_over_expr_ident(tables, own, receiver)
+        name: ident_view.name
         index: sema_scope_resolve_index(scopes, name) ?? return false
         return scopes.bindings[index].symbol.kind == SymbolKind.Type
     }
-    if receiver == .Field(base, _, _, _) {
-        if base == .Ident(alias, _, _) { return sema_expr_core_module_alias_visible(alias, scopes) }
+    if ast_over_expr_kind(tables, own, receiver) == .Field {
+        field_view: ast_over_expr_field(tables, own, receiver)
+        base: field_view.base
+        if ast_over_expr_kind(tables, own, base) == .Ident { return sema_expr_core_module_alias_visible(ast_over_expr_ident(tables, own, base).name, scopes) }
     }
     false
 }
 
 // A `.move()` receiver that is a value: not a type (as for `.copy()`), and not
 // a module or import whose own `move` member the call names.
-sema_expr_move_receiver_names_value: fn(receiver: Expr, owner_type_args: [Type], scopes: SemaScopeTable) -> Bool {
-    if sema_expr_copy_receiver_names_type(receiver, owner_type_args, scopes) { return false }
-    if receiver == .Ident(name, _, _) { return !sema_expr_core_module_alias_visible(name, scopes) }
+sema_expr_move_receiver_names_value: fn(tables: ASTTables, own: ASTTables, receiver: ExprNode, owner_type_args: [Type], scopes: SemaScopeTable) -> Bool {
+    if sema_expr_copy_receiver_names_type(tables, own, receiver, owner_type_args, scopes) { return false }
+    if ast_over_expr_kind(tables, own, receiver) == .Ident { return !sema_expr_core_module_alias_visible(ast_over_expr_ident(tables, own, receiver).name, scopes) }
     true
 }
 
@@ -48,14 +58,20 @@ sema_expr_move_receiver_names_value: fn(receiver: Expr, owner_type_args: [Type],
 // that place, which the call checks as its own take (`pair(d.title,
 // d.title.move())` is E0204, not a later use of a moved field). Returns the
 // bare place, which the caller passes with the `Move` convention.
-sema_expr_argument_move_place: fn(arg: CallArg, scopes: SemaScopeTable) -> Expr? {
+sema_expr_argument_move_place: fn(tables: ASTTables, own: ASTTables, arg: CallArg, scopes: SemaScopeTable) -> ExprNode? {
     if arg.convention != AccessConvention.Read { return None }
-    if arg.expr == .MethodCall(receiver, method, _, owner_type_args, type_args, args, _) {
+    if ast_over_expr_kind(tables, own, arg.expr) == .MethodCall {
+        method_call_view: ast_over_expr_method_call(tables, own, arg.expr)
+        receiver: method_call_view.receiver
+        method: method_call_view.method
+        owner_type_args: method_call_view.owner_type_args
+        type_args: method_call_view.type_args
+        args: method_call_view.args
         if method != "move" || args.len() > 0 || type_args.len() > 0 { return None }
-        if !sema_expr_move_receiver_names_value(receiver, owner_type_args, scopes) { return None }
-        if receiver == {
-            .Ident(_, _, _) | .Field(_, _, _, _) -> return Val(receiver)
-            .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> return None
+        if !sema_expr_move_receiver_names_value(tables, own, receiver, owner_type_args, scopes) { return None }
+        if ast_over_expr_kind(tables, own, receiver) == {
+            .Ident | .Field -> return Val(receiver)
+            .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> return None
         }
     }
     None
@@ -64,13 +80,23 @@ sema_expr_argument_move_place: fn(arg: CallArg, scopes: SemaScopeTable) -> Expr?
 // `name.move()` or `name.field.move()` written where a statement reads its
 // operand's shape (a loop source): the exact take of that place, as the
 // expression check builds it. None for any other expression.
-sema_expr_take_place_form: fn(expr: Expr, scopes: SemaScopeTable) -> Expr? {
-    if expr == .MethodCall(receiver, method, method_span, owner_type_args, type_args, args, _) {
+sema_expr_take_place_form: fn(tables: ASTTables, expr: ExprNode, check: ^SemaBodyCheck) -> ExprNode? {
+    if ast_over_expr_kind(tables, check.tables_own, expr) == .MethodCall {
+        method_call_view: ast_over_expr_method_call(tables, check.tables_own, expr)
+        receiver: method_call_view.receiver.move()
+        method: method_call_view.method
+        method_span: method_call_view.method_span
+        owner_type_args: method_call_view.owner_type_args
+        type_args: method_call_view.type_args
+        args: method_call_view.args
         if method != "move" || args.len() > 0 || type_args.len() > 0 { return None }
-        if !sema_expr_move_receiver_names_value(receiver, owner_type_args, scopes) { return None }
-        if receiver == {
-            .Ident(_, _, _) | .Field(_, _, _, _) -> return Val(Expr.Place{value: receiver, access: PlaceAccess.Take, span: Span{start: expr_source_start(receiver), end: method_span.end}, id: AST_NODE_GENERATED})
-            .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> return None
+        if !sema_expr_move_receiver_names_value(tables, check.tables_own, receiver, owner_type_args, check.scopes) { return None }
+        if ast_over_expr_kind(tables, check.tables_own, receiver) == {
+            .Ident | .Field -> {
+                place_span: Span{start: ast_over_expr_source_start(tables, check.tables_own, receiver), end: method_span.end}
+                return Val(ast_add_expr_place(^check.tables_own, receiver, PlaceAccess.Take, place_span, AST_NODE_GENERATED))
+            }
+            .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> return None
         }
     }
     None
@@ -93,22 +119,30 @@ SemaExprCoreReceiverPath: struct {
 
 // A Core call receiver: an import alias, or a field chain over one
 // (`core.math` in `core.math.fabs(n)`); the leaves name submodules.
-sema_expr_core_module_receiver_path: fn(receiver: Expr) -> SemaExprCoreReceiverPath? {
-    if receiver == {
-        .Ident(name, span, _) -> return Val(SemaExprCoreReceiverPath{alias: name, alias_span: span, leaves: [String]{}})
-        .Field(base, leaf, _, _) -> {
-            ^path: sema_expr_core_module_receiver_path(base) ?? return None
-            path.leaves.push(leaf.copy())
-            return Val(path)
+sema_expr_core_module_receiver_path: fn(tables: ASTTables, own: ASTTables, receiver: ExprNode) -> SemaExprCoreReceiverPath? {
+    if ast_over_expr_kind(tables, own, receiver) == {
+        .Ident -> {
+            ident_view: ast_over_expr_ident(tables, own, receiver)
+            name: ident_view.name
+            span: ident_view.span
+            Val(SemaExprCoreReceiverPath{alias: name, alias_span: span, leaves: [String]{}})
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> return None
+        .Field -> {
+            field_view: ast_over_expr_field(tables, own, receiver)
+            base: field_view.base
+            leaf: field_view.member
+            ^path: sema_expr_core_module_receiver_path(tables, own, base) ?? return None
+            path.leaves.push(leaf.copy())
+            Val(path)
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
     }
 }
 
-sema_expr_try_core_module_method: fn(receiver: Expr, method: String, method_span: Span, type_args: [Type], args: [CallArg], expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_expr_try_core_module_method: fn(tables: ASTTables, receiver: ExprNode, method: String, method_span: Span, type_args: [Type], args: [CallArg], expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     before: check.diagnostics.len()
     ^unbuilt: SemaCoreUnbuiltCall?{None}
-    checked: sema_expr_core_module_method_checked(receiver, method, method_span, type_args, args, expected, program, environment, ^check, ^unbuilt)
+    checked: sema_expr_core_module_method_checked(tables, receiver, method, method_span, type_args, args, expected, program, environment, ^check, ^unbuilt)
     if checked.handled { sema_call_core_unbuilt_settle(unbuilt, before, ^check.diagnostics) }
     checked
 }
@@ -119,8 +153,8 @@ sema_expr_try_core_module_method: fn(receiver: Expr, method: String, method_span
 // so the call reports once. A directly imported `copy(…)` stays E3103.
 SEMA_CORE_MEM_AUDITED: #run { [String]{"volatile_read", "volatile_write", "copy", "fill", "list_append", "list_copy", "alloc_raw", "free_raw", "mapped", "unmapping", "window"} }
 
-sema_expr_core_module_method_checked: fn(receiver: Expr, method: String, method_span: Span, type_args: [Type], args: [CallArg], expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, unbuilt: ^SemaCoreUnbuiltCall?) -> SemaMethodSpecialCheck {
-    path: sema_expr_core_module_receiver_path(receiver) ?? return SemaMethodSpecialCheck{handled: false, value: None}
+sema_expr_core_module_method_checked: fn(tables: ASTTables, receiver: ExprNode, method: String, method_span: Span, type_args: [Type], args: [CallArg], expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, unbuilt: ^SemaCoreUnbuiltCall?) -> SemaMethodSpecialCheck {
+    path: sema_expr_core_module_receiver_path(tables, check.tables_own, receiver) ?? return SemaMethodSpecialCheck{handled: false, value: None}
     alias: path.alias
     alias_span: path.alias_span
     if !sema_expr_core_module_alias_visible(alias, check.scopes) {
@@ -136,35 +170,35 @@ sema_expr_core_module_method_checked: fn(receiver: Expr, method: String, method_
         }
     }
     nested: path.leaves.len() > 0
-    if sema_call_core_math_exact_crossing(module_name, method, args, program, environment, ^check) == .Val(crossed) {
-        return sema_expr_try_core_module_method(receiver, method, method_span, type_args, crossed, expected, program, environment, ^check)
+    if sema_call_core_math_exact_crossing(tables, module_name, method, args, program, environment, ^check) == .Val(crossed) {
+        return sema_expr_try_core_module_method(tables, receiver, method, method_span, type_args, crossed, expected, program, environment, ^check)
     }
     sema_call_core_unbuilt_note(module_name, method, method_span, program, environment, check, ^unbuilt)
-    guard: sema_call_try_scope_guard(module_name, method, alias, alias_span, args, method_span, expected, program, environment, ^check)
+    guard: sema_call_try_scope_guard(tables, module_name, method, alias, alias_span, args, method_span, expected, program, environment, ^check)
     if guard.handled { return SemaMethodSpecialCheck{handled: true, value: guard.value} }
-    ui: sema_call_try_ui_core_call(module_name, method, alias, alias_span, args, type_args, method_span, expected, program, environment, ^check)
+    ui: sema_call_try_ui_core_call(tables, module_name, method, alias, alias_span, args, type_args, method_span, expected, program, environment, ^check)
     if ui.handled { return SemaMethodSpecialCheck{handled: true, value: ui.value} }
-    form: sema_call_try_web_form(module_name, method, alias, alias_span, args, type_args, method_span, expected, program, environment, ^check)
+    form: sema_call_try_web_form(tables, module_name, method, alias, alias_span, args, type_args, method_span, expected, program, environment, ^check)
     if form.handled { return SemaMethodSpecialCheck{handled: true, value: form.value} }
-    transform: sema_call_try_compute_transform(module_name, method, alias, alias_span, args, type_args, method_span, expected, program, environment, ^check)
+    transform: sema_call_try_compute_transform(tables, module_name, method, alias, alias_span, args, type_args, method_span, expected, program, environment, ^check)
     if transform.handled { return SemaMethodSpecialCheck{handled: true, value: transform.value} }
-    fetched: sema_call_try_comptime_fetch(module_name, method, args, method_span, expected, program, environment, ^check)
+    fetched: sema_call_try_comptime_fetch(tables, module_name, method, args, method_span, expected, program, environment, ^check)
     if fetched.handled { return SemaMethodSpecialCheck{handled: true, value: fetched.value} }
     if !nested {
-        if sema_app_field_error_refused(module_name, method, args, program, environment, ^check) {
+        if sema_app_field_error_refused(tables, module_name, method, args, program, environment, ^check) {
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
-        sema_call_app_device(module_name, method, alias, method_span, args, environment, program, check.context.function_name, ^check.diagnostics)
-        sema_call_perf_name(module_name, method, args, ^check.diagnostics)
-        live: sema_call_try_live(module_name, method, alias, alias_span, args, type_args, method_span, expected, program, environment, ^check)
+        sema_call_app_device(tables, check.tables_own, module_name, method, alias, method_span, args, environment, program, check.context.function_name, ^check.diagnostics)
+        sema_call_perf_name(tables, check.tables_own, module_name, method, args, ^check.diagnostics)
+        live: sema_call_try_live(tables, module_name, method, alias, alias_span, args, type_args, method_span, expected, program, environment, ^check)
         if live.handled { return SemaMethodSpecialCheck{handled: true, value: live.value} }
     }
-    data_query: sema_call_try_data_query(module_name, method, alias, alias_span, args, type_args, method_span, expected, program, environment, ^check)
+    data_query: sema_call_try_data_query(tables, module_name, method, alias, alias_span, args, type_args, method_span, expected, program, environment, ^check)
     if data_query.handled { return SemaMethodSpecialCheck{handled: true, value: data_query.value} }
     // `reactive.signal/derived/computed/autorun` have no Core call record:
     // they check here, not by route.
     if module_name == "core.reactive" && (method == "signal" || method == "derived" || method == "computed" || method == "autorun") {
-        reactive: sema_call_try_reactive_core_call(module_name, method, args, type_args, method_span, expected, program, environment, ^check)
+        reactive: sema_call_try_reactive_core_call(tables, module_name, method, args, type_args, method_span, expected, program, environment, ^check)
         return SemaMethodSpecialCheck{handled: reactive.handled, value: reactive.value}
     }
     if sema_call_core_crypto_expert_gate(module_name, method, method_span, ^check) {
@@ -176,10 +210,10 @@ sema_expr_core_module_method_checked: fn(receiver: Expr, method: String, method_
     variadic: if nested { None } else { sema_call_core_variadic_term(program, environment, ^check, alias, method, args.len(), alias_span) }
     if variadic == .Val(variadic_member) {
         if variadic_member == "progress" {
-            described: sema_call_check_term_progress_iter(args, method_span, expected, program, environment, ^check)
+            described: sema_call_check_term_progress_iter(tables, args, method_span, expected, program, environment, ^check)
             return SemaMethodSpecialCheck{handled: true, value: described.value}
         }
-        printed: sema_call_check_ambient_print(Call{name: "{alias}.{method}", name_span: method_span, type_args: type_args, args: args}, program, environment, ^check)
+        printed: sema_call_check_ambient_print(tables, Call{name: "{alias}.{method}", name_span: method_span, type_args: type_args, args: args}, program, environment, ^check)
         return SemaMethodSpecialCheck{handled: true, value: printed.value}
     }
     diagnostics_before: check.diagnostics.len()
@@ -191,35 +225,35 @@ sema_expr_core_module_method_checked: fn(receiver: Expr, method: String, method_
         return SemaMethodSpecialCheck{handled: false, value: None}
     }
     if route_value == {
-        .SharedSite(lifetime) -> return SemaMethodSpecialCheck{handled: true, value: sema_call_core_global_shared(lifetime, method, type_args, args, method_span, expected, program, environment, ^check)}
+        .SharedSite(lifetime) -> return SemaMethodSpecialCheck{handled: true, value: sema_call_core_global_shared(tables, lifetime, method, type_args, args, method_span, expected, program, environment, ^check)}
         .Source(target) -> {
-            place: sema_call_try_memory_place(target, args, method_span, expected, program, environment, ^check)
+            place: sema_call_try_memory_place(tables, target, args, method_span, expected, program, environment, ^check)
             if place.handled { return place }
             // An audited `core.mem` operation (SEMA_CORE_MEM_AUDITED) outside
             // `#Unsafe` is E3101 at the call, before its arguments are checked.
             audited_operation: module_name == "core.mem" && SEMA_CORE_MEM_AUDITED.contains(method)
             if audited_operation { _: sema_expr_require_unsafe(method, method_span, ^check) }
-            math_abs: sema_call_try_core_math_abs(module_name, method, type_args, args, method_span, expected, program, environment, ^check)
+            math_abs: sema_call_try_core_math_abs(tables, module_name, method, type_args, args, method_span, expected, program, environment, ^check)
             if math_abs.handled {
                 return SemaMethodSpecialCheck{handled: true, value: math_abs.value}
             }
-            float_class: sema_call_try_core_math_float_class(module_name, method, type_args, args, program, environment, ^check)
+            float_class: sema_call_try_core_math_float_class(tables, module_name, method, type_args, args, program, environment, ^check)
             if float_class.handled {
                 return SemaMethodSpecialCheck{handled: true, value: float_class.value}
             }
-            root: sema_call_try_core_math_sqrt(module_name, method, type_args, args, method_span, expected, program, environment, ^check)
+            root: sema_call_try_core_math_sqrt(tables, module_name, method, type_args, args, method_span, expected, program, environment, ^check)
             if root.handled { return SemaMethodSpecialCheck{handled: true, value: root.value} }
-            f32_math: sema_call_try_core_math_f32(module_name, method, type_args, args, method_span, expected, program, environment, ^check)
+            f32_math: sema_call_try_core_math_f32(tables, module_name, method, type_args, args, method_span, expected, program, environment, ^check)
             if f32_math.handled {
                 return SemaMethodSpecialCheck{handled: true, value: f32_math.value}
             }
             // The CSV `query<Row>(path, SQL{…})` checks its literal SQL columns against `Row` (E2420).
             if module_name == "core.db.query" && method == "query" && type_args.len() == 1 && args.len() == 2 {
-                sema_data_check_analytics_sql_schema(type_args[0], args[1].expr, expr_span(args[1].expr), program, environment, ^check)
+                sema_data_check_analytics_sql_schema(tables, type_args[0], args[1].expr, ast_over_expr_span(tables, check.tables_own, args[1].expr), program, environment, ^check)
             }
             check.scopes.ownership_call_depth += 1
             first_fact: check.context.call_facts.len()
-            value: sema_call_core_check_source_owned(target, "{module_name}.{method}", type_args, args, method_span, expected, program, environment, ^check)
+            value: sema_call_core_check_source_owned(tables, target, "{module_name}.{method}", type_args, args, method_span, expected, program, environment, ^check)
             check.scopes.ownership_call_depth -= 1
             if audited_operation {
                 loop index in first_fact..<check.context.call_facts.len() {

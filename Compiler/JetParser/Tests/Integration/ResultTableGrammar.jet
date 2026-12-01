@@ -1,5 +1,5 @@
 use {
-    jet_foundation.[Expr, Func, Program, Type]
+    jet_foundation.[ASTTables, ExprNode, Func, Program, Type, UnOp, ast_expr_bool, ast_expr_ident, ast_expr_if, ast_expr_kind, ast_expr_try, ast_expr_unary, ast_stmt_kind, ast_stmt_val]
     jet_lexer.[lex]
     jet_parser.[parse_tokens]
 }
@@ -11,9 +11,12 @@ result_table_function: fn(program: Program, name: String) -> Func? {
     None
 }
 
-result_table_binding: fn(function: Func, name: String) -> Expr? {
+result_table_binding: fn(tables: ASTTables, function: Func, name: String) -> ExprNode? {
     loop stmt in function.body {
-        if stmt == .Val(binding) && binding.name == name { return Val(binding.init) }
+        if ast_stmt_kind(tables, stmt) == .Val {
+            binding: ast_stmt_val(tables, stmt).binding
+            if binding.name == name { return Val(binding.init) }
+        }
     }
     None
 }
@@ -45,47 +48,33 @@ result_table_binding: fn(function: Func, name: String) -> Expr? {
         },
     )
     run: result_table_function(parsed.program, "run") ?? panic("run")
-    propagated: result_table_binding(run, "propagated") ?? panic("propagated")
+    tables: parsed.program.tables
+    propagated: result_table_binding(tables, run, "propagated") ?? panic("propagated")
+    assert(ast_expr_kind(tables, propagated) == .Ident && ast_expr_ident(tables, propagated).name == "value")
+    noted: result_table_binding(tables, run, "noted") ?? panic("noted")
+    assert(ast_expr_kind(tables, noted) == .Try && ast_expr_try(tables, noted).context != None)
+    chained: result_table_binding(tables, run, "chained") ?? panic("chained")
+    assert(ast_expr_kind(tables, chained) == .OptField)
+    negated: result_table_binding(tables, run, "negated") ?? panic("negated")
     assert(
-        if propagated == {
-            .Ident(name, _, _) -> name == "value"
-            .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
-        },
-    )
-    noted: result_table_binding(run, "noted") ?? panic("noted")
-    assert(
-        if noted == {
-            .Try(_, _, _, .Val(_), _) -> true
-            .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
-        },
-    )
-    chained: result_table_binding(run, "chained") ?? panic("chained")
-    assert(
-        if chained == {
-            .OptField(_, _, _, _, _, _) -> true
-            .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
-        },
-    )
-    negated: result_table_binding(run, "negated") ?? panic("negated")
-    assert(
-        if negated == {
-            .Unary(.Not, inner, _, _) -> if inner == {
-                .Bool(value, _, _) -> value
-                .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
-            }
-            .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
-        },
+        if ast_expr_kind(tables, negated) == .Unary {
+            negation: ast_expr_unary(tables, negated)
+            negation.op == UnOp.Not && ast_expr_kind(tables, negation.operand) == .Bool && ast_expr_bool(tables, negation.operand).value
+        } else { false },
     )
     // #6281: the two-way Result split is an ordinary pattern table.
-    handled: result_table_binding(run, "handled") ?? panic("handled")
-    handled == .If(cond, _, then_value, _, else_value, _, _) ?? panic("handled must stay an exhaustive if expression")
-    assert(cond == .PatternTest(_, _, _, _), "the success arm tests a pattern")
-    then_value == .If(inner_cond, _, _, _, _, _, _) ?? panic("the nested guard table")
-    assert(inner_cond == .Unary(.Not, _, _, _), "the nested guard keeps its negated head")
-    else_value == .If(err_cond, _, failure, _, _, _, _) ?? panic("the failure arm")
-    assert(err_cond == .PatternTest(_, _, _, _), "the failure arm tests a pattern")
-    failure == .Ident(name, _, _) ?? panic("the failure value")
-    assert_eq(name, "error")
+    handled: result_table_binding(tables, run, "handled") ?? panic("handled")
+    if ast_expr_kind(tables, handled) != .If { panic("handled must stay an exhaustive if expression") }
+    table: ast_expr_if(tables, handled)
+    assert(ast_expr_kind(tables, table.cond) == .PatternTest, "the success arm tests a pattern")
+    if ast_expr_kind(tables, table.then_value) != .If { panic("the nested guard table") }
+    inner_cond: ast_expr_if(tables, table.then_value).cond
+    assert(ast_expr_kind(tables, inner_cond) == .Unary && ast_expr_unary(tables, inner_cond).op == UnOp.Not, "the nested guard keeps its negated head")
+    if ast_expr_kind(tables, table.else_value) != .If { panic("the failure arm") }
+    failure_arm: ast_expr_if(tables, table.else_value)
+    assert(ast_expr_kind(tables, failure_arm.cond) == .PatternTest, "the failure arm tests a pattern")
+    if ast_expr_kind(tables, failure_arm.then_value) != .Ident { panic("the failure value") }
+    assert_eq(ast_expr_ident(tables, failure_arm.then_value).name, "error")
 }
 
 result_table_is_pointer_to: fn(ty: Type, element: String) -> Bool {

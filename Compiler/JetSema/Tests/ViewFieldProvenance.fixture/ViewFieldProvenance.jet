@@ -1,7 +1,7 @@
 // Production stored-view bookkeeping and return checking; no host view carrier.
 use {
     jet_driver.[jet_driver_canonical_effect_module]
-    jet_foundation.[AST_NODE_GENERATED, AccessConvention, Binding, DIAGNOSTIC_ERROR, Diagnostic, Expr, ExprField, Marker, Span, Symbol, SymbolKind, SymbolLocalKeys, Type, ViewSource, ViewSourceProjection, compiler_threads_single, effect_vocabulary_module, jet_target_machine_hosted, module_intern, module_none, module_table, symbol_key_text, symbol_local_keys, symbol_local_keys_intern]
+    jet_foundation.[AST_NODE_GENERATED, ASTTables, AccessConvention, Binding, DIAGNOSTIC_ERROR, Diagnostic, ExprField, ExprNode, Marker, Span, Symbol, SymbolKind, SymbolLocalKeys, Type, ViewSource, ViewSourceProjection, ast_add_expr_field, ast_add_expr_ident, ast_add_expr_int, ast_add_expr_slice, ast_add_expr_struct_lit, ast_tables, ast_tables_over, compiler_threads_single, effect_vocabulary_module, jet_target_machine_hosted, module_intern, module_none, module_table, symbol_key_text, symbol_local_keys, symbol_local_keys_intern]
     jet_parser.[parse_source]
     jet_sema.[SemaBuildFacts, SemaComptimeFunctionResult, SemaComptimeItemValue, SemaForeignProviderInput, SemaGraphResult, SemaOwnershipMoveOrigin, SemaOwnershipMovedPlace, SemaRegistrationForeignHandleFacts, SemaRegistrationHostHooks, SemaRegistrationImportEdge, SemaRegistrationModuleInput, SemaRegistrationPackagePolicy, SemaSourceOrigin, SemaSourceSegment, SemaUnitConversion, sema_check_context_init, sema_collect_comptime_declarations, sema_finalize_registration_graph, sema_has_error_since, sema_ownership_clear_moved, sema_ownership_declare_binding, sema_ownership_place_exact, sema_ownership_place_from_expr_inner, sema_ownership_state_init, sema_registration_prepare_graph, sema_scope_declare_local, sema_scope_init, sema_stmt_local_view_facts_for_expr, sema_stmt_record_binding_views, sema_stmt_record_return_views]
 }
@@ -10,7 +10,7 @@ view_field_require: fn(ok: Bool, message: String) {
     if !ok { panic("ViewFieldProvenance: {message}") }
 }
 
-view_field_binding: fn(name: String, value: Expr, ty: Type, span: Span) -> Binding {
+view_field_binding: fn(name: String, value: ExprNode, ty: Type, span: Span) -> Binding {
     Binding{mutable: false, markers: [Marker]{}, reactive_upgrade: false, meta: None, name: name, name_span: span, sigil_span: None, pattern: None, ty: Val(ty), ty_span: None, init: value, is_comptime: false, ct: None, uninit: false, arena_view: false, string_view: false}
 }
 
@@ -23,8 +23,8 @@ view_field_symbol: fn(keys: ^SymbolLocalKeys, name: String, kind: SymbolKind, ty
     Symbol{id: symbol_local_keys_intern(keys, view_field_key(name, kind)), kind: kind, name: name, module_identity: module_none(), owner: Val("window"), span: span, ty: Val(ty), visibility: 0}
 }
 
-view_field_window: fn(value: Expr, span: Span) -> Expr {
-    Expr.StructLit{type_name: "Window", type_args: [Type]{}, import_ns: None, as_trait: None, fields: [ExprField]{ExprField{name: "values", name_span: span, value: value}}, inferred: false, span: span, id: AST_NODE_GENERATED}
+view_field_window: fn(tables: ^ASTTables, value: ^^ExprNode, span: Span) -> ExprNode {
+    ast_add_expr_struct_lit(^tables, "Window", [Type]{}, None, None, [ExprField]{ExprField{name: "values", name_span: span, value: value}}, false, span, AST_NODE_GENERATED)
 }
 
 view_field_case: fn(parameter: Bool, access: AccessConvention, expected: String) {
@@ -45,11 +45,18 @@ view_field_case: fn(parameter: Bool, access: AccessConvention, expected: String)
     sema_ownership_declare_binding(state, owner, parameter)
     if parameter { context.return_view_parameter_keys.push(owner_key.copy()) }
     view_field_require(sema_scope_declare_local(scopes, selected, selected_key, false, AccessConvention.Read, None, false), "range binding is declared")
-    slice: Expr.Slice{base: Expr.Ident{name: "values", span: use_span, id: AST_NODE_GENERATED}, start: Expr.Int{value: 0, span: use_span, width: None, raw: None, id: AST_NODE_GENERATED}, end: Expr.Int{value: 1, span: use_span, width: None, raw: None, id: AST_NODE_GENERATED}, range: None, span: use_span, id: AST_NODE_GENERATED}
+    ^tables: ast_tables()
+    values_name: ast_add_expr_ident(^tables, "values", use_span, AST_NODE_GENERATED)
+    slice_start: ast_add_expr_int(^tables, 0, use_span, None, None, AST_NODE_GENERATED)
+    slice_end: ast_add_expr_int(^tables, 1, use_span, None, None, AST_NODE_GENERATED)
+    slice: ast_add_expr_slice(^tables, values_name.move(), slice_start.move(), slice_end.move(), None, use_span, AST_NODE_GENERATED)
     sema_ownership_declare_binding(state, selected, false)
-    view_field_require(sema_stmt_record_binding_views(view_field_binding("selected", slice, view_type, use_span), view_type, scopes, state, context, diagnostics), "production range binding records its owner")
-    window: view_field_window(Expr.Ident{name: "selected", span: use_span, id: AST_NODE_GENERATED}, use_span)
-    valid: sema_stmt_record_return_views(window, Type.Named{name: "Window"}, scopes, state, context, diagnostics)
+    // The checker's own tables: what the view checks build over the fixture's.
+    ^own: ast_tables_over(tables)
+    view_field_require(sema_stmt_record_binding_views(tables, ^own, view_field_binding("selected", slice, view_type, use_span), view_type, scopes, state, context, diagnostics), "production range binding records its owner")
+    selected_name: ast_add_expr_ident(^tables, "selected", use_span, AST_NODE_GENERATED)
+    window: view_field_window(^tables, selected_name.move(), use_span)
+    valid: sema_stmt_record_return_views(tables, ^own, window, Type.Named{name: "Window"}, scopes, state, context, diagnostics)
     if expected != "" {
         view_field_require(!valid && diagnostics.len() == 1, "unsafe aggregate return is rejected once")
         view_field_require(diagnostics[0].code == "E2305" && diagnostics[0].what == expected, "aggregate diagnostic matches the Rust checker")
@@ -62,8 +69,8 @@ view_field_case: fn(parameter: Bool, access: AccessConvention, expected: String)
     view_field_require(entry.slot == [String]{"values"} && !entry.value.mutable, "canonical output field path and read access")
     view_field_require(entry.value.sources.len() == 1 && entry.value.sources[0].source == ViewSource.Parameter{index: 0}, "caller parameter owns the stored view")
     view_field_require(entry.value.sources[0].projections == [ViewSourceProjection]{ViewSourceProjection.Range}, "range projection survives the aggregate")
-    nested: view_field_window(window, use_span)
-    nested_facts: sema_stmt_local_view_facts_for_expr(nested, scopes, state, context)
+    nested: view_field_window(^tables, window.move(), use_span)
+    nested_facts: sema_stmt_local_view_facts_for_expr(tables, ^own, nested, scopes, state, context)
     view_field_require(nested_facts.len() == 1 && nested_facts[0].slot == [String]{"values", "values"}, "nested aggregate fields preserve every output slot")
 }
 
@@ -168,10 +175,13 @@ view_pattern_reinitialization: fn() {
     ^scopes: sema_scope_init(module_none())
     ^state: sema_ownership_state_init()
     view_field_require(sema_scope_declare_local(scopes, owner, view_field_key("pair", SymbolKind.Local), true, AccessConvention.Read, None, false), "reinit owner declared")
-    base: Expr.Field{base: Expr.Ident{name: "pair", span: span, id: AST_NODE_GENERATED}, member: "inner", span: span, id: AST_NODE_GENERATED}
-    place: sema_ownership_place_from_expr_inner(base, scopes) ?? panic("missing ancestor place")
+    ^tables: ast_tables()
+    pair_name: ast_add_expr_ident(^tables, "pair", span, AST_NODE_GENERATED)
+    base: ast_add_expr_field(^tables, pair_name.move(), "inner", span, AST_NODE_GENERATED)
+    place: sema_ownership_place_from_expr_inner(tables, base, scopes) ?? panic("missing ancestor place")
     state.moved.push(SemaOwnershipMovedPlace{place: place, origin: SemaOwnershipMoveOrigin{span: span, consumer: "consume_inner", share_ty: None}})
-    child: sema_ownership_place_from_expr_inner(Expr.Field{base: base, member: "left", span: span, id: AST_NODE_GENERATED}, scopes) ?? panic("missing child place")
+    child_field: ast_add_expr_field(^tables, base.move(), "left", span, AST_NODE_GENERATED)
+    child: sema_ownership_place_from_expr_inner(tables, child_field, scopes) ?? panic("missing child place")
     sema_ownership_clear_moved(state, child)
     view_field_require(state.moved.len() == 1 && sema_ownership_place_exact(state.moved[0].place, place), "descendant assignment never clears its moved ancestor")
 }

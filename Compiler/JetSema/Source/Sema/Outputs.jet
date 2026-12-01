@@ -2,11 +2,12 @@
 // existing registration graph; collect owned facts before publishing so no
 // graph read survives a write.
 use jet_foundation.[
+    ASTTables,
     ConstDef,
     Diagnostic,
     EnumLitArg,
-    Expr,
     ExprMember,
+    ExprNode,
     Item,
     ModuleID,
     NameTable,
@@ -19,8 +20,14 @@ use jet_foundation.[
     SymbolKind,
     TGenericParam,
     Type,
+    ast_expr_enum_lit,
+    ast_expr_field,
+    ast_expr_ident,
+    ast_expr_kind,
+    ast_expr_span,
+    ast_expr_str,
+    ast_expr_struct_lit,
     diagnostic_from_registry,
-    expr_span,
     failure_contract_of_function,
     module_text,
     name_column,
@@ -107,12 +114,12 @@ SemaOutputFields: struct {
     rows: [Int]{name_column()},
 }
 
-sema_output_fields: fn(args: [EnumLitArg], span: Span, diagnostics: ^[Diagnostic]) -> SemaOutputFields? {
+sema_output_fields: fn(tables: ASTTables, args: [EnumLitArg], span: Span, diagnostics: ^[Diagnostic]) -> SemaOutputFields? {
     ^fields: SemaOutputFields{}
     loop (index, arg) in args {
         if arg == .Named(label, value) {
             if name_column_get(fields.names, fields.rows, label) != None {
-                diagnostics.push(sema_output_error(expr_span(value), "Output field `{label}` is written twice", "one Output field has one checked value", "remove one `{label}:` field"))
+                diagnostics.push(sema_output_error(ast_expr_span(tables, value), "Output field `{label}` is written twice", "one Output field has one checked value", "remove one `{label}:` field"))
                 return None
             }
             name_column_set(^fields.names, ^fields.rows, label, index)
@@ -129,32 +136,37 @@ sema_output_field_index: fn(fields: SemaOutputFields, label: String) -> Int? {
     name_column_get(fields.names, fields.rows, label)
 }
 
-sema_output_field: fn(args: [EnumLitArg], index: Int) -> Expr? {
+sema_output_field: fn(args: [EnumLitArg], index: Int) -> ExprNode? {
     arg: args[index]
     // copy: the Output field is a new owned Expr, while `value` is a payload view of the caller's
     // enum literal argument (a read parameter), which stays in the AST.
     if arg == .Named(_, value) { Val(value.copy()) } else { None }
 }
 
-sema_output_string: fn(value: Expr) -> String? {
-    if value == .Str(parts, _, _) {
-        if parts.len() == 1 {
-            part: parts[0]
+sema_output_string: fn(tables: ASTTables, value: ExprNode) -> String? {
+    if ast_expr_kind(tables, value) == .Str {
+        str_view: ast_expr_str(tables, value)
+        if str_view.parts.len() == 1 {
+            part: str_view.parts[0]
             if part == .Lit(text) { return Val(text.copy()) }
         }
     }
     None
 }
 
-sema_output_path: fn(value: Expr) -> {root: String, root_span: Span, members: [ExprMember]}? {
-    if value == {
-        .Ident(name, span, _) -> Val({members: [ExprMember]{}, root: name.copy(), root_span: span})
-        .Field(base, member, span, _) -> {
-            ^path: sema_output_path(base) ?? return None
-            path.members.push(ExprMember{name: member, span: span})
+sema_output_path: fn(tables: ASTTables, value: ExprNode) -> {root: String, root_span: Span, members: [ExprMember]}? {
+    if ast_expr_kind(tables, value) == {
+        .Ident -> {
+            ident_view: ast_expr_ident(tables, value)
+            Val({members: [ExprMember]{}, root: ident_view.name.move(), root_span: ident_view.span})
+        }
+        .Field -> {
+            field_view: ast_expr_field(tables, value)
+            ^path: sema_output_path(tables, field_view.base) ?? return None
+            path.members.push(ExprMember{name: field_view.member.move(), span: field_view.span})
             Val(path.move())
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
     }
 }
 
@@ -166,12 +178,17 @@ sema_output_import_reference: fn(graph: SemaRegistrationGraph, owner: SemaRegist
     sema_name_reference(span, symbol, Val(SymbolKind.Import))
 }
 
-sema_output_callable_target: fn(graph: SemaRegistrationGraph, declaring_index: Int, entry: Expr, diagnostics: ^[Diagnostic]) -> SemaOutputTarget? {
+sema_output_callable_target: fn(graph: SemaRegistrationGraph, declaring_index: Int, entry: ExprNode, diagnostics: ^[Diagnostic]) -> SemaOutputTarget? {
     owner: graph.modules[declaring_index]
+    tables: owner.program.tables
     ^references: [SemaNameReferenceFact]{}
     ^source_name: String?{None}
     ^resolved: SemaRegistrationResolvedSymbol?{None}
-    if entry == .Ident(name, span, _) {
+    entry_kind: ast_expr_kind(tables, entry)
+    if entry_kind == .Ident {
+        ident_view: ast_expr_ident(tables, entry)
+        name: ident_view.name
+        span: ident_view.span
         if sema_inline_binding_of(owner.inline_bindings.imports, name) == .Val(binding) {
             resolved = sema_registration_lookup_name(graph, owner.module_identity, binding.semantic_name)
             source_name = Val(name.copy())
@@ -196,9 +213,9 @@ sema_output_callable_target: fn(graph: SemaRegistrationGraph, declaring_index: I
             diagnostics.push(sema_output_error(span, "Output entry `{name}` does not resolve to a function", "an Output entry is an ordinary checked function reference, not a text lookup", "define `{name}: fn(...)`, import it, or update `entry:`"))
             return None
         }
-    } else if entry == .Field(_, _, _, _) {
-        path: sema_output_path(entry) ?? {
-            diagnostics.push(sema_output_error(expr_span(entry), "Output entry has no resolvable module owner", "qualified function references use one imported or inline module alias", "write `entry: module_name.function`"))
+    } else if entry_kind == .Field {
+        path: sema_output_path(tables, entry) ?? {
+            diagnostics.push(sema_output_error(ast_expr_span(tables, entry), "Output entry has no resolvable module owner", "qualified function references use one imported or inline module alias", "write `entry: module_name.function`"))
             return None
         }
         loop surface in owner.inline_bindings.modules {
@@ -324,18 +341,18 @@ sema_output_callable_target: fn(graph: SemaRegistrationGraph, declaring_index: I
             }
         }
     } else {
-        diagnostics.push(sema_output_error(expr_span(entry), "Output entry is not a function reference", "text names, calls, and runtime reflection are not Output links", "write a bare or qualified function reference, such as `entry: run`"))
+        diagnostics.push(sema_output_error(ast_expr_span(tables, entry), "Output entry is not a function reference", "text names, calls, and runtime reflection are not Output links", "write a bare or qualified function reference, such as `entry: run`"))
         return None
     }
     symbol: resolved ?? return None
     callable: sema_registration_callable_row_of(graph, sema_resolved_id(graph, symbol)) ?? {
-        diagnostics.push(sema_output_error(expr_span(entry), "Output entry is not a function reference", "text names, calls, and runtime reflection are not Output links", "write a bare or qualified function reference, such as `entry: run`"))
+        diagnostics.push(sema_output_error(ast_expr_span(tables, entry), "Output entry is not a function reference", "text names, calls, and runtime reflection are not Output links", "write a bare or qualified function reference, such as `entry: run`"))
         return None
     }
     if callable == .Function(module_index, function_index) {
         return Val(SemaOutputTarget{module_index: module_index, function_index: function_index, source_name: source_name ?? graph.modules[module_index].functions[function_index].declaration.name.copy(), references: references.move()})
     }
-    diagnostics.push(sema_output_error(expr_span(entry), "Output entry `{sema_resolved_name(graph, symbol)}` is not an ordinary safe Jet function", "package tools invoke checked Jet functions without granting an FFI or unsafe authority boundary", "wrap the boundary in an ordinary safe Jet function and reference that function"))
+    diagnostics.push(sema_output_error(ast_expr_span(tables, entry), "Output entry `{sema_resolved_name(graph, symbol)}` is not an ordinary safe Jet function", "package tools invoke checked Jet functions without granting an FFI or unsafe authority boundary", "wrap the boundary in an ordinary safe Jet function and reference that function"))
     None
 }
 
@@ -440,16 +457,18 @@ sema_output_entry_contract: fn(graph: SemaRegistrationGraph, module_index: Int, 
     false
 }
 
-sema_output_fact: fn(graph: SemaRegistrationGraph, declaring_index: Int, address: String, kind: OutputKind, output_name: String, entry: Expr, diagnostics: ^[Diagnostic]) -> {fact: ResolvedOutput, references: [SemaNameReferenceFact]}? {
+sema_output_fact: fn(graph: SemaRegistrationGraph, declaring_index: Int, address: String, kind: OutputKind, output_name: String, entry: ExprNode, diagnostics: ^[Diagnostic]) -> {fact: ResolvedOutput, references: [SemaNameReferenceFact]}? {
+    tables: graph.modules[declaring_index].program.tables
     ^target: sema_output_callable_target(graph, declaring_index, entry, ^diagnostics) ?? return None
     module_row: graph.modules[target.module_index]
     function: module_row.functions[target.function_index]
     if function.abi.is_extern || function.declaration.is_unsafe {
-        diagnostics.push(sema_output_error(expr_span(entry), "Output entry `{target.source_name}` is not an ordinary safe Jet function", "package tools invoke checked Jet functions without granting an FFI or unsafe authority boundary", "wrap the boundary in an ordinary safe Jet function and reference that function"))
+        diagnostics.push(sema_output_error(ast_expr_span(tables, entry), "Output entry `{target.source_name}` is not an ordinary safe Jet function", "package tools invoke checked Jet functions without granting an FFI or unsafe authority boundary", "wrap the boundary in an ordinary safe Jet function and reference that function"))
         return None
     }
     kind_name: sema_output_kind_name(kind)
-    if !sema_output_entry_contract(graph, target.module_index, function, target.source_name, kind, expr_span(entry), "change `{target.source_name}: fn` to match the {kind_name} contract", ^diagnostics) {
+    entry_span: ast_expr_span(tables, entry)
+    if !sema_output_entry_contract(graph, target.module_index, function, target.source_name, kind, entry_span, "change `{target.source_name}: fn` to match the {kind_name} contract", ^diagnostics) {
         return None
     }
     ^params: [OutputParam]{}
@@ -462,24 +481,25 @@ sema_output_fact: fn(graph: SemaRegistrationGraph, declaring_index: Int, address
     // copy: the ResolvedOutput fact owns its texts. address/output_name are the caller's read
     // parameters, and module_path, source_name and the declaration name/return stay in the
     // read-only graph rows.
-    fact: ResolvedOutput{address: address.copy(), kind: kind, output_name: output_name.copy(), module_id: target.module_index, source_path: module_row.module_path.copy(), source_name: target.source_name, semantic_name: function.declaration.name.copy(), lowered_name: lowered_name.move(), params: params.move(), return_type: function.declaration.return_type.copy(), failure_contract: failure_contract_of_function(function.declaration.return_type, function.declaration.return_type_span), reference: expr_span(entry), definition: function.symbol.span, authority: OutputCallableAuthority.SafeJet, effects: [String]{}, selected: false, selection_reason: "not selected"}
-    target.references.push(sema_name_reference(expr_span(entry), function.symbol, Val(SymbolKind.Function)))
+    fact: ResolvedOutput{address: address.copy(), kind: kind, output_name: output_name.copy(), module_id: target.module_index, source_path: module_row.module_path.copy(), source_name: target.source_name, semantic_name: function.declaration.name.copy(), lowered_name: lowered_name.move(), params: params.move(), return_type: function.declaration.return_type.copy(), failure_contract: failure_contract_of_function(function.declaration.return_type, function.declaration.return_type_span), reference: entry_span, definition: function.symbol.span, authority: OutputCallableAuthority.SafeJet, effects: [String]{}, selected: false, selection_reason: "not selected"}
+    target.references.push(sema_name_reference(entry_span, function.symbol, Val(SymbolKind.Function)))
     Val({fact: fact.move(), references: target.references.move()})
 }
 
 sema_output_default: fn(graph: SemaRegistrationGraph, entry_index: Int, diagnostics: ^[Diagnostic]) -> String? {
+    tables: graph.modules[entry_index].program.tables
     loop item_index in 0..<graph.modules[entry_index].program.items.len() {
         if graph.modules[entry_index].program.items[item_index] == .Const(definition) {
             if definition.ty != (Val(Type.Named{name: "__OutputDefaults"})) { skip }
-            if definition.value == .StructLit(_, _, _, _, fields, _, _, _) {
-                loop field in fields {
+            if ast_expr_kind(tables, definition.value) == .StructLit {
+                loop field in ast_expr_struct_lit(tables, definition.value).fields {
                     if field.name != "run" { skip }
-                    if field.value == .Ident(address, _, _) { return Val(address.copy()) }
-                    diagnostics.push(sema_output_error(expr_span(field.value), "default `run` is not an Output address", "defaults use checked Output references, not text or calls", "write `run: output_name`"))
+                    if ast_expr_kind(tables, field.value) == .Ident { return Val(ast_expr_ident(tables, field.value).name) }
+                    diagnostics.push(sema_output_error(ast_expr_span(tables, field.value), "default `run` is not an Output address", "defaults use checked Output references, not text or calls", "write `run: output_name`"))
                 }
                 return None
             }
-            diagnostics.push(sema_output_error(expr_span(definition.value), "`defaults:` needs one checked record", "Output defaults map singular tool intents to Output addresses", "write `defaults: {{ run: app }}`"))
+            diagnostics.push(sema_output_error(ast_expr_span(tables, definition.value), "`defaults:` needs one checked record", "Output defaults map singular tool intents to Output addresses", "write `defaults: {{ run: app }}`"))
             return None
         }
     }
@@ -511,26 +531,31 @@ sema_output_resolve: fn(graph: ^SemaRegistrationGraph, intent: SemaOutputIntent,
         loop (item_index, item) in module_row.program.items {
             if item == .Const(definition) {
                 if definition.ty != (Val(Type.Named{name: "Output"})) { skip }
-                if definition.value == .EnumLit(_, variant, _, args, _, span, _) {
+                tables: module_row.program.tables
+                if ast_expr_kind(tables, definition.value) == .EnumLit {
+                    enum_view: ast_expr_enum_lit(tables, definition.value)
+                    variant: enum_view.variant
+                    args: enum_view.args
+                    span: enum_view.span
                     kind: sema_output_kind(variant) ?? {
                         diagnostics.push(sema_output_error(span, "`{variant}` is not an Output kind", "Output has exactly seven ratified kinds", "use one of: Library, Executable, Service, Check, Environment, Image, Bundle"))
                         skip
                     }
-                    fields: sema_output_fields(args, span, ^diagnostics) ?? skip
+                    fields: sema_output_fields(tables, args, span, ^diagnostics) ?? skip
                     name_index: sema_output_field_index(fields, "name") ?? {
                         diagnostics.push(sema_output_error(span, "Output is missing `name:`", "every Output has one stable user-facing name", "add `name: \"...\"`"))
                         skip
                     }
                     name_expr: sema_output_field(args, name_index) ?? skip
-                    output_name: sema_output_string(name_expr) ?? {
-                        diagnostics.push(sema_output_error(expr_span(name_expr), "Output `name:` must be fixed text", "graph identity cannot depend on runtime interpolation", "write a plain string literal"))
+                    output_name: sema_output_string(tables, name_expr) ?? {
+                        diagnostics.push(sema_output_error(ast_expr_span(tables, name_expr), "Output `name:` must be fixed text", "graph identity cannot depend on runtime interpolation", "write a plain string literal"))
                         skip
                     }
                     if !sema_output_runnable(kind) {
                         if sema_output_field_index(fields, "entry") == .Val(entry_index) {
                             entry: sema_output_field(args, entry_index) ?? skip
                             kind_name: sema_output_kind_name(kind)
-                            diagnostics.push(sema_output_error(expr_span(entry), "{kind_name} Output is not runnable", "only Executable, Service, and Check link to functions", "remove `entry:` from this Output"))
+                            diagnostics.push(sema_output_error(ast_expr_span(tables, entry), "{kind_name} Output is not runnable", "only Executable, Service, and Check link to functions", "remove `entry:` from this Output"))
                         }
                         skip
                     }
@@ -538,7 +563,7 @@ sema_output_resolve: fn(graph: ^SemaRegistrationGraph, intent: SemaOutputIntent,
                     loop arg in args {
                         if arg == .Named(label, value) {
                             if label == "name" || label == "entry" { skip }
-                            diagnostics.push(sema_output_error(expr_span(value), "`{label}:` is not a runnable Output field", "Executable, Service, and Check Outputs contain only their stable name and checked entry reference", "remove `{label}:` from this Output"))
+                            diagnostics.push(sema_output_error(ast_expr_span(tables, value), "`{label}:` is not a runnable Output field", "Executable, Service, and Check Outputs contain only their stable name and checked entry reference", "remove `{label}:` from this Output"))
                             invalid_field = true
                             break
                         }
@@ -553,7 +578,7 @@ sema_output_resolve: fn(graph: ^SemaRegistrationGraph, intent: SemaOutputIntent,
                     resolved: sema_output_fact(graph, module_index, definition.name, kind, output_name, entry, ^diagnostics) ?? skip
                     rows.push(SemaOutputRow{module_index: module_index, item_index: item_index, fact: resolved.fact.move(), references: resolved.references.move()})
                 } else {
-                    diagnostics.push(sema_output_error(expr_span(definition.value), "Output needs one closed kind", "Output is the closed sum of the seven ratified kinds", "write `.Executable.{{ ... }}`, `.Service.{{ ... }}`, or another Output kind"))
+                    diagnostics.push(sema_output_error(ast_expr_span(tables, definition.value), "Output needs one closed kind", "Output is the closed sum of the seven ratified kinds", "write `.Executable.{{ ... }}`, `.Service.{{ ... }}`, or another Output kind"))
                 }
             }
         }

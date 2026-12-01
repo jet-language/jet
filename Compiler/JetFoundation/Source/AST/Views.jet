@@ -1,0 +1,1598 @@
+// The AST's typed views (Docs/Spec/compiler-data.md). A reader asks a
+// node's kind with `ast_expr_kind`, `ast_stmt_kind` or `ast_pattern_kind`
+// (Nodes.jet), whose values carry no payload, and reads the case it matched
+// through that case's view: `ast_expr_binary(tables, node)` gives an
+// `ExprBinaryView` whose fields are the case's fields, with every child node
+// a handle. A view is a struct, never an enum with payloads, so reading one
+// makes no box:
+//
+//     if ast_expr_kind(tables, node) == {
+//         .Binary -> {
+//             binary: ast_expr_binary(tables, node)
+//             walk(tables, binary.left)
+//         }
+//         else -> {}
+//     }
+//
+// Until the parser writes the AST as columns a handle is the tree node, so a
+// view is read from the node; then it is read from the columns, and no reader
+// changes. Each reader is asked only for the kind its node has: any other kind
+// is a compiler bug, and it panics.
+
+ExprStrView: struct {
+    parts: [StrPart],
+    span: Span,
+    id: Int,
+}
+
+ast_expr_str: fn(_tables: ASTTables, node: ExprNode) -> ExprStrView {
+    if node == .Str(p0, p1, p2) {
+        return ExprStrView{parts: p0.copy(), span: p1, id: p2}
+    }
+    panic("ast_expr_str: the node is not a Str")
+}
+
+ExprStrMatchLitView: struct {
+    parts: [StrMatchPart],
+    span: Span,
+    id: Int,
+}
+
+ast_expr_str_match_lit: fn(_tables: ASTTables, node: ExprNode) -> ExprStrMatchLitView {
+    if node == .StrMatchLit(p0, p1, p2) {
+        return ExprStrMatchLitView{parts: p0.copy(), span: p1, id: p2}
+    }
+    panic("ast_expr_str_match_lit: the node is not a StrMatchLit")
+}
+
+ExprBinMatchLitView: struct {
+    parts: [BinMatchPart],
+    span: Span,
+    id: Int,
+}
+
+ast_expr_bin_match_lit: fn(_tables: ASTTables, node: ExprNode) -> ExprBinMatchLitView {
+    if node == .BinMatchLit(p0, p1, p2) {
+        return ExprBinMatchLitView{parts: p0.copy(), span: p1, id: p2}
+    }
+    panic("ast_expr_bin_match_lit: the node is not a BinMatchLit")
+}
+
+ExprIntView: struct {
+    value: Int,
+    span: Span,
+    width: IntegerWidth?,
+    raw: String?,
+    id: Int,
+}
+
+ast_expr_int: fn(_tables: ASTTables, node: ExprNode) -> ExprIntView {
+    if node == .Int(p0, p1, p2, p3, p4) {
+        return ExprIntView{value: p0, span: p1, width: p2, raw: p3.copy(), id: p4}
+    }
+    panic("ast_expr_int: the node is not a Int")
+}
+
+ExprFloatView: struct {
+    value: Float,
+    span: Span,
+    is_f32: Bool,
+    raw: String?,
+    id: Int,
+}
+
+ast_expr_float: fn(_tables: ASTTables, node: ExprNode) -> ExprFloatView {
+    if node == .Float(p0, p1, p2, p3, p4) {
+        return ExprFloatView{value: p0, span: p1, is_f32: p2, raw: p3.copy(), id: p4}
+    }
+    panic("ast_expr_float: the node is not a Float")
+}
+
+ExprBoolView: struct {
+    value: Bool,
+    span: Span,
+    id: Int,
+}
+
+ast_expr_bool: fn(_tables: ASTTables, node: ExprNode) -> ExprBoolView {
+    if node == .Bool(p0, p1, p2) {
+        return ExprBoolView{value: p0, span: p1, id: p2}
+    }
+    panic("ast_expr_bool: the node is not a Bool")
+}
+
+ExprUnitView: struct {
+    span: Span,
+    id: Int,
+}
+
+ast_expr_unit: fn(_tables: ASTTables, node: ExprNode) -> ExprUnitView {
+    if node == .Unit(p0, p1) {
+        return ExprUnitView{span: p0, id: p1}
+    }
+    panic("ast_expr_unit: the node is not a Unit")
+}
+
+ExprCharView: struct {
+    value: String,
+    span: Span,
+    id: Int,
+}
+
+ast_expr_char: fn(_tables: ASTTables, node: ExprNode) -> ExprCharView {
+    if node == .Char(p0, p1, p2) {
+        return ExprCharView{value: p0.copy(), span: p1, id: p2}
+    }
+    panic("ast_expr_char: the node is not a Char")
+}
+
+ExprListLitView: struct {
+    elements: [ExprNode],
+    span: Span,
+    id: Int,
+}
+
+ast_expr_list_lit: fn(_tables: ASTTables, node: ExprNode) -> ExprListLitView {
+    if node == .ListLit(p0, p1, p2) {
+        return ExprListLitView{elements: p0.copy(), span: p1, id: p2}
+    }
+    panic("ast_expr_list_lit: the node is not a ListLit")
+}
+
+ExprMemberSpreadView: struct {
+    base: ExprNode,
+    members: [ExprMember],
+    span: Span,
+    id: Int,
+}
+
+ast_expr_member_spread: fn(_tables: ASTTables, node: ExprNode) -> ExprMemberSpreadView {
+    if node == .MemberSpread(p0, p1, p2, p3) {
+        return ExprMemberSpreadView{base: p0.copy(), members: p1.copy(), span: p2, id: p3}
+    }
+    panic("ast_expr_member_spread: the node is not a MemberSpread")
+}
+
+ExprSpreadView: struct {
+    value: ExprNode,
+    span: Span,
+    id: Int,
+}
+
+ast_expr_spread: fn(_tables: ASTTables, node: ExprNode) -> ExprSpreadView {
+    if node == .Spread(p0, p1, p2) {
+        return ExprSpreadView{value: p0.copy(), span: p1, id: p2}
+    }
+    panic("ast_expr_spread: the node is not a Spread")
+}
+
+ExprMapLitView: struct {
+    entries: [ExprPair],
+    span: Span,
+    id: Int,
+}
+
+ast_expr_map_lit: fn(_tables: ASTTables, node: ExprNode) -> ExprMapLitView {
+    if node == .MapLit(p0, p1, p2) {
+        return ExprMapLitView{entries: p0.copy(), span: p1, id: p2}
+    }
+    panic("ast_expr_map_lit: the node is not a MapLit")
+}
+
+ExprIndexView: struct {
+    base: ExprNode,
+    index: ExprNode,
+    span: Span,
+    kind: IndexKind,
+    id: Int,
+}
+
+ast_expr_index: fn(_tables: ASTTables, node: ExprNode) -> ExprIndexView {
+    if node == .Index(p0, p1, p2, p3, p4) {
+        return ExprIndexView{base: p0.copy(), index: p1.copy(), span: p2, kind: p3.copy(), id: p4}
+    }
+    panic("ast_expr_index: the node is not a Index")
+}
+
+ExprSliceView: struct {
+    base: ExprNode,
+    start: ExprNode,
+    end: ExprNode,
+    range: ExprNode?,
+    span: Span,
+    id: Int,
+}
+
+ast_expr_slice: fn(_tables: ASTTables, node: ExprNode) -> ExprSliceView {
+    if node == .Slice(p0, p1, p2, p3, p4, p5) {
+        return ExprSliceView{base: p0.copy(), start: p1.copy(), end: p2.copy(), range: p3.copy(), span: p4, id: p5}
+    }
+    panic("ast_expr_slice: the node is not a Slice")
+}
+
+ExprRangeView: struct {
+    start: ExprNode,
+    end: ExprNode,
+    exclusive: Bool,
+    span: Span,
+    id: Int,
+}
+
+ast_expr_range: fn(_tables: ASTTables, node: ExprNode) -> ExprRangeView {
+    if node == .Range(p0, p1, p2, p3, p4) {
+        return ExprRangeView{start: p0.copy(), end: p1.copy(), exclusive: p2, span: p3, id: p4}
+    }
+    panic("ast_expr_range: the node is not a Range")
+}
+
+ExprIdentView: struct {
+    name: String,
+    span: Span,
+    id: Int,
+}
+
+ast_expr_ident: fn(_tables: ASTTables, node: ExprNode) -> ExprIdentView {
+    if node == .Ident(p0, p1, p2) {
+        return ExprIdentView{name: p0.copy(), span: p1, id: p2}
+    }
+    panic("ast_expr_ident: the node is not a Ident")
+}
+
+ExprCallView: struct {
+    call: Call,
+    id: Int,
+}
+
+ast_expr_call: fn(_tables: ASTTables, node: ExprNode) -> ExprCallView {
+    if node == .Call(p0, p1) {
+        return ExprCallView{call: p0.copy(), id: p1}
+    }
+    panic("ast_expr_call: the node is not a Call")
+}
+
+ExprUnaryView: struct {
+    op: UnOp,
+    operand: ExprNode,
+    span: Span,
+    id: Int,
+}
+
+ast_expr_unary: fn(_tables: ASTTables, node: ExprNode) -> ExprUnaryView {
+    if node == .Unary(p0, p1, p2, p3) {
+        return ExprUnaryView{op: p0, operand: p1.copy(), span: p2, id: p3}
+    }
+    panic("ast_expr_unary: the node is not a Unary")
+}
+
+ExprBinaryView: struct {
+    op: BinOp,
+    left: ExprNode,
+    right: ExprNode,
+    span: Span,
+    id: Int,
+}
+
+ast_expr_binary: fn(_tables: ASTTables, node: ExprNode) -> ExprBinaryView {
+    if node == .Binary(p0, p1, p2, p3, p4) {
+        return ExprBinaryView{op: p0, left: p1.copy(), right: p2.copy(), span: p3, id: p4}
+    }
+    panic("ast_expr_binary: the node is not a Binary")
+}
+
+ExprCompareChainView: struct {
+    operands: [ExprNode],
+    ops: [BinOp],
+    hooks: [Bool],
+    span: Span,
+    id: Int,
+}
+
+ast_expr_compare_chain: fn(_tables: ASTTables, node: ExprNode) -> ExprCompareChainView {
+    if node == .CompareChain(p0, p1, p2, p3, p4) {
+        return ExprCompareChainView{operands: p0.copy(), ops: p1.copy(), hooks: p2.copy(), span: p3, id: p4}
+    }
+    panic("ast_expr_compare_chain: the node is not a CompareChain")
+}
+
+ExprUnitLitView: struct {
+    raw: String,
+    int: Int?,
+    float: Float?,
+    suffix: String,
+    suffix_span: Span,
+    span: Span,
+    id: Int,
+}
+
+ast_expr_unit_lit: fn(_tables: ASTTables, node: ExprNode) -> ExprUnitLitView {
+    if node == .UnitLit(p0, p1, p2, p3, p4, p5, p6) {
+        return ExprUnitLitView{raw: p0.copy(), int: p1, float: p2, suffix: p3.copy(), suffix_span: p4, span: p5, id: p6}
+    }
+    panic("ast_expr_unit_lit: the node is not a UnitLit")
+}
+
+ExprDerefView: struct {
+    value: ExprNode,
+    span: Span,
+    id: Int,
+}
+
+ast_expr_deref: fn(_tables: ASTTables, node: ExprNode) -> ExprDerefView {
+    if node == .Deref(p0, p1, p2) {
+        return ExprDerefView{value: p0.copy(), span: p1, id: p2}
+    }
+    panic("ast_expr_deref: the node is not a Deref")
+}
+
+ExprRawOfView: struct {
+    value: ExprNode,
+    span: Span,
+    id: Int,
+}
+
+ast_expr_raw_of: fn(_tables: ASTTables, node: ExprNode) -> ExprRawOfView {
+    if node == .RawOf(p0, p1, p2) {
+        return ExprRawOfView{value: p0.copy(), span: p1, id: p2}
+    }
+    panic("ast_expr_raw_of: the node is not a RawOf")
+}
+
+ExprCopyView: struct {
+    value: ExprNode,
+    span: Span,
+    id: Int,
+}
+
+ast_expr_copy: fn(_tables: ASTTables, node: ExprNode) -> ExprCopyView {
+    if node == .Copy(p0, p1, p2) {
+        return ExprCopyView{value: p0.copy(), span: p1, id: p2}
+    }
+    panic("ast_expr_copy: the node is not a Copy")
+}
+
+ExprPlaceView: struct {
+    value: ExprNode,
+    access: PlaceAccess,
+    span: Span,
+    id: Int,
+}
+
+ast_expr_place: fn(_tables: ASTTables, node: ExprNode) -> ExprPlaceView {
+    if node == .Place(p0, p1, p2, p3) {
+        return ExprPlaceView{value: p0.copy(), access: p1, span: p2, id: p3}
+    }
+    panic("ast_expr_place: the node is not a Place")
+}
+
+ExprFieldView: struct {
+    base: ExprNode,
+    member: String,
+    span: Span,
+    id: Int,
+}
+
+ast_expr_field: fn(_tables: ASTTables, node: ExprNode) -> ExprFieldView {
+    if node == .Field(p0, p1, p2, p3) {
+        return ExprFieldView{base: p0.copy(), member: p1.copy(), span: p2, id: p3}
+    }
+    panic("ast_expr_field: the node is not a Field")
+}
+
+ExprOptFieldView: struct {
+    base: ExprNode,
+    member: String,
+    member_span: Span,
+    flatten: Bool,
+    span: Span,
+    id: Int,
+}
+
+ast_expr_opt_field: fn(_tables: ASTTables, node: ExprNode) -> ExprOptFieldView {
+    if node == .OptField(p0, p1, p2, p3, p4, p5) {
+        return ExprOptFieldView{base: p0.copy(), member: p1.copy(), member_span: p2, flatten: p3, span: p4, id: p5}
+    }
+    panic("ast_expr_opt_field: the node is not a OptField")
+}
+
+ExprMethodCallView: struct {
+    receiver: ExprNode,
+    method: String,
+    method_span: Span,
+    owner_type_args: [Type],
+    type_args: [Type],
+    args: [CallArg],
+    id: Int,
+}
+
+ast_expr_method_call: fn(_tables: ASTTables, node: ExprNode) -> ExprMethodCallView {
+    if node == .MethodCall(p0, p1, p2, p3, p4, p5, p6) {
+        return ExprMethodCallView{receiver: p0.copy(), method: p1.copy(), method_span: p2, owner_type_args: p3.copy(), type_args: p4.copy(), args: p5.copy(), id: p6}
+    }
+    panic("ast_expr_method_call: the node is not a MethodCall")
+}
+
+ExprOptMethodCallView: struct {
+    receiver: ExprNode,
+    method: String,
+    method_span: Span,
+    type_args: [Type],
+    args: [CallArg],
+    span: Span,
+    id: Int,
+}
+
+ast_expr_opt_method_call: fn(_tables: ASTTables, node: ExprNode) -> ExprOptMethodCallView {
+    if node == .OptMethodCall(p0, p1, p2, p3, p4, p5, p6) {
+        return ExprOptMethodCallView{receiver: p0.copy(), method: p1.copy(), method_span: p2, type_args: p3.copy(), args: p4.copy(), span: p5, id: p6}
+    }
+    panic("ast_expr_opt_method_call: the node is not a OptMethodCall")
+}
+
+ExprStructLitView: struct {
+    type_name: String,
+    type_args: [Type],
+    import_ns: String?,
+    as_trait: String?,
+    fields: [ExprField],
+    inferred: Bool,
+    span: Span,
+    id: Int,
+}
+
+ast_expr_struct_lit: fn(_tables: ASTTables, node: ExprNode) -> ExprStructLitView {
+    if node == .StructLit(p0, p1, p2, p3, p4, p5, p6, p7) {
+        return ExprStructLitView{type_name: p0.copy(), type_args: p1.copy(), import_ns: p2.copy(), as_trait: p3.copy(), fields: p4.copy(), inferred: p5, span: p6, id: p7}
+    }
+    panic("ast_expr_struct_lit: the node is not a StructLit")
+}
+
+ExprTypedLitView: struct {
+    head: Type?,
+    body: TypedLitBody,
+    span: Span,
+    id: Int,
+}
+
+ast_expr_typed_lit: fn(_tables: ASTTables, node: ExprNode) -> ExprTypedLitView {
+    if node == .TypedLit(p0, p1, p2, p3) {
+        return ExprTypedLitView{head: p0.copy(), body: p1.copy(), span: p2, id: p3}
+    }
+    panic("ast_expr_typed_lit: the node is not a TypedLit")
+}
+
+ExprEnumLitView: struct {
+    type_name: String,
+    variant: String,
+    variant_span: Span?,
+    args: [EnumLitArg],
+    leading_dot: Bool,
+    span: Span,
+    id: Int,
+}
+
+ast_expr_enum_lit: fn(_tables: ASTTables, node: ExprNode) -> ExprEnumLitView {
+    if node == .EnumLit(p0, p1, p2, p3, p4, p5, p6) {
+        return ExprEnumLitView{type_name: p0.copy(), variant: p1.copy(), variant_span: p2, args: p3.copy(), leading_dot: p4, span: p5, id: p6}
+    }
+    panic("ast_expr_enum_lit: the node is not a EnumLit")
+}
+
+ExprTaintedView: struct {
+    value: ExprNode,
+    tag: String?,
+    span: Span,
+    id: Int,
+}
+
+ast_expr_tainted: fn(_tables: ASTTables, node: ExprNode) -> ExprTaintedView {
+    if node == .Tainted(p0, p1, p2, p3) {
+        return ExprTaintedView{value: p0.copy(), tag: p1.copy(), span: p2, id: p3}
+    }
+    panic("ast_expr_tainted: the node is not a Tainted")
+}
+
+ExprPresentView: struct {
+    value: ExprNode,
+    span: Span,
+    id: Int,
+}
+
+ast_expr_present: fn(_tables: ASTTables, node: ExprNode) -> ExprPresentView {
+    if node == .Present(p0, p1, p2) {
+        return ExprPresentView{value: p0.copy(), span: p1, id: p2}
+    }
+    panic("ast_expr_present: the node is not a Present")
+}
+
+ExprAbsentView: struct {
+    span: Span,
+    id: Int,
+}
+
+ast_expr_absent: fn(_tables: ASTTables, node: ExprNode) -> ExprAbsentView {
+    if node == .Absent(p0, p1) {
+        return ExprAbsentView{span: p0, id: p1}
+    }
+    panic("ast_expr_absent: the node is not a Absent")
+}
+
+ExprTodoView: struct {
+    span: Span,
+    expected_type: String?,
+    id: Int,
+}
+
+ast_expr_todo: fn(_tables: ASTTables, node: ExprNode) -> ExprTodoView {
+    if node == .Todo(p0, p1, p2) {
+        return ExprTodoView{span: p0, expected_type: p1.copy(), id: p2}
+    }
+    panic("ast_expr_todo: the node is not a Todo")
+}
+
+ExprNoElseView: struct {
+    span: Span,
+    id: Int,
+}
+
+ast_expr_no_else: fn(_tables: ASTTables, node: ExprNode) -> ExprNoElseView {
+    if node == .NoElse(p0, p1) {
+        return ExprNoElseView{span: p0, id: p1}
+    }
+    panic("ast_expr_no_else: the node is not a NoElse")
+}
+
+ExprPatternTestView: struct {
+    subject: ExprNode,
+    pattern: PatternNode,
+    span: Span,
+    id: Int,
+}
+
+ast_expr_pattern_test: fn(_tables: ASTTables, node: ExprNode) -> ExprPatternTestView {
+    if node == .PatternTest(p0, p1, p2, p3) {
+        return ExprPatternTestView{subject: p0.copy(), pattern: p1.copy(), span: p2, id: p3}
+    }
+    panic("ast_expr_pattern_test: the node is not a PatternTest")
+}
+
+ExprOkView: struct {
+    value: ExprNode,
+    span: Span,
+    id: Int,
+}
+
+ast_expr_ok: fn(_tables: ASTTables, node: ExprNode) -> ExprOkView {
+    if node == .Ok(p0, p1, p2) {
+        return ExprOkView{value: p0.copy(), span: p1, id: p2}
+    }
+    panic("ast_expr_ok: the node is not a Ok")
+}
+
+ExprErrView: struct {
+    value: ExprNode,
+    span: Span,
+    id: Int,
+}
+
+ast_expr_err: fn(_tables: ASTTables, node: ExprNode) -> ExprErrView {
+    if node == .Err(p0, p1, p2) {
+        return ExprErrView{value: p0.copy(), span: p1, id: p2}
+    }
+    panic("ast_expr_err: the node is not a Err")
+}
+
+ExprTryView: struct {
+    value: ExprNode,
+    span: Span,
+    conversion: TryConvert,
+    context: ExprNode?,
+    is_option: Bool,
+    id: Int,
+}
+
+ast_expr_try: fn(_tables: ASTTables, node: ExprNode) -> ExprTryView {
+    if node == .Try(p0, p1, p2, p3, p4, p5) {
+        return ExprTryView{value: p0.copy(), span: p1, conversion: p2.copy(), context: p3.copy(), is_option: p4, id: p5}
+    }
+    panic("ast_expr_try: the node is not a Try")
+}
+
+ExprOrFallbackView: struct {
+    value: ExprNode,
+    fallback: OrFallback,
+    is_option: Bool,
+    span: Span,
+    id: Int,
+}
+
+ast_expr_or_fallback: fn(_tables: ASTTables, node: ExprNode) -> ExprOrFallbackView {
+    if node == .OrFallback(p0, p1, p2, p3, p4) {
+        return ExprOrFallbackView{value: p0.copy(), fallback: p1.copy(), is_option: p2, span: p3, id: p4}
+    }
+    panic("ast_expr_or_fallback: the node is not a OrFallback")
+}
+
+ExprIfView: struct {
+    cond: ExprNode,
+    then_body: [StmtNode],
+    then_value: ExprNode,
+    else_body: [StmtNode],
+    else_value: ExprNode,
+    span: Span,
+    id: Int,
+}
+
+ast_expr_if: fn(_tables: ASTTables, node: ExprNode) -> ExprIfView {
+    if node == .If(p0, p1, p2, p3, p4, p5, p6) {
+        return ExprIfView{cond: p0.copy(), then_body: p1.copy(), then_value: p2.copy(), else_body: p3.copy(), else_value: p4.copy(), span: p5, id: p6}
+    }
+    panic("ast_expr_if: the node is not a If")
+}
+
+ExprTupleLitView: struct {
+    fields: [TupleField],
+    span: Span,
+    ty: Type?,
+    id: Int,
+}
+
+ast_expr_tuple_lit: fn(_tables: ASTTables, node: ExprNode) -> ExprTupleLitView {
+    if node == .TupleLit(p0, p1, p2, p3) {
+        return ExprTupleLitView{fields: p0.copy(), span: p1, ty: p2.copy(), id: p3}
+    }
+    panic("ast_expr_tuple_lit: the node is not a TupleLit")
+}
+
+ExprLambdaView: struct {
+    lambda: Lambda,
+    id: Int,
+}
+
+ast_expr_lambda: fn(_tables: ASTTables, node: ExprNode) -> ExprLambdaView {
+    if node == .Lambda(p0, p1) {
+        return ExprLambdaView{lambda: p0.copy(), id: p1}
+    }
+    panic("ast_expr_lambda: the node is not a Lambda")
+}
+
+ExprCallValueView: struct {
+    callee: ExprNode,
+    args: [CallArg],
+    span: Span,
+    id: Int,
+}
+
+ast_expr_call_value: fn(_tables: ASTTables, node: ExprNode) -> ExprCallValueView {
+    if node == .CallValue(p0, p1, p2, p3) {
+        return ExprCallValueView{callee: p0.copy(), args: p1.copy(), span: p2, id: p3}
+    }
+    panic("ast_expr_call_value: the node is not a CallValue")
+}
+
+ExprPtrFromAddrView: struct {
+    alias: String,
+    alias_span: Span,
+    elem: Type,
+    addr: ExprNode,
+    span: Span,
+    id: Int,
+}
+
+ast_expr_ptr_from_addr: fn(_tables: ASTTables, node: ExprNode) -> ExprPtrFromAddrView {
+    if node == .PtrFromAddr(p0, p1, p2, p3, p4, p5) {
+        return ExprPtrFromAddrView{alias: p0.copy(), alias_span: p1, elem: p2.copy(), addr: p3.copy(), span: p4, id: p5}
+    }
+    panic("ast_expr_ptr_from_addr: the node is not a PtrFromAddr")
+}
+
+ExprComptimeNameView: struct {
+    name: String,
+    span: Span,
+    value: CtValue?,
+    id: Int,
+}
+
+ast_expr_comptime_name: fn(_tables: ASTTables, node: ExprNode) -> ExprComptimeNameView {
+    if node == .ComptimeName(p0, p1, p2, p3) {
+        return ExprComptimeNameView{name: p0.copy(), span: p1, value: p2.copy(), id: p3}
+    }
+    panic("ast_expr_comptime_name: the node is not a ComptimeName")
+}
+
+ExprTypeValueView: struct {
+    ty: Type,
+    span: Span,
+    id: Int,
+}
+
+ast_expr_type_value: fn(_tables: ASTTables, node: ExprNode) -> ExprTypeValueView {
+    if node == .TypeValue(p0, p1, p2) {
+        return ExprTypeValueView{ty: p0.copy(), span: p1, id: p2}
+    }
+    panic("ast_expr_type_value: the node is not a TypeValue")
+}
+
+ExprParenView: struct {
+    value: ExprNode,
+    span: Span,
+    id: Int,
+}
+
+ast_expr_paren: fn(_tables: ASTTables, node: ExprNode) -> ExprParenView {
+    if node == .Paren(p0, p1, p2) {
+        return ExprParenView{value: p0.copy(), span: p1, id: p2}
+    }
+    panic("ast_expr_paren: the node is not a Paren")
+}
+
+ExprPipeView: struct {
+    head: ExprNode,
+    steps: [PipeStep],
+    span: Span,
+    id: Int,
+}
+
+ast_expr_pipe: fn(_tables: ASTTables, node: ExprNode) -> ExprPipeView {
+    if node == .Pipe(p0, p1, p2, p3) {
+        return ExprPipeView{head: p0.copy(), steps: p1.copy(), span: p2, id: p3}
+    }
+    panic("ast_expr_pipe: the node is not a Pipe")
+}
+
+StmtExprView: struct {
+    expr: ExprNode,
+}
+
+ast_stmt_expr: fn(_tables: ASTTables, node: StmtNode) -> StmtExprView {
+    if node == .Expr(p0) {
+        return StmtExprView{expr: p0.copy()}
+    }
+    panic("ast_stmt_expr: the node is not a Expr")
+}
+
+StmtValView: struct {
+    binding: Binding,
+}
+
+ast_stmt_val: fn(_tables: ASTTables, node: StmtNode) -> StmtValView {
+    if node == .Val(p0) {
+        return StmtValView{binding: p0.copy()}
+    }
+    panic("ast_stmt_val: the node is not a Val")
+}
+
+StmtAssignView: struct {
+    target: LValue,
+    op: BinOp?,
+    op_span: Span,
+    value: ExprNode,
+}
+
+ast_stmt_assign: fn(_tables: ASTTables, node: StmtNode) -> StmtAssignView {
+    if node == .Assign(p0, p1, p2, p3) {
+        return StmtAssignView{target: p0.copy(), op: p1, op_span: p2, value: p3.copy()}
+    }
+    panic("ast_stmt_assign: the node is not a Assign")
+}
+
+StmtReturnView: struct {
+    value: ExprNode?,
+    span: Span,
+}
+
+ast_stmt_return: fn(_tables: ASTTables, node: StmtNode) -> StmtReturnView {
+    if node == .Return(p0, p1) {
+        return StmtReturnView{value: p0.copy(), span: p1}
+    }
+    panic("ast_stmt_return: the node is not a Return")
+}
+
+StmtWhileView: struct {
+    cond: ExprNode,
+    body: [StmtNode],
+    span: Span,
+    arrow_body: Bool,
+    label: NamedSpan?,
+}
+
+ast_stmt_while: fn(_tables: ASTTables, node: StmtNode) -> StmtWhileView {
+    if node == .While(p0, p1, p2, p3, p4) {
+        return StmtWhileView{cond: p0.copy(), body: p1.copy(), span: p2, arrow_body: p3, label: p4.copy()}
+    }
+    panic("ast_stmt_while: the node is not a While")
+}
+
+StmtForView: struct {
+    var: String,
+    var_span: Span,
+    var2: NamedSpan?,
+    kind: ForKind,
+    body: [StmtNode],
+    span: Span,
+    arrow_body: Bool,
+    label: NamedSpan?,
+    auto_vectorization: AutoVectorizationFacts?,
+}
+
+ast_stmt_for: fn(_tables: ASTTables, node: StmtNode) -> StmtForView {
+    if node == .For(p0, p1, p2, p3, p4, p5, p6, p7, p8) {
+        return StmtForView{var: p0.copy(), var_span: p1, var2: p2.copy(), kind: p3.copy(), body: p4.copy(), span: p5, arrow_body: p6, label: p7.copy(), auto_vectorization: p8.copy()}
+    }
+    panic("ast_stmt_for: the node is not a For")
+}
+
+StmtSwitchView: struct {
+    subject: ExprNode,
+    arms: [SwitchArm],
+    else_body: [StmtNode]?,
+    span: Span,
+}
+
+ast_stmt_switch: fn(_tables: ASTTables, node: StmtNode) -> StmtSwitchView {
+    if node == .Switch(p0, p1, p2, p3) {
+        return StmtSwitchView{subject: p0.copy(), arms: p1.copy(), else_body: p2.copy(), span: p3}
+    }
+    panic("ast_stmt_switch: the node is not a Switch")
+}
+
+StmtBreakView: struct {
+    span: Span,
+}
+
+ast_stmt_break: fn(_tables: ASTTables, node: StmtNode) -> StmtBreakView {
+    if node == .Break(p0) {
+        return StmtBreakView{span: p0}
+    }
+    panic("ast_stmt_break: the node is not a Break")
+}
+
+StmtBreakValueView: struct {
+    value: ExprNode,
+    span: Span,
+}
+
+ast_stmt_break_value: fn(_tables: ASTTables, node: StmtNode) -> StmtBreakValueView {
+    if node == .BreakValue(p0, p1) {
+        return StmtBreakValueView{value: p0.copy(), span: p1}
+    }
+    panic("ast_stmt_break_value: the node is not a BreakValue")
+}
+
+StmtContinueView: struct {
+    span: Span,
+}
+
+ast_stmt_continue: fn(_tables: ASTTables, node: StmtNode) -> StmtContinueView {
+    if node == .Continue(p0) {
+        return StmtContinueView{span: p0}
+    }
+    panic("ast_stmt_continue: the node is not a Continue")
+}
+
+StmtBreakLabelView: struct {
+    name: String,
+    span: Span,
+}
+
+ast_stmt_break_label: fn(_tables: ASTTables, node: StmtNode) -> StmtBreakLabelView {
+    if node == .BreakLabel(p0, p1) {
+        return StmtBreakLabelView{name: p0.copy(), span: p1}
+    }
+    panic("ast_stmt_break_label: the node is not a BreakLabel")
+}
+
+StmtBreakLabelValueView: struct {
+    name: String,
+    name_span: Span,
+    value: ExprNode,
+    span: Span,
+}
+
+ast_stmt_break_label_value: fn(_tables: ASTTables, node: StmtNode) -> StmtBreakLabelValueView {
+    if node == .BreakLabelValue(p0, p1, p2, p3) {
+        return StmtBreakLabelValueView{name: p0.copy(), name_span: p1, value: p2.copy(), span: p3}
+    }
+    panic("ast_stmt_break_label_value: the node is not a BreakLabelValue")
+}
+
+StmtContinueLabelView: struct {
+    name: String,
+    span: Span,
+}
+
+ast_stmt_continue_label: fn(_tables: ASTTables, node: StmtNode) -> StmtContinueLabelView {
+    if node == .ContinueLabel(p0, p1) {
+        return StmtContinueLabelView{name: p0.copy(), span: p1}
+    }
+    panic("ast_stmt_continue_label: the node is not a ContinueLabel")
+}
+
+StmtLoopView: struct {
+    body: [StmtNode],
+    span: Span,
+    arrow_body: Bool,
+    label: NamedSpan?,
+}
+
+ast_stmt_loop: fn(_tables: ASTTables, node: StmtNode) -> StmtLoopView {
+    if node == .Loop(p0, p1, p2, p3) {
+        return StmtLoopView{body: p0.copy(), span: p1, arrow_body: p2, label: p3.copy()}
+    }
+    panic("ast_stmt_loop: the node is not a Loop")
+}
+
+StmtCountedLoopView: struct {
+    init: Binding,
+    cond: ExprNode,
+    step: StmtNode?,
+    body: [StmtNode],
+    span: Span,
+    arrow_body: Bool,
+    label: NamedSpan?,
+}
+
+ast_stmt_counted_loop: fn(_tables: ASTTables, node: StmtNode) -> StmtCountedLoopView {
+    if node == .CountedLoop(p0, p1, p2, p3, p4, p5, p6) {
+        return StmtCountedLoopView{init: p0.copy(), cond: p1.copy(), step: p2.copy(), body: p3.copy(), span: p4, arrow_body: p5, label: p6.copy()}
+    }
+    panic("ast_stmt_counted_loop: the node is not a CountedLoop")
+}
+
+StmtUnsafeView: struct {
+    audit: String?,
+    audit_expr: ExprNode?,
+    body: [StmtNode],
+    span: Span,
+}
+
+ast_stmt_unsafe: fn(_tables: ASTTables, node: StmtNode) -> StmtUnsafeView {
+    if node == .Unsafe(p0, p1, p2, p3) {
+        return StmtUnsafeView{audit: p0.copy(), audit_expr: p1.copy(), body: p2.copy(), span: p3}
+    }
+    panic("ast_stmt_unsafe: the node is not a Unsafe")
+}
+
+StmtImpureView: struct {
+    reason: String?,
+    reason_expr: ExprNode?,
+    body: [StmtNode],
+    span: Span,
+}
+
+ast_stmt_impure: fn(_tables: ASTTables, node: StmtNode) -> StmtImpureView {
+    if node == .Impure(p0, p1, p2, p3) {
+        return StmtImpureView{reason: p0.copy(), reason_expr: p1.copy(), body: p2.copy(), span: p3}
+    }
+    panic("ast_stmt_impure: the node is not a Impure")
+}
+
+StmtReactiveView: struct {
+    body: [StmtNode],
+    span: Span,
+}
+
+ast_stmt_reactive: fn(_tables: ASTTables, node: StmtNode) -> StmtReactiveView {
+    if node == .Reactive(p0, p1) {
+        return StmtReactiveView{body: p0.copy(), span: p1}
+    }
+    panic("ast_stmt_reactive: the node is not a Reactive")
+}
+
+StmtShieldView: struct {
+    body: [StmtNode],
+    span: Span,
+}
+
+ast_stmt_shield: fn(_tables: ASTTables, node: StmtNode) -> StmtShieldView {
+    if node == .Shield(p0, p1) {
+        return StmtShieldView{body: p0.copy(), span: p1}
+    }
+    panic("ast_stmt_shield: the node is not a Shield")
+}
+
+StmtSwitchedView: struct {
+    marker: Marker,
+    body: [StmtNode],
+    span: Span,
+}
+
+ast_stmt_switched: fn(_tables: ASTTables, node: StmtNode) -> StmtSwitchedView {
+    if node == .Switched(p0, p1, p2) {
+        return StmtSwitchedView{marker: p0.copy(), body: p1.copy(), span: p2}
+    }
+    panic("ast_stmt_switched: the node is not a Switched")
+}
+
+StmtRegionView: struct {
+    name: String,
+    name_span: Span,
+    body: [StmtNode],
+    span: Span,
+}
+
+ast_stmt_region: fn(_tables: ASTTables, node: StmtNode) -> StmtRegionView {
+    if node == .Region(p0, p1, p2, p3) {
+        return StmtRegionView{name: p0.copy(), name_span: p1, body: p2.copy(), span: p3}
+    }
+    panic("ast_stmt_region: the node is not a Region")
+}
+
+StmtPolicyView: struct {
+    declarations: [PolicyDeclaration],
+    body: [StmtNode],
+    span: Span,
+}
+
+ast_stmt_policy: fn(_tables: ASTTables, node: StmtNode) -> StmtPolicyView {
+    if node == .Policy(p0, p1, p2) {
+        return StmtPolicyView{declarations: p0.copy(), body: p1.copy(), span: p2}
+    }
+    panic("ast_stmt_policy: the node is not a Policy")
+}
+
+StmtTaskGroupView: struct {
+    name: String,
+    name_span: Span,
+    args: TaskGroupArgs,
+    body: [StmtNode],
+    span: Span,
+}
+
+ast_stmt_task_group: fn(_tables: ASTTables, node: StmtNode) -> StmtTaskGroupView {
+    if node == .TaskGroup(p0, p1, p2, p3, p4) {
+        return StmtTaskGroupView{name: p0.copy(), name_span: p1, args: p2.copy(), body: p3.copy(), span: p4}
+    }
+    panic("ast_stmt_task_group: the node is not a TaskGroup")
+}
+
+StmtLayoutView: struct {
+    name: String,
+    name_span: Span,
+    body: [StmtNode],
+    span: Span,
+}
+
+ast_stmt_layout: fn(_tables: ASTTables, node: StmtNode) -> StmtLayoutView {
+    if node == .Layout(p0, p1, p2, p3) {
+        return StmtLayoutView{name: p0.copy(), name_span: p1, body: p2.copy(), span: p3}
+    }
+    panic("ast_stmt_layout: the node is not a Layout")
+}
+
+StmtAuthorityScopeView: struct {
+    caps: [NamedSpan],
+    caps_span: Span,
+    binding: NamedSpan?,
+    body: [StmtNode],
+    span: Span,
+}
+
+ast_stmt_authority_scope: fn(_tables: ASTTables, node: StmtNode) -> StmtAuthorityScopeView {
+    if node == .AuthorityScope(p0, p1, p2, p3, p4) {
+        return StmtAuthorityScopeView{caps: p0.copy(), caps_span: p1, binding: p2.copy(), body: p3.copy(), span: p4}
+    }
+    panic("ast_stmt_authority_scope: the node is not a AuthorityScope")
+}
+
+StmtComptimeIfView: struct {
+    cond: ExprNode,
+    cond_span: Span,
+    then_body: [StmtNode],
+    else_body: [StmtNode]?,
+    span: Span,
+    selected_then: Bool?,
+}
+
+ast_stmt_comptime_if: fn(_tables: ASTTables, node: StmtNode) -> StmtComptimeIfView {
+    if node == .ComptimeIf(p0, p1, p2, p3, p4, p5) {
+        return StmtComptimeIfView{cond: p0.copy(), cond_span: p1, then_body: p2.copy(), else_body: p3.copy(), span: p4, selected_then: p5}
+    }
+    panic("ast_stmt_comptime_if: the node is not a ComptimeIf")
+}
+
+StmtComptimeSwitchView: struct {
+    subject: ExprNode,
+    arms: [SwitchArm],
+    else_body: [StmtNode]?,
+    span: Span,
+}
+
+ast_stmt_comptime_switch: fn(_tables: ASTTables, node: StmtNode) -> StmtComptimeSwitchView {
+    if node == .ComptimeSwitch(p0, p1, p2, p3) {
+        return StmtComptimeSwitchView{subject: p0.copy(), arms: p1.copy(), else_body: p2.copy(), span: p3}
+    }
+    panic("ast_stmt_comptime_switch: the node is not a ComptimeSwitch")
+}
+
+StmtComptimeBlockView: struct {
+    body: [StmtNode],
+    is_template_loop: Bool,
+    span: Span,
+}
+
+ast_stmt_comptime_block: fn(_tables: ASTTables, node: StmtNode) -> StmtComptimeBlockView {
+    if node == .ComptimeBlock(p0, p1, p2) {
+        return StmtComptimeBlockView{body: p0.copy(), is_template_loop: p1, span: p2}
+    }
+    panic("ast_stmt_comptime_block: the node is not a ComptimeBlock")
+}
+
+StmtContextBlockView: struct {
+    fields: [ContextField],
+    body: [StmtNode],
+    span: Span,
+}
+
+ast_stmt_context_block: fn(_tables: ASTTables, node: StmtNode) -> StmtContextBlockView {
+    if node == .ContextBlock(p0, p1, p2) {
+        return StmtContextBlockView{fields: p0.copy(), body: p1.copy(), span: p2}
+    }
+    panic("ast_stmt_context_block: the node is not a ContextBlock")
+}
+
+StmtLiveView: struct {
+    body: [StmtNode],
+    span: Span,
+}
+
+ast_stmt_live: fn(_tables: ASTTables, node: StmtNode) -> StmtLiveView {
+    if node == .Live(p0, p1) {
+        return StmtLiveView{body: p0.copy(), span: p1}
+    }
+    panic("ast_stmt_live: the node is not a Live")
+}
+
+StmtAssumeDetView: struct {
+    reason: String,
+    reason_expr: ExprNode,
+    body: [StmtNode],
+    span: Span,
+}
+
+ast_stmt_assume_det: fn(_tables: ASTTables, node: StmtNode) -> StmtAssumeDetView {
+    if node == .AssumeDet(p0, p1, p2, p3) {
+        return StmtAssumeDetView{reason: p0.copy(), reason_expr: p1.copy(), body: p2.copy(), span: p3}
+    }
+    panic("ast_stmt_assume_det: the node is not a AssumeDet")
+}
+
+StmtTransactView: struct {
+    name: String?,
+    name_span: Span?,
+    body: [StmtNode],
+    implicit: Bool,
+    span: Span,
+}
+
+ast_stmt_transact: fn(_tables: ASTTables, node: StmtNode) -> StmtTransactView {
+    if node == .Transact(p0, p1, p2, p3, p4) {
+        return StmtTransactView{name: p0.copy(), name_span: p1, body: p2.copy(), implicit: p3, span: p4}
+    }
+    panic("ast_stmt_transact: the node is not a Transact")
+}
+
+StmtYieldView: struct {
+    value: ExprNode,
+    span: Span,
+}
+
+ast_stmt_yield: fn(_tables: ASTTables, node: StmtNode) -> StmtYieldView {
+    if node == .Yield(p0, p1) {
+        return StmtYieldView{value: p0.copy(), span: p1}
+    }
+    panic("ast_stmt_yield: the node is not a Yield")
+}
+
+StmtScopeMemberView: struct {
+    name: String,
+    name_span: Span,
+    args: [ExprNode],
+    args_span: Span?,
+    body: [StmtNode],
+    dsl: Bool,
+    dot_span: Span,
+    span: Span,
+}
+
+ast_stmt_scope_member: fn(_tables: ASTTables, node: StmtNode) -> StmtScopeMemberView {
+    if node == .ScopeMember(p0, p1, p2, p3, p4, p5, p6, p7) {
+        return StmtScopeMemberView{name: p0.copy(), name_span: p1, args: p2.copy(), args_span: p3, body: p4.copy(), dsl: p5, dot_span: p6, span: p7}
+    }
+    panic("ast_stmt_scope_member: the node is not a ScopeMember")
+}
+
+StmtDeferCloseView: struct {
+    close: ExprNode,
+    span: Span,
+}
+
+ast_stmt_defer_close: fn(_tables: ASTTables, node: StmtNode) -> StmtDeferCloseView {
+    if node == .DeferClose(p0, p1) {
+        return StmtDeferCloseView{close: p0.copy(), span: p1}
+    }
+    panic("ast_stmt_defer_close: the node is not a DeferClose")
+}
+
+StmtDeferView: struct {
+    body: [StmtNode],
+    span: Span,
+}
+
+ast_stmt_defer: fn(_tables: ASTTables, node: StmtNode) -> StmtDeferView {
+    if node == .Defer(p0, p1) {
+        return StmtDeferView{body: p0.copy(), span: p1}
+    }
+    panic("ast_stmt_defer: the node is not a Defer")
+}
+
+PatternVariantView: struct {
+    variant: String,
+    bindings: [PatSlot],
+    leading_dot: Bool,
+    span: Span,
+}
+
+ast_pattern_variant: fn(_tables: ASTTables, node: PatternNode) -> PatternVariantView {
+    if node == .Variant(p0, p1, p2, p3) {
+        return PatternVariantView{variant: p0.copy(), bindings: p1.copy(), leading_dot: p2, span: p3}
+    }
+    panic("ast_pattern_variant: the node is not a Variant")
+}
+
+PatternPresentView: struct {
+    binding: String,
+    binding_span: Span,
+    inner: PatternNode?,
+    span: Span,
+}
+
+ast_pattern_present: fn(_tables: ASTTables, node: PatternNode) -> PatternPresentView {
+    if node == .Present(p0, p1, p2, p3) {
+        return PatternPresentView{binding: p0.copy(), binding_span: p1, inner: p2.copy(), span: p3}
+    }
+    panic("ast_pattern_present: the node is not a Present")
+}
+
+PatternAbsentView: struct {
+    span: Span,
+}
+
+ast_pattern_absent: fn(_tables: ASTTables, node: PatternNode) -> PatternAbsentView {
+    if node == .Absent(p0) {
+        return PatternAbsentView{span: p0}
+    }
+    panic("ast_pattern_absent: the node is not a Absent")
+}
+
+PatternOkView: struct {
+    binding: String,
+    binding_span: Span,
+    inner: PatternNode?,
+    span: Span,
+}
+
+ast_pattern_ok: fn(_tables: ASTTables, node: PatternNode) -> PatternOkView {
+    if node == .Ok(p0, p1, p2, p3) {
+        return PatternOkView{binding: p0.copy(), binding_span: p1, inner: p2.copy(), span: p3}
+    }
+    panic("ast_pattern_ok: the node is not a Ok")
+}
+
+PatternErrView: struct {
+    binding: String,
+    binding_span: Span,
+    inner: PatternNode?,
+    span: Span,
+}
+
+ast_pattern_err: fn(_tables: ASTTables, node: PatternNode) -> PatternErrView {
+    if node == .Err(p0, p1, p2, p3) {
+        return PatternErrView{binding: p0.copy(), binding_span: p1, inner: p2.copy(), span: p3}
+    }
+    panic("ast_pattern_err: the node is not a Err")
+}
+
+PatternRangeView: struct {
+    lo: Int,
+    hi: Int,
+    span: Span,
+}
+
+ast_pattern_range: fn(_tables: ASTTables, node: PatternNode) -> PatternRangeView {
+    if node == .Range(p0, p1, p2) {
+        return PatternRangeView{lo: p0, hi: p1, span: p2}
+    }
+    panic("ast_pattern_range: the node is not a Range")
+}
+
+PatternOrView: struct {
+    alternatives: [PatternNode],
+    span: Span,
+}
+
+ast_pattern_or: fn(_tables: ASTTables, node: PatternNode) -> PatternOrView {
+    if node == .Or(p0, p1) {
+        return PatternOrView{alternatives: p0.copy(), span: p1}
+    }
+    panic("ast_pattern_or: the node is not a Or")
+}
+
+PatternStructView: struct {
+    fields: [StructPatField],
+    rest: Span?,
+    span: Span,
+    type_name: PatternTypeHead?,
+}
+
+ast_pattern_struct: fn(_tables: ASTTables, node: PatternNode) -> PatternStructView {
+    if node == .Struct(p0, p1, p2, p3) {
+        return PatternStructView{fields: p0.copy(), rest: p1, span: p2, type_name: p3.copy()}
+    }
+    panic("ast_pattern_struct: the node is not a Struct")
+}
+
+PatternListView: struct {
+    items: [PatSlot],
+    rest: ListPatRest?,
+    span: Span,
+}
+
+ast_pattern_list: fn(_tables: ASTTables, node: PatternNode) -> PatternListView {
+    if node == .List(p0, p1, p2) {
+        return PatternListView{items: p0.copy(), rest: p1.copy(), span: p2}
+    }
+    panic("ast_pattern_list: the node is not a List")
+}
+
+PatternMapView: struct {
+    entries: [MapPatEntry],
+    rest: Span?,
+    span: Span,
+}
+
+ast_pattern_map: fn(_tables: ASTTables, node: PatternNode) -> PatternMapView {
+    if node == .Map(p0, p1, p2) {
+        return PatternMapView{entries: p0.copy(), rest: p1, span: p2}
+    }
+    panic("ast_pattern_map: the node is not a Map")
+}
+
+PatternStrMatchView: struct {
+    parts: [StrMatchPart],
+    span: Span,
+}
+
+ast_pattern_str_match: fn(_tables: ASTTables, node: PatternNode) -> PatternStrMatchView {
+    if node == .StrMatch(p0, p1) {
+        return PatternStrMatchView{parts: p0.copy(), span: p1}
+    }
+    panic("ast_pattern_str_match: the node is not a StrMatch")
+}
+
+PatternBinMatchView: struct {
+    parts: [BinMatchPart],
+    span: Span,
+}
+
+ast_pattern_bin_match: fn(_tables: ASTTables, node: PatternNode) -> PatternBinMatchView {
+    if node == .BinMatch(p0, p1) {
+        return PatternBinMatchView{parts: p0.copy(), span: p1}
+    }
+    panic("ast_pattern_bin_match: the node is not a BinMatch")
+}
+
+// The builders. A builder files a new node of one case in the tables and
+// gives its handle: `ast_add_expr_binary(^tables, op, left, right, span)`.
+// Until the parser writes columns it makes the tree node; then it appends a
+// row. `ast_<cat>_count` and `ast_<cat>_at` read a list of children, which
+// becomes a range of rows at the same time.
+
+ast_add_expr_str: fn(_tables: ^ASTTables, parts: ^^[StrPart], span: Span, id: Int) -> ExprNode { Expr.Str{parts: parts, span: span, id: id} }
+
+ast_add_expr_str_match_lit: fn(_tables: ^ASTTables, parts: ^^[StrMatchPart], span: Span, id: Int) -> ExprNode { Expr.StrMatchLit{parts: parts, span: span, id: id} }
+
+ast_add_expr_bin_match_lit: fn(_tables: ^ASTTables, parts: ^^[BinMatchPart], span: Span, id: Int) -> ExprNode { Expr.BinMatchLit{parts: parts, span: span, id: id} }
+
+ast_add_expr_int: fn(_tables: ^ASTTables, value: Int, span: Span, width: IntegerWidth?, raw: ^^String?, id: Int) -> ExprNode { Expr.Int{value: value, span: span, width: width, raw: raw, id: id} }
+
+ast_add_expr_float: fn(_tables: ^ASTTables, value: Float, span: Span, is_f32: Bool, raw: ^^String?, id: Int) -> ExprNode { Expr.Float{value: value, span: span, is_f32: is_f32, raw: raw, id: id} }
+
+ast_add_expr_bool: fn(_tables: ^ASTTables, value: Bool, span: Span, id: Int) -> ExprNode { Expr.Bool{value: value, span: span, id: id} }
+
+ast_add_expr_unit: fn(_tables: ^ASTTables, span: Span, id: Int) -> ExprNode { Expr.Unit{span: span, id: id} }
+
+ast_add_expr_char: fn(_tables: ^ASTTables, value: ^^String, span: Span, id: Int) -> ExprNode { Expr.Char{value: value, span: span, id: id} }
+
+ast_add_expr_list_lit: fn(_tables: ^ASTTables, elements: ^^[ExprNode], span: Span, id: Int) -> ExprNode { Expr.ListLit{elements: elements, span: span, id: id} }
+
+ast_add_expr_member_spread: fn(_tables: ^ASTTables, base: ^^ExprNode, members: ^^[ExprMember], span: Span, id: Int) -> ExprNode { Expr.MemberSpread{base: base, members: members, span: span, id: id} }
+
+ast_add_expr_spread: fn(_tables: ^ASTTables, value: ^^ExprNode, span: Span, id: Int) -> ExprNode { Expr.Spread{value: value, span: span, id: id} }
+
+ast_add_expr_map_lit: fn(_tables: ^ASTTables, entries: ^^[ExprPair], span: Span, id: Int) -> ExprNode { Expr.MapLit{entries: entries, span: span, id: id} }
+
+ast_add_expr_index: fn(_tables: ^ASTTables, base: ^^ExprNode, index: ^^ExprNode, span: Span, kind: ^^IndexKind, id: Int) -> ExprNode { Expr.Index{base: base, index: index, span: span, kind: kind, id: id} }
+
+ast_add_expr_slice: fn(_tables: ^ASTTables, base: ^^ExprNode, start: ^^ExprNode, end: ^^ExprNode, range: ^^ExprNode?, span: Span, id: Int) -> ExprNode { Expr.Slice{base: base, start: start, end: end, range: range, span: span, id: id} }
+
+ast_add_expr_range: fn(_tables: ^ASTTables, start: ^^ExprNode, end: ^^ExprNode, exclusive: Bool, span: Span, id: Int) -> ExprNode { Expr.Range{start: start, end: end, exclusive: exclusive, span: span, id: id} }
+
+ast_add_expr_ident: fn(_tables: ^ASTTables, name: ^^String, span: Span, id: Int) -> ExprNode { Expr.Ident{name: name, span: span, id: id} }
+
+ast_add_expr_call: fn(_tables: ^ASTTables, call: ^^Call, id: Int) -> ExprNode { Expr.Call{call: call, id: id} }
+
+ast_add_expr_unary: fn(_tables: ^ASTTables, op: UnOp, operand: ^^ExprNode, span: Span, id: Int) -> ExprNode { Expr.Unary{op: op, operand: operand, span: span, id: id} }
+
+ast_add_expr_binary: fn(_tables: ^ASTTables, op: BinOp, left: ^^ExprNode, right: ^^ExprNode, span: Span, id: Int) -> ExprNode { Expr.Binary{op: op, left: left, right: right, span: span, id: id} }
+
+ast_add_expr_compare_chain: fn(_tables: ^ASTTables, operands: ^^[ExprNode], ops: ^^[BinOp], hooks: ^^[Bool], span: Span, id: Int) -> ExprNode { Expr.CompareChain{operands: operands, ops: ops, hooks: hooks, span: span, id: id} }
+
+ast_add_expr_unit_lit: fn(_tables: ^ASTTables, raw: ^^String, int: Int?, float: Float?, suffix: ^^String, suffix_span: Span, span: Span, id: Int) -> ExprNode { Expr.UnitLit{raw: raw, int: int, float: float, suffix: suffix, suffix_span: suffix_span, span: span, id: id} }
+
+ast_add_expr_deref: fn(_tables: ^ASTTables, value: ^^ExprNode, span: Span, id: Int) -> ExprNode { Expr.Deref{value: value, span: span, id: id} }
+
+ast_add_expr_raw_of: fn(_tables: ^ASTTables, value: ^^ExprNode, span: Span, id: Int) -> ExprNode { Expr.RawOf{value: value, span: span, id: id} }
+
+ast_add_expr_copy: fn(_tables: ^ASTTables, value: ^^ExprNode, span: Span, id: Int) -> ExprNode { Expr.Copy{value: value, span: span, id: id} }
+
+ast_add_expr_place: fn(_tables: ^ASTTables, value: ^^ExprNode, access: PlaceAccess, span: Span, id: Int) -> ExprNode { Expr.Place{value: value, access: access, span: span, id: id} }
+
+ast_add_expr_field: fn(_tables: ^ASTTables, base: ^^ExprNode, member: ^^String, span: Span, id: Int) -> ExprNode { Expr.Field{base: base, member: member, span: span, id: id} }
+
+ast_add_expr_opt_field: fn(_tables: ^ASTTables, base: ^^ExprNode, member: ^^String, member_span: Span, flatten: Bool, span: Span, id: Int) -> ExprNode { Expr.OptField{base: base, member: member, member_span: member_span, flatten: flatten, span: span, id: id} }
+
+ast_add_expr_method_call: fn(_tables: ^ASTTables, receiver: ^^ExprNode, method: ^^String, method_span: Span, owner_type_args: ^^[Type], type_args: ^^[Type], args: ^^[CallArg], id: Int) -> ExprNode { Expr.MethodCall{receiver: receiver, method: method, method_span: method_span, owner_type_args: owner_type_args, type_args: type_args, args: args, id: id} }
+
+ast_add_expr_opt_method_call: fn(_tables: ^ASTTables, receiver: ^^ExprNode, method: ^^String, method_span: Span, type_args: ^^[Type], args: ^^[CallArg], span: Span, id: Int) -> ExprNode { Expr.OptMethodCall{receiver: receiver, method: method, method_span: method_span, type_args: type_args, args: args, span: span, id: id} }
+
+ast_add_expr_struct_lit: fn(_tables: ^ASTTables, type_name_value: ^^String, type_args: ^^[Type], import_ns: ^^String?, as_trait: ^^String?, fields: ^^[ExprField], inferred: Bool, span: Span, id: Int) -> ExprNode { Expr.StructLit{type_name: type_name_value, type_args: type_args, import_ns: import_ns, as_trait: as_trait, fields: fields, inferred: inferred, span: span, id: id} }
+
+ast_add_expr_typed_lit: fn(_tables: ^ASTTables, head: ^^Type?, body: ^^TypedLitBody, span: Span, id: Int) -> ExprNode { Expr.TypedLit{head: head, body: body, span: span, id: id} }
+
+ast_add_expr_enum_lit: fn(_tables: ^ASTTables, type_name_value: ^^String, variant: ^^String, variant_span: Span?, args: ^^[EnumLitArg], leading_dot: Bool, span: Span, id: Int) -> ExprNode { Expr.EnumLit{type_name: type_name_value, variant: variant, variant_span: variant_span, args: args, leading_dot: leading_dot, span: span, id: id} }
+
+ast_add_expr_tainted: fn(_tables: ^ASTTables, value: ^^ExprNode, tag: ^^String?, span: Span, id: Int) -> ExprNode { Expr.Tainted{value: value, tag: tag, span: span, id: id} }
+
+ast_add_expr_present: fn(_tables: ^ASTTables, value: ^^ExprNode, span: Span, id: Int) -> ExprNode { Expr.Present{value: value, span: span, id: id} }
+
+ast_add_expr_absent: fn(_tables: ^ASTTables, span: Span, id: Int) -> ExprNode { Expr.Absent{span: span, id: id} }
+
+ast_add_expr_todo: fn(_tables: ^ASTTables, span: Span, expected_type: ^^String?, id: Int) -> ExprNode { Expr.Todo{span: span, expected_type: expected_type, id: id} }
+
+ast_add_expr_no_else: fn(_tables: ^ASTTables, span: Span, id: Int) -> ExprNode { Expr.NoElse{span: span, id: id} }
+
+ast_add_expr_pattern_test: fn(_tables: ^ASTTables, subject: ^^ExprNode, pattern: ^^PatternNode, span: Span, id: Int) -> ExprNode { Expr.PatternTest{subject: subject, pattern: pattern, span: span, id: id} }
+
+ast_add_expr_ok: fn(_tables: ^ASTTables, value: ^^ExprNode, span: Span, id: Int) -> ExprNode { Expr.Ok{value: value, span: span, id: id} }
+
+ast_add_expr_err: fn(_tables: ^ASTTables, value: ^^ExprNode, span: Span, id: Int) -> ExprNode { Expr.Err{value: value, span: span, id: id} }
+
+ast_add_expr_try: fn(_tables: ^ASTTables, value: ^^ExprNode, span: Span, conversion: ^^TryConvert, context: ^^ExprNode?, is_option: Bool, id: Int) -> ExprNode { Expr.Try{value: value, span: span, conversion: conversion, context: context, is_option: is_option, id: id} }
+
+ast_add_expr_or_fallback: fn(_tables: ^ASTTables, value: ^^ExprNode, fallback: ^^OrFallback, is_option: Bool, span: Span, id: Int) -> ExprNode { Expr.OrFallback{value: value, fallback: fallback, is_option: is_option, span: span, id: id} }
+
+ast_add_expr_if: fn(_tables: ^ASTTables, cond: ^^ExprNode, then_body: ^^[StmtNode], then_value: ^^ExprNode, else_body: ^^[StmtNode], else_value: ^^ExprNode, span: Span, id: Int) -> ExprNode { Expr.If{cond: cond, then_body: then_body, then_value: then_value, else_body: else_body, else_value: else_value, span: span, id: id} }
+
+ast_add_expr_tuple_lit: fn(_tables: ^ASTTables, fields: ^^[TupleField], span: Span, ty: ^^Type?, id: Int) -> ExprNode { Expr.TupleLit{fields: fields, span: span, ty: ty, id: id} }
+
+ast_add_expr_lambda: fn(_tables: ^ASTTables, lambda: ^^Lambda, id: Int) -> ExprNode { Expr.Lambda{lambda: lambda, id: id} }
+
+ast_add_expr_call_value: fn(_tables: ^ASTTables, callee: ^^ExprNode, args: ^^[CallArg], span: Span, id: Int) -> ExprNode { Expr.CallValue{callee: callee, args: args, span: span, id: id} }
+
+ast_add_expr_ptr_from_addr: fn(_tables: ^ASTTables, alias: ^^String, alias_span: Span, elem: ^^Type, addr: ^^ExprNode, span: Span, id: Int) -> ExprNode { Expr.PtrFromAddr{alias: alias, alias_span: alias_span, elem: elem, addr: addr, span: span, id: id} }
+
+ast_add_expr_comptime_name: fn(_tables: ^ASTTables, name: ^^String, span: Span, value: ^^CtValue?, id: Int) -> ExprNode { Expr.ComptimeName{name: name, span: span, value: value, id: id} }
+
+ast_add_expr_type_value: fn(_tables: ^ASTTables, ty: ^^Type, span: Span, id: Int) -> ExprNode { Expr.TypeValue{ty: ty, span: span, id: id} }
+
+ast_add_expr_paren: fn(_tables: ^ASTTables, value: ^^ExprNode, span: Span, id: Int) -> ExprNode { Expr.Paren{value: value, span: span, id: id} }
+
+ast_add_expr_pipe: fn(_tables: ^ASTTables, head: ^^ExprNode, steps: ^^[PipeStep], span: Span, id: Int) -> ExprNode { Expr.Pipe{head: head, steps: steps, span: span, id: id} }
+
+ast_add_stmt_expr: fn(_tables: ^ASTTables, expr: ^^ExprNode) -> StmtNode { Stmt.Expr{expr: expr} }
+
+ast_add_stmt_val: fn(_tables: ^ASTTables, binding: ^^Binding) -> StmtNode { Stmt.Val{binding: binding} }
+
+ast_add_stmt_assign: fn(_tables: ^ASTTables, target: ^^LValue, op: BinOp?, op_span: Span, value: ^^ExprNode) -> StmtNode { Stmt.Assign{target: target, op: op, op_span: op_span, value: value} }
+
+ast_add_stmt_return: fn(_tables: ^ASTTables, value: ^^ExprNode?, span: Span) -> StmtNode { Stmt.Return{value: value, span: span} }
+
+ast_add_stmt_while: fn(_tables: ^ASTTables, cond: ^^ExprNode, body: ^^[StmtNode], span: Span, arrow_body: Bool, label: ^^NamedSpan?) -> StmtNode { Stmt.While{cond: cond, body: body, span: span, arrow_body: arrow_body, label: label} }
+
+ast_add_stmt_for: fn(_tables: ^ASTTables, var: ^^String, var_span: Span, var2: ^^NamedSpan?, kind: ^^ForKind, body: ^^[StmtNode], span: Span, arrow_body: Bool, label: ^^NamedSpan?, auto_vectorization: ^^AutoVectorizationFacts?) -> StmtNode { Stmt.For{var: var, var_span: var_span, var2: var2, kind: kind, body: body, span: span, arrow_body: arrow_body, label: label, auto_vectorization: auto_vectorization} }
+
+ast_add_stmt_switch: fn(_tables: ^ASTTables, subject: ^^ExprNode, arms: ^^[SwitchArm], else_body: ^^[StmtNode]?, span: Span) -> StmtNode { Stmt.Switch{subject: subject, arms: arms, else_body: else_body, span: span} }
+
+ast_add_stmt_break: fn(_tables: ^ASTTables, span: Span) -> StmtNode { Stmt.Break{span: span} }
+
+ast_add_stmt_break_value: fn(_tables: ^ASTTables, value: ^^ExprNode, span: Span) -> StmtNode { Stmt.BreakValue{value: value, span: span} }
+
+ast_add_stmt_continue: fn(_tables: ^ASTTables, span: Span) -> StmtNode { Stmt.Continue{span: span} }
+
+ast_add_stmt_break_label: fn(_tables: ^ASTTables, name: ^^String, span: Span) -> StmtNode { Stmt.BreakLabel{name: name, span: span} }
+
+ast_add_stmt_break_label_value: fn(_tables: ^ASTTables, name: ^^String, name_span: Span, value: ^^ExprNode, span: Span) -> StmtNode { Stmt.BreakLabelValue{name: name, name_span: name_span, value: value, span: span} }
+
+ast_add_stmt_continue_label: fn(_tables: ^ASTTables, name: ^^String, span: Span) -> StmtNode { Stmt.ContinueLabel{name: name, span: span} }
+
+ast_add_stmt_loop: fn(_tables: ^ASTTables, body: ^^[StmtNode], span: Span, arrow_body: Bool, label: ^^NamedSpan?) -> StmtNode { Stmt.Loop{body: body, span: span, arrow_body: arrow_body, label: label} }
+
+ast_add_stmt_counted_loop: fn(_tables: ^ASTTables, init: ^^Binding, cond: ^^ExprNode, step: ^^StmtNode?, body: ^^[StmtNode], span: Span, arrow_body: Bool, label: ^^NamedSpan?) -> StmtNode { Stmt.CountedLoop{init: init, cond: cond, step: step, body: body, span: span, arrow_body: arrow_body, label: label} }
+
+ast_add_stmt_unsafe: fn(_tables: ^ASTTables, audit: ^^String?, audit_expr: ^^ExprNode?, body: ^^[StmtNode], span: Span) -> StmtNode { Stmt.Unsafe{audit: audit, audit_expr: audit_expr, body: body, span: span} }
+
+ast_add_stmt_impure: fn(_tables: ^ASTTables, reason: ^^String?, reason_expr: ^^ExprNode?, body: ^^[StmtNode], span: Span) -> StmtNode { Stmt.Impure{reason: reason, reason_expr: reason_expr, body: body, span: span} }
+
+ast_add_stmt_reactive: fn(_tables: ^ASTTables, body: ^^[StmtNode], span: Span) -> StmtNode { Stmt.Reactive{body: body, span: span} }
+
+ast_add_stmt_shield: fn(_tables: ^ASTTables, body: ^^[StmtNode], span: Span) -> StmtNode { Stmt.Shield{body: body, span: span} }
+
+ast_add_stmt_switched: fn(_tables: ^ASTTables, marker: ^^Marker, body: ^^[StmtNode], span: Span) -> StmtNode { Stmt.Switched{marker: marker, body: body, span: span} }
+
+ast_add_stmt_region: fn(_tables: ^ASTTables, name: ^^String, name_span: Span, body: ^^[StmtNode], span: Span) -> StmtNode { Stmt.Region{name: name, name_span: name_span, body: body, span: span} }
+
+ast_add_stmt_policy: fn(_tables: ^ASTTables, declarations: ^^[PolicyDeclaration], body: ^^[StmtNode], span: Span) -> StmtNode { Stmt.Policy{declarations: declarations, body: body, span: span} }
+
+ast_add_stmt_task_group: fn(_tables: ^ASTTables, name: ^^String, name_span: Span, args: ^^TaskGroupArgs, body: ^^[StmtNode], span: Span) -> StmtNode { Stmt.TaskGroup{name: name, name_span: name_span, args: args, body: body, span: span} }
+
+ast_add_stmt_layout: fn(_tables: ^ASTTables, name: ^^String, name_span: Span, body: ^^[StmtNode], span: Span) -> StmtNode { Stmt.Layout{name: name, name_span: name_span, body: body, span: span} }
+
+ast_add_stmt_authority_scope: fn(_tables: ^ASTTables, caps: ^^[NamedSpan], caps_span: Span, binding: ^^NamedSpan?, body: ^^[StmtNode], span: Span) -> StmtNode { Stmt.AuthorityScope{caps: caps, caps_span: caps_span, binding: binding, body: body, span: span} }
+
+ast_add_stmt_comptime_if: fn(_tables: ^ASTTables, cond: ^^ExprNode, cond_span: Span, then_body: ^^[StmtNode], else_body: ^^[StmtNode]?, span: Span, selected_then: Bool?) -> StmtNode { Stmt.ComptimeIf{cond: cond, cond_span: cond_span, then_body: then_body, else_body: else_body, span: span, selected_then: selected_then} }
+
+ast_add_stmt_comptime_switch: fn(_tables: ^ASTTables, subject: ^^ExprNode, arms: ^^[SwitchArm], else_body: ^^[StmtNode]?, span: Span) -> StmtNode { Stmt.ComptimeSwitch{subject: subject, arms: arms, else_body: else_body, span: span} }
+
+ast_add_stmt_comptime_block: fn(_tables: ^ASTTables, body: ^^[StmtNode], is_template_loop: Bool, span: Span) -> StmtNode { Stmt.ComptimeBlock{body: body, is_template_loop: is_template_loop, span: span} }
+
+ast_add_stmt_context_block: fn(_tables: ^ASTTables, fields: ^^[ContextField], body: ^^[StmtNode], span: Span) -> StmtNode { Stmt.ContextBlock{fields: fields, body: body, span: span} }
+
+ast_add_stmt_live: fn(_tables: ^ASTTables, body: ^^[StmtNode], span: Span) -> StmtNode { Stmt.Live{body: body, span: span} }
+
+ast_add_stmt_assume_det: fn(_tables: ^ASTTables, reason: ^^String, reason_expr: ^^ExprNode, body: ^^[StmtNode], span: Span) -> StmtNode { Stmt.AssumeDet{reason: reason, reason_expr: reason_expr, body: body, span: span} }
+
+ast_add_stmt_transact: fn(_tables: ^ASTTables, name: ^^String?, name_span: Span?, body: ^^[StmtNode], implicit: Bool, span: Span) -> StmtNode { Stmt.Transact{name: name, name_span: name_span, body: body, implicit: implicit, span: span} }
+
+ast_add_stmt_yield: fn(_tables: ^ASTTables, value: ^^ExprNode, span: Span) -> StmtNode { Stmt.Yield{value: value, span: span} }
+
+ast_add_stmt_scope_member: fn(_tables: ^ASTTables, name: ^^String, name_span: Span, args: ^^[ExprNode], args_span: Span?, body: ^^[StmtNode], dsl: Bool, dot_span: Span, span: Span) -> StmtNode { Stmt.ScopeMember{name: name, name_span: name_span, args: args, args_span: args_span, body: body, dsl: dsl, dot_span: dot_span, span: span} }
+
+ast_add_stmt_defer_close: fn(_tables: ^ASTTables, close: ^^ExprNode, span: Span) -> StmtNode { Stmt.DeferClose{close: close, span: span} }
+
+ast_add_stmt_defer: fn(_tables: ^ASTTables, body: ^^[StmtNode], span: Span) -> StmtNode { Stmt.Defer{body: body, span: span} }
+
+ast_add_pattern_variant: fn(_tables: ^ASTTables, variant: ^^String, bindings: ^^[PatSlot], leading_dot: Bool, span: Span) -> PatternNode { Pattern.Variant{variant: variant, bindings: bindings, leading_dot: leading_dot, span: span} }
+
+ast_add_pattern_present: fn(_tables: ^ASTTables, binding: ^^String, binding_span: Span, inner: ^^PatternNode?, span: Span) -> PatternNode { Pattern.Present{binding: binding, binding_span: binding_span, inner: inner, span: span} }
+
+ast_add_pattern_absent: fn(_tables: ^ASTTables, span: Span) -> PatternNode { Pattern.Absent{span: span} }
+
+ast_add_pattern_ok: fn(_tables: ^ASTTables, binding: ^^String, binding_span: Span, inner: ^^PatternNode?, span: Span) -> PatternNode { Pattern.Ok{binding: binding, binding_span: binding_span, inner: inner, span: span} }
+
+ast_add_pattern_err: fn(_tables: ^ASTTables, binding: ^^String, binding_span: Span, inner: ^^PatternNode?, span: Span) -> PatternNode { Pattern.Err{binding: binding, binding_span: binding_span, inner: inner, span: span} }
+
+ast_add_pattern_range: fn(_tables: ^ASTTables, lo: Int, hi: Int, span: Span) -> PatternNode { Pattern.Range{lo: lo, hi: hi, span: span} }
+
+ast_add_pattern_or: fn(_tables: ^ASTTables, alternatives: ^^[PatternNode], span: Span) -> PatternNode { Pattern.Or{alternatives: alternatives, span: span} }
+
+ast_add_pattern_struct: fn(_tables: ^ASTTables, fields: ^^[StructPatField], rest: Span?, span: Span, type_name_value: ^^PatternTypeHead?) -> PatternNode { Pattern.Struct{fields: fields, rest: rest, span: span, type_name: type_name_value} }
+
+ast_add_pattern_list: fn(_tables: ^ASTTables, items: ^^[PatSlot], rest: ^^ListPatRest?, span: Span) -> PatternNode { Pattern.List{items: items, rest: rest, span: span} }
+
+ast_add_pattern_map: fn(_tables: ^ASTTables, entries: ^^[MapPatEntry], rest: Span?, span: Span) -> PatternNode { Pattern.Map{entries: entries, rest: rest, span: span} }
+
+ast_add_pattern_str_match: fn(_tables: ^ASTTables, parts: ^^[StrMatchPart], span: Span) -> PatternNode { Pattern.StrMatch{parts: parts, span: span} }
+
+ast_add_pattern_bin_match: fn(_tables: ^ASTTables, parts: ^^[BinMatchPart], span: Span) -> PatternNode { Pattern.BinMatch{parts: parts, span: span} }
+
+ast_expr_count: fn(_tables: ASTTables, list: [ExprNode]) -> Int { list.len() }
+
+ast_expr_at: fn(_tables: ASTTables, list: [ExprNode], index: Int) -> ExprNode { list[index].copy() }
+
+ast_stmt_count: fn(_tables: ASTTables, list: [StmtNode]) -> Int { list.len() }
+
+ast_stmt_at: fn(_tables: ASTTables, list: [StmtNode], index: Int) -> StmtNode { list[index].copy() }
+
+ast_pattern_count: fn(_tables: ASTTables, list: [PatternNode]) -> Int { list.len() }
+
+ast_pattern_at: fn(_tables: ASTTables, list: [PatternNode], index: Int) -> PatternNode { list[index].copy() }

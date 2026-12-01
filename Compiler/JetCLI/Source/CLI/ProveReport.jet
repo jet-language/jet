@@ -12,6 +12,7 @@ use {
     jet_environment_names.[ENV_JET_PROP_SEED]
     jet_foundation.[EXIT_RUNTIME_PANIC, JET_BUILD_DEFAULT_PROFILE]
     jet_foundation.[
+        ASTTables,
         CanonicalJSONParser,
         ContractClause,
         DerivationDisposition,
@@ -35,6 +36,7 @@ use {
         EVIDENCE_TOOLCHAIN_ENV,
         DIAGNOSTIC_ERROR,
         canonical_json_bytes,
+        ast_expr_span,
         canonical_json_value,
         derivation_identity,
         derivation_record,
@@ -50,7 +52,6 @@ use {
         evidence_outcome_test_state,
         evidence_report_encode,
         evidence_report_read,
-        expr_span,
         foundation_json_quote,
     ]
     jet_parser.[parse_source]
@@ -702,7 +703,7 @@ jet_cli_prove_facts: fn(identity: JetCLIProveIdentity, member: JetCLIProveMember
     before: items.len()
     parsed: parse_source(member.source.bytes())
     if jet_cli_errors(parsed.diagnostics).len() == 0 {
-        jet_cli_prove_item_facts(identity, member, parsed.program.items, ^items, ^contracts)
+        jet_cli_prove_item_facts(parsed.program.tables, identity, member, parsed.program.items, ^items, ^contracts)
     }
     if items.len() > before {
         return
@@ -720,23 +721,23 @@ jet_cli_prove_facts: fn(identity: JetCLIProveIdentity, member: JetCLIProveMember
     )
 }
 
-jet_cli_prove_item_facts: fn(identity: JetCLIProveIdentity, member: JetCLIProveMember, declared: [Item], items: ^[JetCLIProveFrontItem], contracts: ^[JetCLIProveContract]) {
+jet_cli_prove_item_facts: fn(tables: ASTTables, identity: JetCLIProveIdentity, member: JetCLIProveMember, declared: [Item], items: ^[JetCLIProveFrontItem], contracts: ^[JetCLIProveContract]) {
     loop item in declared {
         if item == {
-            .Func(func) -> { jet_cli_prove_func_facts(identity, member, func, ^items, ^contracts) }
+            .Func(func) -> { jet_cli_prove_func_facts(tables, identity, member, func, ^items, ^contracts) }
             .Impl(block) -> {
                 loop func in block.methods {
-                    jet_cli_prove_func_facts(identity, member, func, ^items, ^contracts)
+                    jet_cli_prove_func_facts(tables, identity, member, func, ^items, ^contracts)
                 }
             }
             .Struct(definition) -> {
                 loop func in definition.methods {
-                    jet_cli_prove_func_facts(identity, member, func, ^items, ^contracts)
+                    jet_cli_prove_func_facts(tables, identity, member, func, ^items, ^contracts)
                 }
             }
             .Enum(definition) -> {
                 loop func in definition.methods {
-                    jet_cli_prove_func_facts(identity, member, func, ^items, ^contracts)
+                    jet_cli_prove_func_facts(tables, identity, member, func, ^items, ^contracts)
                 }
             }
             .Distinct(definition) -> {
@@ -746,7 +747,7 @@ jet_cli_prove_item_facts: fn(identity: JetCLIProveIdentity, member: JetCLIProveM
             }
             .CodeModule(nested) -> {
                 if nested.body == .Val(body) {
-                    jet_cli_prove_item_facts(identity, member, body, ^items, ^contracts)
+                    jet_cli_prove_item_facts(tables, identity, member, body, ^items, ^contracts)
                 }
             }
             .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
@@ -754,7 +755,7 @@ jet_cli_prove_item_facts: fn(identity: JetCLIProveIdentity, member: JetCLIProveM
     }
 }
 
-jet_cli_prove_func_facts: fn(identity: JetCLIProveIdentity, member: JetCLIProveMember, func: Func, items: ^[JetCLIProveFrontItem], contracts: ^[JetCLIProveContract]) {
+jet_cli_prove_func_facts: fn(tables: ASTTables, identity: JetCLIProveIdentity, member: JetCLIProveMember, func: Func, items: ^[JetCLIProveFrontItem], contracts: ^[JetCLIProveContract]) {
     if func.declared_effects == .Val(effects) {
         span: if effects.len() > 0 { effects[0].span } else { func.span }
         names: [loop entry in effects { entry.name.copy() }]
@@ -770,17 +771,17 @@ jet_cli_prove_func_facts: fn(identity: JetCLIProveIdentity, member: JetCLIProveM
         jet_cli_prove_fact(identity, member, "replay", "replayability", func.replayable_span ?? func.span, "{func.name} is replayable", ^items)
     }
     loop clause in func.pre {
-        jet_cli_prove_contract(identity, member, func.name, "Pre", clause, ^contracts)
+        jet_cli_prove_contract(tables, identity, member, func.name, "Pre", clause, ^contracts)
     }
     loop clause in func.post {
-        jet_cli_prove_contract(identity, member, func.name, "Post", clause, ^contracts)
+        jet_cli_prove_contract(tables, identity, member, func.name, "Post", clause, ^contracts)
     }
 }
 
 // A declared clause, placed where its condition starts: the site the
 // runtime names when it checks the clause (JetSema Contracts.jet).
-jet_cli_prove_contract: fn(identity: JetCLIProveIdentity, member: JetCLIProveMember, function: String, marker: String, clause: ContractClause, contracts: ^[JetCLIProveContract]) {
-    span: expr_span(clause.cond)
+jet_cli_prove_contract: fn(tables: ASTTables, identity: JetCLIProveIdentity, member: JetCLIProveMember, function: String, marker: String, clause: ContractClause, contracts: ^[JetCLIProveContract]) {
+    span: ast_expr_span(tables, clause.cond)
     contracts.push(
         JetCLIProveContract{
             id: jet_cli_prove_evidence_id(identity, "contract", member.path, jet_cli_prove_span_text(member.source, span), "{function} #{marker}"),

@@ -26,6 +26,7 @@ use jet_foundation.[
     body_tree_remap_types,
     interner_empty,
     CodeModule,
+    ASTTables,
 ]
 
 check_program: fn(input: Program, module_name: String, source_file: String, source_segments: [SemaSourceSegment]) -> SemaResult {
@@ -59,7 +60,7 @@ check_program: fn(input: Program, module_name: String, source_file: String, sour
     ^item_index: 0
     loop item_index < source_program.items.len() {
         item: source_program.items[item_index]
-        if !sema_register_item(^scopes, ^local_declarations, ^symbols, item, module_name, source_file, SemaSourceOrigin.Snapshot, source_segments, ^diagnostics) {
+        if !sema_register_item(source_program.tables, ^scopes, ^local_declarations, ^symbols, item, module_name, source_file, SemaSourceOrigin.Snapshot, source_segments, ^diagnostics) {
             complete = false
         }
         if item == {
@@ -86,8 +87,7 @@ check_program: fn(input: Program, module_name: String, source_file: String, sour
     program.registration_graph.interner = interner_empty()
     environment.else_arms = source_program.else_arms
     environment.debug_sites = source_program.debug_sites
-    environment.tables = source_program.tables
-    environment.fixed_length_write_params = sema_fixed_length_write_params(source_program.items)
+    environment.fixed_length_write_params = sema_fixed_length_write_params(source_program.tables, source_program.items)
 
     item_index = 0
     loop item_index < source_program.items.len() {
@@ -110,7 +110,7 @@ check_program: fn(input: Program, module_name: String, source_file: String, sour
                     }
                     .None -> { complete = false }
                 }
-                ^checked: sema_function_check(memory_func, symbol_key_text(SymbolKind.Function, module_name, "", func.name), TFuncKind.TopLevel, false, ^environment, program, ^scopes, None, ^diagnostics, ^function_call_facts, ^function_comptime_requests, ^function_name_references)
+                ^checked: sema_function_check(source_program.tables, memory_func, symbol_key_text(SymbolKind.Function, module_name, "", func.name), TFuncKind.TopLevel, false, ^environment, program, ^scopes, None, ^diagnostics, ^function_call_facts, ^function_comptime_requests, ^function_name_references)
                 table: program.registration_graph.interner.in_place()
                 loop scopes.type_delta.len() > 0 {
                     delta: scopes.type_delta.pop() ?? break
@@ -303,7 +303,7 @@ sema_check_registration_module: fn(environment: ^SemaScopeEnvironment, program: 
             run.scopes = compiler_threads_taken(^run.method_ready.scopes)
         }
     }
-    sema_check_registration_module_tail(run, ^environment, program, host_hooks, memory_plan, module_index_value, comptime_functions, comptime_rows, pending_obligations, counter_phase, trace_sink)
+    sema_check_registration_module_tail(program.registration_graph.modules[environment.module_row].program.tables, run, ^environment, program, host_hooks, memory_plan, module_index_value, comptime_functions, comptime_rows, pending_obligations, counter_phase, trace_sink)
 }
 
 // sema_check_registration_module on a body stream's lead thread
@@ -312,7 +312,7 @@ sema_check_registration_module: fn(environment: ^SemaScopeEnvironment, program: 
 // wave of its own; a method body the stream did not check is checked here.
 sema_check_registration_module_lent: fn(environment: ^SemaScopeEnvironment, program: SemaProgramTables, host_hooks: SemaHostHookAccess?, memory_plan: SemaFunctionMemoryPlan, module_index_value: Int, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, pending_obligations: Bool, prepared: ^^SemaPreparedBodies, counter_phase: String, trace_sink: CompilerTraceSink?) -> SemaGraphModuleResult {
     run: sema_check_registration_module_head(^environment, program, host_hooks, memory_plan, module_index_value, values, comptime_functions, comptime_rows, true, pending_obligations, prepared, None, counter_phase, trace_sink)
-    sema_check_registration_module_tail(run, ^environment, program, host_hooks, memory_plan, module_index_value, comptime_functions, comptime_rows, pending_obligations, counter_phase, trace_sink)
+    sema_check_registration_module_tail(program.registration_graph.modules[environment.module_row].program.tables, run, ^environment, program, host_hooks, memory_plan, module_index_value, comptime_functions, comptime_rows, pending_obligations, counter_phase, trace_sink)
 }
 
 // A module check between its top-level bodies and its method bodies: what
@@ -381,12 +381,12 @@ sema_check_registration_module_head: fn(environment: ^SemaScopeEnvironment, prog
     if check_bodies {
         if ready.scopes.len() > 0 { scopes = ready.scopes.pop() ?? sema_scope_init(module_identity) } else {
             if precomputed { sema_check_registration_module_scopes(program, module_index_value, ^scopes) }
-            ^_: sema_check_view_summaries(^environment, program, ^scopes, module_index_value, host_hooks, memory_plan, comptime_functions, comptime_rows, view_jobs, counter_phase, trace_sink)
+            ^_: sema_check_view_summaries(program.registration_graph.modules[environment.module_row].program.tables, ^environment, program, ^scopes, module_index_value, host_hooks, memory_plan, comptime_functions, comptime_rows, view_jobs, counter_phase, trace_sink)
         }
         // The static-product markers bind their signatures in module scope.
-        sema_marker_rules_check_static_sites(environment, program, module_index_value, ^scopes, ^module_result.diagnostics)
+        sema_marker_rules_check_static_sites(program.registration_graph.modules[environment.module_row].program.tables, environment, program, module_index_value, ^scopes, ^module_result.diagnostics)
         // A distinct type's forwarded traits must exist on its base.
-        sema_derive_check_distinct_forwards(environment, program, module_index_value, ^module_result.diagnostics)
+        sema_derive_check_distinct_forwards(program.registration_graph.modules[environment.module_row].program.tables, environment, program, module_index_value, ^module_result.diagnostics)
         ^scopes_changed: false
         ^return_view_rows: [U32:Int]{}
         ^trace_functions: false
@@ -404,7 +404,7 @@ sema_check_registration_module_head: fn(environment: ^SemaScopeEnvironment, prog
                     sema_check_registration_top_level(program.registration_graph, module_index_value, item_index, memory_plan, ^environment, program, ^scopes, ^return_view_rows, ^ready.bodies, ^ready.body_deltas, host_hooks, comptime_functions, comptime_rows, ^module_result, ^prelude_demands, ^scopes_changed, keep_going, pending_obligations, trace_functions, trace_sink, item_count, count_work, ^functions_checked)
                 }
             } else {
-                sema_check_registration_module_test(environment, program, module_index_value, item_index, scopes, host_hooks, ^module_result)
+                sema_check_registration_module_test(program.registration_graph.modules[environment.module_row].program.tables, environment, program, module_index_value, item_index, scopes, host_hooks, ^module_result)
             }
             item_index += 1
         }
@@ -453,7 +453,7 @@ sema_check_registration_module_head: fn(environment: ^SemaScopeEnvironment, prog
 
 // The module check's method bodies, its prelude error conversions and its
 // foreign items, after sema_check_registration_module_head.
-sema_check_registration_module_tail: fn(owned_run: ^^SemaModuleCheckRun, environment: ^SemaScopeEnvironment, program: SemaProgramTables, host_hooks: SemaHostHookAccess?, memory_plan: SemaFunctionMemoryPlan, module_index_value: Int, comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, pending_obligations: Bool, counter_phase: String, trace_sink: CompilerTraceSink?) -> SemaGraphModuleResult {
+sema_check_registration_module_tail: fn(tables: ASTTables, owned_run: ^^SemaModuleCheckRun, environment: ^SemaScopeEnvironment, program: SemaProgramTables, host_hooks: SemaHostHookAccess?, memory_plan: SemaFunctionMemoryPlan, module_index_value: Int, comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, pending_obligations: Bool, counter_phase: String, trace_sink: CompilerTraceSink?) -> SemaGraphModuleResult {
     run: owned_run.move()
     ^module_result: run.module_result.move()
     ^scopes: run.scopes.move()
@@ -472,7 +472,7 @@ sema_check_registration_module_tail: fn(owned_run: ^^SemaModuleCheckRun, environ
             generated: sema_check_generated_method_author_span(job, module_index_value, environment, program) != None || sema_check_generated_codec_method(job, module_index_value, program)
             references_from: module_result.name_references.len()
             calls_from: module_result.call_facts.len()
-            if !sema_check_apply_method_job(module_index_value, memory_plan, job, ^method_ready.bodies, ^method_ready.body_deltas, ^scopes, ^environment, program, host_hooks, comptime_functions, comptime_rows, ^module_result.diagnostics, ^module_result.functions, ^prelude_demands, ^module_result.type_delta, ^module_result.call_facts, ^module_result.comptime_requests, ^module_result.name_references, ^module_result.comptime_body_sources, ^module_result.compute_facts, ^module_result.failure_facts, ^module_result.exact_int_reachable, ^module_result.copy_events, ^module_result.eval_answers, ^module_result.core_bodies, ^module_result.incomplete_reasons, run.keep_going, pending_obligations) {
+            if !sema_check_apply_method_job(tables, module_index_value, memory_plan, job, ^method_ready.bodies, ^method_ready.body_deltas, ^scopes, ^environment, program, host_hooks, comptime_functions, comptime_rows, ^module_result.diagnostics, ^module_result.functions, ^prelude_demands, ^module_result.type_delta, ^module_result.call_facts, ^module_result.comptime_requests, ^module_result.name_references, ^module_result.comptime_body_sources, ^module_result.compute_facts, ^module_result.failure_facts, ^module_result.exact_int_reachable, ^module_result.copy_events, ^module_result.eval_answers, ^module_result.core_bodies, ^module_result.incomplete_reasons, run.keep_going, pending_obligations) {
                 module_result.complete = false
             }
             if generated {
@@ -483,7 +483,7 @@ sema_check_registration_module_tail: fn(owned_run: ^^SemaModuleCheckRun, environ
         injected_from: module_result.functions.len()
         references_from: module_result.name_references.len()
         calls_from: module_result.call_facts.len()
-        if !sema_inject_prelude_error_conversions(sema_check_registered_module_text(program, run.module_identity), ^environment, program, ^scopes, host_hooks, ^module_result.functions, prelude_demands, ^module_result.type_delta, ^module_result.diagnostics, ^module_result.call_facts, ^module_result.comptime_requests, ^module_result.name_references, ^module_result.incomplete_reasons, run.keep_going) {
+        if !sema_inject_prelude_error_conversions(tables, sema_check_registered_module_text(program, run.module_identity), ^environment, program, ^scopes, host_hooks, ^module_result.functions, prelude_demands, ^module_result.type_delta, ^module_result.diagnostics, ^module_result.call_facts, ^module_result.comptime_requests, ^module_result.name_references, ^module_result.incomplete_reasons, run.keep_going) {
             module_result.complete = false
         }
         generated_references.push(Span{start: references_from, end: module_result.name_references.len()})

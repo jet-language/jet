@@ -12,12 +12,16 @@ use jet_foundation.[
     SymbolID,
     TNumericOp,
     Type,
-    expr_span,
     type_identity_equal,
     type_name,
     str_selector_computed,
     str_selector_style,
     symbol_key_leaf,
+    ExprNode,
+    ASTTables,
+    ast_add_expr_int,
+    ast_add_expr_str,
+    ast_over_expr_span,
 ]
 
 // The checked parts of `{value:Selector(args)}`. Debug and Pretty show the
@@ -26,17 +30,17 @@ use jet_foundation.[
 // (sema_expr_check_format_style). The parts of the string from `first` on
 // hold the expressions of the selector's Computed arguments, in order, then
 // the note or fallback of its failure suffix.
-sema_expr_check_selected: fn(value: Expr, checked: ^^TExpr, selector: StrSelector, parts: [StrPart], first: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> [TStrPart]? {
+sema_expr_check_selected: fn(tables: ASTTables, value: ExprNode, checked: ^^TExpr, selector: StrSelector, parts: [StrPart], first: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> [TStrPart]? {
     core_selector: selector.name == "Debug" || selector.name == "Pretty" || selector.name == "Pad" || selector.name == "PadLeft" || selector.name == "Unit"
     if core_selector && !sema_expr_check_infallible_selector(selector, program, environment, ^check) { return None }
     if selector.name == {
         "Debug" -> sema_expr_check_debug_selector(checked, selector, program, environment, ^check)
         "Pretty" -> sema_expr_check_debug_selector(checked, selector, program, environment, ^check)
-        "Pad" -> sema_expr_check_padded(checked, selector, parts, first, program, environment, ^check)
-        "PadLeft" -> sema_expr_check_padded(checked, selector, parts, first, program, environment, ^check)
+        "Pad" -> sema_expr_check_padded(tables, checked, selector, parts, first, program, environment, ^check)
+        "PadLeft" -> sema_expr_check_padded(tables, checked, selector, parts, first, program, environment, ^check)
         "Unit" -> sema_expr_check_unit_selector(checked, selector, program, environment, ^check)
         else -> {
-            call: sema_expr_check_format_style(value, checked, selector, parts, first, program, environment, ^check) ?? return None
+            call: sema_expr_check_format_style(tables, value, checked, selector, parts, first, program, environment, ^check) ?? return None
             Val([TStrPart]{TStrPart.Interpolation{value: call, debug: false}})
         }
     }
@@ -103,7 +107,7 @@ sema_expr_check_debuggable: fn(checked: TExpr, selector: String, program: SemaPr
 // text; any other value is E0112 at the value. The width is an Int, a
 // literal or computed after the value (the part at `first`); the fill is
 // quoted text, the formatter's space when left out.
-sema_expr_check_padded: fn(checked: ^^TExpr, selector: StrSelector, parts: [StrPart], first: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> [TStrPart]? {
+sema_expr_check_padded: fn(tables: ASTTables, checked: ^^TExpr, selector: StrSelector, parts: [StrPart], first: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> [TStrPart]? {
     head: ":{selector.name}"
     shape: "a width, then an optional quoted fill"
     example: "{head}(8, \"0\")"
@@ -122,7 +126,7 @@ sema_expr_check_padded: fn(checked: ^^TExpr, selector: StrSelector, parts: [StrP
         .Computed -> {
             ^checked_width: TExpr?{None}
             if parts[first] == .Interp(written, _) {
-                checked_width = sema_check_expression(written, None, program, environment, ^check)
+                checked_width = sema_check_expression(tables, written, None, program, environment, ^check)
             }
             counted: checked_width ?? return None
             if !sema_expr_check_selector_count(counted.ty, counted.span, selector, ^check.diagnostics) {
@@ -264,7 +268,7 @@ sema_expr_selector_signature: fn(graph: SemaRegistrationGraph, trait_id: SymbolI
 // literal, a quoted text, or an expression computed after the value (the
 // parts from `first` on); one the method takes as an Int is checked as a
 // selector number.
-sema_expr_check_format_style: fn(value: Expr, checked: TExpr, selector: StrSelector, parts: [StrPart], first: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_expr_check_format_style: fn(tables: ASTTables, value: ExprNode, checked: TExpr, selector: StrSelector, parts: [StrPart], first: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     style: str_selector_style(selector.name)
     label: sema_expr_selector_label(selector)
     base: sema_expr_numeric_base(checked.ty)
@@ -293,9 +297,9 @@ sema_expr_check_format_style: fn(value: Expr, checked: TExpr, selector: StrSelec
     loop (index, arg) in selector.args {
         takes_int: index < ints.len() && ints[index]
         argument: if arg == {
-            .Number(number) -> Expr.Int{value: number, span: checked.span, width: None, raw: None, id: AST_NODE_GENERATED}
-            .Text(text) -> Expr.Str{parts: [StrPart]{StrPart.Lit{text: text}}, span: checked.span, id: AST_NODE_GENERATED}
-            .Word(word) -> Expr.Str{parts: [StrPart]{StrPart.Lit{text: word}}, span: checked.span, id: AST_NODE_GENERATED}
+            .Number(number) -> ast_add_expr_int(^check.tables_own, number, checked.span, None, None, AST_NODE_GENERATED)
+            .Text(text) -> ast_add_expr_str(^check.tables_own, [StrPart]{StrPart.Lit{text: text}}, checked.span, AST_NODE_GENERATED)
+            .Word(word) -> ast_add_expr_str(^check.tables_own, [StrPart]{StrPart.Lit{text: word}}, checked.span, AST_NODE_GENERATED)
             .Computed -> {
                 // copy: the string's parts are the caller's; the call owns its argument.
                 expression: if parts[next_computed] == .Interp(written, _) { written.copy() } else {
@@ -304,7 +308,7 @@ sema_expr_check_format_style: fn(value: Expr, checked: TExpr, selector: StrSelec
                 next_computed += 1
                 if takes_int {
                     ^probe_diagnostics: [Diagnostic]{}
-                    if sema_probe_expression(expression, None, program, environment, ^check, ^probe_diagnostics) == .Val(probed) {
+                    if sema_probe_expression(tables, expression, None, program, environment, ^check, ^probe_diagnostics) == .Val(probed) {
                         if !sema_expr_check_selector_count(probed.ty, probed.span, selector, ^check.diagnostics) {
                             return None
                         }
@@ -313,11 +317,11 @@ sema_expr_check_format_style: fn(value: Expr, checked: TExpr, selector: StrSelec
                 expression
             }
         }
-        args.push(sema_call_http_core_synthetic_arg(argument, expr_span(argument)))
+        args.push(sema_call_http_core_synthetic_arg(argument, ast_over_expr_span(tables, check.tables_own, argument)))
     }
     line: sema_source_line_at(environment.source_segments, checked.span) ?? 0
     receiver: if type_identity_equal(base, checked.ty) { checked } else { sema_expr_numeric_conversion(checked, base, checked.span, line) ?? return None }
-    call: sema_expr_check_declared_method(value, receiver, style.method, style.method, checked.span, [Type]{}, [Type]{}, args, None, program, environment, ^check) ?? return None
+    call: sema_expr_check_declared_method(tables, value, receiver, style.method, style.method, checked.span, [Type]{}, [Type]{}, args, None, program, environment, ^check) ?? return None
     // The selector is a call root, so it takes a call's failure suffix: a
     // user implementation whose failure row is inferred or declared passes
     // its failure up with `{x:Sel!}` or `{x:Sel!(note)}`, or recovers it with
@@ -335,11 +339,11 @@ sema_expr_check_format_style: fn(value: Expr, checked: TExpr, selector: StrSelec
         if failure.kind == .Recover {
             fallback_value: suffix_part ?? return None
             recovery_span: Span{start: selector.span.start, end: failure.mark.end}
-            return sema_expression_or_fallback_checked(call, value, OrFallback.Value{value: fallback_value}, recovery_span, None, program, environment, ^check, true, false, false)
+            return sema_expression_or_fallback_checked(tables, call, value, OrFallback.Value{value: fallback_value}, recovery_span, None, program, environment, ^check, true, false, false)
         }
     }
     method_callee: sema_failure_method_callee(call, program, environment, check)
-    conversion: sema_expression_propagation_conversion(call.ty, None, method_callee, selector.span, true, environment, program, ^check.scopes, ^check.context, ^check.diagnostics) ?? return None
+    conversion: sema_expression_propagation_conversion(tables, check.tables_own, call.ty, None, method_callee, selector.span, true, environment, program, ^check.scopes, ^check.context, ^check.diagnostics) ?? return None
     ^note: TExpr?{None}
     if selector.failure == {
         .None -> {
@@ -357,7 +361,7 @@ sema_expr_check_format_style: fn(value: Expr, checked: TExpr, selector: StrSelec
                 // The note's ownership effects are discarded: it is checked
                 // inside a fork and rolled back, as a call's `!(note)` is.
                 note_fork: sema_ownership_fork(^check.state)
-                checked_note: sema_check_expression(note_source, Val(Type.String), program, environment, ^check)
+                checked_note: sema_check_expression(tables, note_source, Val(Type.String), program, environment, ^check)
                 sema_ownership_fork_rollback(^check.state, note_fork)
                 sema_ownership_fork_close(^check.state, note_fork)
                 note = Val(checked_note ?? return None)

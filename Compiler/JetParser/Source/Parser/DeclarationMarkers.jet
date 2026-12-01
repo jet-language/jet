@@ -28,11 +28,25 @@ use jet_foundation.[
     UnOp,
     ast_job_metadata,
     codable_derives,
-    expr_span,
     jet_layout_integer_backing_name,
     marker_registered_signature,
     owned_trait_auto_derive_marker,
     owned_trait_family,
+    ASTTables,
+    ExprNode,
+    ast_expr_bool,
+    ast_expr_enum_lit,
+    ast_expr_field,
+    ast_expr_ident,
+    ast_expr_int,
+    ast_expr_kind,
+    ast_expr_list_lit,
+    ast_expr_map_lit,
+    ast_expr_span,
+    ast_expr_str,
+    ast_expr_unit_lit,
+    ast_expr_call,
+    ast_expr_unary,
 ]
 
 // A struct or enum's derives and serde markers. A family marker (`#Codable`)
@@ -117,7 +131,10 @@ parser_layout_marker_fact: fn(state: ^JetParserState, markers: [Marker], grouped
         return None
     }
     kind_expr: values[0] ?? return None
-    if kind_expr == .Ident(variant, variant_span, _) {
+    if ast_expr_kind(state.ast[0], kind_expr) == .Ident {
+        ident_view: ast_expr_ident(state.ast[0], kind_expr)
+        variant: ident_view.name.move()
+        variant_span: ident_view.span
         ^tag_width: false
         ^tag_name: ""
         ^tag_span: marker.span
@@ -127,25 +144,25 @@ parser_layout_marker_fact: fn(state: ^JetParserState, markers: [Marker], grouped
         ^has_alignment: false
         if values[1] == .Val(value) {
             if {
-                value == .Ident(name, name_span, _) -> {
+                parser_ident_view(state.ast[0], state.ast[0], value) == .Val(word) -> {
                     tag_width = true
-                    tag_name = name.copy()
-                    tag_span = name_span
+                    tag_name = word.name.move()
+                    tag_span = word.span
                 }
-                parser_layout_align_call(value) == .Val(call) -> {
+                parser_layout_align_call(state.ast[0], value) == .Val(call) -> {
                     has_alignment = true
                     alignment_target = call.args.len() == 2
                     argument: call.args[if alignment_target { 1 } else { 0 }].expr
                     if {
-                        parser_layout_align_bytes(argument) == .Val(number) -> {
+                        parser_layout_align_bytes(state.ast[0], argument) == .Val(number) -> {
                             alignment = Val(number)
-                            alignment_span = Val(expr_span(argument))
+                            alignment_span = Val(ast_expr_span(state.ast[0], argument))
                         }
-                        argument == .Unary(op, operand, _, _) && op == UnOp.Neg && operand == .Int(_, _, _, _, _) -> {
-                            alignment_span = Val(expr_span(argument))
+                        parser_negative_int_literal(state.ast[0], argument) -> {
+                            alignment_span = Val(ast_expr_span(state.ast[0], argument))
                         }
                         else -> {
-                            parser_add_fatal_code(^state, "E1105", expr_span(argument), "`align` requires one integer byte value or `#build.cpu.cache_line` (or `target, N`)", "`#Layout(c, align(N))` is compiler-owned ABI metadata", "write `align(64)`, `align(#build.cpu.cache_line)` or `align(target, 2097152)`")
+                            parser_add_fatal_code(^state, "E1105", ast_expr_span(state.ast[0], argument), "`align` requires one integer byte value or `#build.cpu.cache_line` (or `target, N`)", "`#Layout(c, align(N))` is compiler-owned ABI metadata", "write `align(64)`, `align(#build.cpu.cache_line)` or `align(target, 2097152)`")
                             return None
                         }
                     }
@@ -241,37 +258,40 @@ parser_layout_struct_bare_argument: fn(state: ^JetParserState, name: String, spa
 parser_layout_grouped_fact: fn(state: ^JetParserState, marker: Marker, is_enum: Bool) -> StructLayout? {
     second: parser_marker_expression(marker, 1)
     if is_enum {
-        if second == .Val(value) && parser_layout_align_call(value) != None {
+        if second == .Val(value) && parser_layout_align_call(state.ast[0], value) != None {
             parser_add_error_code(^state, "E1105", marker.span, "alignment overrides apply only to structs", "enum C layout uses its tag-width argument instead", "write `#Layout(c, I32)` on an enum")
         }
         return None
     }
     first: parser_marker_expression(marker, 0) ?? return None
-    if first == .Ident(variant, variant_span, _) {
+    if ast_expr_kind(state.ast[0], first) == .Ident {
+        ident_view: ast_expr_ident(state.ast[0], first)
+        variant: ident_view.name.move()
+        variant_span: ident_view.span
         ^has_alignment: false
         ^alignment_target: false
         ^alignment: Int?{None}
         if second == .Val(value) {
             if {
-                parser_layout_align_call(value) == .Val(call) -> {
+                parser_layout_align_call(state.ast[0], value) == .Val(call) -> {
                     has_alignment = true
                     alignment_target = call.args.len() == 2
                     argument: call.args[if alignment_target { 1 } else { 0 }].expr
                     if {
-                        parser_layout_align_bytes(argument) == .Val(number) -> {
+                        parser_layout_align_bytes(state.ast[0], argument) == .Val(number) -> {
                             alignment = Val(number)
                         }
-                        argument == .Unary(op, operand, _, _) && op == UnOp.Neg && operand == .Int(_, _, _, _, _) -> {}
+                        parser_negative_int_literal(state.ast[0], argument) -> {}
                         else -> {
-                            parser_add_error_code(^state, "E1105", expr_span(argument), "`align` requires one integer byte value or `#build.cpu.cache_line` (or `align(target, N)`)", "`#Layout(c, align(N))` is compiler-owned ABI metadata", "write `align(64)`, `align(#build.cpu.cache_line)` or `align(target, 2097152)`")
+                            parser_add_error_code(^state, "E1105", ast_expr_span(state.ast[0], argument), "`align` requires one integer byte value or `#build.cpu.cache_line` (or `align(target, N)`)", "`#Layout(c, align(N))` is compiler-owned ABI metadata", "write `align(64)`, `align(#build.cpu.cache_line)` or `align(target, 2097152)`")
                         }
                     }
                 }
-                value == .Ident(name, name_span, _) -> {
-                    parser_layout_struct_bare_argument(^state, name, name_span, marker.span, false)
+                parser_ident_view(state.ast[0], state.ast[0], value) == .Val(word) -> {
+                    parser_layout_struct_bare_argument(^state, word.name, word.span, marker.span, false)
                 }
                 else -> {
-                    parser_add_error_code(^state, "E1105", expr_span(value), "the second `#Layout` argument must be `align(N)` or `align(target, N)`", "struct alignment is a positive power-of-two integer", "write `#Layout(c, align(64))` or `#Layout(c, align(target, 2097152))`")
+                    parser_add_error_code(^state, "E1105", ast_expr_span(state.ast[0], value), "the second `#Layout` argument must be `align(N)` or `align(target, N)`", "struct alignment is a positive power-of-two integer", "write `#Layout(c, align(64))` or `#Layout(c, align(target, 2097152))`")
                 }
             }
         }
@@ -300,42 +320,48 @@ parser_layout_grouped_fact: fn(state: ^JetParserState, marker: Marker, is_enum: 
 // An `align(…)` byte value: a non-negative integer literal, or the build fact
 // `#build.cpu.cache_line`. The parser runs before a target is selected, so
 // the marker aligns to the generic cache line (COMPILER_BUILD_CPU_CACHE_LINE_GENERIC).
-parser_layout_align_bytes: fn(argument: Expr) -> Int? {
-    if argument == .Int(number, _, _, _, _) && number >= 0 { return Val(number) }
-    if argument == .Field(base, member, _, _) && member == "cache_line" {
-        if base == .Field(root, group, _, _) && group == "cpu" {
-            if root == .Ident(name, _, _) && name == "#build" {
-                return Val(COMPILER_BUILD_CPU_CACHE_LINE_GENERIC)
-            }
-        }
+parser_layout_align_bytes: fn(tables: ASTTables, argument: ExprNode) -> Int? {
+    if parser_int_literal(tables, argument) == .Val(number) && number >= 0 { return Val(number) }
+    if ast_expr_kind(tables, argument) != .Field { return None }
+    field_view: ast_expr_field(tables, argument)
+    if field_view.member != "cache_line" || ast_expr_kind(tables, field_view.base) != .Field { return None }
+    group_view: ast_expr_field(tables, field_view.base)
+    if group_view.member == "cpu" && parser_ident_view(tables, tables, group_view.base) == .Val(root) && root.name == "#build" {
+        return Val(COMPILER_BUILD_CPU_CACHE_LINE_GENERIC)
     }
     None
 }
 
+// A negated integer literal (`-64`): an alignment that is refused, not
+// misread.
+parser_negative_int_literal: fn(tables: ASTTables, argument: ExprNode) -> Bool {
+    if ast_expr_kind(tables, argument) != .Unary { return false }
+    unary_view: ast_expr_unary(tables, argument)
+    unary_view.op == UnOp.Neg && ast_expr_kind(tables, unary_view.operand) == .Int
+}
+
 // `align(N)` or `align(target, N)`.
-parser_layout_align_call: fn(value: Expr) -> Call? {
-    if value == .Call(call, _) && call.name == "align" {
-        if call.args.len() == 1 { return Val(call) }
-        if call.args.len() == 2 {
-            // copy: `call` is a payload of read parameter `value`, which keeps the original; the Val carrier owns this one
-            if call.args[0].expr == .Ident(name, _, _) && name == "target" {
-                return Val(call.copy())
-            }
-        }
+parser_layout_align_call: fn(tables: ASTTables, value: ExprNode) -> Call? {
+    if ast_expr_kind(tables, value) != .Call { return None }
+    call_view: ast_expr_call(tables, value)
+    if call_view.call.name != "align" { return None }
+    if call_view.call.args.len() == 1 { return Val(call_view.call.move()) }
+    if call_view.call.args.len() == 2 && parser_ident_view(tables, tables, call_view.call.args[0].expr) == .Val(word) && word.name == "target" {
+        return Val(call_view.call.move())
     }
     None
 }
 
 // The struct's `layout_span`: the marker, whenever a layout fact is set, and
 // for the grouped spelling whenever its first argument is an identifier.
-parser_layout_marker_span: fn(markers: [Marker], grouped: Bool, layout: StructLayout?) -> Span? {
+parser_layout_marker_span: fn(tables: ASTTables, markers: [Marker], grouped: Bool, layout: StructLayout?) -> Span? {
     marker: loop candidate in markers {
         if candidate.name == "Layout" {
             break candidate
         }
     } ?? return None
     if layout != None { return Val(marker.span) }
-    if grouped && parser_marker_expression(marker, 0) == .Val(first) && first == .Ident(_, _, _) {
+    if grouped && parser_marker_expression(marker, 0) == .Val(first) && ast_expr_kind(tables, first) == .Ident {
         return Val(marker.span)
     }
     None
@@ -343,23 +369,23 @@ parser_layout_marker_span: fn(markers: [Marker], grouped: Bool, layout: StructLa
 
 // The written byte value of a struct's `align(N)` / `align(target, N)`
 // layout argument, where an unusable alignment is reported.
-parser_layout_alignment_span: fn(markers: [Marker]) -> Span? {
+parser_layout_alignment_span: fn(tables: ASTTables, markers: [Marker]) -> Span? {
     marker: loop candidate in markers {
         if candidate.name == "Layout" {
             break candidate
         }
     } ?? return None
     value: parser_marker_expression(marker, 1) ?? return None
-    call: parser_layout_align_call(value) ?? return None
-    Val(expr_span(call.args[call.args.len() - 1].expr))
+    call: parser_layout_align_call(tables, value) ?? return None
+    Val(ast_expr_span(tables, call.args[call.args.len() - 1].expr))
 }
 
 // The parameter each written argument binds, positional ones first and labeled
-// ones by name. A bare identifier naming one of `flags`
-// (`#Meta(category: "Movement", tunable)`) binds that parameter wherever it is
-// written. None when the arguments do not fit the parameter list; no diagnostic
-// is reported here.
-parser_marker_binding_slots: fn(marker: Marker, names: [String], flags: [String]) -> [Int]? {
+// ones by name. An unlabeled argument whose `flag_words` row is not empty
+// (parser_marker_flag_words: `#Meta(category: "Movement", tunable)`) binds
+// the parameter of that name wherever it is written. None when the arguments
+// do not fit the parameter list; no diagnostic is reported here.
+parser_marker_binding_slots: fn(marker: Marker, names: [String], flag_words: [String]) -> [Int]? {
     ^taken: [Bool]{}
     loop _ in 0..<names.len() { taken.push(false) }
     ^slots: [Int]{}
@@ -367,8 +393,8 @@ parser_marker_binding_slots: fn(marker: Marker, names: [String], flags: [String]
     ^saw_named: false
     loop index in 0..<marker.args.len() {
         ^label: parser_marker_label(marker, index)
-        if label == "" && parser_marker_expression(marker, index) == .Val(value) && value == .Ident(word, _, _) && flags.contains(word) {
-            label = word
+        if label == "" && index < flag_words.len() {
+            label = flag_words[index]
         }
         ^parameter: -1
         if {
@@ -399,7 +425,7 @@ parser_marker_binding_slots: fn(marker: Marker, names: [String], flags: [String]
 
 // The argument bound to each named parameter. None when the arguments do not
 // fit the parameter list.
-parser_marker_bindings: fn(marker: Marker, names: [String]) -> [Expr?]? {
+parser_marker_bindings: fn(marker: Marker, names: [String]) -> [ExprNode?]? {
     slots: parser_marker_binding_slots(marker, names, [String]{}) ?? return None
     ^values: [Expr?]{}
     loop _ in 0..<names.len() { values.push(None) }
@@ -407,7 +433,7 @@ parser_marker_bindings: fn(marker: Marker, names: [String]) -> [Expr?]? {
     Val(values)
 }
 
-parser_bind_marker_arguments: fn(state: ^JetParserState, marker: Marker, names: [String], required: Int) -> [Expr?]? {
+parser_bind_marker_arguments: fn(state: ^JetParserState, marker: Marker, names: [String], required: Int) -> [ExprNode?]? {
     values: parser_marker_bindings(marker, names) ?? {
         parser_marker_shape_error(^state, marker)
         return None
@@ -425,31 +451,50 @@ parser_bind_marker_arguments: fn(state: ^JetParserState, marker: Marker, names: 
 
 // The variant a marker argument names, written `Name`, `Type.Name`, or `.Name`;
 // empty for any other expression.
-parser_marker_enum_variant: fn(value: Expr) -> String {
-    if value == {
-        .Ident(name, _, _) -> name
-        .Field(_, member, _, _) -> member
-        .EnumLit(_, variant, _, _, _, _, _) -> variant
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> ""
+parser_marker_enum_variant: fn(tables: ASTTables, value: ExprNode) -> String {
+    if ast_expr_kind(tables, value) == {
+        .Ident -> {
+            ident_view: ast_expr_ident(tables, value)
+            name: ident_view.name
+            name
+        }
+        .Field -> {
+            field_view: ast_expr_field(tables, value)
+            member: field_view.member
+            member
+        }
+        .EnumLit -> {
+            enum_lit_view: ast_expr_enum_lit(tables, value)
+            variant: enum_lit_view.variant
+            variant
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> ""
     }
 }
 
 // `A.B.C` as written; None for any other shape.
-parser_marker_ident_path: fn(value: Expr) -> String? {
-    if value == {
-        .Ident(name, _, _) -> Val(name)
-        .Field(base, member, _, _) -> {
-            prefix: parser_marker_ident_path(base) ?? return None
+parser_marker_ident_path: fn(tables: ASTTables, value: ExprNode) -> String? {
+    if ast_expr_kind(tables, value) == {
+        .Ident -> {
+            ident_view: ast_expr_ident(tables, value)
+            name: ident_view.name
+            Val(name)
+        }
+        .Field -> {
+            field_view: ast_expr_field(tables, value)
+            base: field_view.base
+            member: field_view.member
+            prefix: parser_marker_ident_path(tables, base) ?? return None
             Val("{prefix}.{member}")
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
     }
 }
 
 // A `#Target` argument as written, without a leading `Target.` segment when
 // another segment follows it.
-parser_marker_target_path: fn(target: Expr) -> String? {
-    written: parser_marker_ident_path(target) ?? return None
+parser_marker_target_path: fn(tables: ASTTables, target: ExprNode) -> String? {
+    written: parser_marker_ident_path(tables, target) ?? return None
     segments: written.split(".").to_list()
     ^kept: [String]{}
     ^stripped: false
@@ -471,13 +516,28 @@ parser_marker_shape_fatal: fn(state: ^JetParserState, marker: Marker) {
 }
 
 // The closed maturity scale a `maturity:` value names.
-parser_maturity_tag: fn(value: Expr) -> MaturityTag? {
-    if value == .EnumLit(type_name, variant, _, args, _, _, _) && type_name == "" && args.len() == 0 {
-        if variant == "Experimental" { return Val(MaturityTag.Experimental) }
-        if variant == "Tested" { return Val(MaturityTag.Tested) }
-        if variant == "Hardened" { return Val(MaturityTag.Hardened) }
-    }
+parser_maturity_tag: fn(tables: ASTTables, value: ExprNode) -> MaturityTag? {
+    if ast_expr_kind(tables, value) != .EnumLit { return None }
+    enum_lit_view: ast_expr_enum_lit(tables, value)
+    if enum_lit_view.type_name != "" || enum_lit_view.args.len() != 0 { return None }
+    if enum_lit_view.variant == "Experimental" { return Val(MaturityTag.Experimental) }
+    if enum_lit_view.variant == "Tested" { return Val(MaturityTag.Tested) }
+    if enum_lit_view.variant == "Hardened" { return Val(MaturityTag.Hardened) }
     None
+}
+
+// Per written argument of `marker`, the one of `flags` it spells as a bare
+// word, or "" (parser_marker_binding_slots).
+parser_marker_flag_words: fn(tables: ASTTables, marker: Marker, flags: [String]) -> [String] {
+    ^words: [String]{}
+    loop index in 0..<marker.args.len() {
+        ^word: ""
+        if parser_marker_expression(marker, index) == .Val(value) && parser_ident_view(tables, tables, value) == .Val(ident) && flags.contains(ident.name) {
+            word = ident.name
+        }
+        words.push(word)
+    }
+    words
 }
 
 // `#Meta(category:, tunable:, maturity:)` as typed fields. A bare `tunable` is
@@ -485,16 +545,17 @@ parser_maturity_tag: fn(value: Expr) -> MaturityTag? {
 // that do not bind (fatal E0930).
 parser_meta_attr_from_marker: fn(state: ^JetParserState, marker: Marker) -> MetaAttr? {
     names: [String]{"category", "tunable", "maturity"}
-    slots: parser_marker_binding_slots(marker, names, [String]{"tunable"}) ?? {
+    flag_words: parser_marker_flag_words(state.ast[0], marker, [String]{"tunable"})
+    slots: parser_marker_binding_slots(marker, names, flag_words) ?? {
         parser_marker_shape_fatal(^state, marker)
         return None
     }
     ^fields: [MetaField]{}
     loop (index, parameter) in slots {
         value: parser_marker_expression(marker, index) ?? skip
-        value_span: expr_span(value)
+        value_span: ast_expr_span(state.ast[0], value)
         written: if index < marker.arg_labels.len() { marker.arg_labels[index] } else { CallLabel?{None} }
-        if written == None && value == .Ident(word, _, _) && word == "tunable" {
+        if written == None && flag_words[index] == "tunable" {
             fields.push(MetaField.Tunable{span: value_span})
             skip
         }
@@ -508,13 +569,13 @@ parser_meta_attr_from_marker: fn(state: ^JetParserState, marker: Marker) -> Meta
         if {
             name == "category" -> fields.push(MetaField.Category{value: value, span: span})
             name == "maturity" -> {
-                if parser_maturity_tag(value) == None {
+                if parser_maturity_tag(state.ast[0], value) == None {
                     parser_add_error_code(^state, "E0352", value_span, "`#Meta` maturity needs a known maturity value", "maturity metadata is a closed documentation scale", "write `maturity: .Experimental`, `.Tested`, or `.Hardened`")
                 }
                 fields.push(MetaField.Maturity{value: value, span: span})
             }
-            name == "tunable" && value == .Bool(flag, _, _) -> {
-                if flag { fields.push(MetaField.Tunable{span: span}) }
+            name == "tunable" && ast_expr_kind(state.ast[0], value) == .Bool -> {
+                if ast_expr_bool(state.ast[0], value).value { fields.push(MetaField.Tunable{span: span}) }
             }
             else -> {
                 fields.push(MetaField.Unknown{name: name, value: Val(value), span: field_span})
@@ -528,13 +589,22 @@ parser_job_metadata_error: fn(state: ^JetParserState, field: String, expected: S
     parser_add_error_code(^state, "E1330", span, "task metadata {field} has the wrong shape", "{field} is {expected}", "write {field}: as {expected}")
 }
 
-parser_job_word: fn(value: Expr) -> String? {
-    if value == {
-        .Ident(name, _, _) -> { return Val(name) }
-        .EnumLit(_, variant, _, args, _, _, _) -> {
+parser_job_word: fn(tables: ASTTables, value: ExprNode) -> String? {
+    if ast_expr_kind(tables, value) == {
+        .Ident -> {
+            ident_view: ast_expr_ident(tables, value)
+            name: ident_view.name
+            return Val(name)
+        }
+        .EnumLit -> {
+            enum_lit_view: ast_expr_enum_lit(tables, value)
+            variant: enum_lit_view.variant
+            args: enum_lit_view.args
             if args.len() == 0 { return Val(variant) }
         }
-        .Str(parts, _, _) -> {
+        .Str -> {
+            str_view: ast_expr_str(tables, value)
+            parts: str_view.parts
             if parts.len() == 1 {
                 if parts[0] == {
                     .Lit(text) -> { return Val(text) }
@@ -542,56 +612,69 @@ parser_job_word: fn(value: Expr) -> String? {
                 }
             }
         }
-        .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {
+        .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {
             return None
         }
     }
     None
 }
 
-parser_job_static_word: fn(value: Expr) -> String? {
-    word: parser_job_word(value)
+parser_job_static_word: fn(tables: ASTTables, value: ExprNode) -> String? {
+    word: parser_job_word(tables, value)
     if word != None { return word }
-    if value == {
-        .Int(number, _, _, _, _) -> return Val("{number}")
-        .Bool(boolean, _, _) -> return Val("{boolean}")
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Float(_, _, _, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
+    if ast_expr_kind(tables, value) == {
+        .Int -> {
+            int_view: ast_expr_int(tables, value)
+            number: int_view.value
+            Val("{number}")
+        }
+        .Bool -> {
+            bool_view: ast_expr_bool(tables, value)
+            boolean: bool_view.value
+            Val("{boolean}")
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Float | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
     }
 }
 
-parser_job_string_list: fn(state: ^JetParserState, marker: Marker, field: String, value: Expr?) -> [String]? {
+parser_job_string_list: fn(state: ^JetParserState, marker: Marker, field: String, value: ExprNode?) -> [String]? {
     expression: value ?? return Val([String]{})
-    if expression == {
-        .ListLit(values, _, _) -> {
+    if ast_expr_kind(state.ast[0], expression) == {
+        .ListLit -> {
+            list_lit_view: ast_expr_list_lit(state.ast[0], expression)
+            values: list_lit_view.elements.move()
             ^result: [String]{}
             loop item in values {
-                word: parser_job_word(item) ?? {
-                    parser_job_metadata_error(^state, field, "a list of strings or names", expr_span(item))
+                word: parser_job_word(state.ast[0], item) ?? {
+                    parser_job_metadata_error(^state, field, "a list of strings or names", ast_expr_span(state.ast[0], item))
                     return None
                 }
                 result.push(word)
             }
-            return Val(result)
+            Val(result)
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {
-            word: parser_job_word(expression) ?? {
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {
+            word: parser_job_word(state.ast[0], expression) ?? {
                 parser_job_metadata_error(^state, field, "a list of strings or names", marker.span)
                 return None
             }
-            return Val([String]{word})
+            Val([String]{word})
         }
     }
 }
 
-parser_job_skip: fn(state: ^JetParserState, marker: Marker, expression: Expr) -> JobSkip? {
-    word: parser_job_word(expression)
+parser_job_skip: fn(state: ^JetParserState, marker: Marker, expression: ExprNode) -> JobSkip? {
+    word: parser_job_word(state.ast[0], expression)
     if word != None {
         reason: word
         if reason == "none" || reason == "None" { return None }
         return Val(JobSkip.Always{reason: reason})
     }
-    if expression == {
-        .EnumLit(_, variant, _, args, _, _, _) -> {
+    if ast_expr_kind(state.ast[0], expression) == {
+        .EnumLit -> {
+            enum_lit_view: ast_expr_enum_lit(state.ast[0], expression)
+            variant: enum_lit_view.variant
+            args: enum_lit_view.args
             if variant != "Unless" || args.len() != 1 {
                 parser_job_metadata_error(^state, "skip", "a reason string or .Unless(.Platform(.Linux))", marker.span)
                 return None
@@ -605,8 +688,11 @@ parser_job_skip: fn(state: ^JetParserState, marker: Marker, expression: Expr) ->
                 parser_job_metadata_error(^state, "skip", ".Unless(.Platform(.Linux))", marker.span)
                 return None
             }
-            if value == {
-                .EnumLit(_, platform_constructor, _, platform_args, _, _, _) -> {
+            if ast_expr_kind(state.ast[0], value) == {
+                .EnumLit -> {
+                    enum_lit_view_2: ast_expr_enum_lit(state.ast[0], value)
+                    platform_constructor: enum_lit_view_2.variant.move()
+                    platform_args: enum_lit_view_2.args.move()
                     if platform_constructor != "Platform" || platform_args.len() != 1 {
                         parser_job_metadata_error(^state, "skip", ".Unless(.Platform(.Linux))", marker.span)
                         return None
@@ -620,7 +706,7 @@ parser_job_skip: fn(state: ^JetParserState, marker: Marker, expression: Expr) ->
                         parser_job_metadata_error(^state, "skip", ".Unless(.Platform(.Linux))", marker.span)
                         return None
                     }
-                    platform_name: parser_job_word(platform) ?? {
+                    platform_name: parser_job_word(state.ast[0], platform) ?? {
                         parser_job_metadata_error(^state, "skip", ".Unless(.Platform(.Linux))", marker.span)
                         return None
                     }
@@ -630,30 +716,32 @@ parser_job_skip: fn(state: ^JetParserState, marker: Marker, expression: Expr) ->
                     }
                     return Val(JobSkip.UnlessPlatform{platform: platform_name})
                 }
-                .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {
+                .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {
                     parser_job_metadata_error(^state, "skip", ".Unless(.Platform(.Linux))", marker.span)
                     return None
                 }
             }
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {
             parser_job_metadata_error(^state, "skip", "a reason string or .Unless(.Platform(.Linux))", marker.span)
-            return None
+            None
         }
     }
 }
 
-parser_job_limits: fn(state: ^JetParserState, marker: Marker, expression: Expr) -> [StringMapEntry]? {
-    if expression == {
-        .MapLit(entries, _, _) -> {
+parser_job_limits: fn(state: ^JetParserState, marker: Marker, expression: ExprNode) -> [StringMapEntry]? {
+    if ast_expr_kind(state.ast[0], expression) == {
+        .MapLit -> {
+            map_lit_view: ast_expr_map_lit(state.ast[0], expression)
+            entries: map_lit_view.entries
             ^limits: [StringMapEntry]{}
             loop entry in entries {
-                key: parser_job_word(entry.key) ?? {
-                    parser_job_metadata_error(^state, "limits", "a map of names to static values", expr_span(entry.key))
+                key: parser_job_word(state.ast[0], entry.key) ?? {
+                    parser_job_metadata_error(^state, "limits", "a map of names to static values", ast_expr_span(state.ast[0], entry.key))
                     return None
                 }
-                value: parser_job_static_word(entry.value) ?? {
-                    parser_job_metadata_error(^state, "limits", "a map of names to static values", expr_span(entry.value))
+                value: parser_job_static_word(state.ast[0], entry.value) ?? {
+                    parser_job_metadata_error(^state, "limits", "a map of names to static values", ast_expr_span(state.ast[0], entry.value))
                     return None
                 }
                 loop existing in limits {
@@ -675,28 +763,30 @@ parser_job_limits: fn(state: ^JetParserState, marker: Marker, expression: Expr) 
                 limits[insertion + 1] = current
                 index += 1
             }
-            return Val(limits)
+            Val(limits)
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {
             parser_job_metadata_error(^state, "limits", "a map of names to static values", marker.span)
-            return None
+            None
         }
     }
 }
 
-parser_job_parallel: fn(state: ^JetParserState, _marker: Marker, expression: Expr) -> Int? {
-    word: parser_job_word(expression)
+parser_job_parallel: fn(state: ^JetParserState, _marker: Marker, expression: ExprNode) -> Int? {
+    word: parser_job_word(state.ast[0], expression)
     if word != None {
         reason: word
         if reason == "none" || reason == "None" { return None }
     }
-    if expression == {
-        .Int(value, _, _, _, _) -> {
+    if ast_expr_kind(state.ast[0], expression) == {
+        .Int -> {
+            int_view: ast_expr_int(state.ast[0], expression)
+            value: int_view.value
             if value > 0 { return Val(value) }
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
+        .Str | .StrMatchLit | .BinMatchLit | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
     }
-    parser_job_metadata_error(^state, "parallel", "a positive integer or none", expr_span(expression))
+    parser_job_metadata_error(^state, "parallel", "a positive integer or none", ast_expr_span(state.ast[0], expression))
     None
 }
 
@@ -710,8 +800,8 @@ parser_job_metadata_from_marker: fn(state: ^JetParserState, marker: Marker) -> J
     ^metadata: ast_job_metadata()
 
     if values[0] == .Val(scope_expr) {
-        scope: parser_job_word(scope_expr) ?? {
-            parser_job_metadata_error(^state, "scope", ".Dev, .Ship, or .Internal", expr_span(scope_expr))
+        scope: parser_job_word(state.ast[0], scope_expr) ?? {
+            parser_job_metadata_error(^state, "scope", ".Dev, .Ship, or .Internal", ast_expr_span(state.ast[0], scope_expr))
             return None
         }
         if {
@@ -719,14 +809,14 @@ parser_job_metadata_from_marker: fn(state: ^JetParserState, marker: Marker) -> J
             scope == "Ship" -> metadata.scope = JobScope.Ship
             scope == "Internal" -> metadata.scope = JobScope.Internal
             else -> {
-                parser_job_metadata_error(^state, "scope", ".Dev, .Ship, or .Internal", expr_span(scope_expr))
+                parser_job_metadata_error(^state, "scope", ".Dev, .Ship, or .Internal", ast_expr_span(state.ast[0], scope_expr))
                 return None
             }
         }
     }
     metadata.packages = parser_job_string_list(^state, marker, "packages", values[1]) ?? return None
     if values[2] == .Val(cwd_expr) {
-        cwd: parser_job_word(cwd_expr) ?? {
+        cwd: parser_job_word(state.ast[0], cwd_expr) ?? {
             parser_job_metadata_error(^state, "cwd", "a string or name", marker.span)
             return None
         }
@@ -740,8 +830,8 @@ parser_job_metadata_from_marker: fn(state: ^JetParserState, marker: Marker) -> J
         if state.diagnostics.len() != diagnostics_before { return None }
     }
     if values[6] == .Val(cache_expr) {
-        cache: parser_job_word(cache_expr) ?? {
-            parser_job_metadata_error(^state, "cache", ".Uncached, .Local, or .Shared", expr_span(cache_expr))
+        cache: parser_job_word(state.ast[0], cache_expr) ?? {
+            parser_job_metadata_error(^state, "cache", ".Uncached, .Local, or .Shared", ast_expr_span(state.ast[0], cache_expr))
             return None
         }
         if {
@@ -749,7 +839,7 @@ parser_job_metadata_from_marker: fn(state: ^JetParserState, marker: Marker) -> J
             cache == "Shared" -> metadata.cache = JobCachePolicy.Shared
             cache == "Uncached" || cache == "Off" -> metadata.cache = JobCachePolicy.Uncached
             else -> {
-                parser_job_metadata_error(^state, "cache", ".Uncached, .Local, or .Shared", expr_span(cache_expr))
+                parser_job_metadata_error(^state, "cache", ".Uncached, .Local, or .Shared", ast_expr_span(state.ast[0], cache_expr))
                 return None
             }
         }
@@ -768,20 +858,32 @@ parser_job_metadata_from_marker: fn(state: ^JetParserState, marker: Marker) -> J
 
 // The `every:` schedule of a `#Job` marker, None when it has none or its
 // arguments do not bind (that shape error is the metadata's).
-parser_job_every_from_marker: fn(marker: Marker) -> EveryMarker? {
+parser_job_every_from_marker: fn(tables: ASTTables, marker: Marker) -> EveryMarker? {
     values: parser_marker_bindings(marker, PARSER_JOB_PARAMETERS) ?? return None
     schedule: values[10] ?? return None
-    arg: if schedule == {
-        .UnitLit(_, int, float, suffix, suffix_span, _, _) -> EveryArg.Duration{int: int, float: float, suffix: suffix, suffix_span: suffix_span}
-        .Str(parts, span, _) -> if {
-            parts.len() == 1 -> if parts[0] == {
-                .Lit(text) -> EveryArg.WallClock{text: text, text_span: span}
-                .Interp(_, _) -> EveryArg.Expression{value: schedule}
-                .Byte(_) -> EveryArg.Expression{value: schedule}
-            }
-            else -> EveryArg.Expression{value: schedule}
+    arg: if ast_expr_kind(tables, schedule) == {
+        .UnitLit -> {
+            unit_lit_view: ast_expr_unit_lit(tables, schedule)
+            int: unit_lit_view.int
+            float: unit_lit_view.float
+            suffix: unit_lit_view.suffix.move()
+            suffix_span: unit_lit_view.suffix_span
+            EveryArg.Duration{int: int, float: float, suffix: suffix, suffix_span: suffix_span}
         }
-        .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> EveryArg.Expression{value: schedule}
+        .Str -> {
+            str_view: ast_expr_str(tables, schedule)
+            parts: str_view.parts.move()
+            span: str_view.span
+            if {
+                parts.len() == 1 -> if parts[0] == {
+                    .Lit(text) -> EveryArg.WallClock{text: text, text_span: span}
+                    .Interp(_, _) -> EveryArg.Expression{value: schedule}
+                    .Byte(_) -> EveryArg.Expression{value: schedule}
+                }
+                else -> EveryArg.Expression{value: schedule}
+            }
+        }
+        .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> EveryArg.Expression{value: schedule}
     }
     Val(EveryMarker{arg: arg, span: marker.span, resolved: None})
 }
@@ -795,7 +897,7 @@ parser_project_function_job_markers: fn(state: ^JetParserState, function: ^Func,
             diagnostics_before: state.diagnostics.len()
             function.job_metadata = parser_job_metadata_from_marker(^state, marker)
             if state.diagnostics.len() != diagnostics_before { valid = false }
-            function.every = parser_job_every_from_marker(marker)
+            function.every = parser_job_every_from_marker(state.ast[0], marker)
         }
     }
     valid

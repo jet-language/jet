@@ -33,7 +33,6 @@ use jet_foundation.[
     Diagnostic,
     EffectAccess,
     EffectValueField,
-    Expr,
     Item,
     Marker,
     ModuleCap,
@@ -50,7 +49,6 @@ use jet_foundation.[
     effect_value_fields,
     effect_value_is_valued,
     effect_vocabulary_access,
-    expr_span,
     name_column,
     name_column_get,
     name_column_set,
@@ -60,6 +58,15 @@ use jet_foundation.[
     sema_effect_covers,
     type_carrier_identity,
     type_name,
+    ExprNode,
+    ASTTables,
+    ast_expr_bool,
+    ast_expr_enum_lit,
+    ast_expr_field,
+    ast_expr_ident,
+    ast_expr_kind,
+    ast_expr_span,
+    ast_expr_str,
 ]
 
 // A field of a struct effect, which a value of the effect gives a literal.
@@ -169,26 +176,36 @@ sema_effect_trait_marker: fn(definition: TraitDef) -> Marker? {
 }
 
 // Extracts an identifier or dotted path expression from a marker argument.
-sema_effect_marker_path_expr: fn(expr: Expr) -> NamedSpan? {
-    if expr == {
-        .Ident(name, span, _) -> Val(NamedSpan{name: name, span: span})
-        .Field(base, member, span, _) -> {
-            head: sema_effect_marker_path_expr(base) ?? return None
+sema_effect_marker_path_expr: fn(tables: ASTTables, expr: ExprNode) -> NamedSpan? {
+    if ast_expr_kind(tables, expr) == {
+        .Ident -> {
+            ident_view: ast_expr_ident(tables, expr)
+            name: ident_view.name
+            span: ident_view.span
+            Val(NamedSpan{name: name, span: span})
+        }
+        .Field -> {
+            field_view: ast_expr_field(tables, expr)
+            base: field_view.base
+            member: field_view.member
+            span: field_view.span
+            head: sema_effect_marker_path_expr(tables, base) ?? return None
             Val(NamedSpan{name: "{head.name}.{member}", span: Span{start: head.span.start, end: span.end}})
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
     }
 }
 
-sema_effect_marker_string_expr: fn(expr: Expr) -> String? {
-    if expr == .Str(parts, _, _) && parts.len() == 1 {
+sema_effect_marker_string_expr: fn(tables: ASTTables, expr: ExprNode) -> String? {
+    if ast_expr_kind(tables, expr) == .Str && ast_expr_str(tables, expr).parts.len() == 1 {
+        parts: ast_expr_str(tables, expr).parts
         if parts[0] == .Lit(text) { return Val(text) }
     }
     None
 }
 
 // Extracts `#Effect(...)` metadata from a trait declaration.
-sema_effect_trait_meta: fn(definition: TraitDef) -> SemaEffectTraitMeta? {
+sema_effect_trait_meta: fn(tables: ASTTables, definition: TraitDef) -> SemaEffectTraitMeta? {
     marker: sema_effect_trait_marker(definition) ?? return None
     ^meta: SemaEffectTraitMeta{}
     loop method in definition.methods {
@@ -202,24 +219,36 @@ sema_effect_trait_meta: fn(definition: TraitDef) -> SemaEffectTraitMeta? {
         if marker.args[index] == .Expr(arg_expr) {
             if arg_name == {
                 "parent" -> {
-                    meta.parent = sema_effect_marker_path_expr(arg_expr)
+                    meta.parent = sema_effect_marker_path_expr(tables, arg_expr)
                 }
                 "leaf" -> {
-                    if sema_effect_marker_string_expr(arg_expr) == .Val(text) { meta.leaf = text }
+                    if sema_effect_marker_string_expr(tables, arg_expr) == .Val(text) { meta.leaf = text }
                 }
                 "action" -> {
-                    if sema_effect_marker_string_expr(arg_expr) == .Val(text) { meta.action = text }
+                    if sema_effect_marker_string_expr(tables, arg_expr) == .Val(text) { meta.action = text }
                 }
                 "default" -> {
-                    if sema_effect_marker_path_expr(arg_expr) == .Val(path) { meta.default_provider = path.name }
+                    if sema_effect_marker_path_expr(tables, arg_expr) == .Val(path) { meta.default_provider = path.name }
                 }
                 "access" -> {
                     ^access_text: ""
-                    if arg_expr == {
-                        .EnumLit(_, variant, _, _, _, _, _) -> access_text = ".{variant}"
-                        .Field(_, member, _, _) -> access_text = ".{member}"
-                        .Ident(word, _, _) -> access_text = ".{word}"
-                        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
+                    if ast_expr_kind(tables, arg_expr) == {
+                        .EnumLit -> {
+                            enum_lit_view: ast_expr_enum_lit(tables, arg_expr)
+                            variant: enum_lit_view.variant.move()
+                            access_text = ".{variant}"
+                        }
+                        .Field -> {
+                            field_view: ast_expr_field(tables, arg_expr)
+                            member: field_view.member.move()
+                            access_text = ".{member}"
+                        }
+                        .Ident -> {
+                            ident_view: ast_expr_ident(tables, arg_expr)
+                            word: ident_view.name.move()
+                            access_text = ".{word}"
+                        }
+                        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
                     }
                     if effect_access_parse(access_text) == .Val(parsed) {
                         meta.access = parsed
@@ -227,20 +256,20 @@ sema_effect_trait_meta: fn(definition: TraitDef) -> SemaEffectTraitMeta? {
                     }
                 }
                 "irreversible" -> {
-                    if arg_expr == .Bool(flag, _, _) { meta.irreversible = flag }
+                    if ast_expr_kind(tables, arg_expr) == .Bool { meta.irreversible = ast_expr_bool(tables, arg_expr).value }
                 }
                 "swappable" -> {
-                    if arg_expr == .Bool(flag, _, _) { meta.swappable = flag }
+                    if ast_expr_kind(tables, arg_expr) == .Bool { meta.swappable = ast_expr_bool(tables, arg_expr).value }
                 }
                 "deny_only" -> {
-                    if arg_expr == .Bool(flag, _, _) { meta.deny_only = flag }
+                    if ast_expr_kind(tables, arg_expr) == .Bool { meta.deny_only = ast_expr_bool(tables, arg_expr).value }
                 }
                 "expert" -> {
-                    if arg_expr == .Bool(flag, _, _) { meta.expert = flag }
+                    if ast_expr_kind(tables, arg_expr) == .Bool { meta.expert = ast_expr_bool(tables, arg_expr).value }
                 }
                 else -> {}
             }
-            ^_: expr_span(arg_expr)
+            ^_: ast_expr_span(tables, arg_expr)
         }
     }
     Val(meta)
@@ -294,7 +323,7 @@ sema_library_effect_declared_access: fn(items: [Item], name: String) -> EffectAc
     EffectAccess.Reads
 }
 
-sema_library_effect_collect: fn(effects: ^[SemaLibraryEffect], graph: SemaRegistrationGraph, package_identity: String, module_index: Int, items: [Item]) {
+sema_library_effect_collect: fn(tables: ASTTables, effects: ^[SemaLibraryEffect], graph: SemaRegistrationGraph, package_identity: String, module_index: Int, items: [Item]) {
     loop item in items {
         if item == {
             .Struct(definition) -> {
@@ -320,7 +349,7 @@ sema_library_effect_collect: fn(effects: ^[SemaLibraryEffect], graph: SemaRegist
             }
             .Trait(definition) -> {
                 if !EFFECT_VOCABULARY_ROOTS.contains(definition.name) && definition.type_params.len() == 0 {
-                    if sema_effect_trait_meta(definition) == .Val(meta) {
+                    if sema_effect_trait_meta(tables, definition) == .Val(meta) {
                         ^pkg_id: package_identity
                         ^canon_token: ""
                         if sema_is_prelude_emit_trait(definition) {
@@ -382,7 +411,7 @@ sema_library_effects: fn(graph: SemaRegistrationGraph) -> [SemaLibraryEffect] {
     ^effects: [SemaLibraryEffect]{}
     loop (module_index, module_row) in graph.modules {
         if module_row.module_identity == graph.canonical_effect_module_identity { skip }
-        sema_library_effect_collect(^effects, graph, module_row.package_identity, module_index, module_row.program.items)
+        sema_library_effect_collect(module_row.program.tables, ^effects, graph, module_row.package_identity, module_index, module_row.program.items)
     }
     ^states: ([loop _ in effects { 0 }])
     loop index in 0..<effects.len() { sema_library_effect_resolve(^effects, graph, ^states, index) }

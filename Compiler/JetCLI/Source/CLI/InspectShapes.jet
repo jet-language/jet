@@ -29,10 +29,11 @@ use {
         TShapeFieldNames,
         TShapeFormatName,
         Type,
-        ast_expr,
         diagnostic_from_registry,
         effect_vocabulary_view_count,
         type_name,
+        ast_expr_kind,
+        ast_expr_str,
     ]
     jet_sema.[sema_checked_rename_case, sema_checked_wire_case, sema_registration_cli_arg_text, sema_serde_items_skips]
 }
@@ -189,7 +190,9 @@ jet_cli_shape_marker: fn(markers: [Marker], name: String) -> Marker? {
 // The first literal part of a string expression of `tables`.
 jet_cli_shape_static_string: fn(tables: ASTTables, argument: MarkerCallArg) -> String? {
     if argument == .Expr(expression) {
-        if ast_expr(tables, expression) == .Str(parts, _, _) {
+        if ast_expr_kind(tables, expression) == .Str {
+            str_view: ast_expr_str(tables, expression)
+            parts: str_view.parts
             if parts.len() > 0 {
                 if parts[0] == .Lit(text) { return Val(text) }
             }
@@ -221,7 +224,7 @@ jet_cli_shape_field_names: fn(tables: ASTTables, structure: StructDef, field: Fi
     rename: jet_cli_shape_marker(field.serde_markers, "Rename")
     ^shared: String?{None}
     if rename == .Val(marker) { shared = jet_cli_shape_marker_string(tables, marker, None) }
-    text: shared ?? sema_checked_wire_case(sema_checked_rename_case(structure.serde_markers), field.name)
+    text: shared ?? sema_checked_wire_case(sema_checked_rename_case(tables, tables, structure.serde_markers), field.name)
     ^names: TShapeFieldNames{text: text, formats: [TShapeFormatName]{}, args: text.replace("_", "-"), env: jet_cli_shape_env_name(text), db: None, layout: None}
     if rename == .Val(marker) {
         // Each label beyond `#Rename`'s parameters keys a codec format.
@@ -238,7 +241,7 @@ jet_cli_shape_field_names: fn(tables: ASTTables, structure: StructDef, field: Fi
         names.db = jet_cli_shape_marker_string(tables, marker, Val("db"))
         names.layout = jet_cli_shape_marker_string(tables, marker, Val("layout"))
     }
-    if sema_registration_cli_arg_text(field.serde_markers, "env") == .Val(env) { names.env = env }
+    if sema_registration_cli_arg_text(tables, tables, field.serde_markers, "env") == .Val(env) { names.env = env }
     names
 }
 
@@ -297,7 +300,7 @@ jet_cli_shape_fact: fn(tables: ASTTables, source: String, structure: StructDef) 
     loop (order, field) in structure.fields {
         ty: jet_cli_shape_type(source, field.ty)
         default: if field.default_ct == .Val(value) { jet_cli_shape_default(value) } else { None }
-        short: sema_registration_cli_arg_text(field.serde_markers, "short")
+        short: sema_registration_cli_arg_text(tables, tables, field.serde_markers, "short")
         skip: field.computed != None || sema_serde_items_skips(field)
         fields.push(JetCLIShapeField{name: field.name, ty: ty.copy(), order: order, names: jet_cli_shape_field_names(tables, structure, field), encoding: jet_cli_shape_encoding(ty), default: default, skip: skip, short: short})
     }

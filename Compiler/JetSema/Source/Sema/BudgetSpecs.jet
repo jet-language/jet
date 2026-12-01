@@ -21,10 +21,8 @@ use jet_foundation.[
     PERF_BUDGET_TARGET_CLASSES,
     SCOPE_TEST_MEASURE,
     Span,
-    Stmt,
     Type,
     expr_binary_operands,
-    expr_span,
     foundation_byte_text,
     name_column,
     name_column_get,
@@ -32,6 +30,42 @@ use jet_foundation.[
     name_column_sorted,
     name_column_table,
     type_name,
+    ExprNode,
+    StmtNode,
+    ast_expr_binary,
+    ast_expr_call,
+    ast_expr_enum_lit,
+    ast_expr_field,
+    ast_expr_int,
+    ast_expr_kind,
+    ast_expr_list_lit,
+    ast_expr_method_call,
+    ast_expr_span,
+    ast_expr_str,
+    ast_expr_struct_lit,
+    ast_expr_typed_lit,
+    ast_expr_unary,
+    ast_expr_unit_lit,
+    ast_stmt_assign,
+    ast_stmt_authority_scope,
+    ast_stmt_defer,
+    ast_stmt_defer_close,
+    ast_stmt_expr,
+    ast_stmt_impure,
+    ast_stmt_kind,
+    ast_stmt_scope_member,
+    ast_stmt_layout,
+    ast_stmt_loop,
+    ast_stmt_policy,
+    ast_stmt_reactive,
+    ast_stmt_region,
+    ast_stmt_return,
+    ast_stmt_shield,
+    ast_stmt_switched,
+    ast_stmt_task_group,
+    ast_stmt_unsafe,
+    ast_stmt_val,
+    ast_stmt_while,
 ]
 
 sema_budget_unit_scale: fn(suffix: String) -> Int? {
@@ -167,7 +201,7 @@ sema_budget_graph_findings: fn(graph: SemaRegistrationGraph, specs: ^[LocatedBud
     ^groups: [[LocatedBudgetSpec]]{}
     loop (module_index, row) in graph.modules {
         ^module_diagnostics: [Diagnostic]{}
-        module_specs: sema_budget_elaborate_items(row.program.items, ^module_diagnostics)
+        module_specs: sema_budget_elaborate_items(row.program.tables, row.program.items, ^module_diagnostics)
         loop diagnostic in module_diagnostics {
             findings.push(BudgetLocatedDiagnostic{module_index: module_index, diagnostic: diagnostic})
         }
@@ -198,11 +232,11 @@ sema_budget_graph_findings: fn(graph: SemaRegistrationGraph, specs: ^[LocatedBud
     findings
 }
 
-sema_budget_elaborate_items: fn(items: [Item], diagnostics: ^[Diagnostic]) -> [BudgetSpec] {
+sema_budget_elaborate_items: fn(tables: ASTTables, items: [Item], diagnostics: ^[Diagnostic]) -> [BudgetSpec] {
     ^specs: [BudgetSpec]{}
     loop item in items {
         if item == .Module(declaration) {
-            sema_budget_validate_module(declaration, ^specs, ^diagnostics)
+            sema_budget_validate_module(tables, declaration, ^specs, ^diagnostics)
         }
     }
     specs
@@ -231,7 +265,7 @@ sema_budget_attachment_catalog: fn(tables: ASTTables, items: [Item]) -> BudgetAt
             .Test(definition) -> {
                 ^measured: false
                 loop statement in definition.body {
-                    if statement == .ScopeMember(name, _, _, _, _, _, _, _) && name == SCOPE_TEST_MEASURE {
+                    if ast_stmt_kind(tables, statement) == .ScopeMember && ast_stmt_scope_member(tables, statement).name == SCOPE_TEST_MEASURE {
                         measured = true
                     }
                 }
@@ -265,64 +299,153 @@ sema_budget_attachment_catalog: fn(tables: ASTTables, items: [Item]) -> BudgetAt
     catalog
 }
 
-sema_budget_scene_attachments: fn(tables: ASTTables, stmts: [Stmt], scenes: ^[String]) {
+sema_budget_scene_attachments: fn(tables: ASTTables, stmts: [StmtNode], scenes: ^[String]) {
     loop stmt in stmts {
-        if stmt == {
-            .Val(binding) -> { sema_budget_scene_expr(tables, binding.init, ^scenes) }
-            .Expr(expr) -> { sema_budget_scene_expr(tables, expr, ^scenes) }
-            .DeferClose(close, _) -> { sema_budget_scene_expr(tables, close, ^scenes) }
-            .Return(value, _) -> {
+        if ast_stmt_kind(tables, stmt) == {
+            .Val -> {
+                val_view: ast_stmt_val(tables, stmt)
+                binding: val_view.binding.move()
+                sema_budget_scene_expr(tables, binding.init, ^scenes)
+            }
+            .Expr -> {
+                expr_view: ast_stmt_expr(tables, stmt)
+                expr: expr_view.expr.move()
+                sema_budget_scene_expr(tables, expr, ^scenes)
+            }
+            .DeferClose -> {
+                defer_close_view: ast_stmt_defer_close(tables, stmt)
+                close: defer_close_view.close.move()
+                sema_budget_scene_expr(tables, close, ^scenes)
+            }
+            .Return -> {
+                return_view: ast_stmt_return(tables, stmt)
+                value: return_view.value.move()
                 if value == .Val(expr) { sema_budget_scene_expr(tables, expr, ^scenes) }
             }
-            .Assign(_, _, _, value) -> { sema_budget_scene_expr(tables, value, ^scenes) }
-            .While(cond, body, _, _, _) -> {
+            .Assign -> {
+                assign_view: ast_stmt_assign(tables, stmt)
+                value: assign_view.value.move()
+                sema_budget_scene_expr(tables, value, ^scenes)
+            }
+            .While -> {
+                while_view: ast_stmt_while(tables, stmt)
+                cond: while_view.cond.move()
+                body: while_view.body.move()
                 sema_budget_scene_expr(tables, cond, ^scenes)
                 sema_budget_scene_attachments(tables, body, ^scenes)
             }
-            .Loop(body, _, _, _) -> { sema_budget_scene_attachments(tables, body, ^scenes) }
-            .Unsafe(_, _, body, _) -> { sema_budget_scene_attachments(tables, body, ^scenes) }
-            .Impure(_, _, body, _) -> { sema_budget_scene_attachments(tables, body, ^scenes) }
-            .Reactive(body, _) -> sema_budget_scene_attachments(tables, body, ^scenes)
-            .Shield(body, _) | .Defer(body, _) -> {
+            .Loop -> {
+                loop_view: ast_stmt_loop(tables, stmt)
+                body: loop_view.body.move()
                 sema_budget_scene_attachments(tables, body, ^scenes)
             }
-            .Switched(_, body, _) -> { sema_budget_scene_attachments(tables, body, ^scenes) }
-            .Region(_, _, body, _) -> { sema_budget_scene_attachments(tables, body, ^scenes) }
-            .Policy(_, body, _) -> { sema_budget_scene_attachments(tables, body, ^scenes) }
-            .TaskGroup(_, _, _, body, _) -> { sema_budget_scene_attachments(tables, body, ^scenes) }
-            .Layout(_, _, body, _) -> { sema_budget_scene_attachments(tables, body, ^scenes) }
-            .AuthorityScope(_, _, _, body, _) -> sema_budget_scene_attachments(tables, body, ^scenes)
-            .For(_, _, _, _, _, _, _, _, _) | .Switch(_, _, _, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .CountedLoop(_, _, _, _, _, _, _) | .ComptimeIf(_, _, _, _, _, _) | .ComptimeSwitch(_, _, _, _) | .ComptimeBlock(_, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .AssumeDet(_, _, _, _) | .Transact(_, _, _, _, _) | .Yield(_, _) | .ScopeMember(_, _, _, _, _, _, _, _) -> {}
+            .Unsafe -> {
+                unsafe_view: ast_stmt_unsafe(tables, stmt)
+                body: unsafe_view.body.move()
+                sema_budget_scene_attachments(tables, body, ^scenes)
+            }
+            .Impure -> {
+                impure_view: ast_stmt_impure(tables, stmt)
+                body: impure_view.body.move()
+                sema_budget_scene_attachments(tables, body, ^scenes)
+            }
+            .Reactive -> {
+                reactive_view: ast_stmt_reactive(tables, stmt)
+                body: reactive_view.body.move()
+                sema_budget_scene_attachments(tables, body, ^scenes)
+            }
+            .Shield -> {
+                shield_view: ast_stmt_shield(tables, stmt)
+                body: shield_view.body.move()
+                sema_budget_scene_attachments(tables, body, ^scenes)
+            }
+            .Defer -> {
+                defer_view: ast_stmt_defer(tables, stmt)
+                body: defer_view.body.move()
+                sema_budget_scene_attachments(tables, body, ^scenes)
+            }
+            .Switched -> {
+                switched_view: ast_stmt_switched(tables, stmt)
+                body: switched_view.body.move()
+                sema_budget_scene_attachments(tables, body, ^scenes)
+            }
+            .Region -> {
+                region_view: ast_stmt_region(tables, stmt)
+                body: region_view.body.move()
+                sema_budget_scene_attachments(tables, body, ^scenes)
+            }
+            .Policy -> {
+                policy_view: ast_stmt_policy(tables, stmt)
+                body: policy_view.body.move()
+                sema_budget_scene_attachments(tables, body, ^scenes)
+            }
+            .TaskGroup -> {
+                task_group_view: ast_stmt_task_group(tables, stmt)
+                body: task_group_view.body.move()
+                sema_budget_scene_attachments(tables, body, ^scenes)
+            }
+            .Layout -> {
+                layout_view: ast_stmt_layout(tables, stmt)
+                body: layout_view.body.move()
+                sema_budget_scene_attachments(tables, body, ^scenes)
+            }
+            .AuthorityScope -> {
+                authority_scope_view: ast_stmt_authority_scope(tables, stmt)
+                body: authority_scope_view.body.move()
+                sema_budget_scene_attachments(tables, body, ^scenes)
+            }
+            .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .CountedLoop | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember -> {}
         }
     }
 }
 
-sema_budget_scene_expr: fn(tables: ASTTables, expr: Expr, scenes: ^[String]) {
-    if expr == {
-        .MethodCall(receiver, method, _, _, _, args, _) -> {
-            scene_receiver: if receiver == {
-                .Field(_, member, _, _) -> member == "Scene"
-                .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
+sema_budget_scene_expr: fn(tables: ASTTables, expr: ExprNode, scenes: ^[String]) {
+    if ast_expr_kind(tables, expr) == {
+        .MethodCall -> {
+            method_call_view: ast_expr_method_call(tables, expr)
+            receiver: method_call_view.receiver
+            method: method_call_view.method
+            args: method_call_view.args
+            scene_receiver: if ast_expr_kind(tables, receiver) == {
+                .Field -> {
+                    field_view_2: ast_expr_field(tables, receiver)
+                    member: field_view_2.member.move()
+                    member == "Scene"
+                }
+                .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
             }
             if method == "new" && scene_receiver && args.len() == 1 {
-                if sema_budget_string_value(args[0].expr) == .Val(name) {
+                if sema_budget_string_value(tables, args[0].expr) == .Val(name) {
                     sema_budget_set_insert(^scenes, name)
                 }
             }
             sema_budget_scene_expr(tables, receiver, ^scenes)
             loop arg in args { sema_budget_scene_expr(tables, arg.expr, ^scenes) }
         }
-        .Call(call, _) -> {
+        .Call -> {
+            call_view: ast_expr_call(tables, expr)
+            call: call_view.call
             loop arg in call.args { sema_budget_scene_expr(tables, arg.expr, ^scenes) }
         }
-        .Field(base, _, _, _) -> { sema_budget_scene_expr(tables, base, ^scenes) }
-        .Unary(_, operand, _, _) -> { sema_budget_scene_expr(tables, operand, ^scenes) }
-        .Binary(_, left, right, _, _) -> {
+        .Field -> {
+            field_view: ast_expr_field(tables, expr)
+            base: field_view.base
+            sema_budget_scene_expr(tables, base, ^scenes)
+        }
+        .Unary -> {
+            unary_view: ast_expr_unary(tables, expr)
+            operand: unary_view.operand
+            sema_budget_scene_expr(tables, operand, ^scenes)
+        }
+        .Binary -> {
+            binary_view: ast_expr_binary(tables, expr)
+            left: binary_view.left
+            right: binary_view.right
             loop operand in expr_binary_operands(tables, left, right) {
                 sema_budget_scene_expr(tables, operand, ^scenes)
             }
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
     }
 }
 
@@ -419,7 +542,7 @@ sema_budget_invalid: fn(name: String, why: String, fix: String, span: Span) -> D
     sema_error("E2903", span, "performance budget {name} is not valid", why, fix)
 }
 
-sema_budget_validate_module: fn(declaration: ModuleDecl, specs: ^[BudgetSpec], diagnostics: ^[Diagnostic]) {
+sema_budget_validate_module: fn(tables: ASTTables, declaration: ModuleDecl, specs: ^[BudgetSpec], diagnostics: ^[Diagnostic]) {
     loop contribution in declaration.contributions {
         perf: if contribution.value == {
             .Perf(value) -> value
@@ -431,9 +554,9 @@ sema_budget_validate_module: fn(declaration: ModuleDecl, specs: ^[BudgetSpec], d
             diagnostics.push(sema_budget_invalid("role `{contribution.path}`", "performance role names are nonempty lowercase snake_case", "rename the role using lowercase words joined by `_`", contribution.path_span))
             skip
         }
-        workloads: sema_budget_compile_workload_catalog(contribution.path, perf.compile_workloads, ^diagnostics)
+        workloads: sema_budget_compile_workload_catalog(tables, contribution.path, perf.compile_workloads, ^diagnostics)
         loop entry in perf.budgets {
-            if sema_budget_elaborate(contribution.path, entry, workloads) == {
+            if sema_budget_elaborate(tables, contribution.path, entry, workloads) == {
                 .Ok(spec) -> { specs.push(spec) }
                 .Err(error) -> diagnostics.push(error.diagnostics[0])
             }
@@ -447,7 +570,7 @@ sema_budget_fail: fn(diagnostic: Diagnostic) -> BudgetSpecError {
     BudgetSpecError{diagnostics: [Diagnostic]{diagnostic}}
 }
 
-sema_budget_elaborate: fn(role: String, entry: BudgetDecl, workloads: SemaBudgetWorkloads) -> BudgetSpec BudgetSpecError! {
+sema_budget_elaborate: fn(tables: ASTTables, role: String, entry: BudgetDecl, workloads: SemaBudgetWorkloads) -> BudgetSpec BudgetSpecError! {
     span: entry.span
     ^fields: [BudgetFieldEntry]{}
     ^field_spans: [NamedSpan]{}
@@ -462,24 +585,24 @@ sema_budget_elaborate: fn(role: String, entry: BudgetDecl, workloads: SemaBudget
         field_spans.push(NamedSpan{name: field.name.copy(), span: field.name_span})
     }
     name_entry: sema_budget_required(fields, "name", span)!
-    name: sema_budget_string_value(name_entry.value) ?? return Err(sema_budget_fail(sema_budget_invalid("entry", "`name` must be constant quoted text", "write `name: \"lowercase-kebab-name\"`", expr_span(name_entry.value))))
+    name: sema_budget_string_value(tables, name_entry.value) ?? return Err(sema_budget_fail(sema_budget_invalid("entry", "`name` must be constant quoted text", "write `name: \"lowercase-kebab-name\"`", ast_expr_span(tables, name_entry.value))))
     if name == "" {
-        return Err(sema_budget_fail(sema_budget_invalid("entry", "`name` cannot be empty", "give this budget a stable name", expr_span(name_entry.value))))
+        return Err(sema_budget_fail(sema_budget_invalid("entry", "`name` cannot be empty", "give this budget a stable name", ast_expr_span(tables, name_entry.value))))
     }
     metric_expr: sema_budget_required(fields, "metric", span)!.value
-    metric_pair: sema_budget_closed_metric(name, metric_expr)!
+    metric_pair: sema_budget_closed_metric(tables, name, metric_expr)!
     metric: metric_pair.metric
     metric_variant: metric_pair.variant
     limit_expr: sema_budget_required(fields, "limit", span)!.value
-    limit: sema_budget_enum_variant(limit_expr) ?? return Err(sema_budget_fail(sema_budget_invalid(name, "`limit` must be a typed comparison limit", "use `.AtMost(value)`, `.AtLeast(value)`, `.RegressionAtMost(percent)`, or `.ImprovementAtLeast(percent)`", expr_span(limit_expr))))
+    limit: sema_budget_enum_variant(tables, limit_expr) ?? return Err(sema_budget_fail(sema_budget_invalid(name, "`limit` must be a typed comparison limit", "use `.AtMost(value)`, `.AtLeast(value)`, `.RegressionAtMost(percent)`, or `.ImprovementAtLeast(percent)`", ast_expr_span(tables, limit_expr))))
     deterministic: metric_variant == "BinarySize" || metric_variant == "ArtifactSize" || metric_variant == "GeneratedUnsafe" || metric_variant == "PublicApiItems" || metric_variant == "DependencyCount" || metric_variant == "EffectCount"
     comparison_fact: if sema_budget_field(fields, "comparison") == {
-        .Val(written) -> sema_budget_closed_comparison(name, written.value)!
+        .Val(written) -> sema_budget_closed_comparison(tables, name, written.value)!
         .None -> if deterministic { BudgetComparisonFact{kind: "Absolute", baseline: None} } else { BudgetComparisonFact{kind: "", baseline: None} }
     }
     comparison: comparison_fact.kind
     if comparison == "" {
-        return Err(sema_budget_fail(sema_budget_invalid(name, "statistical metrics require `.AbsoluteFrom(baseline)` or `.RelativeTo(baseline)`", "add a pinned statistical comparison", expr_span(metric_expr))))
+        return Err(sema_budget_fail(sema_budget_invalid(name, "statistical metrics require `.AbsoluteFrom(baseline)` or `.RelativeTo(baseline)`", "add a pinned statistical comparison", ast_expr_span(tables, metric_expr))))
     }
     higher: metric_variant == "Throughput"
     direction_ok: if {
@@ -489,32 +612,32 @@ sema_budget_elaborate: fn(role: String, entry: BudgetDecl, workloads: SemaBudget
     }
     if !direction_ok {
         fix: if higher { "use `.AtLeast(...)` or relative `.ImprovementAtLeast(...)`" } else { "use `.AtMost(...)` or relative `.RegressionAtMost(...)`" }
-        return Err(sema_budget_fail(sema_budget_invalid(name, "`{metric_variant}` and `{comparison}` cannot use `.{limit}`", fix, expr_span(limit_expr))))
+        return Err(sema_budget_fail(sema_budget_invalid(name, "`{metric_variant}` and `{comparison}` cannot use `.{limit}`", fix, ast_expr_span(tables, limit_expr))))
     }
     if deterministic && comparison != "Absolute" {
-        return Err(sema_budget_fail(sema_budget_invalid(name, "deterministic metrics use `.Absolute`", "remove the baseline comparison", expr_span(metric_expr))))
+        return Err(sema_budget_fail(sema_budget_invalid(name, "deterministic metrics use `.Absolute`", "remove the baseline comparison", ast_expr_span(tables, metric_expr))))
     }
     if !deterministic && comparison == "Absolute" {
-        return Err(sema_budget_fail(sema_budget_invalid(name, "statistical metrics cannot use `.Absolute`", "use `.AbsoluteFrom(baseline)` or `.RelativeTo(baseline)`", expr_span(metric_expr))))
+        return Err(sema_budget_fail(sema_budget_invalid(name, "statistical metrics cannot use `.Absolute`", "use `.AbsoluteFrom(baseline)` or `.RelativeTo(baseline)`", ast_expr_span(tables, metric_expr))))
     }
-    limit_fact: sema_budget_normalize_limit(name, metric_variant, limit, limit_expr)!
+    limit_fact: sema_budget_normalize_limit(tables, name, metric_variant, limit, limit_expr)!
     scope: if sema_budget_field(fields, "scope") == {
-        .Val(written) -> sema_budget_closed_scope(name, written.value)!
+        .Val(written) -> sema_budget_closed_scope(tables, name, written.value)!
         .None -> "Package"
     }
     provider_written: sema_budget_field(fields, "provider")
     ^provider: ""
     if provider_written == .Val(written) {
-        provider = sema_budget_closed_provider(name, written.value)!
+        provider = sema_budget_closed_provider(tables, name, written.value)!
     } else if metric_variant == "GeneratedUnsafe" || metric_variant == "PublicApiItems" || metric_variant == "DependencyCount" || metric_variant == "EffectCount" {
         provider = "CompilerFacts"
     } else if metric_variant == "BinarySize" || metric_variant == "ArtifactSize" {
         provider = if sema_budget_named_key(scope) == .Val(key) && key.kind == "Target" { "BuildArtifact({key.name})" } else { "BuildArtifact(Package)" }
     }
     if provider == "" {
-        return Err(sema_budget_fail(sema_budget_invalid(name, "`{metric_variant}` has no unambiguous measurement provider", "add the metric's explicit typed `provider`", expr_span(metric_expr))))
+        return Err(sema_budget_fail(sema_budget_invalid(name, "`{metric_variant}` has no unambiguous measurement provider", "add the metric's explicit typed `provider`", ast_expr_span(tables, metric_expr))))
     }
-    provider_span: if provider_written == .Val(written) { expr_span(written.value) } else { expr_span(metric_expr) }
+    provider_span: if provider_written == .Val(written) { ast_expr_span(tables, written.value) } else { ast_expr_span(tables, metric_expr) }
     ^compile_workload: CompileWorkloadFact?{None}
     if metric_variant == "CompileTime" {
         target: if sema_budget_named_key(scope) == .Val(key) && key.kind == "Target" { key.name } else { "Package" }
@@ -533,18 +656,18 @@ sema_budget_elaborate: fn(role: String, entry: BudgetDecl, workloads: SemaBudget
         }
     }
     applicability: if sema_budget_field(fields, "applies") == {
-        .Val(written) -> sema_budget_parse_applicability(name, written.value)!
+        .Val(written) -> sema_budget_parse_applicability(tables, name, written.value)!
         .None -> BudgetApplicability{targets: BudgetAxis.Current, profiles: BudgetAxis.Current}
     }
     ^enforcement: "Fail"
     if sema_budget_field(fields, "enforcement") == .Val(written) {
-        variant_name: sema_budget_enum_variant(written.value) ?? ""
+        variant_name: sema_budget_enum_variant(tables, written.value) ?? ""
         if variant_name == "Fail" { enforcement = "Fail" } else if variant_name == "Warn" && !deterministic {
             enforcement = "Warn"
         } else if variant_name == "Warn" {
-            return Err(sema_budget_fail(sema_budget_invalid(name, "deterministic budgets must use `.Fail` enforcement", "remove `enforcement` or write `.Fail`", expr_span(written.value))))
+            return Err(sema_budget_fail(sema_budget_invalid(name, "deterministic budgets must use `.Fail` enforcement", "remove `enforcement` or write `.Fail`", ast_expr_span(tables, written.value))))
         } else {
-            return Err(sema_budget_fail(sema_budget_invalid(name, "`enforcement` must be `.Fail` or `.Warn`", "use `.Fail`, or `.Warn` for a statistical budget", expr_span(written.value))))
+            return Err(sema_budget_fail(sema_budget_invalid(name, "`enforcement` must be `.Fail` or `.Warn`", "use `.Fail`, or `.Warn` for a statistical budget", ast_expr_span(tables, written.value))))
         }
     }
     sema_budget_validate_scope_provider_pair(name, metric_variant, scope, provider, span)!
@@ -568,20 +691,20 @@ sema_budget_elaborate: fn(role: String, entry: BudgetDecl, workloads: SemaBudget
     )
 }
 
-sema_budget_closed_scope: fn(name: String, expr: Expr) -> String BudgetSpecError! {
-    key: sema_budget_enum_key(expr) ?? return Err(sema_budget_fail(sema_budget_invalid(name, "`scope` must be one closed scope value", "use `.Package`, `.Target(name)`, `.Env(name)`, `.Service(name)`, `.Scene(name)`, or `.Test(name)`", expr_span(expr))))
-    variant: sema_budget_enum_variant(expr) ?? ""
+sema_budget_closed_scope: fn(tables: ASTTables, name: String, expr: ExprNode) -> String BudgetSpecError! {
+    key: sema_budget_enum_key(tables, expr) ?? return Err(sema_budget_fail(sema_budget_invalid(name, "`scope` must be one closed scope value", "use `.Package`, `.Target(name)`, `.Env(name)`, `.Service(name)`, `.Scene(name)`, or `.Test(name)`", ast_expr_span(tables, expr))))
+    variant: sema_budget_enum_variant(tables, expr) ?? ""
     named: sema_budget_named_key(key)
     if variant == "Package" && named == None { return Ok(key) }
     if (variant == "Env" || variant == "Service" || variant == "Scene" || variant == "Test" || variant == "Target") && named == .Val(value) && value.name != "" {
         return Ok(key)
     }
-    Err(sema_budget_fail(sema_budget_invalid(name, "`scope` must be one closed scope value with the required name", "use `.Package` or a named scope such as `.Service(\"api\")`", expr_span(expr))))
+    Err(sema_budget_fail(sema_budget_invalid(name, "`scope` must be one closed scope value with the required name", "use `.Package` or a named scope such as `.Service(\"api\")`", ast_expr_span(tables, expr))))
 }
 
-sema_budget_closed_provider: fn(name: String, expr: Expr) -> String BudgetSpecError! {
-    key: sema_budget_enum_key(expr) ?? return Err(sema_budget_fail(sema_budget_invalid(name, "`provider` must be one closed provider value", "use a typed provider such as `.CompilerFacts` or `.BuildArtifact(name)`", expr_span(expr))))
-    variant: sema_budget_enum_variant(expr) ?? ""
+sema_budget_closed_provider: fn(tables: ASTTables, name: String, expr: ExprNode) -> String BudgetSpecError! {
+    key: sema_budget_enum_key(tables, expr) ?? return Err(sema_budget_fail(sema_budget_invalid(name, "`provider` must be one closed provider value", "use a typed provider such as `.CompilerFacts` or `.BuildArtifact(name)`", ast_expr_span(tables, expr))))
+    variant: sema_budget_enum_variant(tables, expr) ?? ""
     named: sema_budget_named_key(key)
     if variant == "CompilerFacts" && named == None { return Ok(key) }
     if named == .Val(value) {
@@ -594,7 +717,7 @@ sema_budget_closed_provider: fn(name: String, expr: Expr) -> String BudgetSpecEr
             if inner == "Clean" || inner == "NoChange" || edit { return Ok(key) }
         }
     }
-    Err(sema_budget_fail(sema_budget_invalid(name, "`provider` must be one closed provider value with the required name", "use `.CompilerFacts`, `.CompilerProbe(.Clean)`, or a named provider such as `.ServiceProbe(\"api\")`", expr_span(expr))))
+    Err(sema_budget_fail(sema_budget_invalid(name, "`provider` must be one closed provider value with the required name", "use `.CompilerFacts`, `.CompilerProbe(.Clean)`, or a named provider such as `.ServiceProbe(\"api\")`", ast_expr_span(tables, expr))))
 }
 
 BudgetMetricPair: struct {
@@ -603,64 +726,64 @@ BudgetMetricPair: struct {
 }
 
 // The value of one enum-literal argument, positional or named.
-sema_budget_arg_value: fn(arg: EnumLitArg) -> Expr {
+sema_budget_arg_value: fn(arg: EnumLitArg) -> ExprNode {
     if arg == {
         .Positional(value) -> value
         .Named(_, expr) -> expr
     }
 }
 
-sema_budget_closed_metric: fn(name: String, expr: Expr) -> BudgetMetricPair BudgetSpecError! {
-    if expr == {
-        .EnumLit(_, variant, _, args, _, _, _) -> {
-            if !PERF_BUDGET_METRICS.contains(variant) {
-                return Err(sema_budget_fail(sema_budget_invalid(name, "`.{variant}` is not a performance metric", "use one metric from the registered performance-budget vocabulary", expr_span(expr))))
-            }
-            percentile_metric: variant == "FrameTime" || variant == "Latency" || variant == "BenchTime" || variant == "DrawCalls" || variant == "CompileTime"
-            if percentile_metric {
-                if args.len() != 1 {
-                    return Err(sema_budget_fail(sema_budget_invalid(name, "`.{variant}` requires exactly one percentile", "use `.P50`, `.P90`, `.P95`, `.P99`, or `.P999`", expr_span(expr))))
-                }
-                value: sema_budget_arg_value(args[0])
-                percentile: sema_budget_enum_variant(value) ?? return Err(sema_budget_fail(sema_budget_invalid(name, "`.{variant}` requires a typed percentile", "use `.P50`, `.P90`, `.P95`, `.P99`, or `.P999`", expr_span(value))))
-                if !PERF_BUDGET_PERCENTILES.contains(percentile) || sema_budget_enum_args(value).len() > 0 {
-                    return Err(sema_budget_fail(sema_budget_invalid(name, "`.{percentile}` is not a supported percentile", "use `.P50`, `.P90`, `.P95`, `.P99`, or `.P999`", expr_span(value))))
-                }
-                return Ok(BudgetMetricPair{metric: "{variant}({percentile})", variant: variant})
-            }
-            if args.len() > 0 {
-                return Err(sema_budget_fail(sema_budget_invalid(name, "`.{variant}` does not take a percentile or argument", "write `.{variant}`", expr_span(expr))))
-            }
-            return Ok(BudgetMetricPair{metric: variant, variant: variant})
+sema_budget_closed_metric: fn(tables: ASTTables, name: String, expr: ExprNode) -> BudgetMetricPair BudgetSpecError! {
+    if ast_expr_kind(tables, expr) == .EnumLit {
+        enum_view: ast_expr_enum_lit(tables, expr)
+        variant: enum_view.variant
+        args: enum_view.args
+        if !PERF_BUDGET_METRICS.contains(variant) {
+            return Err(sema_budget_fail(sema_budget_invalid(name, "`.{variant}` is not a performance metric", "use one metric from the registered performance-budget vocabulary", ast_expr_span(tables, expr))))
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {
-            return Err(sema_budget_fail(sema_budget_invalid(name, "`metric` must be one closed performance metric", "use a metric such as `.BinarySize` or `.Latency(.P99)`", expr_span(expr))))
+        percentile_metric: variant == "FrameTime" || variant == "Latency" || variant == "BenchTime" || variant == "DrawCalls" || variant == "CompileTime"
+        if percentile_metric {
+            if args.len() != 1 {
+                return Err(sema_budget_fail(sema_budget_invalid(name, "`.{variant}` requires exactly one percentile", "use `.P50`, `.P90`, `.P95`, `.P99`, or `.P999`", ast_expr_span(tables, expr))))
+            }
+            value: sema_budget_arg_value(args[0])
+            percentile: sema_budget_enum_variant(tables, value) ?? return Err(sema_budget_fail(sema_budget_invalid(name, "`.{variant}` requires a typed percentile", "use `.P50`, `.P90`, `.P95`, `.P99`, or `.P999`", ast_expr_span(tables, value))))
+            if !PERF_BUDGET_PERCENTILES.contains(percentile) || sema_budget_enum_args(tables, value).len() > 0 {
+                return Err(sema_budget_fail(sema_budget_invalid(name, "`.{percentile}` is not a supported percentile", "use `.P50`, `.P90`, `.P95`, `.P99`, or `.P999`", ast_expr_span(tables, value))))
+            }
+            return Ok(BudgetMetricPair{metric: "{variant}({percentile})", variant: variant})
         }
+        if args.len() > 0 {
+            return Err(sema_budget_fail(sema_budget_invalid(name, "`.{variant}` does not take a percentile or argument", "write `.{variant}`", ast_expr_span(tables, expr))))
+        }
+        return Ok(BudgetMetricPair{metric: variant, variant: variant})
     }
+    Err(sema_budget_fail(sema_budget_invalid(name, "`metric` must be one closed performance metric", "use a metric such as `.BinarySize` or `.Latency(.P99)`", ast_expr_span(tables, expr))))
 }
 
-sema_budget_closed_comparison: fn(name: String, expr: Expr) -> BudgetComparisonFact BudgetSpecError! {
-    if expr == .EnumLit(_, variant, _, args, _, _, _) {
+sema_budget_closed_comparison: fn(tables: ASTTables, name: String, expr: ExprNode) -> BudgetComparisonFact BudgetSpecError! {
+    if ast_expr_kind(tables, expr) == .EnumLit {
+        enum_view: ast_expr_enum_lit(tables, expr)
+        variant: enum_view.variant
+        args: enum_view.args
         if variant == "Absolute" && args.len() == 0 {
             return Ok(BudgetComparisonFact{kind: variant, baseline: None})
         }
         if (variant == "AbsoluteFrom" || variant == "RelativeTo") && args.len() == 1 && args[0] == .Positional(value) {
-            baseline: sema_budget_string_value(value) ?? return Err(sema_budget_fail(sema_budget_invalid(name, "`.{variant}` requires one constant baseline name", "write a lowercase slash-separated name such as `\"ci/linux-x64\"`", expr_span(value))))
+            baseline: sema_budget_string_value(tables, value) ?? return Err(sema_budget_fail(sema_budget_invalid(name, "`.{variant}` requires one constant baseline name", "write a lowercase slash-separated name such as `\"ci/linux-x64\"`", ast_expr_span(tables, value))))
             if !sema_budget_baseline_name(baseline) {
-                return Err(sema_budget_fail(sema_budget_invalid(name, "`{baseline}` is not a valid baseline name", "use nonempty slash-separated lowercase kebab-case segments", expr_span(value))))
+                return Err(sema_budget_fail(sema_budget_invalid(name, "`{baseline}` is not a valid baseline name", "use nonempty slash-separated lowercase kebab-case segments", ast_expr_span(tables, value))))
             }
             return Ok(BudgetComparisonFact{kind: variant, baseline: Val(baseline)})
         }
-        return Err(sema_budget_fail(sema_budget_invalid(name, "`comparison` must be `.Absolute`, `.AbsoluteFrom(name)`, or `.RelativeTo(name)`", "use one closed comparison variant with its exact arguments", expr_span(expr))))
+        return Err(sema_budget_fail(sema_budget_invalid(name, "`comparison` must be `.Absolute`, `.AbsoluteFrom(name)`, or `.RelativeTo(name)`", "use one closed comparison variant with its exact arguments", ast_expr_span(tables, expr))))
     }
-    Err(sema_budget_fail(sema_budget_invalid(name, "`comparison` must be `.Absolute`, `.AbsoluteFrom(name)`, or `.RelativeTo(name)`", "use one closed comparison variant", expr_span(expr))))
+    Err(sema_budget_fail(sema_budget_invalid(name, "`comparison` must be `.Absolute`, `.AbsoluteFrom(name)`, or `.RelativeTo(name)`", "use one closed comparison variant", ast_expr_span(tables, expr))))
 }
 
-sema_budget_enum_args: fn(expr: Expr) -> [EnumLitArg] {
-    if expr == {
-        .EnumLit(_, _, _, args, _, _, _) -> args
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> [EnumLitArg]{}
-    }
+sema_budget_enum_args: fn(tables: ASTTables, expr: ExprNode) -> [EnumLitArg] {
+    if ast_expr_kind(tables, expr) == .EnumLit { return ast_expr_enum_lit(tables, expr).args }
+    [EnumLitArg]{}
 }
 
 sema_budget_is_lower: fn(byte: Int) -> Bool { byte >= 97 && byte <= 122 }
@@ -702,18 +825,18 @@ sema_budget_validate_scope_provider_pair: fn(name: String, metric: String, scope
 
 // The role's compile workloads, one row per name; a repeated name is
 // reported and its last declaration kept.
-sema_budget_compile_workload_catalog: fn(role: String, declarations: [CompileWorkloadDecl], diagnostics: ^[Diagnostic]) -> SemaBudgetWorkloads {
+sema_budget_compile_workload_catalog: fn(tables: ASTTables, role: String, declarations: [CompileWorkloadDecl], diagnostics: ^[Diagnostic]) -> SemaBudgetWorkloads {
     ^catalog: SemaBudgetWorkloads{}
     loop declaration in declarations {
-        target_value: sema_budget_string_value(declaration.target)
+        target_value: sema_budget_string_value(tables, declaration.target)
         if target_value == None || !sema_budget_snake_or_kebab(target_value ?? "") {
-            diagnostics.push(sema_budget_invalid(role, "compile workload `{declaration.name}` has an invalid target", "write a constant lowercase target name such as `target: \"cli\"`", expr_span(declaration.target)))
+            diagnostics.push(sema_budget_invalid(role, "compile workload `{declaration.name}` has an invalid target", "write a constant lowercase target name such as `target: \"cli\"`", ast_expr_span(tables, declaration.target)))
             skip
         }
         target: target_value ?? ""
-        patch_value: sema_budget_string_value(declaration.patch)
+        patch_value: sema_budget_string_value(tables, declaration.patch)
         if patch_value == None || !sema_budget_safe_relative_path(patch_value ?? "") {
-            diagnostics.push(sema_budget_invalid(role, "compile workload `{declaration.name}` has an invalid patch path", "write a project-relative patch path without `..`, a root, or a backslash", expr_span(declaration.patch)))
+            diagnostics.push(sema_budget_invalid(role, "compile workload `{declaration.name}` has an invalid patch path", "write a project-relative patch path without `..`, a root, or a backslash", ast_expr_span(tables, declaration.patch)))
             skip
         }
         if !sema_budget_snake_case(declaration.name) {
@@ -769,71 +892,70 @@ BudgetStructLit: struct {
 
 // A typed record literal (`BudgetApplies{...}`, `Rate{...}`): its type name
 // and written fields.
-sema_budget_struct_lit: fn(expr: Expr) -> BudgetStructLit? {
-    if expr == {
-        .StructLit(written_name, _, _, _, fields, _, _, _) -> {
-            return Val(BudgetStructLit{type_name: written_name, fields: fields})
-        }
-        .TypedLit(head, body, _, _) -> {
-            ty: head ?? return None
-            if body == {
-                .Fields(fields) -> {
-                    return Val(BudgetStructLit{type_name: type_name(ty), fields: fields})
-                }
-                .Empty -> {
-                    return Val(BudgetStructLit{type_name: type_name(ty), fields: [ExprField]{}})
-                }
-                .Elements(_) | .Entries(_) | .Value(_) | .ByteText(_) -> {
-                    return None
-                }
+sema_budget_struct_lit: fn(tables: ASTTables, expr: ExprNode) -> BudgetStructLit? {
+    if ast_expr_kind(tables, expr) == .StructLit {
+        struct_view: ast_expr_struct_lit(tables, expr)
+        return Val(BudgetStructLit{type_name: struct_view.type_name, fields: struct_view.fields})
+    }
+    if ast_expr_kind(tables, expr) == .TypedLit {
+        typed_view: ast_expr_typed_lit(tables, expr)
+        ty: typed_view.head ?? return None
+        if typed_view.body == {
+            .Fields(fields) -> {
+                return Val(BudgetStructLit{type_name: type_name(ty), fields: fields})
+            }
+            .Empty -> {
+                return Val(BudgetStructLit{type_name: type_name(ty), fields: [ExprField]{}})
+            }
+            .Elements(_) | .Entries(_) | .Value(_) | .ByteText(_) -> {
+                return None
             }
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {
-            return None
-        }
     }
+    None
 }
 
-sema_budget_parse_applicability: fn(name: String, expr: Expr) -> BudgetApplicability BudgetSpecError! {
-    literal: sema_budget_struct_lit(expr) ?? return Err(sema_budget_fail(sema_budget_invalid(name, "`applies` must be a typed `BudgetApplies` value", "write `applies: BudgetApplies{{ targets: ..., profiles: ... }}`", expr_span(expr))))
+sema_budget_parse_applicability: fn(tables: ASTTables, name: String, expr: ExprNode) -> BudgetApplicability BudgetSpecError! {
+    literal: sema_budget_struct_lit(tables, expr) ?? return Err(sema_budget_fail(sema_budget_invalid(name, "`applies` must be a typed `BudgetApplies` value", "write `applies: BudgetApplies{{ targets: ..., profiles: ... }}`", ast_expr_span(tables, expr))))
     if literal.type_name != "BudgetApplies" {
-        return Err(sema_budget_fail(sema_budget_invalid(name, "`applies` has type `BudgetApplies`", "write `BudgetApplies{{ targets: ..., profiles: ... }}`", expr_span(expr))))
+        return Err(sema_budget_fail(sema_budget_invalid(name, "`applies` has type `BudgetApplies`", "write `BudgetApplies{{ targets: ..., profiles: ... }}`", ast_expr_span(tables, expr))))
     }
     ^targets: BudgetAxis?{None}
     ^profiles: BudgetAxis?{None}
     loop field in literal.fields {
         if field.name != "targets" && field.name != "profiles" {
-            return Err(sema_budget_fail(sema_budget_invalid(name, "`{field.name}` is not a BudgetApplies field", "use only `targets` and `profiles`", expr_span(field.value))))
+            return Err(sema_budget_fail(sema_budget_invalid(name, "`{field.name}` is not a BudgetApplies field", "use only `targets` and `profiles`", ast_expr_span(tables, field.value))))
         }
-        axis: sema_budget_parse_axis(name, field.name, field.value)!
+        axis: sema_budget_parse_axis(tables, name, field.name, field.value)!
         previous: if field.name == "targets" { targets } else { profiles }
         if field.name == "targets" { targets = Val(axis) } else { profiles = Val(axis) }
         if previous != None {
-            return Err(sema_budget_fail(sema_budget_invalid(name, "`{field.name}` is written more than once", "keep one applicability value for this axis", expr_span(field.value))))
+            return Err(sema_budget_fail(sema_budget_invalid(name, "`{field.name}` is written more than once", "keep one applicability value for this axis", ast_expr_span(tables, field.value))))
         }
     }
     Ok(BudgetApplicability{targets: targets ?? BudgetAxis.Current, profiles: profiles ?? BudgetAxis.Current})
 }
 
-sema_budget_parse_axis: fn(name: String, axis: String, expr: Expr) -> BudgetAxis BudgetSpecError! {
-    shape_error: sema_budget_fail(sema_budget_invalid(name, "applicability `{axis}` must be `.Current`, `.All`, or `.Only([...])`", "use one closed applicability variant", expr_span(expr)))
-    if expr == .EnumLit(_, variant, _, args, _, _, _) {
+sema_budget_parse_axis: fn(tables: ASTTables, name: String, axis: String, expr: ExprNode) -> BudgetAxis BudgetSpecError! {
+    shape_error: sema_budget_fail(sema_budget_invalid(name, "applicability `{axis}` must be `.Current`, `.All`, or `.Only([...])`", "use one closed applicability variant", ast_expr_span(tables, expr)))
+    if ast_expr_kind(tables, expr) == .EnumLit {
+        enum_view: ast_expr_enum_lit(tables, expr)
+        variant: enum_view.variant
+        args: enum_view.args
         if variant == "Current" && args.len() == 0 { return Ok(BudgetAxis.Current) }
         if variant == "All" && args.len() == 0 { return Ok(BudgetAxis.All) }
         if variant == "Only" && args.len() == 1 {
             value: sema_budget_arg_value(args[0])
-            values: if value == {
-                .ListLit(elements, _, _) -> elements
-                .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {
-                    return Err(sema_budget_fail(sema_budget_invalid(name, "applicability `{axis}` Only requires a list", "write `.Only([selector, ...])`", expr_span(value))))
-                }
+            if ast_expr_kind(tables, value) != .ListLit {
+                return Err(sema_budget_fail(sema_budget_invalid(name, "applicability `{axis}` Only requires a list", "write `.Only([selector, ...])`", ast_expr_span(tables, value))))
             }
+            values: ast_expr_list_lit(tables, value).elements
             if values.len() == 0 {
-                return Err(sema_budget_fail(sema_budget_invalid(name, "applicability `{axis}` Only list cannot be empty", "add at least one selector", expr_span(value))))
+                return Err(sema_budget_fail(sema_budget_invalid(name, "applicability `{axis}` Only list cannot be empty", "add at least one selector", ast_expr_span(tables, value))))
             }
             ^selectors: [String]{}
             loop selector in values {
-                key: if axis == "targets" { sema_budget_target_selector(name, selector)! } else { sema_budget_profile_selector(name, selector)! }
+                key: if axis == "targets" { sema_budget_target_selector(tables, name, selector)! } else { sema_budget_profile_selector(tables, name, selector)! }
                 sema_budget_set_insert(^selectors, key)
             }
             selectors.sort()
@@ -843,45 +965,51 @@ sema_budget_parse_axis: fn(name: String, axis: String, expr: Expr) -> BudgetAxis
     Err(shape_error)
 }
 
-sema_budget_target_selector: fn(name: String, expr: Expr) -> String BudgetSpecError! {
-    if expr == .EnumLit(_, variant, _, args, _, _, _) {
+sema_budget_target_selector: fn(tables: ASTTables, name: String, expr: ExprNode) -> String BudgetSpecError! {
+    if ast_expr_kind(tables, expr) == .EnumLit {
+        enum_view: ast_expr_enum_lit(tables, expr)
+        variant: enum_view.variant
+        args: enum_view.args
         if variant == "Class" && args.len() == 1 {
             value: sema_budget_arg_value(args[0])
-            class: sema_budget_enum_variant(value) ?? return Err(sema_budget_fail(sema_budget_invalid(name, "target class must be one typed class", "use `.Native`, `.Web`, `.Freestanding`, `.Plugin`, or `.OSImage`", expr_span(value))))
-            if !PERF_BUDGET_TARGET_CLASSES.contains(class) || sema_budget_enum_args(value).len() > 0 {
-                return Err(sema_budget_fail(sema_budget_invalid(name, "`.{class}` is not a target class", "use `.Native`, `.Web`, `.Freestanding`, `.Plugin`, or `.OSImage`", expr_span(value))))
+            class: sema_budget_enum_variant(tables, value) ?? return Err(sema_budget_fail(sema_budget_invalid(name, "target class must be one typed class", "use `.Native`, `.Web`, `.Freestanding`, `.Plugin`, or `.OSImage`", ast_expr_span(tables, value))))
+            if !PERF_BUDGET_TARGET_CLASSES.contains(class) || sema_budget_enum_args(tables, value).len() > 0 {
+                return Err(sema_budget_fail(sema_budget_invalid(name, "`.{class}` is not a target class", "use `.Native`, `.Web`, `.Freestanding`, `.Plugin`, or `.OSImage`", ast_expr_span(tables, value))))
             }
             return Ok("Class({class})")
         }
         if variant == "Triple" && args.len() == 1 {
             value: sema_budget_arg_value(args[0])
-            triple: sema_budget_string_value(value) ?? return Err(sema_budget_fail(sema_budget_invalid(name, "target triple selector requires constant quoted text", "write `.Triple(\"x86_64-unknown-linux-gnu\")`", expr_span(value))))
+            triple: sema_budget_string_value(tables, value) ?? return Err(sema_budget_fail(sema_budget_invalid(name, "target triple selector requires constant quoted text", "write `.Triple(\"x86_64-unknown-linux-gnu\")`", ast_expr_span(tables, value))))
             if !sema_budget_canonical_triple(triple) {
-                return Err(sema_budget_fail(sema_budget_invalid(name, "`{triple}` is not a canonical target triple", "use the canonical lowercase target triple", expr_span(value))))
+                return Err(sema_budget_fail(sema_budget_invalid(name, "`{triple}` is not a canonical target triple", "use the canonical lowercase target triple", ast_expr_span(tables, value))))
             }
             return Ok("Triple({triple})")
         }
     }
-    Err(sema_budget_fail(sema_budget_invalid(name, "target applicability contains a non-target selector", "use `.Class(.Native)` or `.Triple(\"canonical-triple\")`", expr_span(expr))))
+    Err(sema_budget_fail(sema_budget_invalid(name, "target applicability contains a non-target selector", "use `.Class(.Native)` or `.Triple(\"canonical-triple\")`", ast_expr_span(tables, expr))))
 }
 
-sema_budget_profile_selector: fn(name: String, expr: Expr) -> String BudgetSpecError! {
-    selector_error: sema_budget_fail(sema_budget_invalid(name, "profile applicability contains a non-profile selector", "use `.Dev`, `.Release`, `.Small`, `.Test`, `.Bench`, or `.Named(\"profile\")`", expr_span(expr)))
+sema_budget_profile_selector: fn(tables: ASTTables, name: String, expr: ExprNode) -> String BudgetSpecError! {
+    selector_error: sema_budget_fail(sema_budget_invalid(name, "profile applicability contains a non-profile selector", "use `.Dev`, `.Release`, `.Small`, `.Test`, `.Bench`, or `.Named(\"profile\")`", ast_expr_span(tables, expr)))
     // Every PERF_BUDGET_PROFILES member but `Named` is a built-in profile.
-    if expr == .EnumLit(_, variant, _, args, _, _, _) {
+    if ast_expr_kind(tables, expr) == .EnumLit {
+        enum_view: ast_expr_enum_lit(tables, expr)
+        variant: enum_view.variant
+        args: enum_view.args
         if variant != "Named" && PERF_BUDGET_PROFILES.contains(variant) && args.len() == 0 {
             return Ok(variant)
         }
         if variant == "Named" && args.len() == 1 {
             value: sema_budget_arg_value(args[0])
-            profile: sema_budget_string_value(value) ?? return Err(sema_budget_fail(sema_budget_invalid(name, "named profile selector requires constant quoted text", "write `.Named(\"lowercase_snake_case\")`", expr_span(value))))
+            profile: sema_budget_string_value(tables, value) ?? return Err(sema_budget_fail(sema_budget_invalid(name, "named profile selector requires constant quoted text", "write `.Named(\"lowercase_snake_case\")`", ast_expr_span(tables, value))))
             lower: sema_budget_ascii_lower(profile)
             ^built_in: false
             loop item in PERF_BUDGET_PROFILES {
                 if item != "Named" && lower == sema_budget_ascii_lower(item) { built_in = true }
             }
             if !sema_budget_snake_case(profile) || built_in {
-                return Err(sema_budget_fail(sema_budget_invalid(name, "`{profile}` is not a legal named profile", "use a declared lowercase_snake_case profile distinct from built-ins", expr_span(value))))
+                return Err(sema_budget_fail(sema_budget_invalid(name, "`{profile}` is not a legal named profile", "use a declared lowercase_snake_case profile distinct from built-ins", ast_expr_span(tables, value))))
             }
             return Ok("Named({profile})")
         }
@@ -938,29 +1066,27 @@ sema_budget_required: fn(fields: [BudgetFieldEntry], field: String, span: Span) 
     Ok(entry)
 }
 
-sema_budget_enum_variant: fn(expr: Expr) -> String? {
-    if expr == {
-        .EnumLit(_, variant, _, _, _, _, _) -> Val(variant)
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
-    }
+sema_budget_enum_variant: fn(tables: ASTTables, expr: ExprNode) -> String? {
+    if ast_expr_kind(tables, expr) == .EnumLit { return Val(ast_expr_enum_lit(tables, expr).variant) }
+    None
 }
 
 // The canonical key of a closed enum value: `Variant` or
 // `Variant(arg,...)` with quoted text unquoted and nested enums keyed.
-sema_budget_enum_key: fn(expr: Expr) -> String? {
-    if expr == .EnumLit(_, variant, _, args, _, _, _) {
+sema_budget_enum_key: fn(tables: ASTTables, expr: ExprNode) -> String? {
+    if ast_expr_kind(tables, expr) == .EnumLit {
+        enum_view: ast_expr_enum_lit(tables, expr)
+        variant: enum_view.variant
+        args: enum_view.args
         if args.len() == 0 { return Val(variant) }
         ^rendered: [String]{}
         loop arg in args {
             value: sema_budget_arg_value(arg)
-            if value == {
-                .Str(_, _, _) -> { rendered.push(sema_budget_string_value(value) ?? return None) }
-                .EnumLit(_, _, _, _, _, _, _) -> {
-                    rendered.push(sema_budget_enum_key(value) ?? return None)
-                }
-                .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {
-                    return None
-                }
+            value_kind: ast_expr_kind(tables, value)
+            if {
+                value_kind == .Str -> rendered.push(sema_budget_string_value(tables, value) ?? return None)
+                value_kind == .EnumLit -> rendered.push(sema_budget_enum_key(tables, value) ?? return None)
+                else -> return None
             }
         }
         return Val("{variant}({rendered.join(",")})")
@@ -989,17 +1115,17 @@ sema_budget_checked_mul: fn(left: Int, right: Int) -> Int? {
     Val(product)
 }
 
-sema_budget_normalize_limit: fn(name: String, metric: String, limit: String, expr: Expr) -> BudgetLimitFact BudgetSpecError! {
-    args: sema_budget_enum_args(expr)
+sema_budget_normalize_limit: fn(tables: ASTTables, name: String, metric: String, limit: String, expr: ExprNode) -> BudgetLimitFact BudgetSpecError! {
+    args: sema_budget_enum_args(tables, expr)
     value: if args.len() == 1 && args[0] == .Positional(written) { written } else {
-        return Err(sema_budget_fail(sema_budget_invalid(name, "`.{limit}` requires exactly one positional value", "write `.{limit}(value)`", expr_span(expr))))
+        return Err(sema_budget_fail(sema_budget_invalid(name, "`.{limit}` requires exactly one positional value", "write `.{limit}(value)`", ast_expr_span(tables, expr))))
     }
     if limit == "RegressionAtMost" || limit == "ImprovementAtLeast" {
-        percent: sema_budget_normalize_percent(value) ?? return Err(sema_budget_fail(sema_budget_invalid(name, "relative limits use the `pct` unit with at most two decimal places", "write a percent such as `3pct` or `0.25pct`", expr_span(value))))
+        percent: sema_budget_normalize_percent(tables, value) ?? return Err(sema_budget_fail(sema_budget_invalid(name, "relative limits use the `pct` unit with at most two decimal places", "write a percent such as `3pct` or `0.25pct`", ast_expr_span(tables, value))))
         return Ok(BudgetLimitFact{kind: limit, quantity: BudgetQuantity.PercentBasisPoints{value: percent.basis_points}, raw: percent.raw})
     }
     if metric == "Throughput" {
-        rate: sema_budget_normalize_rate(name, value)!
+        rate: sema_budget_normalize_rate(tables, name, value)!
         return Ok(BudgetLimitFact{kind: limit, quantity: rate.quantity, raw: rate.raw})
     }
     allowed: if {
@@ -1008,18 +1134,22 @@ sema_budget_normalize_limit: fn(name: String, metric: String, limit: String, exp
         else -> [String]{}
     }
     if allowed.len() == 0 {
-        count_error: sema_budget_fail(sema_budget_invalid(name, "this metric uses a nonnegative Count value", "write a nonnegative integer", expr_span(value)))
-        if value == .Int(count, _, _, _, _) {
+        count_error: sema_budget_fail(sema_budget_invalid(name, "this metric uses a nonnegative Count value", "write a nonnegative integer", ast_expr_span(tables, value)))
+        if ast_expr_kind(tables, value) == .Int {
+            count: ast_expr_int(tables, value).value
             if count < 0 || count > sema_budget_u128_max() { return Err(count_error) }
             return Ok(BudgetLimitFact{kind: limit, quantity: BudgetQuantity.Count{value: count}, raw: BudgetRawQuantity.Scalar{digits: "{count}", suffix: None}})
         }
         return Err(count_error)
     }
-    unit_error: sema_budget_fail(sema_budget_invalid(name, "`{metric}` requires one of these units: {allowed.join(", ")}", "write the limit with a {allowed[0]} suffix", expr_span(value)))
-    if value == .UnitLit(raw, _, _, suffix, _, _, _) {
+    unit_error: sema_budget_fail(sema_budget_invalid(name, "`{metric}` requires one of these units: {allowed.join(", ")}", "write the limit with a {allowed[0]} suffix", ast_expr_span(tables, value)))
+    if ast_expr_kind(tables, value) == .UnitLit {
+        unit_view: ast_expr_unit_lit(tables, value)
+        raw: unit_view.raw
+        suffix: unit_view.suffix
         if !allowed.contains(suffix) { return Err(unit_error) }
         multiplier: sema_budget_unit_scale(suffix) ?? return Err(unit_error)
-        range_error: sema_budget_fail(sema_budget_invalid(name, "limit value is not a nonnegative integer in range", "write a nonnegative whole value that fits the normalized unit", expr_span(value)))
+        range_error: sema_budget_fail(sema_budget_invalid(name, "limit value is not a nonnegative integer in range", "write a nonnegative whole value that fits the normalized unit", ast_expr_span(tables, value)))
         whole: sema_budget_parse_u128(raw) ?? return Err(range_error)
         base: sema_budget_checked_mul(whole, multiplier) ?? return Err(range_error)
         bytes: sema_units_catalog_scale("DataSize", suffix) != None
@@ -1041,8 +1171,11 @@ sema_budget_digits: fn(text: String) -> Bool {
     true
 }
 
-sema_budget_normalize_percent: fn(value: Expr) -> BudgetPercent? {
-    if value == .UnitLit(raw, _, _, suffix, _, _, _) {
+sema_budget_normalize_percent: fn(tables: ASTTables, value: ExprNode) -> BudgetPercent? {
+    if ast_expr_kind(tables, value) == .UnitLit {
+        unit_view: ast_expr_unit_lit(tables, value)
+        raw: unit_view.raw
+        suffix: unit_view.suffix
         if sema_units_catalog_scale("Percent", suffix) == None { return None }
         ^parts: raw.split(".").to_list()
         if parts.len() > 2 { return None }
@@ -1069,45 +1202,51 @@ BudgetRate: struct {
     raw: BudgetRawQuantity,
 }
 
-sema_budget_normalize_rate: fn(name: String, value: Expr) -> BudgetRate BudgetSpecError! {
-    literal: sema_budget_struct_lit(value) ?? return Err(sema_budget_fail(sema_budget_invalid(name, "Throughput limits use `Rate{{ count: Int, per: Duration }}`", "write a rate such as `Rate{{ count: 100, per: 1s }}`", expr_span(value))))
+sema_budget_normalize_rate: fn(tables: ASTTables, name: String, value: ExprNode) -> BudgetRate BudgetSpecError! {
+    literal: sema_budget_struct_lit(tables, value) ?? return Err(sema_budget_fail(sema_budget_invalid(name, "Throughput limits use `Rate{{ count: Int, per: Duration }}`", "write a rate such as `Rate{{ count: 100, per: 1s }}`", ast_expr_span(tables, value))))
     if literal.type_name != "Rate" {
-        return Err(sema_budget_fail(sema_budget_invalid(name, "Throughput limits use the `Rate` value family", "write `Rate{{ count: 100, per: 1s }}`", expr_span(value))))
+        return Err(sema_budget_fail(sema_budget_invalid(name, "Throughput limits use the `Rate` value family", "write `Rate{{ count: 100, per: 1s }}`", ast_expr_span(tables, value))))
     }
     ^count: Expr?{None}
     ^per: Expr?{None}
     loop field in literal.fields {
         if field.name != "count" && field.name != "per" {
-            return Err(sema_budget_fail(sema_budget_invalid(name, "`{field.name}` is not a Rate field", "use exactly `count` and `per`", expr_span(field.value))))
+            return Err(sema_budget_fail(sema_budget_invalid(name, "`{field.name}` is not a Rate field", "use exactly `count` and `per`", ast_expr_span(tables, field.value))))
         }
         previous: if field.name == "count" { count } else { per }
         if field.name == "count" { count = Val(field.value) } else { per = Val(field.value) }
         if previous != None {
-            return Err(sema_budget_fail(sema_budget_invalid(name, "Rate `{field.name}` is written more than once", "keep one value for each Rate field", expr_span(field.value))))
+            return Err(sema_budget_fail(sema_budget_invalid(name, "Rate `{field.name}` is written more than once", "keep one value for each Rate field", ast_expr_span(tables, field.value))))
         }
     }
-    count_expr: count ?? return Err(sema_budget_fail(sema_budget_invalid(name, "Rate requires `count`", "add `count: <nonnegative integer>`", expr_span(value))))
-    per_expr: per ?? return Err(sema_budget_fail(sema_budget_invalid(name, "Rate requires `per`", "add `per: <positive duration>`", expr_span(value))))
-    count_error: sema_budget_fail(sema_budget_invalid(name, "Rate count must be a nonnegative integer", "write `count: 100`", expr_span(count_expr)))
+    count_expr: count ?? return Err(sema_budget_fail(sema_budget_invalid(name, "Rate requires `count`", "add `count: <nonnegative integer>`", ast_expr_span(tables, value))))
+    per_expr: per ?? return Err(sema_budget_fail(sema_budget_invalid(name, "Rate requires `per`", "add `per: <positive duration>`", ast_expr_span(tables, value))))
+    count_error: sema_budget_fail(sema_budget_invalid(name, "Rate count must be a nonnegative integer", "write `count: 100`", ast_expr_span(tables, count_expr)))
     ^count_value: 0
     ^count_raw: ""
-    if count_expr == .Int(written, _, _, raw, _) && raw == .Val(text) {
+    if ast_expr_kind(tables, count_expr) != .Int { return Err(count_error) }
+    count_view: ast_expr_int(tables, count_expr)
+    if count_view.raw == .Val(text) {
+        written: count_view.value
         if written < 0 || written > sema_budget_u128_max() { return Err(count_error) }
         count_value = written
         count_raw = text
     } else { return Err(count_error) }
-    if per_expr == .UnitLit(per_raw, _, _, suffix, _, _, _) {
-        unit_error: sema_budget_fail(sema_budget_invalid(name, "Rate per must use ns, us, ms, or s", "write `per: 1s`", expr_span(per_expr)))
+    if ast_expr_kind(tables, per_expr) == .UnitLit {
+        per_view: ast_expr_unit_lit(tables, per_expr)
+        per_raw: per_view.raw
+        suffix: per_view.suffix
+        unit_error: sema_budget_fail(sema_budget_invalid(name, "Rate per must use ns, us, ms, or s", "write `per: 1s`", ast_expr_span(tables, per_expr)))
         multiplier: if sema_units_catalog_scale("Time", suffix) == .Val(scale) && scale <= 1000000000 { scale } else {
             return Err(unit_error)
         }
-        positive_error: sema_budget_fail(sema_budget_invalid(name, "Rate per must normalize to a positive Duration", "write a positive whole duration", expr_span(per_expr)))
+        positive_error: sema_budget_fail(sema_budget_invalid(name, "Rate per must normalize to a positive Duration", "write a positive whole duration", ast_expr_span(tables, per_expr)))
         per_ns: sema_budget_checked_mul(sema_budget_parse_u128(per_raw) ?? return Err(positive_error), multiplier) ?? return Err(positive_error)
         if per_ns <= 0 { return Err(positive_error) }
         divisor: sema_budget_gcd(count_value, per_ns)
         return Ok(BudgetRate{quantity: BudgetQuantity.Rate{numerator: count_value /% divisor, denominator_ns: per_ns /% divisor}, raw: BudgetRawQuantity.Rate{count_digits: count_raw, per_digits: per_raw, per_suffix: suffix}})
     }
-    Err(sema_budget_fail(sema_budget_invalid(name, "Rate per must be a positive Duration", "write `per: 1s`", expr_span(per_expr))))
+    Err(sema_budget_fail(sema_budget_invalid(name, "Rate per must be a positive Duration", "write `per: 1s`", ast_expr_span(tables, per_expr))))
 }
 
 sema_budget_gcd: fn(left: Int, right: Int) -> Int {
@@ -1121,8 +1260,12 @@ sema_budget_gcd: fn(left: Int, right: Int) -> Int {
     if a > 1 { a } else { 1 }
 }
 
-sema_budget_string_value: fn(expr: Expr) -> String? {
-    if expr == .Str(parts, _, _) && parts.len() == 1 && parts[0] == .Lit(value) { return Val(value) }
+sema_budget_string_value: fn(tables: ASTTables, expr: ExprNode) -> String? {
+    if ast_expr_kind(tables, expr) == .Str {
+        parts: ast_expr_str(tables, expr).parts
+        // copy: the result owns its `value`; `value` is bound from a borrowed node.
+        if parts.len() == 1 && parts[0] == .Lit(value) { return Val(value.copy()) }
+    }
     None
 }
 

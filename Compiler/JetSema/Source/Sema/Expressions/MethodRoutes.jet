@@ -5,21 +5,27 @@ use jet_foundation.[
     FAILURE_INTO_ERR_METHOD,
     CallArg,
     Diagnostic,
-    Expr,
     Span,
     SymbolKind,
     Type,
-    expr_span,
     type_name,
     core_module_has_type,
     type_written_head,
+    ExprNode,
+    ASTTables,
+    ast_over_expr_field,
+    ast_over_expr_ident,
+    ast_over_expr_kind,
+    ast_over_expr_span,
 ]
 
-sema_expr_try_method_static_routes: fn(receiver: Expr, method: String, method_span: Span, owner_type_args: [Type], type_args: [Type], args: [CallArg], expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_expr_try_method_static_routes: fn(tables: ASTTables, receiver: ExprNode, method: String, method_span: Span, owner_type_args: [Type], type_args: [Type], args: [CallArg], expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     // Resolve an identifier receiver once: a local or parameter binding never
     // names a Core module, type owner, or static handle unless `.origin()` or
     // closure `.reflect()` applies.
-    if receiver == .Ident(name, _, _) {
+    if ast_over_expr_kind(tables, check.tables_own, receiver) == .Ident {
+        ident_view_3: ast_over_expr_ident(tables, check.tables_own, receiver)
+        name: ident_view_3.name
         if sema_scope_resolve_index(check.scopes, name) == .Val(index) {
             kind: check.scopes.bindings[index].symbol.kind
             if kind == SymbolKind.Local || kind == SymbolKind.Parameter {
@@ -38,26 +44,39 @@ sema_expr_try_method_static_routes: fn(receiver: Expr, method: String, method_sp
             }
         }
     }
-    task_surface: sema_taskgroup_check_surface_method(receiver, method, args, method_span, expected, program, environment, ^check)
+    task_surface: sema_taskgroup_check_surface_method(tables, receiver, method, args, method_span, expected, program, environment, ^check)
     if task_surface.handled { return task_surface }
 
-    module_alias: if receiver == {
-        .Field(base, _, _, _) -> if base == {
-            .Ident(name, _, _) -> Val(name)
-            .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
+    module_alias: if ast_over_expr_kind(tables, check.tables_own, receiver) == {
+        .Field -> {
+            field_view: ast_over_expr_field(tables, check.tables_own, receiver)
+            base: field_view.base
+            if ast_over_expr_kind(tables, check.tables_own, base) == {
+                .Ident -> {
+                    ident_view_2: ast_over_expr_ident(tables, check.tables_own, base)
+                    name: ident_view_2.name.move()
+                    Val(name)
+                }
+                .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
+            }
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
     }
     alias: module_alias ?? ""
 
-    ^owner: if receiver == {
-        .Ident(name, _, _) -> name
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> ""
+    ^owner: if ast_over_expr_kind(tables, check.tables_own, receiver) == {
+        .Ident -> {
+            ident_view: ast_over_expr_ident(tables, check.tables_own, receiver)
+            name: ident_view.name
+            name
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> ""
     }
     // `alias.Type.method(...)` names the same Core owner as bare `Type` when the
     // aliased Core module exports that type.
     ^qualified_owner: false
-    if alias != "" && sema_expr_core_module_alias_visible(alias, check.scopes) && receiver == .Field(_, leaf, _, _) {
+    if alias != "" && sema_expr_core_module_alias_visible(alias, check.scopes) && ast_over_expr_kind(tables, check.tables_own, receiver) == .Field {
+        leaf: ast_over_expr_field(tables, check.tables_own, receiver).member
         if sema_call_core_import_module(environment, program, alias) == .Val(module_name) && core_module_has_type(module_name, leaf) {
             owner = leaf
             qualified_owner = true
@@ -65,60 +84,67 @@ sema_expr_try_method_static_routes: fn(receiver: Expr, method: String, method_sp
     }
     // The Prelude `FieldError.under` framing helper.
     if owner == "FieldError" && method == "under" {
-        return sema_data_check_field_error_under(args, method_span, expected, program, environment, ^check)
+        return sema_data_check_field_error_under(tables, args, method_span, expected, program, environment, ^check)
     }
     // A prelude core type (`Reader`, `Dyn`, …) needs no `use`, so an unbound
     // owner reaches the reserved constructors too; each route matches only its
     // own owner names.
     if owner != "" && (qualified_owner || sema_scope_resolve_index(check.scopes, owner) == None || sema_expr_canonical_type_binding(owner, program, environment, check)) {
-        stream: sema_call_try_builtin_stream_static(owner, method, args, method_span, expected, program, environment, ^check)
+        stream: sema_call_try_builtin_stream_static(tables, owner, method, args, method_span, expected, program, environment, ^check)
         if stream.handled { return stream }
-        time: sema_call_try_clock_static_method(owner, method, args, method_span, expected, program, environment, ^check)
+        time: sema_call_try_clock_static_method(tables, owner, method, args, method_span, expected, program, environment, ^check)
         if time.handled { return time }
         if owner == "Dyn" && !sema_data_check_explicit_type_args("Dyn.{method}", type_args, 0, method_span, ^check.diagnostics) {
-            sema_data_check_discarded_arguments(args, program, environment, ^check)
+            sema_data_check_discarded_arguments(tables, args, program, environment, ^check)
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
-        data: sema_call_try_data_literal(Type.Named{name: owner}, method, args, method_span, expected, program, environment, ^check)
+        data: sema_call_try_data_literal(tables, Type.Named{name: owner}, method, args, method_span, expected, program, environment, ^check)
         if data.handled { return data }
     }
 
-    game: sema_call_try_game_static(receiver, method, args, method_span, expected, program, environment, ^check)
+    game: sema_call_try_game_static(tables, receiver, method, args, method_span, expected, program, environment, ^check)
     if game.handled { return game }
 
-    static: sema_call_try_static_method(receiver, method, method_span, owner_type_args, type_args, args, method_span, expected, program, environment, ^check)
+    static: sema_call_try_static_method(tables, receiver, method, method_span, owner_type_args, type_args, args, method_span, expected, program, environment, ^check)
     if static.handled { return static }
 
-    core: sema_expr_try_core_module_method(receiver, method, method_span, type_args, args, expected, program, environment, ^check)
+    core: sema_expr_try_core_module_method(tables, receiver, method, method_span, type_args, args, expected, program, environment, ^check)
     if core.handled { return core }
-    if receiver == .Ident(alias_name, alias_span, _) {
+    if ast_over_expr_kind(tables, check.tables_own, receiver) == .Ident {
+        ident_view_3: ast_over_expr_ident(tables, check.tables_own, receiver)
+        alias_name: ident_view_3.name
+        alias_span: ident_view_3.span
         if sema_expr_core_module_alias_visible(alias_name, check.scopes) {
-            return sema_call_try_source_module_call(alias_name, alias_span, method, method, type_args, args, method_span, expected, program, environment, ^check)
+            return sema_call_try_source_module_call(tables, alias_name, alias_span, method, method, type_args, args, method_span, expected, program, environment, ^check)
         }
         if sema_call_taken_over_file_member(alias_name, method, method_span, program, environment, check) == .Val(taken) {
             check.diagnostics.push(taken)
-            loop argument in args { ^_: sema_check_expression(argument.expr, None, program, environment, ^check) }
+            loop argument in args { ^_: sema_check_expression(tables, argument.expr, None, program, environment, ^check) }
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
     }
     // `helper.internal.secret()`: a member of an inline module of an imported
     // file module, lifted beside it under its member identity.
-    if receiver == .Field(base, submodule, _, _) && base == .Ident(alias_name, alias_span, _) {
+    if ast_over_expr_kind(tables, check.tables_own, receiver) == .Field && ast_over_expr_kind(tables, check.tables_own, ast_over_expr_field(tables, check.tables_own, receiver).base) == .Ident {
+        submodule: ast_over_expr_field(tables, check.tables_own, receiver).member
+        alias_view: ast_over_expr_ident(tables, check.tables_own, ast_over_expr_field(tables, check.tables_own, receiver).base)
+        alias_name: alias_view.name
+        alias_span: alias_view.span
         if sema_expr_core_module_alias_visible(alias_name, check.scopes) && sema_call_source_import_inline_module(program, environment, check, alias_name, submodule) {
-            return sema_call_try_source_module_call(alias_name, alias_span, sema_inline_member_name(submodule, method), "{submodule}.{method}", type_args, args, method_span, expected, program, environment, ^check)
+            return sema_call_try_source_module_call(tables, alias_name, alias_span, sema_inline_member_name(submodule, method), "{submodule}.{method}", type_args, args, method_span, expected, program, environment, ^check)
         }
         // `text.wrap.decorate()`: `text.wrap` is a function the module
         // publishes, and a function has no methods.
         if sema_expr_core_module_alias_visible(alias_name, check.scopes) && sema_call_module_member_is_function(program, environment, check, alias_name, submodule) {
             check.diagnostics.push(sema_error("E0311", method_span, "`{method}` isn't a method on this value", "`{alias_name}.{submodule}` is a function, and a function has no methods", "call `{alias_name}.{submodule}(…)` itself, or call an item that `{alias_name}` publishes"))
-            loop argument in args { ^_: sema_check_expression(argument.expr, None, program, environment, ^check) }
+            loop argument in args { ^_: sema_check_expression(tables, argument.expr, None, program, environment, ^check) }
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
     }
     SemaMethodSpecialCheck{handled: false, value: None}
 }
 
-sema_expr_try_method_special_routes: fn(receiver: Expr, receiver_value: TExpr, method: String, owner_type_args: [Type], type_args: [Type], args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_expr_try_method_special_routes: fn(tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, owner_type_args: [Type], type_args: [Type], args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     // A read of a failure value as `Err` (sema_failure_member_into_err),
     // whose one type argument is the failure type.
     if method.starts_with(FAILURE_INTO_ERR_METHOD) && type_args.len() == 1 {
@@ -128,11 +154,11 @@ sema_expr_try_method_special_routes: fn(receiver: Expr, receiver_value: TExpr, m
     // hash, debug or display method.
     if (method == "clone" || method == "encode" || method == "hash" || method == "debug" || method == "display") && sema_call_reflection_secret_bearing(receiver_value.ty) {
         check.diagnostics.push(sema_error("E0311", span, "`{method}` is forbidden on secret-bearing `{type_name(receiver_value.ty)}`", "secret-bearing cryptographic values are move-only and expose no clone, hash, serialization, Debug, or Display operation", "move the value to its next owner; use only a named `core.crypto.expert` exposure inside an audited `#Unsafe` region when raw bytes are required"))
-        sema_data_check_discarded_arguments(args, program, environment, ^check)
+        sema_data_check_discarded_arguments(tables, args, program, environment, ^check)
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     if method == "debug" && args.len() == 0 && type_args.len() == 0 {
-        debug: sema_call_try_debug_method(receiver, receiver_value, method, args, type_args, span, expected, program, environment, ^check)
+        debug: sema_call_try_debug_method(tables, receiver, receiver_value, method, args, type_args, span, expected, program, environment, ^check)
         if debug.handled { return debug }
     }
 
@@ -141,43 +167,43 @@ sema_expr_try_method_special_routes: fn(receiver: Expr, receiver_value: TExpr, m
     if receiver_value.ty == {
         .List(_) | .Map(_, _, _) | .FixedList(_, _) -> {
             if method == "encode" || method == "encode_stored" || (method == "query" && receiver_value.ty == .List(_)) {
-                data: sema_call_try_data_method(receiver, receiver_value, method, args, type_args, span, expected, program, environment, ^check)
+                data: sema_call_try_data_method(tables, receiver, receiver_value, method, args, type_args, span, expected, program, environment, ^check)
                 if data.handled { return data }
             }
             if method == "swizzle" && receiver_value.ty == .FixedList(_, _) {
-                swizzle: sema_expr_try_numeric_swizzle(receiver, receiver_value, method, type_args, args, span, expected, program, environment, ^check)
+                swizzle: sema_expr_try_numeric_swizzle(tables, receiver, receiver_value, method, type_args, args, span, expected, program, environment, ^check)
                 if swizzle.handled { return swizzle }
             }
-            collections: sema_call_try_builtin_collections(receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+            collections: sema_call_try_builtin_collections(tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
             if collections.handled { return collections }
             if method == "para_map" || method == "para_filter" || method == "para_partition" || method == "para_fold" {
-                concurrency: sema_call_try_builtin_concurrency(receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+                concurrency: sema_call_try_builtin_concurrency(tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
                 if concurrency.handled { return concurrency }
             }
-            value_method: sema_call_try_value_method(receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+            value_method: sema_call_try_value_method(tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
             if value_method.handled { return value_method }
-            builtin: sema_call_try_builtin_method(receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+            builtin: sema_call_try_builtin_method(tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
             if builtin.handled { return builtin }
             return SemaMethodSpecialCheck{handled: false, value: None}
         }
         .String | .Int | .IntN(_, _) | .Float | .Float32 | .Bool | .Char | .Option(_) | .Result(_, _) | .Tuple(_) | .InlineRange(_, _, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Union(_) | .Case(_, _) -> {
             if method == "encode" || method == "encode_stored" {
-                data: sema_call_try_data_method(receiver, receiver_value, method, args, type_args, span, expected, program, environment, ^check)
+                data: sema_call_try_data_method(tables, receiver, receiver_value, method, args, type_args, span, expected, program, environment, ^check)
                 if data.handled { return data }
             }
             if method == "abs" && receiver_value.ty == Type.Int {
-                int_abs: sema_call_try_int_abs_source(receiver, receiver_value, method, type_args, args, span, expected, program, environment, ^check)
+                int_abs: sema_call_try_int_abs_source(tables, receiver, receiver_value, method, type_args, args, span, expected, program, environment, ^check)
                 if int_abs.handled { return int_abs }
             }
             // A child's optional `terminal` names its unwrap (E0311).
             if method == "resize" && receiver_value.ty == .Option(inner) && sema_builtin_stream_receiver_leaf(inner) == "TerminalSession" {
                 check.diagnostics.push(sema_error("E0311", span, "`.resize()` needs `TerminalSession`, not `TerminalSession?`", "a child has a terminal session only when a terminal-backed launch succeeds", "unwrap the optional handle first, then call `session.resize(size)`"))
-                sema_handle_infer_args(args, program, environment, ^check)
+                sema_handle_infer_args(tables, args, program, environment, ^check)
                 return SemaMethodSpecialCheck{handled: true, value: None}
             }
-            value_method: sema_call_try_value_method(receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+            value_method: sema_call_try_value_method(tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
             if value_method.handled { return value_method }
-            builtin: sema_call_try_builtin_method(receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+            builtin: sema_call_try_builtin_method(tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
             if builtin.handled { return builtin }
             return SemaMethodSpecialCheck{handled: false, value: None}
         }
@@ -186,17 +212,17 @@ sema_expr_try_method_special_routes: fn(receiver: Expr, receiver_value: TExpr, m
             graph: program.registration_graph
             if sema_registration_is_ordinary_user_type(graph, name) {
                 if method == "encode" || method == "encode_stored" {
-                    data: sema_call_try_data_method(receiver, receiver_value, method, args, type_args, span, expected, program, environment, ^check)
+                    data: sema_call_try_data_method(tables, receiver, receiver_value, method, args, type_args, span, expected, program, environment, ^check)
                     if data.handled { return data }
                 }
                 if method == "as" {
-                    err_as: sema_expr_try_err_as(receiver, receiver_value, method, type_args, args, span, expected, program, environment, ^check)
+                    err_as: sema_expr_try_err_as(tables, receiver, receiver_value, method, type_args, args, span, expected, program, environment, ^check)
                     if err_as.handled { return err_as }
                 }
                 if method != "cast" && method != "swizzle" && method != "wait" && method != "start" && method != "read" && method != "write" && method != "set" && method != "clear" && method != "send" && method != "try_send" && method != "join" && method != "detach" && method != "para_map" && method != "para_filter" && method != "para_partition" && method != "para_fold" {
-                    value_method: sema_call_try_value_method(receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+                    value_method: sema_call_try_value_method(tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
                     if value_method.handled { return value_method }
-                    builtin: sema_call_try_builtin_method(receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+                    builtin: sema_call_try_builtin_method(tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
                     if builtin.handled { return builtin }
                     return SemaMethodSpecialCheck{handled: false, value: None}
                 }
@@ -205,44 +231,44 @@ sema_expr_try_method_special_routes: fn(receiver: Expr, receiver_value: TExpr, m
         .Apply(_, _) | .Shared(_) | .Tagged(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
 
-    data: sema_call_try_data_method(receiver, receiver_value, method, args, type_args, span, expected, program, environment, ^check)
+    data: sema_call_try_data_method(tables, receiver, receiver_value, method, args, type_args, span, expected, program, environment, ^check)
     if data.handled { return data }
 
     if sema_call_http_nominal_leaf(receiver_value.ty) == "HTTPRouter" {
-        route: sema_call_try_http_router(receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+        route: sema_call_try_http_router(tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
         if route.handled { return route }
     }
-    layout: sema_call_try_layout_method(receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+    layout: sema_call_try_layout_method(tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
     if layout.handled { return layout }
-    channel_value: sema_call_try_channel_handle_method(receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+    channel_value: sema_call_try_channel_handle_method(tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
     if channel_value.handled { return channel_value }
-    stream: sema_call_try_builtin_stream_method(receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+    stream: sema_call_try_builtin_stream_method(tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
     if stream.handled { return stream }
-    duration: sema_call_try_duration_source(receiver, receiver_value, method, type_args, args, span, expected, program, environment, ^check)
+    duration: sema_call_try_duration_source(tables, receiver, receiver_value, method, type_args, args, span, expected, program, environment, ^check)
     if duration.handled { return duration }
-    time: sema_call_try_clock_method(receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+    time: sema_call_try_clock_method(tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
     if time.handled { return time }
-    app: sema_call_try_app_method(receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+    app: sema_call_try_app_method(tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
     if app.handled { return app }
-    reflection: sema_call_try_reflection_handle_method(receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+    reflection: sema_call_try_reflection_handle_method(tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
     if reflection.handled { return reflection }
-    compiler_value: sema_call_try_compiler_value_method(receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+    compiler_value: sema_call_try_compiler_value_method(tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
     if compiler_value.handled { return compiler_value }
 
-    reactive: sema_call_try_reactive_handle_method(receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+    reactive: sema_call_try_reactive_handle_method(tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
     if reactive.handled { return reactive }
-    event_handle: sema_call_try_event_handle_method(receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+    event_handle: sema_call_try_event_handle_method(tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
     if event_handle.handled { return event_handle }
     if method == "cast" {
-        pointer_cast: sema_expr_try_pointer_cast(receiver, receiver_value, method, type_args, args, span, expected, program, environment, ^check)
+        pointer_cast: sema_expr_try_pointer_cast(tables, receiver, receiver_value, method, type_args, args, span, expected, program, environment, ^check)
         if pointer_cast.handled { return pointer_cast }
     }
     if method == "add" {
-        pointer_add: sema_expr_try_pointer_add(receiver, receiver_value, method, type_args, args, span, expected, program, environment, ^check)
+        pointer_add: sema_expr_try_pointer_add(tables, receiver, receiver_value, method, type_args, args, span, expected, program, environment, ^check)
         if pointer_add.handled { return pointer_add }
     }
     if method == "as" {
-        err_as: sema_expr_try_err_as(receiver, receiver_value, method, type_args, args, span, expected, program, environment, ^check)
+        err_as: sema_expr_try_err_as(tables, receiver, receiver_value, method, type_args, args, span, expected, program, environment, ^check)
         if err_as.handled { return err_as }
     }
     // Complex is not Numeric; its magnitude is its own
@@ -251,34 +277,34 @@ sema_expr_try_method_special_routes: fn(receiver: Expr, receiver_value: TExpr, m
         magnitude: sema_tree_node(Type.Float, TExprKind.MathBuiltin{type_name: "Complex", function: "abs", args: [TExpr]{receiver_value}}, span)
         return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(magnitude, expected, environment, program, ^check.diagnostics)}
     }
-    game: sema_call_try_game_method(receiver, receiver_value, method, args, type_args, span, expected, program, environment, ^check)
+    game: sema_call_try_game_method(tables, receiver, receiver_value, method, args, type_args, span, expected, program, environment, ^check)
     if game == .Val(game_check) {
         if game_check.handled { return game_check }
     }
     if method == "swizzle" {
-        swizzle: sema_expr_try_numeric_swizzle(receiver, receiver_value, method, type_args, args, span, expected, program, environment, ^check)
+        swizzle: sema_expr_try_numeric_swizzle(tables, receiver, receiver_value, method, type_args, args, span, expected, program, environment, ^check)
         if swizzle.handled { return swizzle }
     }
-    memory: sema_call_try_memory_method(receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+    memory: sema_call_try_memory_method(tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
     if memory.handled { return memory }
-    collections: sema_call_try_builtin_collections(receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+    collections: sema_call_try_builtin_collections(tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
     if collections.handled { return collections }
     if method == "send" || method == "try_send" || method == "para_map" || method == "para_filter" || method == "para_partition" || method == "para_fold" {
-        concurrency: sema_call_try_builtin_concurrency(receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+        concurrency: sema_call_try_builtin_concurrency(tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
         if concurrency.handled { return concurrency }
     }
     if receiver_value.ty == (Type.Named{name: "Group"}) {
-        task_group: sema_taskgroup_check_group_method(receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+        task_group: sema_taskgroup_check_group_method(tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
         if task_group.handled { return task_group }
     }
     if method == "join" || method == "detach" {
-        task_handle: sema_taskgroup_check_task_method(receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+        task_handle: sema_taskgroup_check_task_method(tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
         if task_handle.handled { return task_handle }
     }
 
-    value_method: sema_call_try_value_method(receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+    value_method: sema_call_try_value_method(tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
     if value_method.handled { return value_method }
-    builtin: sema_call_try_builtin_method(receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+    builtin: sema_call_try_builtin_method(tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
     if builtin.handled { return builtin }
     SemaMethodSpecialCheck{handled: false, value: None}
 }
@@ -415,8 +441,10 @@ sema_expr_struct_field_callable: fn(receiver: Type, name: String, program: SemaP
 // `value.field` written as a `.call(…)` receiver, where `value`'s type
 // declares both a callable field and a method named `field`: plain
 // parentheses would select the method, so `.call` selects the field.
-sema_expr_names_shadowed_callable_field: fn(receiver: Expr, receiver_value: TExpr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
-    if receiver == .Field(_, member, _, _) {
+sema_expr_names_shadowed_callable_field: fn(tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+    if ast_over_expr_kind(tables, check.tables_own, receiver) == .Field {
+        field_view: ast_over_expr_field(tables, check.tables_own, receiver)
+        member: field_view.member
         if receiver_value.kind == .Field(base, _) {
             return sema_expr_struct_field_callable(base.ty, member, program, environment, check) && !sema_expr_function_field(base.ty, member, member, program, environment, check)
         }
@@ -426,9 +454,12 @@ sema_expr_names_shadowed_callable_field: fn(receiver: Expr, receiver_value: TExp
 
 // Whether `receiver.method(…)` is an allocator's `alloc`, `try_alloc` or
 // `reset` on a name: those keep the arena's views.
-sema_expr_allocator_view_receiver: fn(receiver: Expr, method: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+sema_expr_allocator_view_receiver: fn(tables: ASTTables, receiver: ExprNode, method: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     if method != "alloc" && method != "try_alloc" && method != "reset" { return false }
-    if receiver == .Ident(name, span, _) {
+    if ast_over_expr_kind(tables, check.tables_own, receiver) == .Ident {
+        ident_view: ast_over_expr_ident(tables, check.tables_own, receiver)
+        name: ident_view.name
+        span: ident_view.span
         index: sema_scope_resolve_index_at(check.scopes, name, span) ?? return false
         ty: sema_scope_binding_type(environment, check.scopes, index) ?? return false
         return sema_call_memory_allocator_name(ty) != None
@@ -436,11 +467,11 @@ sema_expr_allocator_view_receiver: fn(receiver: Expr, method: String, program: S
     false
 }
 
-sema_expr_receiver_has_method_footprint: fn(receiver: Expr, method: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
-    ty: sema_stmt_return_known_type(receiver, environment, check.scopes) ?? return false
+sema_expr_receiver_has_method_footprint: fn(tables: ASTTables, receiver: ExprNode, method: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+    ty: sema_stmt_return_known_type(tables, check.tables_own, receiver, environment, check.scopes) ?? return false
     // Snapshot: a lone program's methods are its own declarations' (sema_call_local_method_candidates).
     if program.registration_graph.mode == .Snapshot {
-        candidates: sema_call_local_method_candidates(environment, program, method, [Type]{}, [Type]{})
+        candidates: sema_call_local_method_candidates(tables, check.tables_own, environment, program, method, [Type]{}, [Type]{})
         loop candidate in candidates {
             if candidate.method.name == method && candidate.receiver_footprint != None {
                 return true
@@ -450,7 +481,7 @@ sema_expr_receiver_has_method_footprint: fn(receiver: Expr, method: String, prog
     }
     graph: program.registration_graph
     ^dummy_diags: [Diagnostic]{}
-    candidates: sema_expr_registration_method_candidates(graph, environment.module_identity, ty, method, [Type]{}, [Type]{}, expr_span(receiver), environment, program, ^dummy_diags)
+    candidates: sema_expr_registration_method_candidates(tables, check.tables_own, graph, environment.module_identity, ty, method, [Type]{}, [Type]{}, ast_over_expr_span(tables, check.tables_own, receiver), environment, program, ^dummy_diags)
     loop candidate in candidates {
         if candidate.receiver_footprint != None { return true }
     }

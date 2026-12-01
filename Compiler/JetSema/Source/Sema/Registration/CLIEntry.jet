@@ -22,7 +22,6 @@ use {
     unicode: core.text
     jet_foundation.[
         AccessConvention,
-        Expr,
         Func,
         Item,
         Marker,
@@ -32,6 +31,15 @@ use {
         Type,
         build_time_refused,
         type_written_head,
+        ExprNode,
+        ASTTables,
+        ast_expr_bool,
+        ast_expr_enum_lit,
+        ast_expr_float,
+        ast_expr_ident,
+        ast_expr_int,
+        ast_expr_kind,
+        ast_expr_str,
     ]
     jet_parser.[
         parse_generated_source,
@@ -143,8 +151,8 @@ sema_cli_entry_output_wrapper: fn(address: String) -> String {
 // every file's `#CLI` projections. The fragment lexes as generated code: its
 // `__` names are the compiler's.
 sema_cli_entry_expand: fn(program: ^Program) {
-    targets: sema_cli_entry_pending(program.items)
-    ^entries: sema_cli_entry_projections(program.items)
+    targets: sema_cli_entry_pending(program.tables, program.items)
+    ^entries: sema_cli_entry_projections(program.tables, program.items)
     if targets.len() == 0 && entries.len() == 0 {
         return
     }
@@ -161,7 +169,7 @@ sema_cli_entry_expand: fn(program: ^Program) {
             later = true
             skip
         }
-        entry: sema_cli_entry_source(definition, program.items, type_name, target) ?? skip
+        entry: sema_cli_entry_source(program.tables, definition, program.items, type_name, target) ?? skip
         entries.push(entry)
     }
     if entries.len() == 0 && !later {
@@ -204,10 +212,12 @@ sema_cli_entry_expand: fn(program: ^Program) {
     }
 }
 
-// Post-load step for the entries that waited: `imported` holds the items of
-// the other loaded user modules sema_cli_entry_module_needed kept.
-sema_cli_entry_expand_imported: fn(program: ^Program, imported: [Item]) {
-    loop target in sema_cli_entry_pending(program.items) {
+// Post-load step for the entries that waited, run once for each other loaded
+// user module sema_cli_entry_module_needed kept: `imported` holds that
+// module's items and `imported_tables` the AST tables they index. A `#CLI`
+// struct's bound members name functions of its own module (E1345).
+sema_cli_entry_expand_imported: fn(program: ^Program, imported: [Item], imported_tables: ASTTables) {
+    loop target in sema_cli_entry_pending(program.tables, program.items) {
         // A qualified entry's parameter type is the defining module's own
         // `T`, so the wrapper names it through the same alias.
         ^qualifier: ""
@@ -230,9 +240,7 @@ sema_cli_entry_expand_imported: fn(program: ^Program, imported: [Item]) {
             }
         }
         definition: sema_cli_entry_struct(imported, type_name) ?? skip
-        ^bindings: imported.copy()
-        loop item in program.items { bindings.push(item.copy()) }
-        entry: sema_cli_entry_source(definition, bindings, "{qualifier}{type_name}", target) ?? skip
+        entry: sema_cli_entry_source(imported_tables, definition, imported, "{qualifier}{type_name}", target) ?? skip
         parsed: parse_generated_source(entry.bytes())
         if parsed.diagnostics.len() > 0 { skip }
         loop item in parsed.program.items { program.items.push(item) }
@@ -242,7 +250,7 @@ sema_cli_entry_expand_imported: fn(program: ^Program, imported: [Item]) {
 // The typed entries of the entry file's `items` that still need a wrapper: a
 // one-parameter `run: fn`, and every Executable Output whose `entry:` names a
 // local one-parameter function or a `module.function`.
-sema_cli_entry_pending: fn(items: [Item]) -> [SemaCLIEntryTarget] {
+sema_cli_entry_pending: fn(tables: ASTTables, items: [Item]) -> [SemaCLIEntryTarget] {
     ^targets: [SemaCLIEntryTarget]{}
     if sema_cli_entry_param(items, "run") != None {
         targets.push(SemaCLIEntryTarget{wrapper: SEMA_CLI_ENTRY_NAME, function: "run", module_alias: None})
@@ -250,17 +258,22 @@ sema_cli_entry_pending: fn(items: [Item]) -> [SemaCLIEntryTarget] {
     loop item in items {
         if item == .Const(definition) {
             if definition.ty != (Val(Type.Named{name: "Output"})) { skip }
-            if definition.value == .EnumLit(_, variant, _, args, _, _, _) {
+            if ast_expr_kind(tables, definition.value) == .EnumLit {
+                enum_lit_view: ast_expr_enum_lit(tables, definition.value)
+                variant: enum_lit_view.variant
+                args: enum_lit_view.args
                 if variant != "Executable" { skip }
                 loop arg in args {
                     if arg == .Named(label, value) {
                         if label != "entry" { skip }
                         wrapper: sema_cli_entry_output_wrapper(definition.name)
-                        if value == .Ident(name, _, _) {
+                        if ast_expr_kind(tables, value) == .Ident {
+                            ident_view: ast_expr_ident(tables, value)
+                            name: ident_view.name.move()
                             if sema_cli_entry_param(items, name) != None {
                                 targets.push(SemaCLIEntryTarget{wrapper: wrapper, function: name.copy(), module_alias: None})
                             }
-                        } else if sema_output_path(value) == .Val(path) {
+                        } else if sema_output_path(tables, value) == .Val(path) {
                             if path.members.len() == 1 {
                                 targets.push(SemaCLIEntryTarget{wrapper: wrapper, function: path.members[0].name.copy(), module_alias: Val(path.root)})
                             }
@@ -376,9 +389,9 @@ SemaCLIEntrySpec: struct {
     commands: [SemaCLIArm],
 }
 
-sema_cli_entry_spec: fn(definition: StructDef, items: [Item], type_ref: String) -> SemaCLIEntrySpec? {
-    standard: sema_registration_cli_standard(definition.type_markers)
-    description: sema_cli_entry_doc(definition.type_markers)
+sema_cli_entry_spec: fn(tables: ASTTables, definition: StructDef, items: [Item], type_ref: String) -> SemaCLIEntrySpec? {
+    standard: sema_registration_cli_standard(tables, definition.type_markers)
+    description: sema_cli_entry_doc(tables, definition.type_markers)
     // Without commands the entry parses into the locals of
     // sema_cli_entry_direct: input `slot` holds `__v{slot}` or `__f{slot}`.
     ^direct: definition.cli_bindings.len() == 0
@@ -398,12 +411,12 @@ sema_cli_entry_spec: fn(definition: StructDef, items: [Item], type_ref: String) 
     loop field in definition.fields {
         if field.computed != None { skip }
         kind: sema_registration_cli_field_kind(field) ?? return None
-        flag: sema_checked_field_shape_names(definition, field).args
+        flag: sema_checked_field_shape_names(tables, tables, definition, field).args
         name: sema_cli_entry_text(flag)
-        help: sema_cli_entry_doc(field.serde_markers) ?? "value for --{flag}"
-        short: sema_registration_cli_arg_text(field.serde_markers, "short")
-        env: sema_registration_cli_arg_text(field.serde_markers, "env")
-        flag_only: sema_registration_cli_arg_flag_only(field.serde_markers)
+        help: sema_cli_entry_doc(tables, field.serde_markers) ?? "value for --{flag}"
+        short: sema_registration_cli_arg_text(tables, tables, field.serde_markers, "short")
+        env: sema_registration_cli_arg_text(tables, tables, field.serde_markers, "env")
+        flag_only: sema_registration_cli_arg_flag_only(tables, field.serde_markers)
         slot: root.len()
         source: if direct { "__v{slot}" } else { "{sema_cli_call("CLIValue")}(__parsed, {name})" }
         explicit: if direct { "__x{slot}" } else { "{sema_cli_call("CLIExplicit")}(__parsed, {name})" }
@@ -421,7 +434,7 @@ sema_cli_entry_spec: fn(definition: StructDef, items: [Item], type_ref: String) 
                 literal.push("{field.name}: {value}")
             }
             .DefaultedOption -> {
-                default: if field.default == .Val(expr) { sema_cli_entry_default(expr) } else { String?{None} }
+                default: if field.default == .Val(expr) { sema_cli_entry_default(tables, expr) } else { String?{None} }
                 value: sema_cli_entry_value(field.ty, source) ?? return None
                 root.push(sema_cli_entry_input(flag, short, help, false, field.ty, default, env, false, false))
                 assigned.push("    if {source} != None {{ __args.{field.name} = {value} }}")
@@ -444,13 +457,13 @@ sema_cli_entry_spec: fn(definition: StructDef, items: [Item], type_ref: String) 
             }
         } ?? false
         callee: if has_self { "__args.{function.name}" } else { "{type_ref}.{function.name}" }
-        command: sema_cli_entry_command(unicode.lower(function.name), sema_cli_entry_doc(function.markers), function.params, "", callee) ?? return None
+        command: sema_cli_entry_command(tables, unicode.lower(function.name), sema_cli_entry_doc(tables, function.markers), function.params, "", callee) ?? return None
         declared.push(command.command)
         commands.push(command.arm)
     }
     loop binding in definition.cli_bindings {
-        target: sema_registration_cli_binding_target(items, binding.target) ?? return None
-        command: sema_cli_entry_command(unicode.lower(binding.name), sema_cli_entry_doc(binding.markers), target.params, definition.name, target.name) ?? return None
+        target: sema_registration_cli_binding_target(tables, items, binding.target) ?? return None
+        command: sema_cli_entry_command(tables, unicode.lower(binding.name), sema_cli_entry_doc(tables, binding.markers), target.params, definition.name, target.name) ?? return None
         declared.push(command.command)
         commands.push(command.arm)
     }
@@ -961,8 +974,8 @@ sema_cli_entry_bind: fn(lines: ^[String], spec: SemaCLIEntrySpec, type_ref: Stri
 
 // The wrapper of `wrapped` over `definition`, which the entry file names
 // `type_ref`; `items` hold its bound functions.
-sema_cli_entry_source: fn(definition: StructDef, items: [Item], type_ref: String, wrapped: SemaCLIEntryTarget) -> String? {
-    spec: sema_cli_entry_spec(definition, items, type_ref) ?? return None
+sema_cli_entry_source: fn(tables: ASTTables, definition: StructDef, items: [Item], type_ref: String, wrapped: SemaCLIEntryTarget) -> String? {
+    spec: sema_cli_entry_spec(tables, definition, items, type_ref) ?? return None
     ^lines: [String]{}
     if spec.commands.len() == 0 {
         // The parser is a function of its own, so its locals end before the
@@ -1007,7 +1020,7 @@ priv sema_cli_entry_spec_commands: fn(spec: ^^SemaCLIEntrySpec) -> [SemaCLIArm] 
 // its `FieldError`; these come first in the generated text. Its spans are
 // offsets into that text, and the error journey reads the `Err` site as a
 // position in the user file, so the site stays near its start.
-sema_cli_entry_projections: fn(items: [Item]) -> [String] {
+sema_cli_entry_projections: fn(tables: ASTTables, items: [Item]) -> [String] {
     ^sources: [String]{}
     ^parsers: [String]{}
     loop item in items {
@@ -1019,7 +1032,7 @@ sema_cli_entry_projections: fn(items: [Item]) -> [String] {
             } ?? false
             if !cli || definition.type_params.len() > 0 { skip }
             if sema_cli_entry_member_declared(items, definition, SEMA_CLI_DECODE_METHOD) { skip }
-            spec: sema_cli_entry_spec(definition, items, definition.name) ?? skip
+            spec: sema_cli_entry_spec(tables, definition, items, definition.name) ?? skip
             name: definition.name
             ^decode: [String]{}
             sema_cli_entry_parse(^decode, spec, "__jet_cli_process.exit(0)", true, false, false)
@@ -1077,7 +1090,7 @@ sema_cli_entry_member_declared: fn(items: [Item], definition: StructDef, name: S
 // One command: its inputs and its arm of the dispatch table. A bound function's
 // first parameter of the program type `shared_type` receives the shared program
 // value; every other parameter is one input.
-sema_cli_entry_command: fn(command: String, description: String?, params: [Param], shared_type: String, callee: String) -> {command: SemaCLICommand, arm: SemaCLIArm}? {
+sema_cli_entry_command: fn(tables: ASTTables, command: String, description: String?, params: [Param], shared_type: String, callee: String) -> {command: SemaCLICommand, arm: SemaCLIArm}? {
     ^inputs: [SemaCLIInput]{}
     ^arguments: [String]{}
     loop (index, param) in params {
@@ -1106,7 +1119,7 @@ sema_cli_entry_command: fn(command: String, description: String?, params: [Param
         } else {
             ^default: String?{None}
             if param.default == .Val(expr) {
-                default = Val(sema_cli_entry_default(expr) ?? return None)
+                default = Val(sema_cli_entry_default(tables, expr) ?? return None)
             }
             required: default == None
             inputs.push(sema_cli_entry_input(flag, None, help, false, param.ty, default, None, required, required))
@@ -1176,25 +1189,40 @@ sema_cli_entry_optional: fn(ty: Type, source: String) -> String? {
 }
 
 // The help and fallback text of a literal default.
-sema_cli_entry_default: fn(expr: Expr) -> String? {
-    current: sema_registration_cli_without_parens(expr)
-    if current == {
-        .Int(value, _, _, _, _) -> return Val("{value}")
-        .Float(value, _, _, raw, _) -> return Val(raw ?? "{value}")
-        .Bool(value, _, _) -> return Val("{value}")
-        .Str(parts, _, _) -> {
+sema_cli_entry_default: fn(tables: ASTTables, expr: ExprNode) -> String? {
+    current: sema_registration_cli_without_parens(tables, tables, expr)
+    if ast_expr_kind(tables, current) == {
+        .Int -> {
+            int_view: ast_expr_int(tables, current)
+            value: int_view.value
+            return Val("{value}")
+        }
+        .Float -> {
+            float_view: ast_expr_float(tables, current)
+            value: float_view.value
+            raw: float_view.raw.move()
+            return Val(raw ?? "{value}")
+        }
+        .Bool -> {
+            bool_view: ast_expr_bool(tables, current)
+            value: bool_view.value
+            return Val("{value}")
+        }
+        .Str -> {
+            str_view: ast_expr_str(tables, current)
+            parts: str_view.parts.move()
             if parts.len() == 1 && parts[0] == .Lit(text) { return Val(text) }
         }
-        .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
+        .StrMatchLit | .BinMatchLit | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
     }
     None
 }
 
-sema_cli_entry_doc: fn(markers: [Marker]) -> String? { sema_cli_entry_marker_text(markers, "Doc") }
+sema_cli_entry_doc: fn(tables: ASTTables, markers: [Marker]) -> String? { sema_cli_entry_marker_text(tables, markers, "Doc") }
 
-sema_cli_entry_marker_text: fn(markers: [Marker], name: String) -> String? {
+sema_cli_entry_marker_text: fn(tables: ASTTables, markers: [Marker], name: String) -> String? {
     marker: sema_registration_cli_marker(markers, name) ?? return None
-    sema_registration_cli_marker_string(marker)
+    sema_registration_cli_marker_string(tables, marker)
 }
 
 // `text` as a Jet string literal.

@@ -1,9 +1,15 @@
 use {
     jet_parser.[parse_generated_source]
-    jet_foundation.[UnitFamilyDef]
+    jet_foundation.[ASTTables, ExprNode, StmtNode, UnitFamilyDef, ast_expr_enum_lit, ast_expr_kind, ast_expr_lambda, ast_stmt_expr, ast_stmt_kind]
     // The standard unit catalog as the compiler embeds it (JetSema's generated
     // prelude source).
     jet_sema.[SEMA_PRELUDE_UNITS_SOURCE]
+}
+
+// The value a one-expression body's statement holds.
+callable_body_value: fn(tables: ASTTables, statement: StmtNode) -> ExprNode {
+    if ast_stmt_kind(tables, statement) != .Expr { panic("expected an expression statement") }
+    ast_stmt_expr(tables, statement).expr
 }
 
 #Test("lambda_callable_interface_parses_only_parameters_and_effects") {
@@ -13,8 +19,9 @@ use {
 }
 `,
     )
-    initializer: parser_test_binding(parser_test_function(parsed, "run")).init
-    initializer == .Lambda(lambda, _) ?? panic("stored lambda")
+    initializer: parser_test_binding(parsed.tables, parser_test_function(parsed, "run")).init
+    if ast_expr_kind(parsed.tables, initializer) != .Lambda { panic("stored lambda") }
+    lambda: ast_expr_lambda(parsed.tables, initializer).lambda
     effects: lambda.effects ?? panic("lambda effect row")
     ^names: [String]{}
     loop entry in effects { names.push(entry.name) }
@@ -49,22 +56,14 @@ hole: fn() -> Int { #Todo }
 run: fn() {}
 `,
     )
+    tables: parsed.tables
     ok: parser_test_function(parsed, "ok").body
     hole: parser_test_function(parsed, "hole").body
     assert_eq(ok.len(), 1)
     assert_eq(hole.len(), 1)
-    assert(
-        if ok[0] == {
-            .Expr(.EnumLit(_, _, _, _, leading_dot, _, _)) -> leading_dot
-            .Expr(_) | .Val(_) | .Assign(_, _, _, _) | .Return(_, _) | .While(_, _, _, _, _) | .For(_, _, _, _, _, _, _, _, _) | .Switch(_, _, _, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .Loop(_, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .Unsafe(_, _, _, _) | .Impure(_, _, _, _) | .Reactive(_, _) | .Shield(_, _) | .Defer(_, _) | .Switched(_, _, _) | .Region(_, _, _, _) | .Policy(_, _, _) | .TaskGroup(_, _, _, _, _) | .Layout(_, _, _, _) | .AuthorityScope(_, _, _, _, _) | .ComptimeIf(_, _, _, _, _, _) | .ComptimeSwitch(_, _, _, _) | .ComptimeBlock(_, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .AssumeDet(_, _, _, _) | .Transact(_, _, _, _, _) | .Yield(_, _) | .ScopeMember(_, _, _, _, _, _, _, _) | .DeferClose(_, _) -> false
-        },
-    )
-    assert(
-        if hole[0] == {
-            .Expr(.Todo(_, _, _)) -> true
-            .Expr(_) | .Val(_) | .Assign(_, _, _, _) | .Return(_, _) | .While(_, _, _, _, _) | .For(_, _, _, _, _, _, _, _, _) | .Switch(_, _, _, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .Loop(_, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .Unsafe(_, _, _, _) | .Impure(_, _, _, _) | .Reactive(_, _) | .Shield(_, _) | .Defer(_, _) | .Switched(_, _, _) | .Region(_, _, _, _) | .Policy(_, _, _) | .TaskGroup(_, _, _, _, _) | .Layout(_, _, _, _) | .AuthorityScope(_, _, _, _, _) | .ComptimeIf(_, _, _, _, _, _) | .ComptimeSwitch(_, _, _, _) | .ComptimeBlock(_, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .AssumeDet(_, _, _, _) | .Transact(_, _, _, _, _) | .Yield(_, _) | .ScopeMember(_, _, _, _, _, _, _, _) | .DeferClose(_, _) -> false
-        },
-    )
+    ok_value: callable_body_value(tables, ok[0])
+    assert(ast_expr_kind(tables, ok_value) == .EnumLit && ast_expr_enum_lit(tables, ok_value).leading_dot)
+    assert(ast_expr_kind(tables, callable_body_value(tables, hole[0])) == .Todo)
 }
 
 #Test("shared_match_part_walk_parses_text_and_bytes") {
@@ -153,19 +152,14 @@ else -> return cp
     parsed: parser_test_program("mapping: fn(cp: I64) -> I64 {{\n{table}}}\n")
     body: parser_test_function(parsed, "mapping").body
     assert_eq(body.len(), 1)
-    assert(
-        if body[0] == {
-            .Switch(_, _, _, _) -> true
-            .Expr(_) | .Val(_) | .Assign(_, _, _, _) | .Return(_, _) | .While(_, _, _, _, _) | .For(_, _, _, _, _, _, _, _, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .Loop(_, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .Unsafe(_, _, _, _) | .Impure(_, _, _, _) | .Reactive(_, _) | .Shield(_, _) | .Defer(_, _) | .Switched(_, _, _) | .Region(_, _, _, _) | .Policy(_, _, _) | .TaskGroup(_, _, _, _, _) | .Layout(_, _, _, _) | .AuthorityScope(_, _, _, _, _) | .ComptimeIf(_, _, _, _, _, _) | .ComptimeSwitch(_, _, _, _) | .ComptimeBlock(_, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .AssumeDet(_, _, _, _) | .Transact(_, _, _, _, _) | .Yield(_, _) | .ScopeMember(_, _, _, _, _, _, _, _) | .DeferClose(_, _) -> false
-        },
-    )
+    assert(ast_stmt_kind(parsed.tables, body[0]) == .Switch)
     _: parser_test_diagnostic(parser_test_errors(`run: fn() { value: if { true -> return 1 else -> 2 } }`), "E0003")
 }
 
 #Test("statement_guard_tables_in_value_and_fallback_blocks_parse_once") {
     table: parser_test_statement_guard_tree(8)
     parsed: parser_test_program("mapping: fn(cp: I64) -> I64 {{\nvalue: if true {{\n{table}cp\n}} else {{ cp }}\nother: None ?? {{\n{table}cp\n}}\nvalue\n}}\n")
-    _: parser_test_binding(parser_test_function(parsed, "mapping"))
+    _: parser_test_binding(parsed.tables, parser_test_function(parsed, "mapping"))
 }
 
 #Test("braced_control_arms_remain_value_branches") {
@@ -176,10 +170,5 @@ else -> return cp
 `,
     )
     body: parser_test_function(parsed, "mapping").body
-    assert(
-        if body[body.len() - 1] == {
-            .Expr(.If(_, _, _, _, _, _, _)) -> true
-            .Expr(_) | .Val(_) | .Assign(_, _, _, _) | .Return(_, _) | .While(_, _, _, _, _) | .For(_, _, _, _, _, _, _, _, _) | .Switch(_, _, _, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .Loop(_, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .Unsafe(_, _, _, _) | .Impure(_, _, _, _) | .Reactive(_, _) | .Shield(_, _) | .Defer(_, _) | .Switched(_, _, _) | .Region(_, _, _, _) | .Policy(_, _, _) | .TaskGroup(_, _, _, _, _) | .Layout(_, _, _, _) | .AuthorityScope(_, _, _, _, _) | .ComptimeIf(_, _, _, _, _, _) | .ComptimeSwitch(_, _, _, _) | .ComptimeBlock(_, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .AssumeDet(_, _, _, _) | .Transact(_, _, _, _, _) | .Yield(_, _) | .ScopeMember(_, _, _, _, _, _, _, _) | .DeferClose(_, _) -> false
-        },
-    )
+    assert(ast_expr_kind(parsed.tables, callable_body_value(parsed.tables, body[body.len() - 1])) == .If)
 }

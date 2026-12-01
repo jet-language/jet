@@ -10,7 +10,6 @@ use jet_foundation.[
     AccessConvention,
     DiagnosticFixApplicability,
     DiagnosticFixSafety,
-    Expr,
     MARKER_POLICY,
     Marker,
     PolicyDeclaration,
@@ -26,6 +25,13 @@ use jet_foundation.[
     type_name,
     type_string_view,
     ModuleID,
+    ASTTables,
+    ExprNode,
+    ast_expr_enum_lit,
+    ast_expr_kind,
+    ast_over_expr_ident,
+    ast_over_expr_kind,
+    ast_over_expr_method_call,
 ]
 
 sema_string_view_copies_declaration: fn(declaration: PolicyDeclaration) -> Bool {
@@ -36,20 +42,24 @@ sema_string_view_copies_declaration: fn(declaration: PolicyDeclaration) -> Bool 
     }
 }
 
-sema_string_view_copies_marker: fn(marker: Marker) -> Bool {
+sema_string_view_copies_marker: fn(tables: ASTTables, marker: Marker) -> Bool {
     if marker.name != MARKER_POLICY { return false }
     loop (index, label) in marker.arg_labels {
         written: label ?? skip
         if written.name != "copies" || index >= marker.args.len() { skip }
         if marker.args[index] == {
             .Expr(value) -> {
-                if value == {
-                    .EnumLit(type_name, variant, _, args, _, _, _) -> {
+                if ast_expr_kind(tables, value) == {
+                    .EnumLit -> {
+                        enum_lit_view: ast_expr_enum_lit(tables, value)
+                        type_name: enum_lit_view.type_name.move()
+                        variant: enum_lit_view.variant.move()
+                        args: enum_lit_view.args.move()
                         if type_name == "" && variant == "Explicit" && args.len() == 0 {
                             return true
                         }
                     }
-                    .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
+                    .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
                 }
             }
             .EffectRow(_, _) -> {}
@@ -60,11 +70,11 @@ sema_string_view_copies_marker: fn(marker: Marker) -> Bool {
 
 // A package or module `copies: .Explicit` declaration, or the function's own
 // `#Policy(copies: .Explicit)` marker.
-sema_string_view_apply_copies_policy: fn(table: ^SemaScopeTable, graph: SemaRegistrationGraph, module_identity: ModuleID, markers: [Marker]) {
+sema_string_view_apply_copies_policy: fn(tables: ASTTables, table: ^SemaScopeTable, graph: SemaRegistrationGraph, module_identity: ModuleID, markers: [Marker]) {
     position: sema_scope_module_policy(^table, graph, module_identity)
     table.copies_explicit = table.policy_rows[position].copies_explicit
     loop marker in markers {
-        if sema_string_view_copies_marker(marker) { table.copies_explicit = true }
+        if sema_string_view_copies_marker(tables, marker) { table.copies_explicit = true }
     }
 }
 
@@ -80,30 +90,36 @@ sema_string_view_push_copies_policy: fn(table: ^SemaScopeTable, declarations: [P
 
 // The owner places of a `trim`/`after`/`before`/`slice` call on a plain local
 // or parameter `String` name; empty for any other initializer.
-sema_string_view_call_sources: fn(init: Expr, scopes: SemaScopeTable, state: SemaOwnershipState) -> [SemaOwnershipPlace] {
+sema_string_view_call_sources: fn(tables: ASTTables, own: ASTTables, init: ExprNode, scopes: SemaScopeTable, state: SemaOwnershipState) -> [SemaOwnershipPlace] {
     none: [SemaOwnershipPlace]{}
-    if init == {
-        .MethodCall(receiver, method, _, _, _, args, _) -> {
+    if ast_over_expr_kind(tables, own, init) == {
+        .MethodCall -> {
+            method_call_view: ast_over_expr_method_call(tables, own, init)
+            receiver: method_call_view.receiver
+            method: method_call_view.method
+            args: method_call_view.args
             arity_ok: ((method == "trim" || method == "trim_start" || method == "trim_end") && args.len() == 0) || ((method == "after" || method == "before") && args.len() == 1) || (method == "slice" && (args.len() == 1 || args.len() == 2))
             if !arity_ok { return none }
-            if receiver == {
-                .Ident(name, _, _) -> {
+            if ast_over_expr_kind(tables, own, receiver) == {
+                .Ident -> {
+                    ident_view: ast_over_expr_ident(tables, own, receiver)
+                    name: ident_view.name.move()
                     symbol: sema_scope_resolve(scopes, name) ?? return none
                     if symbol.kind != SymbolKind.Local && symbol.kind != SymbolKind.Parameter {
                         return none
                     }
                     if symbol.ty != (Val(Type.String)) { return none }
-                    return sema_ownership_places_from_expr_in_state(receiver, scopes, state)
+                    return sema_ownership_places_from_expr_in_state(tables, own, receiver, scopes, state)
                 }
-                .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> return none
+                .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> return none
             }
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> return none
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> none
     }
 }
 
-sema_string_view_is_slice_call: fn(init: Expr) -> Bool {
-    if init == .MethodCall(_, method, _, _, _, _, _) { return method == "slice" }
+sema_string_view_is_slice_call: fn(tables: ASTTables, own: ASTTables, init: ExprNode) -> Bool {
+    if ast_over_expr_kind(tables, own, init) == .MethodCall { return ast_over_expr_method_call(tables, own, init).method == "slice" }
     false
 }
 
@@ -152,13 +168,17 @@ sema_string_view_binding: fn(scopes: SemaScopeTable, name: String) -> Bool {
 // `.trim()`/`.trim_start()`/`.trim_end()`/`.after()`/`.before()` take the view
 // as the borrowed text it is, and a scalar read (sema_string_view_read_method)
 // reads it in place.
-sema_string_view_exempt_receiver: fn(receiver: Expr, method: String, argument_count: Int, scopes: SemaScopeTable) -> Bool {
+sema_string_view_exempt_receiver: fn(tables: ASTTables, own: ASTTables, receiver: ExprNode, method: String, argument_count: Int, scopes: SemaScopeTable) -> Bool {
     if method != "trim" && method != "trim_start" && method != "trim_end" && method != "after" && method != "before" && !sema_string_view_read_method(method, argument_count) {
         return false
     }
-    if receiver == {
-        .Ident(name, _, _) -> sema_string_view_binding(scopes, name)
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
+    if ast_over_expr_kind(tables, own, receiver) == {
+        .Ident -> {
+            ident_view: ast_over_expr_ident(tables, own, receiver)
+            name: ident_view.name
+            sema_string_view_binding(scopes, name)
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
     }
 }
 
@@ -215,12 +235,12 @@ sema_string_view_check_read: fn(name: String, span: Span, check: ^SemaBodyCheck)
 
 // A string view, or a read view local, read at an owning destination is
 // materialized into an owned copy.
-sema_string_view_materialize: fn(name: String, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_string_view_materialize: fn(tables: ASTTables, name: String, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     previous_borrow: check.context.borrow_ctx
     previous_read: check.context.allow_string_view_read
     check.context.borrow_ctx = true
     check.context.allow_string_view_read = true
-    checked_value: sema_expr_check_identifier(name, span, None, program, environment, ^check)
+    checked_value: sema_expr_check_identifier(tables, name, span, None, program, environment, ^check)
     check.context.borrow_ctx = previous_borrow
     check.context.allow_string_view_read = previous_read
     checked: checked_value ?? return None
@@ -235,11 +255,15 @@ sema_string_view_materialize: fn(name: String, span: Span, expected: Type?, prog
 }
 
 // The owning `String` destinations that materialize a string view.
-sema_string_view_owning_read: fn(value: Expr, destination: Type, scopes: SemaScopeTable) -> Bool {
+sema_string_view_owning_read: fn(tables: ASTTables, own: ASTTables, value: ExprNode, destination: Type, scopes: SemaScopeTable) -> Bool {
     if scopes.copies_explicit || sema_expr_unwrap_tag(destination) != Type.String { return false }
-    if value == {
-        .Ident(name, _, _) -> sema_string_view_binding(scopes, name)
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
+    if ast_over_expr_kind(tables, own, value) == {
+        .Ident -> {
+            ident_view: ast_over_expr_ident(tables, own, value)
+            name: ident_view.name
+            sema_string_view_binding(scopes, name)
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
     }
 }
 

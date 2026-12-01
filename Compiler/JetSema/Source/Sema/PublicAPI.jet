@@ -7,6 +7,7 @@
 // and signature, so one API always renders as one snapshot.
 use jet_foundation.[
     access_sigil,
+    ASTTables,
     ast_comptime_generated_path,
     CallContractRow,
     CLIInputSchema,
@@ -69,10 +70,10 @@ sema_public_api_order: fn(left: PublicAPIItem, right: PublicAPIItem) -> Ordering
 
 // One module's rows, its names under `prefix` (`""` for the package's entry
 // module, `"geometry."` for its `geometry` module).
-sema_public_api_items: fn(items: [Item], functions: [FnBody], prefix: String, rows: ^[PublicAPIItem]) {
+sema_public_api_items: fn(tables: ASTTables, items: [Item], functions: [FnBody], prefix: String, rows: ^[PublicAPIItem]) {
     ^modules: SemaPublicAPIModules{}
     sema_public_api_modules(items, "", true, ^modules)
-    sema_public_api_scope(items, functions, prefix, modules, sema_public_api_spellings_none(), ^rows)
+    sema_public_api_scope(tables, items, functions, prefix, modules, sema_public_api_spellings_none(), ^rows)
 }
 
 // A file's inline module paths (dotted from the file), each with whether
@@ -112,7 +113,7 @@ sema_public_api_module_reachable: fn(modules: SemaPublicAPIModules, path: String
 // The rows of `items` where `inherited` spells the types an enclosing scope
 // can name (sema_public_api_spellings) and `modules` holds the file's inline
 // module paths (sema_public_api_modules).
-sema_public_api_scope: fn(items: [Item], functions: [FnBody], prefix: String, modules: SemaPublicAPIModules, inherited: SemaPublicAPISpellings, rows: ^[PublicAPIItem]) {
+sema_public_api_scope: fn(tables: ASTTables, items: [Item], functions: [FnBody], prefix: String, modules: SemaPublicAPIModules, inherited: SemaPublicAPISpellings, rows: ^[PublicAPIItem]) {
     spellings: sema_public_api_spellings(items, modules, inherited)
     loop item in items {
         if item == {
@@ -125,7 +126,7 @@ sema_public_api_scope: fn(items: [Item], functions: [FnBody], prefix: String, mo
             .Struct(definition) -> {
                 if definition.is_pub {
                     name: sema_public_api_row_name(definition.name, prefix, modules) ?? skip
-                    sema_public_api_struct(definition, functions, name, spellings, ^rows)
+                    sema_public_api_struct(tables, definition, functions, name, spellings, ^rows)
                 }
             }
             .Enum(definition) -> {
@@ -187,7 +188,7 @@ sema_public_api_scope: fn(items: [Item], functions: [FnBody], prefix: String, mo
                 if module_value.body == .Val(body) {
                     if module_value.is_pub {
                         sema_public_api_cap(module_value.cap, path, ^rows)
-                        sema_public_api_scope(body, functions, "{path}.", SemaPublicAPIModules{}, spellings, ^rows)
+                        sema_public_api_scope(tables, body, functions, "{path}.", SemaPublicAPIModules{}, spellings, ^rows)
                     }
                 } else {
                     // `#FX(…) name: module` over a file module: that file's
@@ -561,12 +562,12 @@ sema_public_api_cap: fn(cap: ModuleCap?, name: String, rows: ^[PublicAPIItem]) {
 // ends in `= _`. A `#CLI` field that fills a bare positional ends in
 // `[positional N]`: declaration order is part of the command interface
 // (spec.md "Field mapping"), the binding the checked CLISchema records.
-sema_public_api_struct: fn(definition: StructDef, functions: [FnBody], name: ^^String, units: SemaPublicAPISpellings, rows: ^[PublicAPIItem]) {
+sema_public_api_struct: fn(tables: ASTTables, definition: StructDef, functions: [FnBody], name: ^^String, units: SemaPublicAPISpellings, rows: ^[PublicAPIItem]) {
     ^cli: false
     loop derive_item in definition.derives {
         if derive_item.name == "CLI" { cli = true }
     }
-    cli_fields: if cli { sema_cli_schema_fields(definition) } else { [CLIInputSchema]{} }
+    cli_fields: if cli { sema_cli_schema_fields(tables, definition) } else { [CLIInputSchema]{} }
     ^hidden: false
     loop field in definition.fields {
         if !field.is_pub || !sema_public_api_named(field.name) {

@@ -21,7 +21,6 @@ use {
     jet_foundation.[
         Diagnostic,
         EnumDef,
-        Expr,
         Func,
         Item,
         Marker,
@@ -29,19 +28,24 @@ use {
         TextEdit,
         UnOp,
         diagnostic_with_edit,
-        expr_span,
+        ASTTables,
+        ast_expr_span,
         jet_layout_integer_backing_max,
         jet_layout_integer_backing_min,
         jet_target_layout_enum_backing,
         jet_target_layout_enum_c_tag,
         jet_target_layout_marker_expression,
+        ExprNode,
+        ast_expr_int,
+        ast_expr_kind,
+        ast_expr_unary,
     ]
     jet_parser.[
         parse_source,
     ]
 }
 
-sema_enum_numbers_expand: fn(items: ^[Item], source: String, diagnostics: ^[Diagnostic]) {
+sema_enum_numbers_expand: fn(tables: ASTTables, items: ^[Item], source: String, diagnostics: ^[Diagnostic]) {
     ^reversed: [Item]{}
     loop items.len() > 0 {
         if items.pop() == .Val(item) { reversed.push(item) }
@@ -57,11 +61,11 @@ sema_enum_numbers_expand: fn(items: ^[Item], source: String, diagnostics: ^[Diag
         }
         ^generated_methods: [Func]?{None}
         if item == .Enum(definition) {
-            sema_enum_numbers_check_specified(definition, ^diagnostics)
+            sema_enum_numbers_check_specified(tables, definition, ^diagnostics)
             if jet_target_layout_enum_backing(definition) == .Val(backing) {
                 // The backing is the `#Layout` marker's argument, so the marker is there.
                 if sema_enum_numbers_marker(definition.type_markers, "Layout") == .Val(layout_index) {
-                    if sema_enum_numbers_checked(definition, definition.type_markers[layout_index], backing, source, ^diagnostics) == .Val(numbers) {
+                    if sema_enum_numbers_checked(tables, definition, definition.type_markers[layout_index], backing, source, ^diagnostics) == .Val(numbers) {
                         generated_methods = sema_enum_numbers_methods(definition, backing, numbers, ^diagnostics)
                     }
                 }
@@ -91,7 +95,7 @@ sema_enum_numbers_expand: fn(items: ^[Item], source: String, diagnostics: ^[Diag
 
 // E1124 for each case of a `#Specified` enum that states no number, E1125
 // when the enum numbers no case.
-sema_enum_numbers_check_specified: fn(definition: EnumDef, diagnostics: ^[Diagnostic]) {
+sema_enum_numbers_check_specified: fn(tables: ASTTables, definition: EnumDef, diagnostics: ^[Diagnostic]) {
     marker_index: sema_enum_numbers_marker(definition.type_markers, "Specified") ?? return
     if jet_target_layout_enum_backing(definition) == None && jet_target_layout_enum_c_tag(definition) == None {
         diagnostics.push(sema_enum_numbers_unnumbered_specified(definition.type_markers[marker_index], "enum `{definition.name}`, whose cases have no numbers"))
@@ -100,7 +104,7 @@ sema_enum_numbers_check_specified: fn(definition: EnumDef, diagnostics: ^[Diagno
     ^next_number: 0
     loop variant in definition.variants {
         if variant.discriminant_expr == .Val(expression) {
-            if sema_enum_numbers_literal(expression) == .Val(written) {
+            if sema_enum_numbers_literal(tables, expression) == .Val(written) {
                 next_number = if written == 9223372036854775807 { written } else { written + 1 }
             }
             skip
@@ -123,7 +127,7 @@ sema_enum_numbers_marker: fn(markers: [Marker], name: String) -> Int? {
 
 // Every case's number in declaration order, or None after a diagnostic.
 // `marker` is the enum's `#Layout` marker, which names `backing`.
-sema_enum_numbers_checked: fn(definition: EnumDef, marker: Marker, backing: String, source: String, diagnostics: ^[Diagnostic]) -> [Int]? {
+sema_enum_numbers_checked: fn(tables: ASTTables, definition: EnumDef, marker: Marker, backing: String, source: String, diagnostics: ^[Diagnostic]) -> [Int]? {
     if definition.fields.len() > 0 {
         ^diagnostic: sema_error("E1120", marker.span, "`#Layout({backing})` backs only a payload-free enum, and `{definition.name}` declares shared field `{definition.fields[0].name}`", "a backing type gives each case one number; an enum with shared fields stores data alongside the tag", "remove the shared fields from `{definition.name}`, or remove `#Layout({backing})` and convert with your own methods")
         if sema_enum_numbers_marker_removal(marker, source) == .Val(edit) {
@@ -152,15 +156,15 @@ sema_enum_numbers_checked: fn(definition: EnumDef, marker: Marker, backing: Stri
     loop variant in definition.variants {
         ^number: next_number
         if variant.discriminant_expr == .Val(expression) {
-            if sema_enum_numbers_literal(expression) == .Val(written) {
+            if sema_enum_numbers_literal(tables, expression) == .Val(written) {
                 number = written
                 if number < least || number > greatest {
                     if first_range < 0 { first_range = diagnostics.len() }
-                    diagnostics.push(sema_error("E1121", expr_span(expression), "case `{variant.name}` is {number}, which `{backing}` can't hold", "`#Layout({backing})` stores every case number of `{definition.name}` as a `{backing}` ({least} to {greatest})", "use a number from {least} to {greatest}, or a wider backing type"))
+                    diagnostics.push(sema_error("E1121", ast_expr_span(tables, expression), "case `{variant.name}` is {number}, which `{backing}` can't hold", "`#Layout({backing})` stores every case number of `{definition.name}` as a `{backing}` ({least} to {greatest})", "use a number from {least} to {greatest}, or a wider backing type"))
                     valid = false
                 }
             } else {
-                diagnostics.push(sema_error("E0035", expr_span(expression), "case `{variant.name}` of `{definition.name}` needs a literal number", "`#Layout({backing})` case numbers are checked against `{backing}` and against each other where the enum is declared", "write the number as an integer literal, such as `{variant.name} = {next_number}`"))
+                diagnostics.push(sema_error("E0035", ast_expr_span(tables, expression), "case `{variant.name}` of `{definition.name}` needs a literal number", "`#Layout({backing})` case numbers are checked against `{backing}` and against each other where the enum is declared", "write the number as an integer literal, such as `{variant.name} = {next_number}`"))
                 valid = false
             }
         } else if number > greatest {
@@ -181,7 +185,7 @@ sema_enum_numbers_checked: fn(definition: EnumDef, marker: Marker, backing: Stri
         next_number = if number == 9223372036854775807 { number } else { number + 1 }
     }
     if first_range >= 0 {
-        if sema_enum_numbers_widened(marker, backing, numbers) == .Val(edit) {
+        if sema_enum_numbers_widened(tables, marker, backing, numbers) == .Val(edit) {
             diagnostics[first_range] = diagnostic_with_edit(diagnostics[first_range], edit)
         }
     }
@@ -192,7 +196,7 @@ sema_enum_numbers_checked: fn(definition: EnumDef, marker: Marker, backing: Stri
 // The edit that names, in place of `backing`, the narrowest backing type that
 // holds every case number: unsigned unless `backing` or a number is signed.
 // None when no backing type holds them all.
-sema_enum_numbers_widened: fn(marker: Marker, backing: String, numbers: [Int]) -> TextEdit? {
+sema_enum_numbers_widened: fn(tables: ASTTables, marker: Marker, backing: String, numbers: [Int]) -> TextEdit? {
     written: jet_target_layout_marker_expression(marker, 0) ?? return None
     ^least: 0
     ^greatest: 0
@@ -203,7 +207,7 @@ sema_enum_numbers_widened: fn(marker: Marker, backing: String, numbers: [Int]) -
     candidates: if least < 0 || backing.starts_with("I") { [String]{"I8", "I16", "I32", "I64"} } else { [String]{"U8", "U16", "U32", "U64"} }
     loop candidate in candidates {
         if jet_layout_integer_backing_min(candidate) <= least && jet_layout_integer_backing_max(candidate) >= greatest {
-            return Val(TextEdit{span: expr_span(written), new_text: candidate})
+            return Val(TextEdit{span: ast_expr_span(tables, written), new_text: candidate})
         }
     }
     None
@@ -231,17 +235,28 @@ sema_enum_numbers_marker_removal: fn(marker: Marker, source: String) -> TextEdit
     Val(TextEdit{span: Span{start: line_start, end: line_end + 1}, new_text: ""})
 }
 
-sema_enum_numbers_literal: fn(expression: Expr) -> Int? {
-    if expression == {
-        .Int(number, _, _, _, _) -> Val(number)
-        .Unary(op, operand, _, _) -> {
+sema_enum_numbers_literal: fn(tables: ASTTables, expression: ExprNode) -> Int? {
+    if ast_expr_kind(tables, expression) == {
+        .Int -> {
+            int_view: ast_expr_int(tables, expression)
+            number: int_view.value
+            Val(number)
+        }
+        .Unary -> {
+            unary_view: ast_expr_unary(tables, expression)
+            op: unary_view.op
+            operand: unary_view.operand
             if op != UnOp.Neg { return None }
-            if operand == {
-                .Int(number, _, _, _, _) -> Val(0 - number)
-                .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
+            if ast_expr_kind(tables, operand) == {
+                .Int -> {
+                    int_view_2: ast_expr_int(tables, operand)
+                    number: int_view_2.value
+                    Val(0 - number)
+                }
+                .Str | .StrMatchLit | .BinMatchLit | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
             }
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
+        .Str | .StrMatchLit | .BinMatchLit | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
     }
 }
 

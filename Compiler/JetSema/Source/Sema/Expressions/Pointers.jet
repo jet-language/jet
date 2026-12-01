@@ -3,11 +3,12 @@
 use jet_foundation.[
     AccessConvention,
     CallArg,
-    Expr,
     Span,
     Type,
-    expr_span,
     type_name,
+    ExprNode,
+    ASTTables,
+    ast_over_expr_span,
 ]
 
 // A raw pointer operation is a low-level memory operation: outside an
@@ -39,7 +40,7 @@ sema_expr_core_import_module: fn(program: SemaProgramTables, environment: SemaSc
     None
 }
 
-sema_expr_check_pointer_from_address: fn(alias: String, alias_span: Span, element: Type, address: Expr, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_expr_check_pointer_from_address: fn(tables: ASTTables, alias: String, alias_span: Span, element: Type, address: ExprNode, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     graph: program.registration_graph
     caller_package: if sema_scope_caller_index(environment, graph) == .Val(caller_index) { graph.modules[caller_index].package_identity } else { "" }
     ^is_runtime_package: false
@@ -50,21 +51,21 @@ sema_expr_check_pointer_from_address: fn(alias: String, alias_span: Span, elemen
     if !bare_runtime_ptr && sema_expr_core_import_module(program, environment, check, alias) != (Val("core.mem")) {
         fix_prefix: if alias == "" { "mem" } else { alias }
         check.diagnostics.push(sema_error("E3102", alias_span, "`Ptr` is part of the low-level tier", "naming `Ptr`, `volatile_read`, or an allocator needs the discovery gate", "add `use core.mem;` and call through `{fix_prefix}.…`"))
-        ^_: sema_check_expression(address, None, program, environment, ^check)
+        ^_: sema_check_expression(tables, address, None, program, environment, ^check)
         return None
     }
     forbidden: check.context.unsafe_depth == 0
     if forbidden {
         check.diagnostics.push(sema_error("E3101", span, "`from_addr` can only run inside an `#Unsafe` block", "this operation can violate memory safety, so it must sit in an audited region", "wrap it: #Unsafe(\"why this is safe\") {{ … }}"))
     }
-    checked: sema_check_expression(address, None, program, environment, ^check) ?? return None
+    checked: sema_check_expression(tables, address, None, program, environment, ^check) ?? return None
     valid_address: if sema_expr_unwrap_tag(checked.ty) == {
         .Int | .InlineRange(_, _, _) -> true
         .IntN(_, bits) -> bits == 64
         .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
     if !valid_address {
-        check.diagnostics.push(sema_error("E0112", expr_span(address), "`from_addr` needs an Int address, not {type_name(checked.ty)}", "a pointer is built from a numeric machine address", "pass an Int, e.g. from `mem.address_of(x)`"))
+        check.diagnostics.push(sema_error("E0112", ast_over_expr_span(tables, check.tables_own, address), "`from_addr` needs an Int address, not {type_name(checked.ty)}", "a pointer is built from a numeric machine address", "pass an Int, e.g. from `mem.address_of(x)`"))
         return None
     }
     if forbidden { return None }
@@ -77,7 +78,7 @@ sema_expr_check_pointer_from_address: fn(alias: String, alias_span: Span, elemen
 // checked tree is the host method `as` of the Err with no arguments, typed
 // `T?`; the IR reads the payload the conversion left (BuildExpr.jet
 // ir_err_as).
-sema_expr_try_err_as: fn(receiver: Expr, receiver_value: TExpr, method: String, type_args: [Type], args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_expr_try_err_as: fn(tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, type_args: [Type], args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     unhandled: SemaMethodSpecialCheck{handled: false, value: None}
     rejected: SemaMethodSpecialCheck{handled: true, value: None}
     if method != "as" || sema_expr_unwrap_tag(receiver_value.ty) != (Type.Named{name: "Err"}) {
@@ -91,7 +92,7 @@ sema_expr_try_err_as: fn(receiver: Expr, receiver_value: TExpr, method: String, 
         check.diagnostics.push(sema_call_arity_diagnostic(method, 0, args.len(), false, span))
         return rejected
     }
-    if !sema_ownership_check_call_receiver(program, environment, ^check, receiver, AccessConvention.Read, span) {
+    if !sema_ownership_check_call_receiver(tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
         return rejected
     }
     failure: sema_expr_expected_type(type_args[0], environment, program)
@@ -104,7 +105,7 @@ sema_expr_try_err_as: fn(receiver: Expr, receiver_value: TExpr, method: String, 
 // tree is the `Ptr<U>.from_addr` of the pointer's own word, which moves no
 // bytes; the sentry checks U's size and alignment where the new pointer is
 // read or written.
-sema_expr_try_pointer_cast: fn(receiver: Expr, receiver_value: TExpr, method: String, type_args: [Type], args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_expr_try_pointer_cast: fn(tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, type_args: [Type], args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     unhandled: SemaMethodSpecialCheck{handled: false, value: None}
     rejected: SemaMethodSpecialCheck{handled: true, value: None}
     if method != "cast" { return unhandled }
@@ -121,7 +122,7 @@ sema_expr_try_pointer_cast: fn(receiver: Expr, receiver_value: TExpr, method: St
         check.diagnostics.push(sema_call_arity_diagnostic(method, 0, args.len(), false, span))
         return rejected
     }
-    if !sema_ownership_check_call_receiver(program, environment, ^check, receiver, AccessConvention.Read, span) {
+    if !sema_ownership_check_call_receiver(tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
         return rejected
     }
     element: sema_expr_expected_type(type_args[0], environment, program)
@@ -132,7 +133,7 @@ sema_expr_try_pointer_cast: fn(receiver: Expr, receiver_value: TExpr, method: St
 
 // `p.add(n)` on a raw pointer `*T`: the pointer `n` elements (at T's stride)
 // past `p`, of the same type `*T`. It is E3101 outside `#Unsafe`.
-sema_expr_try_pointer_add: fn(receiver: Expr, receiver_value: TExpr, method: String, type_args: [Type], args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_expr_try_pointer_add: fn(tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, type_args: [Type], args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     unhandled: SemaMethodSpecialCheck{handled: false, value: None}
     rejected: SemaMethodSpecialCheck{handled: true, value: None}
     if method != "add" { return unhandled }
@@ -151,10 +152,10 @@ sema_expr_try_pointer_add: fn(receiver: Expr, receiver_value: TExpr, method: Str
         check.diagnostics.push(sema_call_arity_diagnostic(method, 1, args.len(), false, span))
         return rejected
     }
-    if !sema_ownership_check_call_receiver(program, environment, ^check, receiver, AccessConvention.Read, span) {
+    if !sema_ownership_check_call_receiver(tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
         return rejected
     }
-    step_value: sema_check_expression(args[0].expr, None, program, environment, ^check) ?? return rejected
+    step_value: sema_check_expression(tables, args[0].expr, None, program, environment, ^check) ?? return rejected
     step_ty: sema_expr_unwrap_tag(step_value.ty)
     valid_step: if step_ty == {
         .Int | .InlineRange(_, _, _) -> true
@@ -162,7 +163,7 @@ sema_expr_try_pointer_add: fn(receiver: Expr, receiver_value: TExpr, method: Str
         .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
     if !valid_step {
-        check.diagnostics.push(sema_error("E0112", expr_span(args[0].expr), "`add` on a raw pointer needs an `Int`, `I64`, or `U64` element offset, not {type_name(step_value.ty)}", "stepping a typed pointer scales by an integer element count", "pass an `Int` or `I64` count, e.g. `p.add(1)`"))
+        check.diagnostics.push(sema_error("E0112", ast_over_expr_span(tables, check.tables_own, args[0].expr), "`add` on a raw pointer needs an `Int`, `I64`, or `U64` element offset, not {type_name(step_value.ty)}", "stepping a typed pointer scales by an integer element count", "pass an `Int` or `I64` count, e.g. `p.add(1)`"))
         return rejected
     }
     pointer: Type.Apply{name: "Ptr", args: pointee_args}

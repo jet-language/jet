@@ -16,7 +16,7 @@
 // same record fields.
 use {
     jet_driver.[JetDriverAuthorizedSourceSnapshot, jet_driver_parse_user_source]
-    jet_foundation.[DIAGNOSTIC_LINT, Diagnostic, diagnostic_from_registry, diagnostic_registry_row, diagnostic_render_all]
+    jet_foundation.[DIAGNOSTIC_LINT, Diagnostic, diagnostic_from_registry, diagnostic_registry_row, diagnostic_render_all, ast_stmt_kind, ast_stmt_scope_member]
     jet_sema.[BudgetSpec, sema_budget_elaborate_items]
 }
 
@@ -77,15 +77,19 @@ jet_cli_measure_plan: fn(snapshot: JetDriverAuthorizedSourceSnapshot, package: B
         loop item in parsed.program.items {
             if item == .Test(test) {
                 loop statement in test.body {
-                    if statement == .ScopeMember(member, _, _, _, _, _, _, _) && member == "measure" {
-                        plan.claims.push(test.name ?? "")
-                        break
+                    if ast_stmt_kind(parsed.program.tables, statement) == .ScopeMember {
+                        scope_member_view: ast_stmt_scope_member(parsed.program.tables, statement)
+                        member: scope_member_view.name
+                        if member == "measure" {
+                            plan.claims.push(test.name ?? "")
+                            break
+                        }
                     }
                 }
             }
         }
         ^reported: [Diagnostic]{}
-        loop spec in sema_budget_elaborate_items(parsed.program.items, ^reported) {
+        loop spec in sema_budget_elaborate_items(parsed.program.tables, parsed.program.items, ^reported) {
             plan.budgets.push(JetCLIMeasureBudget{spec: spec, shown: file.relative_path, source: file.source})
         }
     }

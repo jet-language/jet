@@ -4,7 +4,7 @@
 // parameter. A value is a literal, an enum case, a record of them, a list of
 // them or an optional one, checked against the declared type here and stored
 // on the implementation's checked row, so a read needs no code to run.
-use jet_foundation.[CallArg, Diagnostic, Expr, ExprField, ImplConstValue, ModuleID, NodeKind, Span, StructDef, TComptimeEnumArg, TComptimeField, TComptimeReport, TComptimeValue, TTraitConstantValue, TraitConstDecl, TraitDef, TraitImplBlock, Type, TypeTupleField, UnOp, core_identity_is, expr_span, module_is_core, type_name, type_written_head]
+use jet_foundation.[CallArg, Diagnostic, ExprField, ImplConstValue, ModuleID, NodeKind, Span, StructDef, TComptimeEnumArg, TComptimeField, TComptimeReport, TComptimeValue, TTraitConstantValue, TraitConstDecl, TraitDef, TraitImplBlock, Type, TypeTupleField, UnOp, core_identity_is, module_is_core, type_name, type_written_head, ASTTables, ExprNode, ast_expr_bool, ast_expr_char, ast_expr_enum_lit, ast_expr_field, ast_expr_float, ast_expr_ident, ast_expr_int, ast_expr_kind, ast_expr_list_lit, ast_expr_method_call, ast_expr_paren, ast_expr_present, ast_expr_span, ast_expr_str, ast_expr_struct_lit, ast_expr_typed_lit, ast_expr_unary]
 
 // What checking a trait constant's value found.
 SemaTraitConstantEval: enum {
@@ -17,10 +17,12 @@ SemaTraitConstantEval: enum {
 // Not a literal, an enum case, a record or a list of them.
 
 // The declaration of a record constant's type: the struct and the module it
-// is written in, which its field types resolve in.
+// is written in (its identity and its row in the graph), which its field
+// types and defaults resolve in.
 SemaTraitConstantRecord: struct {
     definition: StructDef,
     module_identity: ModuleID,
+    module_index: Int,
 }
 
 // One trait constant a read can name: its name, the trait's short name, the
@@ -50,7 +52,7 @@ sema_trait_constants_declared: fn(graph: SemaRegistrationGraph, row: SemaRegistr
 
 // The checks of trait `definition` (declared in `module_identity`): each
 // constant's name is its own, and each default is a value of its type.
-sema_trait_constants_check_trait: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, definition: TraitDef, diagnostics: ^[Diagnostic]) {
+sema_trait_constants_check_trait: fn(tables: ASTTables, graph: SemaRegistrationGraph, module_identity: ModuleID, definition: TraitDef, diagnostics: ^[Diagnostic]) {
     loop (index, constant) in definition.constants {
         loop earlier in 0..<index {
             if definition.constants[earlier].name == constant.name {
@@ -66,7 +68,7 @@ sema_trait_constants_check_trait: fn(graph: SemaRegistrationGraph, module_identi
         }
         value: constant.default ?? skip
         ty: sema_checked_qualify_type(graph, constant.ty, module_identity)
-        sema_trait_constant_report(sema_trait_constant_eval(graph, value, ty, module_identity, module_identity), constant.name, constant.ty, definition.name, expr_span(value), ^diagnostics)
+        sema_trait_constant_report(sema_trait_constant_eval(tables, graph, value, ty, module_identity, module_identity), constant.name, constant.ty, definition.name, ast_expr_span(tables, value), ^diagnostics)
     }
 }
 
@@ -76,7 +78,7 @@ sema_trait_constants_check_trait: fn(graph: SemaRegistrationGraph, module_identi
 // default, in the trait's order. Reports a missing constant (E0933), a value
 // of the wrong type (E0934) or not known at compile time (E0935), a constant
 // the trait doesn't declare (E0936) and one given twice (E0937).
-sema_trait_constants_check_impl: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, trait_name: String?, owner: String, constants: [ImplConstValue], type_span: Span, diagnostics: ^[Diagnostic]) -> [TTraitConstantValue] {
+sema_trait_constants_check_impl: fn(tables: ASTTables, graph: SemaRegistrationGraph, module_identity: ModuleID, trait_name: String?, owner: String, constants: [ImplConstValue], type_span: Span, diagnostics: ^[Diagnostic]) -> [TTraitConstantValue] {
     ^checked: [TTraitConstantValue]{}
     loop (index, constant) in constants {
         loop earlier in 0..<index {
@@ -118,11 +120,11 @@ sema_trait_constants_check_impl: fn(graph: SemaRegistrationGraph, module_identit
             }
         }
         if given >= 0 {
-            result: sema_trait_constant_eval(graph, constants[given].value, ty, module_identity, trait_module)
+            result: sema_trait_constant_eval(tables, graph, constants[given].value, ty, module_identity, trait_module)
             if result == .Value(value) {
                 checked.push(TTraitConstantValue{name: declaration.name, ty: ty, value: value, span: constants[given].span})
             } else {
-                sema_trait_constant_report(result, declaration.name, declaration.ty, name, expr_span(constants[given].value), ^diagnostics)
+                sema_trait_constant_report(result, declaration.name, declaration.ty, name, ast_expr_span(tables, constants[given].value), ^diagnostics)
             }
             skip
         }
@@ -131,7 +133,7 @@ sema_trait_constants_check_impl: fn(graph: SemaRegistrationGraph, module_identit
             skip
         }
         // A default that is not a value of its type is reported on the trait.
-        if sema_trait_constant_eval(graph, default_value, ty, trait_module, trait_module) == .Value(value) {
+        if sema_trait_constant_eval(graph.modules[row.module_index].program.tables, graph, default_value, ty, trait_module, trait_module) == .Value(value) {
             checked.push(TTraitConstantValue{name: declaration.name, ty: ty, value: value, span: declaration.span})
         }
     }
@@ -154,25 +156,27 @@ sema_trait_constant_report: fn(result: SemaTraitConstantEval, name: String, decl
 
 // `expr` as a value of resolved type `ty`. Type names `expr` writes resolve
 // in `module_identity`; `ty` was resolved in `type_module`.
-sema_trait_constant_eval: fn(graph: SemaRegistrationGraph, expr: Expr, ty: Type, module_identity: ModuleID, type_module: ModuleID) -> SemaTraitConstantEval {
-    if expr == .Paren(inner, _, _) {
-        return sema_trait_constant_eval(graph, inner, ty, module_identity, type_module)
+sema_trait_constant_eval: fn(tables: ASTTables, graph: SemaRegistrationGraph, expr: ExprNode, ty: Type, module_identity: ModuleID, type_module: ModuleID) -> SemaTraitConstantEval {
+    if ast_expr_kind(tables, expr) == .Paren {
+        paren_view: ast_expr_paren(tables, expr)
+        inner: paren_view.value
+        return sema_trait_constant_eval(tables, graph, inner, ty, module_identity, type_module)
     }
     if ty == {
-        .Option(inner) -> return sema_trait_constant_eval_option(graph, expr, ty, inner, module_identity, type_module)
-        .List(element) -> return sema_trait_constant_eval_list(graph, expr, ty, element, module_identity, type_module)
+        .Option(inner) -> return sema_trait_constant_eval_option(tables, graph, expr, ty, inner, module_identity, type_module)
+        .List(element) -> return sema_trait_constant_eval_list(tables, graph, expr, ty, element, module_identity, type_module)
         .Named(_) | .Never -> {
             name: type_written_head(ty)
             if sema_trait_constant_enum_variants(graph, type_module, name) == .Val(variants) {
-                return sema_trait_constant_eval_enum(graph, expr, name, variants, module_identity)
+                return sema_trait_constant_eval_enum(tables, graph, expr, name, variants, module_identity)
             }
             if sema_trait_constant_record(graph, type_module, name) == .Val(record) {
-                return sema_trait_constant_eval_record(graph, expr, name, record, module_identity)
+                return sema_trait_constant_eval_record(tables, graph, expr, name, record, module_identity)
             }
         }
         .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
-    literal: sema_trait_constant_literal(expr) ?? return sema_trait_constant_other(expr)
+    literal: sema_trait_constant_literal(tables, expr) ?? return sema_trait_constant_other(tables, expr)
     fitted: sema_trait_constant_fit(literal, ty) ?? return SemaTraitConstantEval.WrongType
     SemaTraitConstantEval.Value{value: fitted}
 }
@@ -180,41 +184,70 @@ sema_trait_constant_eval: fn(graph: SemaRegistrationGraph, expr: Expr, ty: Type,
 // Why `expr`, which is no value of the expected type, fails: a literal or a
 // list, enum or optional value is of another type; anything else is not
 // known at compile time.
-sema_trait_constant_other: fn(expr: Expr) -> SemaTraitConstantEval {
-    if sema_trait_constant_literal(expr) != None { return SemaTraitConstantEval.WrongType }
-    if expr == {
-        .ListLit(_, _, _) | .TypedLit(_, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Absent(_, _) | .Present(_, _, _) -> SemaTraitConstantEval.WrongType
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .TypeValue(_, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) -> SemaTraitConstantEval.NotCompileTime
+sema_trait_constant_other: fn(tables: ASTTables, expr: ExprNode) -> SemaTraitConstantEval {
+    if sema_trait_constant_literal(tables, expr) != None { return SemaTraitConstantEval.WrongType }
+    if ast_expr_kind(tables, expr) == {
+        .ListLit | .TypedLit | .StructLit | .EnumLit | .Absent | .Present -> SemaTraitConstantEval.WrongType
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .Tainted | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Paren | .Pipe -> SemaTraitConstantEval.NotCompileTime
     }
 }
 
 // `expr` as a scalar literal: an integer or float (negated or not), a Bool,
 // a Char or a string without interpolation.
-sema_trait_constant_literal: fn(expr: Expr) -> TComptimeValue? {
-    if expr == {
-        .Int(value, _, _, _, _) -> return Val(TComptimeValue.Int{value: value})
-        .Float(value, _, is_f32, _, _) -> return Val(TComptimeValue.Float{value: value, bits: if is_f32 { 32 } else { 64 }})
-        .Bool(value, _, _) -> return Val(TComptimeValue.Bool{value: value})
-        .Char(value, _, _) -> {
+sema_trait_constant_literal: fn(tables: ASTTables, expr: ExprNode) -> TComptimeValue? {
+    if ast_expr_kind(tables, expr) == {
+        .Int -> {
+            int_view: ast_expr_int(tables, expr)
+            value: int_view.value
+            return Val(TComptimeValue.Int{value: value})
+        }
+        .Float -> {
+            float_view: ast_expr_float(tables, expr)
+            value: float_view.value
+            is_f32: float_view.is_f32
+            return Val(TComptimeValue.Float{value: value, bits: if is_f32 { 32 } else { 64 }})
+        }
+        .Bool -> {
+            bool_view: ast_expr_bool(tables, expr)
+            value: bool_view.value
+            return Val(TComptimeValue.Bool{value: value})
+        }
+        .Char -> {
+            char_view: ast_expr_char(tables, expr)
+            value: char_view.value
             code: sema_checked_const_char(value) ?? return None
             return Val(TComptimeValue.Char{value: code})
         }
-        .Str(parts, _, _) -> {
+        .Str -> {
+            str_view: ast_expr_str(tables, expr)
+            parts: str_view.parts
             ^text: ""
             loop part in parts {
                 if part == .Lit(piece) { text = "{text}{piece}" } else { return None }
             }
             return Val(TComptimeValue.String{value: text})
         }
-        .Unary(op, operand, _, _) -> {
+        .Unary -> {
+            unary_view: ast_expr_unary(tables, expr)
+            op: unary_view.op
+            operand: unary_view.operand
             if op != UnOp.Neg { return None }
-            if operand == {
-                .Int(value, _, _, _, _) -> return Val(TComptimeValue.Int{value: 0 - value})
-                .Float(value, _, is_f32, _, _) -> return Val(TComptimeValue.Float{value: 0.0 - value, bits: if is_f32 { 32 } else { 64 }})
-                .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> return None
+            if ast_expr_kind(tables, operand) == {
+                .Int -> {
+                    int_view: ast_expr_int(tables, operand)
+                    value: int_view.value
+                    return Val(TComptimeValue.Int{value: 0 - value})
+                }
+                .Float -> {
+                    float_view: ast_expr_float(tables, operand)
+                    value: float_view.value
+                    is_f32: float_view.is_f32
+                    return Val(TComptimeValue.Float{value: 0.0 - value, bits: if is_f32 { 32 } else { 64 }})
+                }
+                .Str | .StrMatchLit | .BinMatchLit | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> return None
             }
         }
-        .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Unit(_, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
+        .StrMatchLit | .BinMatchLit | .Unit | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
     }
 }
 
@@ -262,23 +295,31 @@ priv sema_trait_constant_clean: fn(ty: Type) -> SemaTraitConstantEval {
     SemaTraitConstantEval.Value{value: TComptimeValue.Failed{report: TComptimeReport.Clean{ty: ty.copy()}}}
 }
 
-sema_trait_constant_eval_option: fn(graph: SemaRegistrationGraph, expr: Expr, ty: Type, inner: Type, module_identity: ModuleID, type_module: ModuleID) -> SemaTraitConstantEval {
-    if expr == {
-        .Absent(_, _) -> return sema_trait_constant_clean(ty)
-        .Present(value, _, _) -> return sema_trait_constant_present(sema_trait_constant_eval(graph, value, inner, module_identity, type_module))
-        .EnumLit(type_name, variant, _, args, _, _, _) -> {
+sema_trait_constant_eval_option: fn(tables: ASTTables, graph: SemaRegistrationGraph, expr: ExprNode, ty: Type, inner: Type, module_identity: ModuleID, type_module: ModuleID) -> SemaTraitConstantEval {
+    if ast_expr_kind(tables, expr) == {
+        .Absent -> return sema_trait_constant_clean(ty)
+        .Present -> {
+            present_view: ast_expr_present(tables, expr)
+            value: present_view.value
+            return sema_trait_constant_present(sema_trait_constant_eval(tables, graph, value, inner, module_identity, type_module))
+        }
+        .EnumLit -> {
+            enum_lit_view: ast_expr_enum_lit(tables, expr)
+            type_name: enum_lit_view.type_name
+            variant: enum_lit_view.variant
+            args: enum_lit_view.args
             if type_name == "" && variant == "None" && args.len() == 0 {
                 return sema_trait_constant_clean(ty)
             }
             if type_name == "" && variant == "Val" && args.len() == 1 {
                 if args[0] == .Positional(value) {
-                    return sema_trait_constant_present(sema_trait_constant_eval(graph, value, inner, module_identity, type_module))
+                    return sema_trait_constant_present(sema_trait_constant_eval(tables, graph, value, inner, module_identity, type_module))
                 }
             }
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .Tainted(_, _, _, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
     }
-    sema_trait_constant_present(sema_trait_constant_eval(graph, expr, inner, module_identity, type_module))
+    sema_trait_constant_present(sema_trait_constant_eval(tables, graph, expr, inner, module_identity, type_module))
 }
 
 sema_trait_constant_present: fn(result: ^^SemaTraitConstantEval) -> SemaTraitConstantEval {
@@ -289,30 +330,37 @@ sema_trait_constant_present: fn(result: ^^SemaTraitConstantEval) -> SemaTraitCon
 }
 
 // A list constant: `[a, b]` or `[T]{a, b}`, each element a value of `element`.
-sema_trait_constant_eval_list: fn(graph: SemaRegistrationGraph, expr: Expr, ty: Type, element: Type, module_identity: ModuleID, type_module: ModuleID) -> SemaTraitConstantEval {
-    if expr == {
-        .ListLit(values, _, _) -> return sema_trait_constant_eval_elements(graph, values, element, module_identity, type_module)
-        .TypedLit(head, body, _, _) -> {
+sema_trait_constant_eval_list: fn(tables: ASTTables, graph: SemaRegistrationGraph, expr: ExprNode, ty: Type, element: Type, module_identity: ModuleID, type_module: ModuleID) -> SemaTraitConstantEval {
+    if ast_expr_kind(tables, expr) == {
+        .ListLit -> {
+            list_lit_view: ast_expr_list_lit(tables, expr)
+            values: list_lit_view.elements
+            return sema_trait_constant_eval_elements(tables, graph, values, element, module_identity, type_module)
+        }
+        .TypedLit -> {
+            typed_lit_view: ast_expr_typed_lit(tables, expr)
+            head: typed_lit_view.head
+            body: typed_lit_view.body
             if head == .Val(written) {
                 written_type: sema_checked_qualify_type(graph, written, module_identity)
                 if written_type != ty { return SemaTraitConstantEval.WrongType }
             }
             if body == {
-                .Elements(values) -> return sema_trait_constant_eval_elements(graph, values, element, module_identity, type_module)
+                .Elements(values) -> return sema_trait_constant_eval_elements(tables, graph, values, element, module_identity, type_module)
                 .Empty -> return SemaTraitConstantEval.Value{value: TComptimeValue.List{values: [TComptimeValue]{}}}
                 .Fields(_) | .Entries(_) | .Value(_) | .ByteText(_) -> return SemaTraitConstantEval.WrongType
             }
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
     }
-    sema_trait_constant_other(expr)
+    sema_trait_constant_other(tables, expr)
 }
 
 // Each of `values` as a value of `element`, the list of them.
-sema_trait_constant_eval_elements: fn(graph: SemaRegistrationGraph, values: [Expr], element: Type, module_identity: ModuleID, type_module: ModuleID) -> SemaTraitConstantEval {
+sema_trait_constant_eval_elements: fn(tables: ASTTables, graph: SemaRegistrationGraph, values: [ExprNode], element: Type, module_identity: ModuleID, type_module: ModuleID) -> SemaTraitConstantEval {
     ^checked: [TComptimeValue]{}
     loop item in values {
-        result: sema_trait_constant_eval(graph, item, element, module_identity, type_module)
+        result: sema_trait_constant_eval(tables, graph, item, element, module_identity, type_module)
         if result == .Value(value) { checked.push(value.copy()) } else { return result }
     }
     SemaTraitConstantEval.Value{value: TComptimeValue.List{values: checked}}
@@ -339,7 +387,8 @@ sema_trait_constant_record: fn(graph: SemaRegistrationGraph, type_module: Module
     item: sema_registration_nominal_source_item(graph.modules[row.module_index].nominals[row.row].source) ?? return None
     if item == .Struct(definition) {
         if definition.type_params.len() > 0 { return None }
-        return Val(SemaTraitConstantRecord{definition: definition.copy(), module_identity: graph.modules[row.module_index].module_identity})
+        // copy: the result owns its `definition`; `definition` is bound from a borrowed value.
+        return Val(SemaTraitConstantRecord{definition: definition.copy(), module_identity: graph.modules[row.module_index].module_identity, module_index: row.module_index})
     }
     None
 }
@@ -352,32 +401,39 @@ priv sema_trait_constant_type_matches_name: fn(ty: Type, name: String) -> Bool {
 // A record constant: `Name{field: value, …}`, or `{field: value, …}` where
 // the type is known. Each stored field is a value of its declared type; a
 // field the value leaves out takes the default its declaration writes.
-sema_trait_constant_eval_record: fn(graph: SemaRegistrationGraph, expr: Expr, name: String, record: SemaTraitConstantRecord, module_identity: ModuleID) -> SemaTraitConstantEval {
-    if expr == {
-        .StructLit(type_name, type_args, _, _, fields, _, _, _) -> {
+sema_trait_constant_eval_record: fn(tables: ASTTables, graph: SemaRegistrationGraph, expr: ExprNode, name: String, record: SemaTraitConstantRecord, module_identity: ModuleID) -> SemaTraitConstantEval {
+    if ast_expr_kind(tables, expr) == {
+        .StructLit -> {
+            struct_lit_view: ast_expr_struct_lit(tables, expr)
+            type_name: struct_lit_view.type_name
+            type_args: struct_lit_view.type_args
+            fields: struct_lit_view.fields
             if type_args.len() > 0 { return SemaTraitConstantEval.WrongType }
             if type_name != "" && !sema_trait_constant_type_matches_name(sema_checked_qualify_type(graph, Type.Named{name: type_name.copy()}, module_identity), name) {
                 return SemaTraitConstantEval.WrongType
             }
-            return sema_trait_constant_eval_record_fields(graph, fields, name, record, module_identity)
+            return sema_trait_constant_eval_record_fields(tables, graph, fields, name, record, module_identity)
         }
-        .TypedLit(head, body, _, _) -> {
+        .TypedLit -> {
+            typed_lit_view: ast_expr_typed_lit(tables, expr)
+            head: typed_lit_view.head
+            body: typed_lit_view.body
             if head == .Val(head_type) {
                 if !sema_trait_constant_type_matches_name(sema_checked_qualify_type(graph, head_type, module_identity), name) {
                     return SemaTraitConstantEval.WrongType
                 }
             }
             if body == {
-                .Fields(fields) -> return sema_trait_constant_eval_record_fields(graph, fields, name, record, module_identity)
-                .Empty -> return sema_trait_constant_eval_record_fields(graph, [ExprField]{}, name, record, module_identity)
+                .Fields(fields) -> return sema_trait_constant_eval_record_fields(tables, graph, fields, name, record, module_identity)
+                .Empty -> return sema_trait_constant_eval_record_fields(tables, graph, [ExprField]{}, name, record, module_identity)
                 .Elements(_) | .Entries(_) | .Value(_) | .ByteText(_) -> return SemaTraitConstantEval.WrongType
             }
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .TypeValue(_, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) -> return sema_trait_constant_other(expr)
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Paren | .Pipe -> return sema_trait_constant_other(tables, expr)
     }
 }
 
-priv sema_trait_constant_eval_record_fields: fn(graph: SemaRegistrationGraph, written: [ExprField], name: String, record: SemaTraitConstantRecord, module_identity: ModuleID) -> SemaTraitConstantEval {
+priv sema_trait_constant_eval_record_fields: fn(tables: ASTTables, graph: SemaRegistrationGraph, written: [ExprField], name: String, record: SemaTraitConstantRecord, module_identity: ModuleID) -> SemaTraitConstantEval {
     loop field in written {
         ^known: false
         loop declared in record.definition.fields {
@@ -392,7 +448,7 @@ priv sema_trait_constant_eval_record_fields: fn(graph: SemaRegistrationGraph, wr
     loop declared in record.definition.fields {
         if declared.computed != None { skip }
         field_type: sema_checked_qualify_type(graph, declared.ty, record.module_identity)
-        ^given: Expr?{None}
+        ^given: ExprNode?{None}
         loop field in written {
             if field.name == declared.name {
                 given = Val(field.value)
@@ -401,9 +457,9 @@ priv sema_trait_constant_eval_record_fields: fn(graph: SemaRegistrationGraph, wr
         }
         ^result: SemaTraitConstantEval.WrongType
         if given == .Val(value) {
-            result = sema_trait_constant_eval(graph, value, field_type, module_identity, record.module_identity)
+            result = sema_trait_constant_eval(tables, graph, value, field_type, module_identity, record.module_identity)
         } else if declared.default == .Val(default_value) {
-            result = sema_trait_constant_eval(graph, default_value, field_type, record.module_identity, record.module_identity)
+            result = sema_trait_constant_eval(graph.modules[record.module_index].program.tables, graph, default_value, field_type, record.module_identity, record.module_identity)
         }
         if result == .Value(value) {
             values.push(TComptimeField{name: declared.name.copy(), value: value})
@@ -414,22 +470,33 @@ priv sema_trait_constant_eval_record_fields: fn(graph: SemaRegistrationGraph, wr
 
 // An enum constant: `.Case`, `Enum.Case` or `module.Enum.Case`, naming a
 // case without a payload of enum `name`.
-sema_trait_constant_eval_enum: fn(graph: SemaRegistrationGraph, expr: Expr, name: String, variants: [String], module_identity: ModuleID) -> SemaTraitConstantEval {
-    if expr == {
-        .EnumLit(type_name, case_name, _, args, _, _, _) -> {
+sema_trait_constant_eval_enum: fn(tables: ASTTables, graph: SemaRegistrationGraph, expr: ExprNode, name: String, variants: [String], module_identity: ModuleID) -> SemaTraitConstantEval {
+    if ast_expr_kind(tables, expr) == {
+        .EnumLit -> {
+            enum_lit_view: ast_expr_enum_lit(tables, expr)
+            type_name: enum_lit_view.type_name
+            case_name: enum_lit_view.variant
+            args: enum_lit_view.args
             if args.len() > 0 { return SemaTraitConstantEval.NotCompileTime }
             return sema_trait_constant_enum_case(graph, type_name, case_name, name, variants, module_identity)
         }
-        .Field(base, member, _, _) -> {
-            written: sema_trait_constant_type_path(base) ?? return SemaTraitConstantEval.NotCompileTime
+        .Field -> {
+            field_view: ast_expr_field(tables, expr)
+            base: field_view.base
+            member: field_view.member
+            written: sema_trait_constant_type_path(tables, base) ?? return SemaTraitConstantEval.NotCompileTime
             return sema_trait_constant_enum_case(graph, written, member, name, variants, module_identity)
         }
-        .MethodCall(receiver, method, _, _, _, args, _) -> {
-            return sema_trait_constant_rewrite(name, receiver, method, args) ?? SemaTraitConstantEval.NotCompileTime
+        .MethodCall -> {
+            method_call_view: ast_expr_method_call(tables, expr)
+            receiver: method_call_view.receiver
+            method: method_call_view.method
+            args: method_call_view.args
+            return sema_trait_constant_rewrite(tables, name, receiver, method, args) ?? SemaTraitConstantEval.NotCompileTime
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
     }
-    sema_trait_constant_other(expr)
+    sema_trait_constant_other(tables, expr)
 }
 
 // `syntax.rewrite(callee: f, replacement: g)` as a `DiagnosticEdit`
@@ -437,18 +504,18 @@ sema_trait_constant_eval_enum: fn(graph: SemaRegistrationGraph, expr: Expr, name
 // name or a `module.name` path. Where the finding is reported
 // (Calls/Build.jet sema_call_try_compiler_report) both resolve to functions
 // and their types are compared. None for any other method call.
-sema_trait_constant_rewrite: fn(name: String, receiver: Expr, method: String, args: [CallArg]) -> SemaTraitConstantEval? {
+sema_trait_constant_rewrite: fn(tables: ASTTables, name: String, receiver: ExprNode, method: String, args: [CallArg]) -> SemaTraitConstantEval? {
     // `name` is resolved: Core's enum carries the core.prelude identity.
     if name != "DiagnosticEdit" && !core_identity_is(name, "core.prelude", "DiagnosticEdit") {
         return None
     }
-    if method != "rewrite" || !sema_trait_constant_is_syntax(receiver) { return None }
+    if method != "rewrite" || !sema_trait_constant_is_syntax(tables, receiver) { return None }
     ^callee: String?{None}
     ^replacement: String?{None}
     loop arg in args {
         label: arg.label ?? return None
         if arg.spread { return None }
-        written: sema_trait_constant_callable_path(arg.expr) ?? return None
+        written: sema_trait_constant_callable_path(tables, arg.expr) ?? return None
         if {
             label.name == "callee" && callee == None -> callee = Val(written)
             label.name == "replacement" && replacement == None -> replacement = Val(written)
@@ -469,16 +536,32 @@ sema_trait_constant_rewrite: fn(name: String, receiver: Expr, method: String, ar
     })
 }
 
-sema_trait_constant_is_syntax: fn(receiver: Expr) -> Bool {
-    if receiver == .Ident(written, _, _) { return written == "syntax" }
+sema_trait_constant_is_syntax: fn(tables: ASTTables, receiver: ExprNode) -> Bool {
+    if ast_expr_kind(tables, receiver) == .Ident {
+        ident_view: ast_expr_ident(tables, receiver)
+        written: ident_view.name
+        return written == "syntax"
+    }
     false
 }
 
 // A function as `syntax.rewrite` names it: `name` or `module.name`.
-sema_trait_constant_callable_path: fn(expr: Expr) -> String? {
-    if expr == .Ident(written, _, _) { return Val(written.copy()) }
-    if expr == .Field(base, member, _, _) {
-        if base == .Ident(module_alias, _, _) { return Val("{module_alias}.{member}") }
+sema_trait_constant_callable_path: fn(tables: ASTTables, expr: ExprNode) -> String? {
+    if ast_expr_kind(tables, expr) == .Ident {
+        ident_view: ast_expr_ident(tables, expr)
+        written: ident_view.name
+        // copy: the result owns its `written`; `written` is a field of a borrowed node's view.
+        return Val(written.copy())
+    }
+    if ast_expr_kind(tables, expr) == .Field {
+        field_view: ast_expr_field(tables, expr)
+        base: field_view.base
+        member: field_view.member
+        if ast_expr_kind(tables, base) == .Ident {
+            ident_view: ast_expr_ident(tables, base)
+            module_alias: ident_view.name
+            return Val("{module_alias}.{member}")
+        }
     }
     None
 }
@@ -499,14 +582,26 @@ sema_trait_constant_enum_case: fn(graph: SemaRegistrationGraph, written: String,
 }
 
 // The type `Enum` or `module.Enum` a case path's base writes.
-sema_trait_constant_type_path: fn(base: Expr) -> String? {
-    if base == {
-        .Ident(name, _, _) -> Val(name.copy())
-        .Field(root, member, _, _) -> {
-            if root == .Ident(module_alias, _, _) { return Val("{module_alias}.{member}") }
+sema_trait_constant_type_path: fn(tables: ASTTables, base: ExprNode) -> String? {
+    if ast_expr_kind(tables, base) == {
+        .Ident -> {
+            ident_view: ast_expr_ident(tables, base)
+            name: ident_view.name
+            // copy: the result owns its `name`; `name` is a field of a borrowed node's view.
+            Val(name.copy())
+        }
+        .Field -> {
+            field_view: ast_expr_field(tables, base)
+            root: field_view.base
+            member: field_view.member
+            if ast_expr_kind(tables, root) == .Ident {
+                ident_view: ast_expr_ident(tables, root)
+                module_alias: ident_view.name
+                return Val("{module_alias}.{member}")
+            }
             None
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
     }
 }
 
@@ -538,7 +633,7 @@ sema_expression_trait_constant_in: fn(graph: SemaRegistrationGraph, type_name_va
         generic = true
         loop bound in parameter.bounds {
             row: graph.nominal_symbol_rows.get(bound.id) ?? skip
-            sema_trait_constant_collect(graph, row, graph.modules[row.module_index].module_identity, Val(member), None, ^found)
+            sema_trait_constant_collect(graph, row, row.module_index, Val(member), None, ^found)
         }
     }
     if !generic {
@@ -602,15 +697,14 @@ sema_trait_constant_leaf: fn(name: String) -> String {
 // when None) for the type whose nominal is `owner_row` and resolved name
 // `owner`: the blocks its body writes and each module's `impl` for it.
 sema_trait_constant_collect_impls: fn(graph: SemaRegistrationGraph, owner_row: SemaRegistrationRowRef, owner: String, member: String?, found: ^[SemaTraitConstantFound]) {
-    owner_module: graph.modules[owner_row.module_index].module_identity
     item: sema_registration_nominal_source_item(graph.modules[owner_row.module_index].nominals[owner_row.row].source)
     if item == .Val(source) {
         if source == {
             .Struct(definition) -> {
-                sema_trait_constant_collect_blocks(graph, owner_module, definition.trait_impls, member, ^found)
+                sema_trait_constant_collect_blocks(graph, owner_row.module_index, definition.trait_impls, member, ^found)
             }
             .Enum(definition) -> {
-                sema_trait_constant_collect_blocks(graph, owner_module, definition.trait_impls, member, ^found)
+                sema_trait_constant_collect_blocks(graph, owner_row.module_index, definition.trait_impls, member, ^found)
             }
             .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
@@ -626,25 +720,27 @@ sema_trait_constant_collect_impls: fn(graph: SemaRegistrationGraph, owner_row: S
             target: sema_trait_constant_head(sema_checked_qualify_type(graph, implementation.target_type, graph.modules[module_index].module_identity)) ?? skip
             if target != owner { skip }
             row: sema_checked_trait_nominal_row(graph, graph.modules[module_index].module_identity, trait_name) ?? skip
-            sema_trait_constant_collect(graph, row, graph.modules[module_index].module_identity, member, Val(implementation.declaration.constants), ^found)
+            sema_trait_constant_collect(graph, row, module_index, member, Val(implementation.declaration.constants), ^found)
         }
     }
 }
 
-// Each of `blocks` (written in the body of a type of `module_identity`)
-// whose trait declares constant `member` (any constant when None).
-sema_trait_constant_collect_blocks: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, blocks: [TraitImplBlock], member: String?, found: ^[SemaTraitConstantFound]) {
+// Each of `blocks` (written in the body of a type of module row
+// `module_index`) whose trait declares constant `member` (any constant when
+// None).
+sema_trait_constant_collect_blocks: fn(graph: SemaRegistrationGraph, module_index: Int, blocks: [TraitImplBlock], member: String?, found: ^[SemaTraitConstantFound]) {
     loop block in blocks {
-        row: sema_checked_trait_nominal_row(graph, module_identity, block.trait_name) ?? skip
-        sema_trait_constant_collect(graph, row, module_identity, member, Val(block.constants), ^found)
+        row: sema_checked_trait_nominal_row(graph, graph.modules[module_index].module_identity, block.trait_name) ?? skip
+        sema_trait_constant_collect(graph, row, module_index, member, Val(block.constants), ^found)
     }
 }
 
 // Constant `member` of trait row `row` (each of its constants when None),
 // when it declares one: with `constants` (an implementation's, written in
-// `module_identity`) the value it reads, else (a type parameter's bound) the
-// type alone.
-sema_trait_constant_collect: fn(graph: SemaRegistrationGraph, row: SemaRegistrationRowRef, module_identity: ModuleID, member: String?, constants: [ImplConstValue]?, found: ^[SemaTraitConstantFound]) {
+// module row `module_index`) the value it reads, else (a type parameter's
+// bound) the type alone.
+sema_trait_constant_collect: fn(graph: SemaRegistrationGraph, row: SemaRegistrationRowRef, module_index: Int, member: String?, constants: [ImplConstValue]?, found: ^[SemaTraitConstantFound]) {
+    module_identity: graph.modules[module_index].module_identity
     trait_module: graph.modules[row.module_index].module_identity
     trait_name: graph.modules[row.module_index].nominals[row.row].symbol.name
     loop declaration in sema_trait_constants_declared(graph, row) {
@@ -656,14 +752,14 @@ sema_trait_constant_collect: fn(graph: SemaRegistrationGraph, row: SemaRegistrat
             loop constant in written {
                 if constant.name == declaration.name {
                     given = true
-                    if sema_trait_constant_eval(graph, constant.value, ty, module_identity, trait_module) == .Value(result) {
+                    if sema_trait_constant_eval(graph.modules[module_index].program.tables, graph, constant.value, ty, module_identity, trait_module) == .Value(result) {
                         value = Val(result)
                     }
                     break
                 }
             }
             if !given && declaration.default == .Val(default_value) {
-                if sema_trait_constant_eval(graph, default_value, ty, trait_module, trait_module) == .Value(result) {
+                if sema_trait_constant_eval(graph.modules[row.module_index].program.tables, graph, default_value, ty, trait_module, trait_module) == .Value(result) {
                     value = Val(result)
                 }
             }

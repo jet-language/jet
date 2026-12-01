@@ -275,9 +275,9 @@ ComptimeNameSite: struct {
 
 // Every direct `Call` name in an expression tree, in visit order (shallow over
 // lambda and `#Impure` bodies, crossing `#run` blocks; `WalkOpts.PLAIN`).
-comptime_walk_calls: fn(expr: Expr) -> [ComptimeNameSite] {
+comptime_walk_calls: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> [ComptimeNameSite] {
     ^sites: [ComptimeNameSite]{}
-    ast_comptime_walk_expr(expr, true, ^sites)
+    ast_comptime_walk_expr(tables, own, expr, true, ^sites)
     sites
 }
 
@@ -285,280 +285,568 @@ comptime_walk_calls: fn(expr: Expr) -> [ComptimeNameSite] {
 // reads its enclosing names. A syntax walk only: function and type names are
 // identifiers too, so a consumer filters the names against its own
 // declarations; a lambda's own parameter is reported like any other name.
-comptime_walk_identifiers: fn(expr: Expr) -> [ComptimeNameSite] {
+comptime_walk_identifiers: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> [ComptimeNameSite] {
     ^sites: [ComptimeNameSite]{}
-    ast_comptime_walk_expr(expr, false, ^sites)
+    ast_comptime_walk_expr(tables, own, expr, false, ^sites)
     sites
 }
 
 // The expression node walk under `WalkOpts.PLAIN`; `calls` picks the visited
 // node kind (Call names, else Ident reads).
-ast_comptime_walk_expr: fn(expr: Expr, calls: Bool, sites: ^[ComptimeNameSite]) {
-    if expr == {
-        .Ident(name, span, _) -> {
+ast_comptime_walk_expr: fn(tables: ASTTables, own: ASTTables, expr: ExprNode, calls: Bool, sites: ^[ComptimeNameSite]) {
+    if ast_over_expr_kind(tables, own, expr) == {
+        .Ident -> {
+            ident_view: ast_over_expr_ident(tables, own, expr)
+            name: ident_view.name
+            span: ident_view.span
             if !calls { sites.push(ComptimeNameSite{name: name, span: span}) }
         }
-        .Call(call, _) -> {
+        .Call -> {
+            call_view: ast_over_expr_call(tables, own, expr)
+            call: call_view.call
             if calls { sites.push(ComptimeNameSite{name: call.name, span: call.name_span}) }
-            loop arg in call.args { ast_comptime_walk_expr(arg.expr, calls, ^sites) }
+            loop arg in call.args { ast_comptime_walk_expr(tables, own, arg.expr, calls, ^sites) }
         }
-        .Str(parts, _, _) -> {
+        .Str -> {
+            str_view: ast_over_expr_str(tables, own, expr)
+            parts: str_view.parts
             loop part in parts {
-                if part == .Interp(inner, _) { ast_comptime_walk_expr(inner, calls, ^sites) }
+                if part == .Interp(inner, _) { ast_comptime_walk_expr(tables, own, inner, calls, ^sites) }
             }
         }
-        .ListLit(items, _, _) -> {
-            loop item in items { ast_comptime_walk_expr(item, calls, ^sites) }
+        .ListLit -> {
+            list_lit_view: ast_over_expr_list_lit(tables, own, expr)
+            items: list_lit_view.elements
+            loop item in items { ast_comptime_walk_expr(tables, own, item, calls, ^sites) }
         }
-        .CompareChain(operands, _, _, _, _) -> {
-            loop item in operands { ast_comptime_walk_expr(item, calls, ^sites) }
+        .CompareChain -> {
+            compare_chain_view: ast_over_expr_compare_chain(tables, own, expr)
+            operands: compare_chain_view.operands
+            loop item in operands { ast_comptime_walk_expr(tables, own, item, calls, ^sites) }
         }
-        .MemberSpread(base, _, _, _) -> ast_comptime_walk_expr(base, calls, ^sites)
-        .Spread(inner, _, _) | .Unary(_, inner, _, _) | .Deref(inner, _, _) | .RawOf(inner, _, _) | .Copy(inner, _, _) | .Place(inner, _, _, _) | .Field(inner, _, _, _) | .Tainted(inner, _, _, _) | .Present(inner, _, _) | .Ok(inner, _, _) | .Err(inner, _, _) | .Paren(inner, _, _) -> {
-            ast_comptime_walk_expr(inner, calls, ^sites)
+        .MemberSpread -> {
+            member_spread_view: ast_over_expr_member_spread(tables, own, expr)
+            base: member_spread_view.base
+            ast_comptime_walk_expr(tables, own, base, calls, ^sites)
         }
-        .Try(inner, _, _, note, _, _) -> {
-            ast_comptime_walk_expr(inner, calls, ^sites)
-            if note == .Val(context) { ast_comptime_walk_expr(context, calls, ^sites) }
+        .Spread -> {
+            spread_view: ast_over_expr_spread(tables, own, expr)
+            inner: spread_view.value
+            ast_comptime_walk_expr(tables, own, inner, calls, ^sites)
         }
-        .OptField(base, _, _, _, _, _) -> { ast_comptime_walk_expr(base, calls, ^sites) }
-        .Range(start, end, _, _, _) -> {
-            ast_comptime_walk_expr(start, calls, ^sites)
-            ast_comptime_walk_expr(end, calls, ^sites)
+        .Unary -> {
+            unary_view: ast_over_expr_unary(tables, own, expr)
+            inner: unary_view.operand
+            ast_comptime_walk_expr(tables, own, inner, calls, ^sites)
         }
-        .MapLit(entries, _, _) -> {
+        .Deref -> {
+            deref_view: ast_over_expr_deref(tables, own, expr)
+            inner: deref_view.value
+            ast_comptime_walk_expr(tables, own, inner, calls, ^sites)
+        }
+        .RawOf -> {
+            raw_of_view: ast_over_expr_raw_of(tables, own, expr)
+            inner: raw_of_view.value
+            ast_comptime_walk_expr(tables, own, inner, calls, ^sites)
+        }
+        .Copy -> {
+            copy_view: ast_over_expr_copy(tables, own, expr)
+            inner: copy_view.value
+            ast_comptime_walk_expr(tables, own, inner, calls, ^sites)
+        }
+        .Place -> {
+            place_view: ast_over_expr_place(tables, own, expr)
+            inner: place_view.value
+            ast_comptime_walk_expr(tables, own, inner, calls, ^sites)
+        }
+        .Field -> {
+            field_view: ast_over_expr_field(tables, own, expr)
+            inner: field_view.base
+            ast_comptime_walk_expr(tables, own, inner, calls, ^sites)
+        }
+        .Tainted -> {
+            tainted_view: ast_over_expr_tainted(tables, own, expr)
+            inner: tainted_view.value
+            ast_comptime_walk_expr(tables, own, inner, calls, ^sites)
+        }
+        .Present -> {
+            present_view: ast_over_expr_present(tables, own, expr)
+            inner: present_view.value
+            ast_comptime_walk_expr(tables, own, inner, calls, ^sites)
+        }
+        .Ok -> {
+            ok_view: ast_over_expr_ok(tables, own, expr)
+            inner: ok_view.value
+            ast_comptime_walk_expr(tables, own, inner, calls, ^sites)
+        }
+        .Err -> {
+            err_view: ast_over_expr_err(tables, own, expr)
+            inner: err_view.value
+            ast_comptime_walk_expr(tables, own, inner, calls, ^sites)
+        }
+        .Paren -> {
+            paren_view: ast_over_expr_paren(tables, own, expr)
+            inner: paren_view.value
+            ast_comptime_walk_expr(tables, own, inner, calls, ^sites)
+        }
+        .Try -> {
+            try_view: ast_over_expr_try(tables, own, expr)
+            inner: try_view.value
+            note: try_view.context
+            ast_comptime_walk_expr(tables, own, inner, calls, ^sites)
+            if note == .Val(context) { ast_comptime_walk_expr(tables, own, context, calls, ^sites) }
+        }
+        .OptField -> {
+            opt_field_view: ast_over_expr_opt_field(tables, own, expr)
+            base: opt_field_view.base
+            ast_comptime_walk_expr(tables, own, base, calls, ^sites)
+        }
+        .Range -> {
+            range_view: ast_over_expr_range(tables, own, expr)
+            start: range_view.start
+            end: range_view.end
+            ast_comptime_walk_expr(tables, own, start, calls, ^sites)
+            ast_comptime_walk_expr(tables, own, end, calls, ^sites)
+        }
+        .MapLit -> {
+            map_lit_view: ast_over_expr_map_lit(tables, own, expr)
+            entries: map_lit_view.entries
             loop entry in entries {
-                ast_comptime_walk_expr(entry.key, calls, ^sites)
-                ast_comptime_walk_expr(entry.value, calls, ^sites)
+                ast_comptime_walk_expr(tables, own, entry.key, calls, ^sites)
+                ast_comptime_walk_expr(tables, own, entry.value, calls, ^sites)
             }
         }
-        .Index(base, index, _, _, _) -> {
-            ast_comptime_walk_expr(base, calls, ^sites)
-            ast_comptime_walk_expr(index, calls, ^sites)
+        .Index -> {
+            index_view: ast_over_expr_index(tables, own, expr)
+            base: index_view.base
+            index: index_view.index
+            ast_comptime_walk_expr(tables, own, base, calls, ^sites)
+            ast_comptime_walk_expr(tables, own, index, calls, ^sites)
         }
-        .Slice(base, start, end, range, _, _) -> {
-            ast_comptime_walk_expr(base, calls, ^sites)
-            if range == .Val(whole) { ast_comptime_walk_expr(whole, calls, ^sites) } else {
-                ast_comptime_walk_expr(start, calls, ^sites)
-                ast_comptime_walk_expr(end, calls, ^sites)
+        .Slice -> {
+            slice_view: ast_over_expr_slice(tables, own, expr)
+            base: slice_view.base
+            start: slice_view.start
+            end: slice_view.end
+            range: slice_view.range
+            ast_comptime_walk_expr(tables, own, base, calls, ^sites)
+            if range == .Val(whole) { ast_comptime_walk_expr(tables, own, whole, calls, ^sites) } else {
+                ast_comptime_walk_expr(tables, own, start, calls, ^sites)
+                ast_comptime_walk_expr(tables, own, end, calls, ^sites)
             }
         }
-        .Binary(_, left, right, _, _) -> {
-            ast_comptime_walk_expr(left, calls, ^sites)
-            ast_comptime_walk_expr(right, calls, ^sites)
+        .Binary -> {
+            binary_view: ast_over_expr_binary(tables, own, expr)
+            left: binary_view.left
+            right: binary_view.right
+            ast_comptime_walk_expr(tables, own, left, calls, ^sites)
+            ast_comptime_walk_expr(tables, own, right, calls, ^sites)
         }
-        .MethodCall(receiver, _, _, _, _, args, _) -> {
-            ast_comptime_walk_expr(receiver, calls, ^sites)
-            loop arg in args { ast_comptime_walk_expr(arg.expr, calls, ^sites) }
+        .MethodCall -> {
+            method_call_view: ast_over_expr_method_call(tables, own, expr)
+            receiver: method_call_view.receiver
+            args: method_call_view.args
+            ast_comptime_walk_expr(tables, own, receiver, calls, ^sites)
+            loop arg in args { ast_comptime_walk_expr(tables, own, arg.expr, calls, ^sites) }
         }
-        .StructLit(_, _, _, _, fields, _, _, _) -> {
-            loop field in fields { ast_comptime_walk_expr(field.value, calls, ^sites) }
+        .StructLit -> {
+            struct_lit_view: ast_over_expr_struct_lit(tables, own, expr)
+            fields: struct_lit_view.fields
+            loop field in fields { ast_comptime_walk_expr(tables, own, field.value, calls, ^sites) }
         }
-        .TypedLit(_, body, _, _) -> {
+        .TypedLit -> {
+            typed_lit_view: ast_over_expr_typed_lit(tables, own, expr)
+            body: typed_lit_view.body
             if body == {
                 .Fields(fields) -> {
-                    loop field in fields { ast_comptime_walk_expr(field.value, calls, ^sites) }
+                    loop field in fields { ast_comptime_walk_expr(tables, own, field.value, calls, ^sites) }
                 }
                 .Elements(elements) -> {
-                    loop element in elements { ast_comptime_walk_expr(element, calls, ^sites) }
+                    loop element in elements { ast_comptime_walk_expr(tables, own, element, calls, ^sites) }
                 }
                 .Entries(entries) -> {
                     loop entry in entries {
-                        ast_comptime_walk_expr(entry.key, calls, ^sites)
-                        ast_comptime_walk_expr(entry.value, calls, ^sites)
+                        ast_comptime_walk_expr(tables, own, entry.key, calls, ^sites)
+                        ast_comptime_walk_expr(tables, own, entry.value, calls, ^sites)
                     }
                 }
-                .Value(value) -> ast_comptime_walk_expr(value, calls, ^sites)
+                .Value(value) -> ast_comptime_walk_expr(tables, own, value, calls, ^sites)
                 .ByteText(_) | .Empty -> {}
             }
         }
-        .EnumLit(_, _, _, args, _, _, _) -> {
+        .EnumLit -> {
+            enum_lit_view: ast_over_expr_enum_lit(tables, own, expr)
+            args: enum_lit_view.args
             loop arg in args {
                 if arg == {
-                    .Positional(value) -> { ast_comptime_walk_expr(value, calls, ^sites) }
-                    .Named(_, value) -> ast_comptime_walk_expr(value, calls, ^sites)
+                    .Positional(value) -> { ast_comptime_walk_expr(tables, own, value, calls, ^sites) }
+                    .Named(_, value) -> ast_comptime_walk_expr(tables, own, value, calls, ^sites)
                 }
             }
         }
-        .PatternTest(subject, pattern, _, _) -> {
-            ast_comptime_walk_expr(subject, calls, ^sites)
-            ast_comptime_walk_pattern(pattern, calls, ^sites)
+        .PatternTest -> {
+            pattern_test_view: ast_over_expr_pattern_test(tables, own, expr)
+            subject: pattern_test_view.subject
+            pattern: pattern_test_view.pattern
+            ast_comptime_walk_expr(tables, own, subject, calls, ^sites)
+            ast_comptime_walk_pattern(tables, own, pattern, calls, ^sites)
         }
-        .OrFallback(value, fallback, _, _, _) -> {
-            ast_comptime_walk_expr(value, calls, ^sites)
+        .OrFallback -> {
+            or_fallback_view: ast_over_expr_or_fallback(tables, own, expr)
+            value: or_fallback_view.value
+            fallback: or_fallback_view.fallback
+            ast_comptime_walk_expr(tables, own, value, calls, ^sites)
             if fallback == {
-                .Value(inner) -> { ast_comptime_walk_expr(inner, calls, ^sites) }
+                .Value(inner) -> { ast_comptime_walk_expr(tables, own, inner, calls, ^sites) }
                 .Return(returned, _) -> {
-                    if returned == .Val(inner) { ast_comptime_walk_expr(inner, calls, ^sites) }
+                    if returned == .Val(inner) { ast_comptime_walk_expr(tables, own, inner, calls, ^sites) }
                 }
                 .Block(body, tail, _) -> {
-                    ast_comptime_walk_stmts(body, calls, ^sites)
-                    if tail == .Val(inner) { ast_comptime_walk_expr(inner, calls, ^sites) }
+                    ast_comptime_walk_stmts(tables, own, body, calls, ^sites)
+                    if tail == .Val(inner) { ast_comptime_walk_expr(tables, own, inner, calls, ^sites) }
                 }
                 .Panic(_, args) -> {
-                    loop arg in args { ast_comptime_walk_expr(arg.expr, calls, ^sites) }
+                    loop arg in args { ast_comptime_walk_expr(tables, own, arg.expr, calls, ^sites) }
                 }
                 .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> {}
             }
         }
-        .If(cond, then_body, then_value, else_body, else_value, _, _) -> {
-            ast_comptime_walk_expr(cond, calls, ^sites)
-            ast_comptime_walk_stmts(then_body, calls, ^sites)
-            ast_comptime_walk_expr(then_value, calls, ^sites)
-            ast_comptime_walk_stmts(else_body, calls, ^sites)
-            ast_comptime_walk_expr(else_value, calls, ^sites)
+        .If -> {
+            if_view: ast_over_expr_if(tables, own, expr)
+            cond: if_view.cond
+            then_body: if_view.then_body
+            then_value: if_view.then_value
+            else_body: if_view.else_body
+            else_value: if_view.else_value
+            ast_comptime_walk_expr(tables, own, cond, calls, ^sites)
+            ast_comptime_walk_stmts(tables, own, then_body, calls, ^sites)
+            ast_comptime_walk_expr(tables, own, then_value, calls, ^sites)
+            ast_comptime_walk_stmts(tables, own, else_body, calls, ^sites)
+            ast_comptime_walk_expr(tables, own, else_value, calls, ^sites)
         }
-        .TupleLit(fields, _, _, _) -> {
-            loop field in fields { ast_comptime_walk_expr(field.value, calls, ^sites) }
+        .TupleLit -> {
+            tuple_lit_view: ast_over_expr_tuple_lit(tables, own, expr)
+            fields: tuple_lit_view.fields
+            loop field in fields { ast_comptime_walk_expr(tables, own, field.value, calls, ^sites) }
         }
-        .CallValue(callee, args, _, _) -> {
-            ast_comptime_walk_expr(callee, calls, ^sites)
-            loop arg in args { ast_comptime_walk_expr(arg.expr, calls, ^sites) }
+        .CallValue -> {
+            call_value_view: ast_over_expr_call_value(tables, own, expr)
+            callee: call_value_view.callee
+            args: call_value_view.args
+            ast_comptime_walk_expr(tables, own, callee, calls, ^sites)
+            loop arg in args { ast_comptime_walk_expr(tables, own, arg.expr, calls, ^sites) }
         }
-        .PtrFromAddr(_, _, _, addr, _, _) -> { ast_comptime_walk_expr(addr, calls, ^sites) }
-        .Pipe(head, steps, _, _) -> {
-            ast_comptime_walk_expr(head, calls, ^sites)
-            loop step in steps { ast_comptime_walk_expr(step.value, calls, ^sites) }
+        .PtrFromAddr -> {
+            ptr_from_addr_view: ast_over_expr_ptr_from_addr(tables, own, expr)
+            addr: ptr_from_addr_view.addr
+            ast_comptime_walk_expr(tables, own, addr, calls, ^sites)
         }
-        .Lambda(lambda, _) -> {
+        .Pipe -> {
+            pipe_view: ast_over_expr_pipe(tables, own, expr)
+            head: pipe_view.head
+            steps: pipe_view.steps
+            ast_comptime_walk_expr(tables, own, head, calls, ^sites)
+            loop step in steps { ast_comptime_walk_expr(tables, own, step.value, calls, ^sites) }
+        }
+        .Lambda -> {
+            lambda_view: ast_over_expr_lambda(tables, own, expr)
+            lambda: lambda_view.lambda
             // Call names stay shallow over a lambda body (`WalkOpts.PLAIN`).
             if calls {
                 return
             }
             if lambda.body == {
-                .Expr(value) -> { ast_comptime_walk_expr(value, calls, ^sites) }
-                .Block(body) -> ast_comptime_walk_stmts(body, calls, ^sites)
+                .Expr(value) -> { ast_comptime_walk_expr(tables, own, value, calls, ^sites) }
+                .Block(body) -> ast_comptime_walk_stmts(tables, own, body, calls, ^sites)
             }
         }
-        .OptMethodCall(receiver, _, _, _, args, _, _) -> {
-            ast_comptime_walk_expr(receiver, calls, ^sites)
-            loop arg in args { ast_comptime_walk_expr(arg.expr, calls, ^sites) }
+        .OptMethodCall -> {
+            opt_method_call_view: ast_over_expr_opt_method_call(tables, own, expr)
+            receiver: opt_method_call_view.receiver
+            args: opt_method_call_view.args
+            ast_comptime_walk_expr(tables, own, receiver, calls, ^sites)
+            loop arg in args { ast_comptime_walk_expr(tables, own, arg.expr, calls, ^sites) }
         }
         // Literals and compile-time names have no children.
-        .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .ComptimeName(_, _, _, _) | .TypeValue(_, _, _) -> {}
+        .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .UnitLit | .Absent | .Todo | .NoElse | .ComptimeName | .TypeValue -> {}
     }
 }
 
-ast_comptime_walk_pattern: fn(pattern: Pattern, calls: Bool, sites: ^[ComptimeNameSite]) {
-    if pattern == {
-        .Or(alternatives, _) -> {
-            loop alternative in alternatives { ast_comptime_walk_pattern(alternative, calls, ^sites) }
+ast_comptime_walk_pattern: fn(tables: ASTTables, own: ASTTables, pattern: PatternNode, calls: Bool, sites: ^[ComptimeNameSite]) {
+    if ast_over_pattern_kind(tables, own, pattern) == {
+        .Or -> {
+            or_view: ast_over_pattern_or(tables, own, pattern)
+            alternatives: or_view.alternatives
+            loop alternative in alternatives { ast_comptime_walk_pattern(tables, own, alternative, calls, ^sites) }
         }
-        .Struct(fields, _, _, _) -> {
+        .Struct -> {
+            struct_view: ast_over_pattern_struct(tables, own, pattern)
+            fields: struct_view.fields
             loop field in fields {
-                if field == .Value(_, _, value) { ast_comptime_walk_expr(value, calls, ^sites) }
-                if field == .Nested(_, _, inner) { ast_comptime_walk_pattern(inner, calls, ^sites) }
+                if field == .Value(_, _, value) { ast_comptime_walk_expr(tables, own, value, calls, ^sites) }
+                if field == .Nested(_, _, inner) { ast_comptime_walk_pattern(tables, own, inner, calls, ^sites) }
             }
         }
-        .Variant(_, slots, _, _) | .List(slots, _, _) -> {
-            loop slot in slots { ast_comptime_walk_pattern_slot(slot, calls, ^sites) }
+        .Variant -> {
+            variant_view: ast_over_pattern_variant(tables, own, pattern)
+            slots: variant_view.bindings
+            loop slot in slots { ast_comptime_walk_pattern_slot(tables, own, slot, calls, ^sites) }
         }
-        .Map(entries, _, _) -> {
+        .List -> {
+            list_view: ast_over_pattern_list(tables, own, pattern)
+            slots: list_view.items
+            loop slot in slots { ast_comptime_walk_pattern_slot(tables, own, slot, calls, ^sites) }
+        }
+        .Map -> {
+            map_view: ast_over_pattern_map(tables, own, pattern)
+            entries: map_view.entries
             loop entry in entries {
-                ast_comptime_walk_expr(entry.key, calls, ^sites)
-                ast_comptime_walk_pattern_slot(entry.slot, calls, ^sites)
+                ast_comptime_walk_expr(tables, own, entry.key, calls, ^sites)
+                ast_comptime_walk_pattern_slot(tables, own, entry.slot, calls, ^sites)
             }
         }
-        .Present(_, _, inner, _) | .Ok(_, _, inner, _) | .Err(_, _, inner, _) -> {
-            if inner == .Val(nested) { ast_comptime_walk_pattern(nested, calls, ^sites) }
+        .Present -> {
+            present_view: ast_over_pattern_present(tables, own, pattern)
+            inner: present_view.inner
+            if inner == .Val(nested) { ast_comptime_walk_pattern(tables, own, nested, calls, ^sites) }
         }
-        .Absent(_) | .Range(_, _, _) | .StrMatch(_, _) | .BinMatch(_, _) -> {}
+        .Ok -> {
+            ok_view: ast_over_pattern_ok(tables, own, pattern)
+            inner: ok_view.inner
+            if inner == .Val(nested) { ast_comptime_walk_pattern(tables, own, nested, calls, ^sites) }
+        }
+        .Err -> {
+            err_view: ast_over_pattern_err(tables, own, pattern)
+            inner: err_view.inner
+            if inner == .Val(nested) { ast_comptime_walk_pattern(tables, own, nested, calls, ^sites) }
+        }
+        .Absent | .Range | .StrMatch | .BinMatch -> {}
     }
 }
 
-ast_comptime_walk_pattern_slot: fn(slot: PatSlot, calls: Bool, sites: ^[ComptimeNameSite]) {
+ast_comptime_walk_pattern_slot: fn(tables: ASTTables, own: ASTTables, slot: PatSlot, calls: Bool, sites: ^[ComptimeNameSite]) {
     if slot == {
-        .Value(value) -> { ast_comptime_walk_expr(value, calls, ^sites) }
-        .Nested(inner) -> { ast_comptime_walk_pattern(inner, calls, ^sites) }
-        .Named(_, _, inner) -> ast_comptime_walk_pattern_slot(inner, calls, ^sites)
+        .Value(value) -> { ast_comptime_walk_expr(tables, own, value, calls, ^sites) }
+        .Nested(inner) -> { ast_comptime_walk_pattern(tables, own, inner, calls, ^sites) }
+        .Named(_, _, inner) -> ast_comptime_walk_pattern_slot(tables, own, inner, calls, ^sites)
         .Wildcard | .Bind(_, _) | .Range(_, _) | .Rest(_) -> {}
     }
 }
 
-ast_comptime_walk_stmts: fn(body: [Stmt], calls: Bool, sites: ^[ComptimeNameSite]) {
-    loop statement in body { ast_comptime_walk_stmt(statement, calls, ^sites) }
+ast_comptime_walk_stmts: fn(tables: ASTTables, own: ASTTables, body: [StmtNode], calls: Bool, sites: ^[ComptimeNameSite]) {
+    loop statement in body { ast_comptime_walk_stmt(tables, own, statement, calls, ^sites) }
 }
 
 // `#Impure` and `#AssumeDet` bodies and switched-off statements are skipped;
 // `#run` blocks are crossed.
-ast_comptime_walk_stmt: fn(statement: Stmt, calls: Bool, sites: ^[ComptimeNameSite]) {
-    if statement == {
-        .Expr(value) | .DeferClose(value, _) | .Yield(value, _) | .BreakValue(value, _) | .BreakLabelValue(_, _, value, _) -> {
-            ast_comptime_walk_expr(value, calls, ^sites)
+ast_comptime_walk_stmt: fn(tables: ASTTables, own: ASTTables, statement: StmtNode, calls: Bool, sites: ^[ComptimeNameSite]) {
+    if ast_over_stmt_kind(tables, own, statement) == {
+        .Expr -> {
+            expr_view: ast_over_stmt_expr(tables, own, statement)
+            value: expr_view.expr
+            ast_comptime_walk_expr(tables, own, value, calls, ^sites)
         }
-        .Val(binding) -> { ast_comptime_walk_expr(binding.init, calls, ^sites) }
-        .Assign(target, _, _, value) -> {
+        .DeferClose -> {
+            defer_close_view: ast_over_stmt_defer_close(tables, own, statement)
+            value: defer_close_view.close
+            ast_comptime_walk_expr(tables, own, value, calls, ^sites)
+        }
+        .Yield -> {
+            yield_view: ast_over_stmt_yield(tables, own, statement)
+            value: yield_view.value
+            ast_comptime_walk_expr(tables, own, value, calls, ^sites)
+        }
+        .BreakValue -> {
+            break_value_view: ast_over_stmt_break_value(tables, own, statement)
+            value: break_value_view.value
+            ast_comptime_walk_expr(tables, own, value, calls, ^sites)
+        }
+        .BreakLabelValue -> {
+            break_label_value_view: ast_over_stmt_break_label_value(tables, own, statement)
+            value: break_label_value_view.value
+            ast_comptime_walk_expr(tables, own, value, calls, ^sites)
+        }
+        .Val -> {
+            val_view: ast_over_stmt_val(tables, own, statement)
+            binding: val_view.binding
+            ast_comptime_walk_expr(tables, own, binding.init, calls, ^sites)
+        }
+        .Assign -> {
+            assign_view: ast_over_stmt_assign(tables, own, statement)
+            target: assign_view.target
+            value: assign_view.value
             if target == {
                 .Index(base, index, _, _) -> {
-                    ast_comptime_walk_expr(base, calls, ^sites)
-                    ast_comptime_walk_expr(index, calls, ^sites)
+                    ast_comptime_walk_expr(tables, own, base, calls, ^sites)
+                    ast_comptime_walk_expr(tables, own, index, calls, ^sites)
                 }
-                .Field(base, _, _) -> { ast_comptime_walk_expr(base, calls, ^sites) }
+                .Field(base, _, _) -> { ast_comptime_walk_expr(tables, own, base, calls, ^sites) }
                 .Local(_, _) -> {}
             }
-            ast_comptime_walk_expr(value, calls, ^sites)
+            ast_comptime_walk_expr(tables, own, value, calls, ^sites)
         }
-        .Return(returned, _) -> {
-            if returned == .Val(value) { ast_comptime_walk_expr(value, calls, ^sites) }
+        .Return -> {
+            return_view: ast_over_stmt_return(tables, own, statement)
+            returned: return_view.value
+            if returned == .Val(value) { ast_comptime_walk_expr(tables, own, value, calls, ^sites) }
         }
-        .While(cond, body, _, _, _) -> {
-            ast_comptime_walk_expr(cond, calls, ^sites)
-            ast_comptime_walk_stmts(body, calls, ^sites)
+        .While -> {
+            while_view: ast_over_stmt_while(tables, own, statement)
+            cond: while_view.cond
+            body: while_view.body
+            ast_comptime_walk_expr(tables, own, cond, calls, ^sites)
+            ast_comptime_walk_stmts(tables, own, body, calls, ^sites)
         }
-        .For(_, _, _, kind, body, _, _, _, _) -> {
+        .For -> {
+            for_view: ast_over_stmt_for(tables, own, statement)
+            kind: for_view.kind
+            body: for_view.body
             if kind == {
                 .Range(start, end, step, _) -> {
-                    ast_comptime_walk_expr(start, calls, ^sites)
-                    ast_comptime_walk_expr(end, calls, ^sites)
-                    if step == .Val(value) { ast_comptime_walk_expr(value, calls, ^sites) }
+                    ast_comptime_walk_expr(tables, own, start, calls, ^sites)
+                    ast_comptime_walk_expr(tables, own, end, calls, ^sites)
+                    if step == .Val(value) { ast_comptime_walk_expr(tables, own, value, calls, ^sites) }
                 }
                 .In(collection, step, _) | .InMut(collection, step, _) -> {
-                    ast_comptime_walk_expr(collection, calls, ^sites)
-                    if step == .Val(value) { ast_comptime_walk_expr(value, calls, ^sites) }
+                    ast_comptime_walk_expr(tables, own, collection, calls, ^sites)
+                    if step == .Val(value) { ast_comptime_walk_expr(tables, own, value, calls, ^sites) }
                 }
             }
-            ast_comptime_walk_stmts(body, calls, ^sites)
+            ast_comptime_walk_stmts(tables, own, body, calls, ^sites)
         }
-        .Switch(subject, arms, else_body, _) | .ComptimeSwitch(subject, arms, else_body, _) -> {
-            ast_comptime_walk_expr(subject, calls, ^sites)
+        .Switch -> {
+            switch_view: ast_over_stmt_switch(tables, own, statement)
+            subject: switch_view.subject
+            arms: switch_view.arms
+            else_body: switch_view.else_body
+            ast_comptime_walk_expr(tables, own, subject, calls, ^sites)
             loop arm in arms {
-                ast_comptime_walk_expr(arm.cond, calls, ^sites)
-                ast_comptime_walk_stmts(arm.body, calls, ^sites)
+                ast_comptime_walk_expr(tables, own, arm.cond, calls, ^sites)
+                ast_comptime_walk_stmts(tables, own, arm.body, calls, ^sites)
             }
-            if else_body == .Val(body) { ast_comptime_walk_stmts(body, calls, ^sites) }
+            if else_body == .Val(body) { ast_comptime_walk_stmts(tables, own, body, calls, ^sites) }
         }
-        .CountedLoop(init, cond, step, body, _, _, _) -> {
-            ast_comptime_walk_expr(init.init, calls, ^sites)
-            ast_comptime_walk_expr(cond, calls, ^sites)
-            if step == .Val(value) { ast_comptime_walk_stmt(value, calls, ^sites) }
-            ast_comptime_walk_stmts(body, calls, ^sites)
+        .ComptimeSwitch -> {
+            comptime_switch_view: ast_over_stmt_comptime_switch(tables, own, statement)
+            subject: comptime_switch_view.subject
+            arms: comptime_switch_view.arms
+            else_body: comptime_switch_view.else_body
+            ast_comptime_walk_expr(tables, own, subject, calls, ^sites)
+            loop arm in arms {
+                ast_comptime_walk_expr(tables, own, arm.cond, calls, ^sites)
+                ast_comptime_walk_stmts(tables, own, arm.body, calls, ^sites)
+            }
+            if else_body == .Val(body) { ast_comptime_walk_stmts(tables, own, body, calls, ^sites) }
         }
-        .Unsafe(_, audit, body, _) -> {
-            if audit == .Val(value) { ast_comptime_walk_expr(value, calls, ^sites) }
-            ast_comptime_walk_stmts(body, calls, ^sites)
+        .CountedLoop -> {
+            counted_loop_view: ast_over_stmt_counted_loop(tables, own, statement)
+            init: counted_loop_view.init
+            cond: counted_loop_view.cond
+            step: counted_loop_view.step
+            body: counted_loop_view.body
+            ast_comptime_walk_expr(tables, own, init.init, calls, ^sites)
+            ast_comptime_walk_expr(tables, own, cond, calls, ^sites)
+            if step == .Val(value) { ast_comptime_walk_stmt(tables, own, value, calls, ^sites) }
+            ast_comptime_walk_stmts(tables, own, body, calls, ^sites)
         }
-        .ComptimeIf(cond, _, then_body, else_body, _, _) -> {
-            ast_comptime_walk_expr(cond, calls, ^sites)
-            ast_comptime_walk_stmts(then_body, calls, ^sites)
-            if else_body == .Val(body) { ast_comptime_walk_stmts(body, calls, ^sites) }
+        .Unsafe -> {
+            unsafe_view: ast_over_stmt_unsafe(tables, own, statement)
+            audit: unsafe_view.audit_expr
+            body: unsafe_view.body
+            if audit == .Val(value) { ast_comptime_walk_expr(tables, own, value, calls, ^sites) }
+            ast_comptime_walk_stmts(tables, own, body, calls, ^sites)
         }
-        .ContextBlock(fields, body, _) -> {
-            loop field in fields { ast_comptime_walk_expr(field.value, calls, ^sites) }
-            ast_comptime_walk_stmts(body, calls, ^sites)
+        .ComptimeIf -> {
+            comptime_if_view: ast_over_stmt_comptime_if(tables, own, statement)
+            cond: comptime_if_view.cond
+            then_body: comptime_if_view.then_body
+            else_body: comptime_if_view.else_body
+            ast_comptime_walk_expr(tables, own, cond, calls, ^sites)
+            ast_comptime_walk_stmts(tables, own, then_body, calls, ^sites)
+            if else_body == .Val(body) { ast_comptime_walk_stmts(tables, own, body, calls, ^sites) }
         }
-        .ScopeMember(_, _, args, _, body, _, _, _) -> {
-            loop arg in args { ast_comptime_walk_expr(arg, calls, ^sites) }
-            ast_comptime_walk_stmts(body, calls, ^sites)
+        .ContextBlock -> {
+            context_block_view: ast_over_stmt_context_block(tables, own, statement)
+            fields: context_block_view.fields
+            body: context_block_view.body
+            loop field in fields { ast_comptime_walk_expr(tables, own, field.value, calls, ^sites) }
+            ast_comptime_walk_stmts(tables, own, body, calls, ^sites)
         }
-        .ComptimeBlock(body, _, _) -> { ast_comptime_walk_stmts(body, calls, ^sites) }
-        .Switched(marker, body, _) -> {
-            if marker.name != "Off" { ast_comptime_walk_stmts(body, calls, ^sites) }
+        .ScopeMember -> {
+            scope_member_view: ast_over_stmt_scope_member(tables, own, statement)
+            args: scope_member_view.args
+            body: scope_member_view.body
+            loop arg in args { ast_comptime_walk_expr(tables, own, arg, calls, ^sites) }
+            ast_comptime_walk_stmts(tables, own, body, calls, ^sites)
         }
-        .Loop(body, _, _, _) | .Reactive(body, _) | .Shield(body, _) | .Defer(body, _) | .Region(_, _, body, _) | .Policy(_, body, _) | .TaskGroup(_, _, _, body, _) | .Layout(_, _, body, _) | .AuthorityScope(_, _, _, body, _) | .Live(body, _) | .Transact(_, _, body, _, _) -> {
-            ast_comptime_walk_stmts(body, calls, ^sites)
+        .ComptimeBlock -> {
+            comptime_block_view: ast_over_stmt_comptime_block(tables, own, statement)
+            body: comptime_block_view.body
+            ast_comptime_walk_stmts(tables, own, body, calls, ^sites)
+        }
+        .Switched -> {
+            switched_view: ast_over_stmt_switched(tables, own, statement)
+            marker: switched_view.marker
+            body: switched_view.body
+            if marker.name != "Off" { ast_comptime_walk_stmts(tables, own, body, calls, ^sites) }
+        }
+        .Loop -> {
+            loop_view: ast_over_stmt_loop(tables, own, statement)
+            body: loop_view.body
+            ast_comptime_walk_stmts(tables, own, body, calls, ^sites)
+        }
+        .Reactive -> {
+            reactive_view: ast_over_stmt_reactive(tables, own, statement)
+            body: reactive_view.body
+            ast_comptime_walk_stmts(tables, own, body, calls, ^sites)
+        }
+        .Shield -> {
+            shield_view: ast_over_stmt_shield(tables, own, statement)
+            body: shield_view.body
+            ast_comptime_walk_stmts(tables, own, body, calls, ^sites)
+        }
+        .Defer -> {
+            defer_view: ast_over_stmt_defer(tables, own, statement)
+            body: defer_view.body
+            ast_comptime_walk_stmts(tables, own, body, calls, ^sites)
+        }
+        .Region -> {
+            region_view: ast_over_stmt_region(tables, own, statement)
+            body: region_view.body
+            ast_comptime_walk_stmts(tables, own, body, calls, ^sites)
+        }
+        .Policy -> {
+            policy_view: ast_over_stmt_policy(tables, own, statement)
+            body: policy_view.body
+            ast_comptime_walk_stmts(tables, own, body, calls, ^sites)
+        }
+        .TaskGroup -> {
+            task_group_view: ast_over_stmt_task_group(tables, own, statement)
+            body: task_group_view.body
+            ast_comptime_walk_stmts(tables, own, body, calls, ^sites)
+        }
+        .Layout -> {
+            layout_view: ast_over_stmt_layout(tables, own, statement)
+            body: layout_view.body
+            ast_comptime_walk_stmts(tables, own, body, calls, ^sites)
+        }
+        .AuthorityScope -> {
+            authority_scope_view: ast_over_stmt_authority_scope(tables, own, statement)
+            body: authority_scope_view.body
+            ast_comptime_walk_stmts(tables, own, body, calls, ^sites)
+        }
+        .Live -> {
+            live_view: ast_over_stmt_live(tables, own, statement)
+            body: live_view.body
+            ast_comptime_walk_stmts(tables, own, body, calls, ^sites)
+        }
+        .Transact -> {
+            transact_view: ast_over_stmt_transact(tables, own, statement)
+            body: transact_view.body
+            ast_comptime_walk_stmts(tables, own, body, calls, ^sites)
         }
         // `#Impure` and `#AssumeDet` bodies are suppressed under PLAIN.
-        .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) | .Impure(_, _, _, _) | .AssumeDet(_, _, _, _) -> {}
+        .Break | .Continue | .BreakLabel | .ContinueLabel | .Impure | .AssumeDet -> {}
     }
 }
 

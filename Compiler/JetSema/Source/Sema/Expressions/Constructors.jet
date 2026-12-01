@@ -59,7 +59,6 @@ use {
         core_record_literal_fields,
         core_record_literal_is_core_only,
         core_identity_is,
-        expr_span,
         boundary_head_owner_module,
         symbol_find,
         symbol_table_key,
@@ -82,6 +81,35 @@ use {
         module_text,
         foundation_byte_text,
         type_written_head,
+        ASTTables,
+        ExprNode,
+        ast_add_expr_binary,
+        ast_add_expr_enum_lit,
+        ast_add_expr_field,
+        ast_add_expr_ident,
+        ast_add_expr_index,
+        ast_add_expr_int,
+        ast_add_expr_lambda,
+        ast_add_expr_method_call,
+        ast_add_expr_call,
+        ast_add_expr_list_lit,
+        ast_add_expr_or_fallback,
+        ast_add_expr_place,
+        ast_add_expr_str,
+        ast_add_expr_typed_lit,
+        ast_over_expr_char,
+        ast_over_expr_field,
+        ast_over_expr_float,
+        ast_over_expr_ident,
+        ast_over_expr_int,
+        ast_over_expr_kind,
+        ast_over_expr_paren,
+        ast_over_expr_span,
+        ast_over_expr_str,
+        ast_over_expr_struct_lit,
+        ast_over_expr_type_value,
+        ast_over_expr_typed_lit,
+        ast_over_expr_unary,
     ]
     jet_parser.[
         parse_dsl_hole_expr,
@@ -183,28 +211,41 @@ SemaExpressionEnumPath: struct {
     variant: String,
 }
 
-sema_expression_path_segments: fn(expression: Expr) -> [String]? {
-    if expression == {
-        .Ident(name, _, _) -> Val([String]{name})
+sema_expression_path_segments: fn(tables: ASTTables, own: ASTTables, expression: ExprNode) -> [String]? {
+    if ast_over_expr_kind(tables, own, expression) == {
+        .Ident -> {
+            ident_view: ast_over_expr_ident(tables, own, expression)
+            name: ident_view.name
+            Val([String]{name})
+        }
         // `Phantom<Space>.Marker`: the generic owner names its declaration.
-        .TypeValue(ty, _, _) -> if ty == .Apply(name, _) { Val([String]{name}) } else { None }
+        .TypeValue -> {
+            type_value_view: ast_over_expr_type_value(tables, own, expression)
+            ty: type_value_view.ty
+            if ty == .Apply(name, _) { Val([String]{name}) } else { None }
+        }
         // A `$` member reads a compiler fact (`Event.$layout.size`): the
         // chain names a fact, not a variant or module path.
-        .Field(inner, member, _, _) -> {
+        .Field -> {
+            field_view: ast_over_expr_field(tables, own, expression)
+            inner: field_view.base
+            member: field_view.member
             if member.starts_with("$") { return None }
-            ^segments: sema_expression_path_segments(inner) ?? return None
+            ^segments: sema_expression_path_segments(tables, own, inner) ?? return None
             segments.push(member.copy())
             Val(segments)
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) -> None
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe -> None
     }
 }
 
 // The type arguments a variant path's generic owner carries
 // (`Phantom<Space>.Marker`, `Tree<Int>.Group.Leaf`); none for a bare owner.
-sema_expression_path_type_args: fn(expression: Expr) -> [Type] {
-    if expression == .Field(inner, _, _, _) { return sema_expression_path_type_args(inner) }
-    if expression == .TypeValue(ty, _, _) {
+sema_expression_path_type_args: fn(tables: ASTTables, own: ASTTables, expression: ExprNode) -> [Type] {
+    if ast_over_expr_kind(tables, own, expression) == .Field { return sema_expression_path_type_args(tables, own, ast_over_expr_field(tables, own, expression).base) }
+    if ast_over_expr_kind(tables, own, expression) == .TypeValue {
+        type_value_view: ast_over_expr_type_value(tables, own, expression)
+        ty: type_value_view.ty
         if ty == .Apply(_, args) { return args }
     }
     [Type]{}
@@ -218,8 +259,8 @@ sema_expression_join_segments: fn(segments: [String], start: Int) -> String {
 // The field chain `base.member` names a variant when its root is a known enum
 // (`Kind.Beta`, grouped `Kind.Group.Leaf`), or a module alias whose next
 // segment is one (`types.Kind.Beta`). A local value root names no variant.
-sema_expression_enum_variant_path: fn(base: Expr, member: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaExpressionEnumPath? {
-    ^segments: sema_expression_path_segments(base) ?? return None
+sema_expression_enum_variant_path: fn(tables: ASTTables, base: ExprNode, member: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaExpressionEnumPath? {
+    ^segments: sema_expression_path_segments(tables, check.tables_own, base) ?? return None
     segments.push(member.copy())
     root: segments[0]
     index: sema_scope_resolve_index(check.scopes, root)
@@ -259,13 +300,13 @@ sema_expression_core_enum_alias: fn(name: String, scopes: SemaScopeTable) -> Str
 // A static-owner call `Enum.Variant(args)` / `Enum.Group.Leaf(args)` builds
 // the variant when the enum declares it; any other member stays a static
 // method call.
-sema_expression_enum_variant_call: fn(receiver: Expr, method: String, method_span: Span, owner_type_args: [Type], type_args: [Type], args: [CallArg], expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_expression_enum_variant_call: fn(tables: ASTTables, receiver: ExprNode, method: String, method_span: Span, owner_type_args: [Type], type_args: [Type], args: [CallArg], expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     unhandled: SemaMethodSpecialCheck{handled: false, value: None}
     if type_args.len() > 0 { return unhandled }
     loop argument in args {
         if argument.label != None || argument.spread { return unhandled }
     }
-    path: sema_expression_enum_variant_path(receiver, method, program, environment, ^check) ?? return unhandled
+    path: sema_expression_enum_variant_path(tables, receiver, method, program, environment, ^check) ?? return unhandled
     // `Dyn.Text("jet")` / `Tree.Int(7)` under an alias of the Core
     // carrier builds the compiler-owned data literal, whose variants carry
     // payloads the unit-only Core enum rows don't list. A declared enum of
@@ -280,25 +321,26 @@ sema_expression_enum_variant_call: fn(receiver: Expr, method: String, method_spa
             declared_enum = sema_scope_declaration_is(program, environment, check, symbol.id, SemaScopeDeclarationKind.Enum)
         }
         if !declared_enum {
-            return sema_call_try_data_literal(Type.Named{name: carrier}, path.variant, args, method_span, expected, program, environment, ^check)
+            return sema_call_try_data_literal(tables, Type.Named{name: carrier}, path.variant, args, method_span, expected, program, environment, ^check)
         }
     }
     if !sema_expression_enum_declares_variant(path.enum_name, path.variant, program, environment, ^check) {
         return unhandled
     }
     // Payload slots retain written access even though they have no CallArg.
+    // copy: each `argument.expr` belongs to read parameter `args`, which keeps the original; the new place owns this one
     enum_args: [loop argument in args { EnumLitArg.Positional{
         value: if argument.convention == {
             .Read -> argument.expr
-            .Write -> Expr.Place{value: argument.expr, access: PlaceAccess.Write, span: argument.span, id: AST_NODE_GENERATED}
-            .Move -> Expr.Place{value: argument.expr, access: PlaceAccess.Take, span: argument.span, id: AST_NODE_GENERATED}
+            .Write -> ast_add_expr_place(^check.tables_own, argument.expr.move(), PlaceAccess.Write, argument.span, AST_NODE_GENERATED)
+            .Move -> ast_add_expr_place(^check.tables_own, argument.expr.move(), PlaceAccess.Take, argument.span, AST_NODE_GENERATED)
         },
     } }]
     ^end: method_span.end
     if args.len() > 0 && args[args.len() - 1].span.end > end { end = args[args.len() - 1].span.end }
-    span: Span{start: expr_span(receiver).start, end: end}
-    type_args_written: if owner_type_args.len() > 0 { owner_type_args } else { sema_expression_path_type_args(receiver) }
-    SemaMethodSpecialCheck{handled: true, value: sema_expression_enum_literal(path.enum_name, type_args_written, path.variant, enum_args, false, Val(method_span), span, expected, program, environment, ^check)}
+    span: Span{start: ast_over_expr_span(tables, check.tables_own, receiver).start, end: end}
+    type_args_written: if owner_type_args.len() > 0 { owner_type_args } else { sema_expression_path_type_args(tables, check.tables_own, receiver) }
+    SemaMethodSpecialCheck{handled: true, value: sema_expression_enum_literal(tables, path.enum_name, type_args_written, path.variant, enum_args, false, Val(method_span), span, expected, program, environment, ^check)}
 }
 
 sema_expression_enum_declares_variant: fn(enum_name: String, variant: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
@@ -395,10 +437,10 @@ sema_atomic_field_inner: fn(ty: Type) -> Type? {
 
 // Reuse the canonical Atomic.new row so typed field construction reaches the
 // same IR carrier as an explicit constructor, without rechecking/moving twice.
-sema_atomic_field_initializer: fn(field_ty: Type, value: TExpr, source: Expr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_atomic_field_initializer: fn(tables: ASTTables, field_ty: Type, value: TExpr, source: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     inner: sema_atomic_field_inner(field_ty) ?? return Val(value)
     row: sema_call_builtin_static_row("Atomic", "new", "") ?? return None
-    argument: CallArg{convention: row.parameter_convention, expr: source, span: expr_span(source), flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
+    argument: CallArg{convention: row.parameter_convention, expr: source, span: ast_over_expr_span(tables, check.tables_own, source), flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
     bindings: [SemaInferenceBinding]{SemaInferenceBinding{name: row.type_params[0], ty: inner, source: "atomic field initializer"}}
     kind: sema_call_builtin_static_lowered(row, [TExpr]{value}, [CallArg]{argument.move()}, bindings, value.span, 0, program, ^check.context) ?? return None
     Val(sema_tree_node(field_ty, kind.move(), value.span))
@@ -445,41 +487,41 @@ sema_expression_struct_field_facts: fn(owner: Symbol, fields: [Field], program: 
 // One struct field initializer, written or a declared default, checked
 // against the field type with the owner's generic arguments substituted. Its
 // move is recorded at this point of the literal's evaluation order.
-sema_expression_struct_field_value: fn(field: Field, field_value: Expr, field_reference_span: Span, atomic_payload: Bool, owner: Symbol, names: [String], args: [Type], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStructFieldValue? {
+sema_expression_struct_field_value: fn(tables: ASTTables, field: Field, field_value: ExprNode, field_reference_span: Span, atomic_payload: Bool, owner: Symbol, names: [String], args: [Type], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStructFieldValue? {
     fact: sema_expression_struct_field_fact(field, owner, names, args, environment, program, ^check.context)
-    sema_expression_struct_field_checked(fact, field_value, field_reference_span, atomic_payload, owner, program, environment, ^check)
+    sema_expression_struct_field_checked(tables, fact, field_value, field_reference_span, atomic_payload, owner, program, environment, ^check)
 }
 
-sema_expression_struct_field_checked: fn(fact: SemaStructFieldFact, field_value: Expr, field_reference_span: Span, atomic_payload: Bool, owner: Symbol, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStructFieldValue? {
+sema_expression_struct_field_checked: fn(tables: ASTTables, fact: SemaStructFieldFact, field_value: ExprNode, field_reference_span: Span, atomic_payload: Bool, owner: Symbol, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStructFieldValue? {
     field_ty: fact.field_ty
     expected_ty: if atomic_payload { sema_atomic_field_inner(field_ty) ?? field_ty } else { field_ty }
-    sema_copy_site_check_field(field_value, program, environment, ^check)
-    checked: sema_check_expression_with_lambda_escapes(field_value, Val(expected_ty), program, environment, ^check, Val(true)) ?? return None
-    sema_expression_struct_field_finish(fact, checked, field_value, field_reference_span, atomic_payload, owner, program, environment, ^check)
+    sema_copy_site_check_field(tables, field_value, program, environment, ^check)
+    checked: sema_check_expression_with_lambda_escapes(tables, field_value, Val(expected_ty), program, environment, ^check, Val(true)) ?? return None
+    sema_expression_struct_field_finish(tables, fact, checked, field_value, field_reference_span, atomic_payload, owner, program, environment, ^check)
 }
 
 // A checked field value against its field: ownership, the field type, the
 // move at this point of the literal's evaluation order, the field reference.
-sema_expression_struct_field_finish: fn(fact: SemaStructFieldFact, checked: TExpr, field_value: Expr, field_reference_span: Span, atomic_payload: Bool, owner: Symbol, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStructFieldValue? {
+sema_expression_struct_field_finish: fn(tables: ASTTables, fact: SemaStructFieldFact, checked: TExpr, field_value: ExprNode, field_reference_span: Span, atomic_payload: Bool, owner: Symbol, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStructFieldValue? {
     field_ty: fact.field_ty
     expected_ty: if atomic_payload { sema_atomic_field_inner(field_ty) ?? field_ty } else { field_ty }
-    if !sema_copy_site_check_guard_owned(checked, program, environment, ^check, false) { return None }
-    sema_expression_struct_field_view_escape(field_value, ^check)
+    if !sema_copy_site_check_guard_owned(tables, checked, program, environment, ^check, false) { return None }
+    sema_expression_struct_field_view_escape(tables, field_value, ^check)
     // A supported Atomic field checks its scalar initializer against the
     // scalar (`expected_ty`); the Atomic.new carrier is added below.
     compatible: sema_expr_expected_assignable(expected_ty, checked.ty, environment, program) ?? return None
     if !compatible {
-        check.diagnostics.push(sema_type_mismatch(sema_expr_expected_type(expected_ty, environment, program), sema_expr_expected_type(checked.ty, environment, program), expr_span(field_value), program))
+        check.diagnostics.push(sema_type_mismatch(sema_expr_expected_type(expected_ty, environment, program), sema_expr_expected_type(checked.ty, environment, program), ast_over_expr_span(tables, check.tables_own, field_value), program))
         return None
     }
-    if !sema_copy_site_record_move(field_value, "the struct literal", program, environment, ^check) {
+    if !sema_copy_site_record_move(tables, field_value, "the struct literal", program, environment, ^check) {
         return None
     }
     check.context.name_references.push(sema_name_reference(field_reference_span, fact.symbol, Val(SymbolKind.Field)))
-    if fact.holds_view { check.context.view_field_values.push(expr_span(field_value)) }
+    if fact.holds_view { check.context.view_field_values.push(ast_over_expr_span(tables, check.tables_own, field_value)) }
     ^reference: sema_expression_field_ref(fact.symbol, Val(owner.id), field_ty)
     reference.boxed = fact.boxed
-    initialized: if atomic_payload { sema_atomic_field_initializer(field_ty, checked, field_value, program, environment, ^check) ?? return None } else { checked }
+    initialized: if atomic_payload { sema_atomic_field_initializer(tables, field_ty, checked, field_value, program, environment, ^check) ?? return None } else { checked }
     Val(TStructFieldValue{field: reference, value: initialized, boxed: reference.boxed})
 }
 
@@ -487,8 +529,11 @@ sema_expression_struct_field_finish: fn(fact: SemaStructFieldFact, checked: TExp
 // `View`/`ViewMut` over a local would let the struct outlive the storage it
 // reads, so only a window over a parameter (the receiver included) or a
 // module-level value may be stored.
-sema_expression_struct_field_view_escape: fn(field_value: Expr, check: ^SemaBodyCheck) {
-    if field_value == .Ident(name, span, _) {
+sema_expression_struct_field_view_escape: fn(tables: ASTTables, field_value: ExprNode, check: ^SemaBodyCheck) {
+    if ast_over_expr_kind(tables, check.tables_own, field_value) == .Ident {
+        ident_view: ast_over_expr_ident(tables, check.tables_own, field_value)
+        name: ident_view.name
+        span: ident_view.span
         index: sema_scope_resolve_index_at(check.scopes, name, span) ?? return
         ty: check.scopes.bindings[index].symbol.ty ?? return
         if check.scopes.bindings[index].string_view {
@@ -526,39 +571,39 @@ sema_expression_struct_inferred_args: fn(names: [String], bindings: [SemaInferen
 // whose type still names an unbound parameter checks its value with no
 // expected type, and that value's type binds the parameter for the fields
 // after it.
-sema_expression_struct_field_inferred: fn(field: Field, field_value: Expr, field_reference_span: Span, owner: Symbol, type_params: [TypeParam], bindings: ^[SemaInferenceBinding], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStructFieldValue? {
+sema_expression_struct_field_inferred: fn(tables: ASTTables, field: Field, field_value: ExprNode, field_reference_span: Span, owner: Symbol, type_params: [TypeParam], bindings: ^[SemaInferenceBinding], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStructFieldValue? {
     names: [loop parameter in type_params { parameter.name }]
     declared: sema_inference_substitute_type_bindings(sema_expression_field_owner_type(environment, program, owner.module_identity, field.ty, names), bindings)
     open: [loop parameter in type_params if sema_inference_binding_at(bindings, parameter.name) == None && sema_inference_type_mentions_param(declared, parameter.name) { parameter }]
     if open.len() == 0 {
-        return sema_expression_struct_field_value(field, field_value, field_reference_span, true, owner, names, sema_expression_struct_inferred_args(names, bindings), program, environment, ^check)
+        return sema_expression_struct_field_value(tables, field, field_value, field_reference_span, true, owner, names, sema_expression_struct_inferred_args(names, bindings), program, environment, ^check)
     }
-    sema_copy_site_check_field(field_value, program, environment, ^check)
-    checked: sema_check_expression_with_lambda_escapes(field_value, None, program, environment, ^check, Val(true)) ?? return None
+    sema_copy_site_check_field(tables, field_value, program, environment, ^check)
+    checked: sema_check_expression_with_lambda_escapes(tables, field_value, None, program, environment, ^check, Val(true)) ?? return None
     ^inference: sema_inference_context(environment.module_identity, environment.package_identity, sema_inference_type_params(open), environment.generic_params, None)
-    result: sema_infer_callable(program.registration_graph, ^inference, [Type]{declared}, None, [Type]{checked.ty}, [Type]{}, expr_span(field_value), ^check.diagnostics) ?? return None
+    result: sema_infer_callable(program.registration_graph, ^inference, [Type]{declared}, None, [Type]{checked.ty}, [Type]{}, ast_over_expr_span(tables, check.tables_own, field_value), ^check.diagnostics) ?? return None
     loop binding in result.substitutions { bindings.push(binding) }
     fact: sema_expression_struct_field_fact(field, owner, names, sema_expression_struct_inferred_args(names, bindings), environment, program, ^check.context)
-    sema_expression_struct_field_finish(fact, checked, field_value, field_reference_span, true, owner, program, environment, ^check)
+    sema_expression_struct_field_finish(tables, fact, checked, field_value, field_reference_span, true, owner, program, environment, ^check)
 }
 
 // An omitted field's declared default. Written in another module, it checks in
 // that module's names (sema_default_owner_scope); a problem it reports there is
 // anchored at this literal.
-sema_expression_struct_field_default: fn(field: Field, default_value: Expr, literal_span: Span, owner: Symbol, names: [String], args: [Type], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStructFieldValue? {
+sema_expression_struct_field_default: fn(tables: ASTTables, field: Field, default_value: ExprNode, literal_span: Span, owner: Symbol, names: [String], args: [Type], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStructFieldValue? {
     owner_scope: sema_default_owner_scope(program, environment, check, owner.module_identity, default_value)
     ^scope: owner_scope.move() ?? {
-        return sema_expression_struct_field_value(field, default_value, field.name_span, false, owner, names, args, program, environment, ^check)
+        return sema_expression_struct_field_value(tables, field, default_value, field.name_span, false, owner, names, args, program, environment, ^check)
     }
     // The default checks on a record of its own, in the owner module's
     // environment and holding the owner scope's state and table, lent this
     // record's context and tail store for the check.
-    ^owner_check: sema_body_check_init()
+    ^owner_check: sema_body_check_init(program.registration_graph.modules[scope.environment.module_row].program.tables)
     sema_body_check_swap_state(^owner_check, ^scope.state)
     sema_body_check_swap_scopes(^owner_check, ^scope.scopes)
     sema_body_check_swap_context(^owner_check, ^check.context)
     sema_body_check_swap_tail_store(^owner_check, ^check.tail_store)
-    checked: sema_expression_struct_field_value(field, default_value, field.name_span, false, owner, names, args, program, scope.environment, ^owner_check)
+    checked: sema_expression_struct_field_value(program.registration_graph.modules[scope.environment.module_row].program.tables, field, default_value, field.name_span, false, owner, names, args, program, scope.environment, ^owner_check)
     sema_body_check_swap_tail_store(^owner_check, ^check.tail_store)
     sema_body_check_swap_context(^owner_check, ^check.context)
     loop diagnostic in owner_check.diagnostics {
@@ -590,21 +635,21 @@ sema_expression_core_record_name: fn(struct_name: String, type_args: [Type], exp
     Val(name)
 }
 
-sema_expression_core_record_field_value: fn(owner_name: String, field: TypeTupleField, field_value: Expr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStructFieldValue? {
-    sema_copy_site_check_field(field_value, program, environment, ^check)
-    checked: sema_check_expression_with_lambda_escapes(field_value, Val(field.ty), program, environment, ^check, Val(true)) ?? return None
-    if !sema_copy_site_check_guard_owned(checked, program, environment, ^check, false) { return None }
+sema_expression_core_record_field_value: fn(tables: ASTTables, owner_name: String, field: TypeTupleField, field_value: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStructFieldValue? {
+    sema_copy_site_check_field(tables, field_value, program, environment, ^check)
+    checked: sema_check_expression_with_lambda_escapes(tables, field_value, Val(field.ty), program, environment, ^check, Val(true)) ?? return None
+    if !sema_copy_site_check_guard_owned(tables, checked, program, environment, ^check, false) { return None }
     compatible: sema_expr_expected_assignable(field.ty, checked.ty, environment, program) ?? return None
     if !compatible {
-        check.diagnostics.push(sema_type_mismatch(sema_expr_expected_type(field.ty, environment, program), sema_expr_expected_type(checked.ty, environment, program), expr_span(field_value), program))
+        check.diagnostics.push(sema_type_mismatch(sema_expr_expected_type(field.ty, environment, program), sema_expr_expected_type(checked.ty, environment, program), ast_over_expr_span(tables, check.tables_own, field_value), program))
         return None
     }
-    if !sema_copy_site_record_move(field_value, "the struct literal", program, environment, ^check) { return None }
+    if !sema_copy_site_record_move(tables, field_value, "the struct literal", program, environment, ^check) { return None }
     reference: TFieldRef{owner: None, name: field.name, ty: field.ty, boxed: false}
     Val(TStructFieldValue{field: reference, value: checked, boxed: false})
 }
 
-sema_expression_core_record_literal: fn(owner_name: String, fields: [ExprField], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_expression_core_record_literal: fn(tables: ASTTables, owner_name: String, fields: [ExprField], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     declared: core_record_literal_fields(owner_name) ?? return None
     // Only Core writes a Core-only record's fields, as only its type's module
     // writes a `priv` field, so a literal elsewhere gets the ordinary
@@ -652,7 +697,7 @@ sema_expression_core_record_literal: fn(owner_name: String, fields: [ExprField],
         loop row in declared {
             if row.name != source.name { skip }
             field: TypeTupleField{name: row.name, ty: sema_expr_core_row_type(row.ty, environment, program)}
-            checked: sema_expression_core_record_field_value(owner_name, field, source.value, program, environment, ^check) ?? return None
+            checked: sema_expression_core_record_field_value(tables, owner_name, field, source.value, program, environment, ^check) ?? return None
             values.push(checked)
             break
         }
@@ -664,12 +709,12 @@ sema_expression_core_record_literal: fn(owner_name: String, fields: [ExprField],
 // The `VJPRun<G>` a `compute.vjp` transform builds (`type_args` is `[G]`).
 // Only the compiler writes one: `VJPRun` has no source literal, so the
 // generated node is checked here, field by field against the run's rows.
-sema_expression_vjp_run_literal: fn(type_args: [Type], fields: [ExprField], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_expression_vjp_run_literal: fn(tables: ASTTables, type_args: [Type], fields: [ExprField], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     if type_args.len() != 1 { return None }
     gradient: type_args[0]
     values: [loop source in fields {
         ty: sema_expression_vjp_run_field(gradient, source.name) ?? return None
-        checked: sema_expression_core_record_field_value("VJPRun", TypeTupleField{name: source.name, ty: ty}, source.value, program, environment, ^check) ?? return None
+        checked: sema_expression_core_record_field_value(tables, "VJPRun", TypeTupleField{name: source.name, ty: ty}, source.value, program, environment, ^check) ?? return None
         checked
     }]
     value: sema_tree_node(Type.Apply{name: SEMA_CORE_VJP_RUN, args: [Type]{gradient}}, TExprKind.StructLit{fields: values}, span)
@@ -681,20 +726,20 @@ sema_expression_vjp_run_literal: fn(type_args: [Type], fields: [ExprField], span
 // `reject` returns (sema_call_check_marker_reject), and the CompilerCall,
 // CompilerName, CompilerArg and SourceSpan a rule batch builds its heard
 // calls from (sema_call_rule_batch_expression). None has a source literal.
-sema_expression_compiler_record_literal: fn(owner: String, fields: [ExprField], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_expression_compiler_record_literal: fn(tables: ASTTables, owner: String, fields: [ExprField], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     values: [loop source in fields {
         ty: core_record_field(owner, source.name) ?? return None
-        checked: sema_expression_core_record_field_value(owner, TypeTupleField{name: source.name, ty: sema_expr_core_row_type(ty, environment, program)}, source.value, program, environment, ^check) ?? return None
+        checked: sema_expression_core_record_field_value(tables, owner, TypeTupleField{name: source.name, ty: sema_expr_core_row_type(ty, environment, program)}, source.value, program, environment, ^check) ?? return None
         checked
     }]
     value: sema_tree_node(Type.Named{name: owner}, TExprKind.StructLit{fields: values}, span)
     sema_expr_expected(value, expected, environment, program, ^check.diagnostics)
 }
 
-sema_expression_struct_literal: fn(struct_name: String, type_args: [Type], fields: [ExprField], inferred: Bool, as_trait: String?, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    if inferred && as_trait == None && sema_expression_brace_record(fields, expected, program, environment, check) {
+sema_expression_struct_literal: fn(tables: ASTTables, struct_name: String, type_args: [Type], fields: [ExprField], inferred: Bool, as_trait: String?, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    if inferred && as_trait == None && sema_expression_brace_record(tables, fields, expected, program, environment, check) {
         members: [loop field in fields { TupleField{name: field.name, value: field.value} }]
-        return sema_expression_tuple(members, span, expected, program, environment, ^check)
+        return sema_expression_tuple(tables, members, span, expected, program, environment, ^check)
     }
     ^spread_field: ExprField?{None}
     ^written_fields: [ExprField]{}
@@ -713,20 +758,20 @@ sema_expression_struct_literal: fn(struct_name: String, type_args: [Type], field
         head: if type_args.len() > 0 { Type.Apply{name: struct_name, args: type_args} } else { Type.Named{name: struct_name} }
         if sema_expression_variant_head(head, program, environment, ^check) == .Val(variant_head) {
             enum_args: [loop field in fields { EnumLitArg.Named{label: field.name, expr: field.value} }]
-            return sema_expression_enum_literal(variant_head.enum_name, type_args, variant_head.variant, enum_args, false, None, span, expected, program, environment, ^check)
+            return sema_expression_enum_literal(tables, variant_head.enum_name, type_args, variant_head.variant, enum_args, false, None, span, expected, program, environment, ^check)
         }
     }
     if as_trait == None && spread_field == None {
         core_record: sema_expression_core_record_name(struct_name, type_args, expected, program, environment, ^check)
         if core_record == .Val(core_name) {
-            return sema_expression_core_record_literal(core_name, fields, span, expected, program, environment, ^check)
+            return sema_expression_core_record_literal(tables, core_name, fields, span, expected, program, environment, ^check)
         }
     }
     ^base_checked_opt: TExpr?{None}
     ^effective_expected: expected
     if inferred && struct_name == "" && effective_expected == None {
         if spread_field == .Val(spread) {
-            checked_base: sema_check_expression(spread.value, None, program, environment, ^check) ?? return None
+            checked_base: sema_check_expression(tables, spread.value, None, program, environment, ^check) ?? return None
             effective_expected = Val(checked_base.ty)
             base_checked_opt = Val(checked_base)
         }
@@ -761,7 +806,7 @@ sema_expression_struct_literal: fn(struct_name: String, type_args: [Type], field
     if spread_field == .Val(spread) {
         if base_checked_opt == None {
             base_expected: if inferring { None } else { Val(result_ty) }
-            checked_base: sema_check_expression(spread.value, base_expected, program, environment, ^check) ?? return None
+            checked_base: sema_check_expression(tables, spread.value, base_expected, program, environment, ^check) ?? return None
             base_checked_opt = Val(checked_base)
         }
         if base_checked_opt == .Val(base_checked) {
@@ -781,7 +826,7 @@ sema_expression_struct_literal: fn(struct_name: String, type_args: [Type], field
             if !inferring {
                 base_compatible: sema_expr_expected_assignable(result_ty, base_checked.ty, environment, program) ?? return None
                 if !base_compatible {
-                    check.diagnostics.push(sema_type_mismatch(sema_expr_expected_type(result_ty, environment, program), sema_expr_expected_type(base_checked.ty, environment, program), expr_span(spread.value), program))
+                    check.diagnostics.push(sema_type_mismatch(sema_expr_expected_type(result_ty, environment, program), sema_expr_expected_type(base_checked.ty, environment, program), ast_over_expr_span(tables, check.tables_own, spread.value), program))
                     return None
                 }
             }
@@ -867,11 +912,11 @@ sema_expression_struct_literal: fn(struct_name: String, type_args: [Type], field
         ^checked: TStructFieldValue?{None}
         if facts >= 0 {
             fact: check.context.struct_field_facts[facts + position]
-            checked = sema_expression_struct_field_checked(fact, source.value, source.name_span, true, owner, program, environment, ^check)
+            checked = sema_expression_struct_field_checked(tables, fact, source.value, source.name_span, true, owner, program, environment, ^check)
         } else if inferring {
-            checked = sema_expression_struct_field_inferred(struct_def.fields[position], source.value, source.name_span, owner, struct_def.type_params, ^bindings, program, environment, ^check)
+            checked = sema_expression_struct_field_inferred(tables, struct_def.fields[position], source.value, source.name_span, owner, struct_def.type_params, ^bindings, program, environment, ^check)
         } else {
-            checked = sema_expression_struct_field_value(struct_def.fields[position], source.value, source.name_span, true, owner, names, args, program, environment, ^check)
+            checked = sema_expression_struct_field_value(tables, struct_def.fields[position], source.value, source.name_span, true, owner, names, args, program, environment, ^check)
         }
         if checked == None {
             failed = true
@@ -897,7 +942,7 @@ sema_expression_struct_literal: fn(struct_name: String, type_args: [Type], field
         if spread_field == .Val(spread) && base_checked_opt == .Val(base_checked) {
             base_compatible: sema_expr_expected_assignable(result_ty, base_checked.ty, environment, program) ?? return None
             if !base_compatible {
-                check.diagnostics.push(sema_type_mismatch(sema_expr_expected_type(result_ty, environment, program), sema_expr_expected_type(base_checked.ty, environment, program), expr_span(spread.value), program))
+                check.diagnostics.push(sema_type_mismatch(sema_expr_expected_type(result_ty, environment, program), sema_expr_expected_type(base_checked.ty, environment, program), ast_over_expr_span(tables, check.tables_own, spread.value), program))
                 return None
             }
         }
@@ -936,7 +981,7 @@ sema_expression_struct_literal: fn(struct_name: String, type_args: [Type], field
             missing.push(field.name)
             skip
         }
-        checked: sema_expression_struct_field_default(field, default_value, span, owner, names, args, program, environment, ^check) ?? return None
+        checked: sema_expression_struct_field_default(tables, field, default_value, span, owner, names, args, program, environment, ^check) ?? return None
         values.push(checked)
     }
     if missing.len() > 0 {
@@ -961,7 +1006,7 @@ sema_expression_struct_literal: fn(struct_name: String, type_args: [Type], field
     }
     if base_local_opt == .Val(base_local) && base_checked_opt == .Val(base_checked) && spread_field == .Val(spread) {
         body: [TStmt]{
-            TStmt.Let{local: base_local, let_ty: TLetTy.Inferred, init: base_checked, span: expr_span(spread.value)},
+            TStmt.Let{local: base_local, let_ty: TLetTy.Inferred, init: base_checked, span: ast_over_expr_span(tables, check.tables_own, spread.value)},
             TStmt.ExprStmt{value: value, span: span},
         }
         value = sema_tree_node(value.ty, TExprKind.InlineBlock{body: body}, span)
@@ -979,12 +1024,13 @@ sema_expression_struct_literal: fn(struct_name: String, type_args: [Type], field
 // A headless `{name: value, …}` is a record, an unnamed struct, when its
 // context names no struct: no expected type, or an expected record type. A
 // lone pun `{x}` is never a record.
-sema_expression_brace_record: fn(fields: [ExprField], expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+sema_expression_brace_record: fn(tables: ASTTables, fields: [ExprField], expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     if fields.len() == 0 { return false }
     loop field in fields {
         if field.name == "..." { return false }
     }
-    if fields.len() == 1 && fields[0].value == .Ident(_, value_span, _) {
+    if fields.len() == 1 && ast_over_expr_kind(tables, check.tables_own, fields[0].value) == .Ident {
+        value_span: ast_over_expr_ident(tables, check.tables_own, fields[0].value).span
         if value_span.start == fields[0].name_span.start && value_span.end == fields[0].name_span.end {
             return false
         }
@@ -993,7 +1039,7 @@ sema_expression_brace_record: fn(fields: [ExprField], expected: Type?, program: 
     sema_expr_unwrap_tag(sema_expr_expected_type(expected_ty, environment, program)) == .Tuple(_)
 }
 
-sema_expression_enum_literal: fn(type_name_value: String, type_args: [Type], variant: String, args: [EnumLitArg], leading_dot: Bool, variant_span: Span?, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_expression_enum_literal: fn(tables: ASTTables, type_name_value: String, type_args: [Type], variant: String, args: [EnumLitArg], leading_dot: Bool, variant_span: Span?, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     contextual_allowed: if {
         !leading_dot -> true
         else -> if sema_expr_unwrap_tag(expected ?? Type.Never) == {
@@ -1003,7 +1049,7 @@ sema_expression_enum_literal: fn(type_name_value: String, type_args: [Type], var
     }
     if type_name_value == "" && contextual_allowed && variant == "Val" && args.len() == 1 {
         if args[0] == {
-            .Positional(value) -> return sema_expression_present(value, span, expected, program, environment, ^check)
+            .Positional(value) -> return sema_expression_present(tables, value, span, expected, program, environment, ^check)
             .Named(_, _) -> {}
         }
     }
@@ -1015,14 +1061,14 @@ sema_expression_enum_literal: fn(type_name_value: String, type_args: [Type], var
     if type_name_value == "" && leading_dot && sema_expr_unwrap_tag(expected ?? Type.Never) == .Result(_, _) && args.len() == 1 {
         if args[0] == .Positional(value) {
             if variant == "Ok" {
-                if sema_expression_unit_success_with_argument(value, expr_span(value), expected, program, environment, ^check) {
+                if sema_expression_unit_success_with_argument(tables, value, ast_over_expr_span(tables, check.tables_own, value), expected, program, environment, ^check) {
                     return None
                 }
-                return sema_expression_result_payload(value, true, false, span, expected, program, environment, ^check)
+                return sema_expression_result_payload(tables, value, true, false, span, expected, program, environment, ^check)
             }
             if variant == "Err" {
                 check.context.failure_edges.push("")
-                return sema_expression_result_payload(value, false, false, span, expected, program, environment, ^check)
+                return sema_expression_result_payload(tables, value, false, false, span, expected, program, environment, ^check)
             }
         }
     }
@@ -1030,7 +1076,7 @@ sema_expression_enum_literal: fn(type_name_value: String, type_args: [Type], var
     // `Celsius(Float)` builds that case of the union.
     if type_name_value == "" && leading_dot {
         if sema_expression_union_case_payload(expected, variant) == .Val(payload_ty) {
-            return sema_expression_union_case_literal(sema_expr_unwrap_tag(expected ?? Type.Never), variant, payload_ty, args, span, expected, program, environment, ^check)
+            return sema_expression_union_case_literal(tables, sema_expr_unwrap_tag(expected ?? Type.Never), variant, payload_ty, args, span, expected, program, environment, ^check)
         }
     }
     ^resolved_name: type_name_value
@@ -1068,7 +1114,7 @@ sema_expression_enum_literal: fn(type_name_value: String, type_args: [Type], var
     // compiler-owned generic hook decision takes its payload types from the
     // expected `HookDecision<T, E>`, as its patterns do (Patterns.jet).
     if resolved_name == "HookDecision" && sema_expression_type_symbol(^check.scopes, environment, program, resolved_name) == None {
-        return sema_expression_hook_decision_literal(variant, args, variant_span, span, expected, program, environment, ^check)
+        return sema_expression_hook_decision_literal(tables, variant, args, variant_span, span, expected, program, environment, ^check)
     }
     // Compiler-owned data cases have no user enum declaration metadata.
     // Route both qualified and contextual cases through the same payload
@@ -1085,9 +1131,9 @@ sema_expression_enum_literal: fn(type_name_value: String, type_args: [Type], var
                     return None
                 }
             }
-            CallArg{convention: AccessConvention.Read, expr: payload_expr, span: expr_span(payload_expr), flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
+            CallArg{convention: AccessConvention.Read, expr: payload_expr, span: ast_over_expr_span(tables, check.tables_own, payload_expr), flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
         }]
-        checked: sema_call_try_data_literal(Type.Named{name: resolved_name}, variant, call_args, span, expected, program, environment, ^check)
+        checked: sema_call_try_data_literal(tables, Type.Named{name: resolved_name}, variant, call_args, span, expected, program, environment, ^check)
         return checked.value
     }
     // A Core enum with no loaded declaration (`IOError`, a bare `Key`) builds
@@ -1099,13 +1145,13 @@ sema_expression_enum_literal: fn(type_name_value: String, type_args: [Type], var
         if core_variants == .Val(variants) {
             // A Core enum is named the way user code writes it, by its type
             // name (`DataEvent`), never its module path.
-            return sema_expression_core_enum_literal(resolved_name, core_module_type_leaf(resolved_name), variants, variant, args, variant_span, span, expected, program, environment, ^check)
+            return sema_expression_core_enum_literal(tables, resolved_name, core_module_type_leaf(resolved_name), variants, variant, args, variant_span, span, expected, program, environment, ^check)
         }
     }
     if owner_symbol == .Val(core_owner) {
         if sema_expression_core_export_variants(program, environment, check, core_owner) == .Val(variants) {
             check.context.name_references.push(sema_name_reference(span, core_owner, Val(SymbolKind.Type)))
-            return sema_expression_core_enum_literal(core_owner.name, core_owner.name, variants, variant, args, variant_span, span, expected, program, environment, ^check)
+            return sema_expression_core_enum_literal(tables, core_owner.name, core_owner.name, variants, variant, args, variant_span, span, expected, program, environment, ^check)
         }
     }
     if type_name_value == "" {
@@ -1191,11 +1237,10 @@ sema_expression_enum_literal: fn(type_name_value: String, type_args: [Type], var
         ^failed: false
         loop arg in args {
             ^label: ""
-            ^payload_expr: Expr.Unit{span: span, id: AST_NODE_GENERATED}
-            if arg == {
+            payload_expr: if arg == {
                 .Named(name, value) -> {
                     label = name
-                    payload_expr = value
+                    value
                 }
                 .Positional(_) -> {
                     ^labels: [String]{}
@@ -1224,19 +1269,19 @@ sema_expression_enum_literal: fn(type_name_value: String, type_args: [Type], var
                 ^labels: [String]{}
                 loop shared in enum_def.fields { labels.push(shared.name) }
                 loop declared in case_fields { labels.push(declared.name) }
-                check.diagnostics.push(sema_expression_unknown_payload_label(variant, label, labels, args, payload_expr, program, environment, check))
+                check.diagnostics.push(sema_expression_unknown_payload_label(tables, variant, label, labels, args, payload_expr, program, environment, check))
                 return None
             }
             if supplied[found] {
-                check.diagnostics.push(sema_error("E0105", expr_span(payload_expr), "variant field `{label}` is supplied more than once", "each enum field receives one value", "remove the duplicate field"))
+                check.diagnostics.push(sema_error("E0105", ast_over_expr_span(tables, check.tables_own, payload_expr), "variant field `{label}` is supplied more than once", "each enum field receives one value", "remove the duplicate field"))
                 return None
             }
             supplied[found] = true
             ^raw_ty: Type.Int
             if found < shared_count {
                 shared: enum_def.fields[found]
-                if !sema_expression_field_visible(shared.is_pub, shared.is_package_pub, owner.module_identity, None, expr_span(payload_expr), sema_expr_sees_private_fields(check.context), environment, program) {
-                    check.diagnostics.push(sema_expression_private_field_error(shared.name, expr_span(payload_expr)))
+                if !sema_expression_field_visible(shared.is_pub, shared.is_package_pub, owner.module_identity, None, ast_over_expr_span(tables, check.tables_own, payload_expr), sema_expr_sees_private_fields(check.context), environment, program) {
+                    check.diagnostics.push(sema_expression_private_field_error(shared.name, ast_over_expr_span(tables, check.tables_own, payload_expr)))
                     return None
                 }
                 raw_ty = shared.ty
@@ -1244,23 +1289,23 @@ sema_expression_enum_literal: fn(type_name_value: String, type_args: [Type], var
                 raw_ty = case_fields[found - shared_count].ty
             }
             field_ty: sema_inference_substitute_type(sema_expression_field_owner_type(environment, program, owner.module_identity, raw_ty, generic_names), generic_names, generic_args)
-            sema_copy_site_check_field(payload_expr, program, environment, ^check)
+            sema_copy_site_check_field(tables, payload_expr, program, environment, ^check)
             diagnostic_start: check.diagnostics.len()
-            checked_value: sema_check_expression(payload_expr, Val(field_ty), program, environment, ^check)
+            checked_value: sema_check_expression(tables, payload_expr, Val(field_ty), program, environment, ^check)
             if checked_value == None {
-                sema_expression_enum_payload_replace_mismatch(owner.name, variant, Val(label), field_ty, payload_expr, diagnostic_start, program, environment, ^check)
+                sema_expression_enum_payload_replace_mismatch(tables, owner.name, variant, Val(label), field_ty, payload_expr, diagnostic_start, program, environment, ^check)
                 failed = true
                 skip
             }
             checked: checked_value
-            if !sema_copy_site_check_guard_owned(checked, program, environment, ^check, false) { return None }
+            if !sema_copy_site_check_guard_owned(tables, checked, program, environment, ^check, false) { return None }
             compatible: sema_expr_expected_assignable(field_ty, checked.ty, environment, program) ?? return None
             if !compatible {
-                check.diagnostics.push(sema_expression_enum_payload_mismatch(owner.name, variant, Val(label), field_ty, checked.ty, expr_span(payload_expr), program, environment, check))
+                check.diagnostics.push(sema_expression_enum_payload_mismatch(owner.name, variant, Val(label), field_ty, checked.ty, ast_over_expr_span(tables, check.tables_own, payload_expr), program, environment, check))
                 failed = true
                 skip
             }
-            if !sema_copy_site_record_move(payload_expr, "the variant payload", program, environment, ^check) {
+            if !sema_copy_site_record_move(tables, payload_expr, "the variant payload", program, environment, ^check) {
                 return None
             }
             named_values.push(TNamedEnumArg{name: label, value: TEnumArg{value: checked}})
@@ -1276,7 +1321,7 @@ sema_expression_enum_literal: fn(type_name_value: String, type_args: [Type], var
                 missing.push(shared.name)
                 skip
             }
-            checked_default: sema_expression_struct_field_default(shared, default_value, span, owner, generic_names, generic_args, program, environment, ^check) ?? return None
+            checked_default: sema_expression_struct_field_default(tables, shared, default_value, span, owner, generic_names, generic_args, program, environment, ^check) ?? return None
             named_values.push(TNamedEnumArg{name: shared.name, value: TEnumArg{value: checked_default.value}})
         }
         loop (index, declared) in case_fields {
@@ -1312,19 +1357,19 @@ sema_expression_enum_literal: fn(type_name_value: String, type_args: [Type], var
             // As a struct field: the payload type names types as the enum's
             // module sees them.
             payload_ty: sema_inference_substitute_type(sema_expression_field_owner_type(environment, program, owner.module_identity, ty, generic_names), generic_names, generic_args)
-            sema_copy_site_check_field(payload_expr, program, environment, ^check)
+            sema_copy_site_check_field(tables, payload_expr, program, environment, ^check)
             diagnostic_start: check.diagnostics.len()
-            checked: sema_check_expression(payload_expr, Val(payload_ty), program, environment, ^check) ?? {
-                sema_expression_enum_payload_replace_mismatch(owner.name, variant, None, payload_ty, payload_expr, diagnostic_start, program, environment, ^check)
+            checked: sema_check_expression(tables, payload_expr, Val(payload_ty), program, environment, ^check) ?? {
+                sema_expression_enum_payload_replace_mismatch(tables, owner.name, variant, None, payload_ty, payload_expr, diagnostic_start, program, environment, ^check)
                 return None
             }
-            if !sema_copy_site_check_guard_owned(checked, program, environment, ^check, false) { return None }
+            if !sema_copy_site_check_guard_owned(tables, checked, program, environment, ^check, false) { return None }
             compatible: sema_expr_expected_assignable(payload_ty, checked.ty, environment, program) ?? return None
             if !compatible {
-                check.diagnostics.push(sema_expression_enum_payload_mismatch(owner.name, variant, None, payload_ty, checked.ty, expr_span(payload_expr), program, environment, check))
+                check.diagnostics.push(sema_expression_enum_payload_mismatch(owner.name, variant, None, payload_ty, checked.ty, ast_over_expr_span(tables, check.tables_own, payload_expr), program, environment, check))
                 return None
             }
-            if !sema_copy_site_record_move(payload_expr, "the variant payload", program, environment, ^check) {
+            if !sema_copy_site_record_move(tables, payload_expr, "the variant payload", program, environment, ^check) {
                 return None
             }
             payload = TEnumPayload.Positional{args: [TEnumArg]{TEnumArg{value: checked}}}
@@ -1341,11 +1386,10 @@ sema_expression_enum_literal: fn(type_name_value: String, type_args: [Type], var
             ^failed: false
             loop arg in args {
                 ^label: ""
-                ^payload_expr: Expr.Unit{span: span, id: AST_NODE_GENERATED}
-                if arg == {
+                payload_expr: if arg == {
                     .Named(name, value) -> {
                         label = name
-                        payload_expr = value
+                        value
                     }
                     .Positional(_) -> {
                         labels: [loop declared in fields { declared.name }]
@@ -1362,32 +1406,32 @@ sema_expression_enum_literal: fn(type_name_value: String, type_args: [Type], var
                 }
                 if found < 0 {
                     labels: [loop declared in fields { declared.name }]
-                    check.diagnostics.push(sema_expression_unknown_payload_label(variant, label, labels, args, payload_expr, program, environment, check))
+                    check.diagnostics.push(sema_expression_unknown_payload_label(tables, variant, label, labels, args, payload_expr, program, environment, check))
                     return None
                 }
                 if supplied[found] {
-                    check.diagnostics.push(sema_error("E0105", expr_span(payload_expr), "variant field `{label}` is supplied more than once", "each enum payload field receives one value", "remove the duplicate field"))
+                    check.diagnostics.push(sema_error("E0105", ast_over_expr_span(tables, check.tables_own, payload_expr), "variant field `{label}` is supplied more than once", "each enum payload field receives one value", "remove the duplicate field"))
                     return None
                 }
                 supplied[found] = true
                 field_ty: sema_inference_substitute_type(sema_expression_field_owner_type(environment, program, owner.module_identity, fields[found].ty, generic_names), generic_names, generic_args)
-                sema_copy_site_check_field(payload_expr, program, environment, ^check)
+                sema_copy_site_check_field(tables, payload_expr, program, environment, ^check)
                 diagnostic_start: check.diagnostics.len()
-                checked_value: sema_check_expression(payload_expr, Val(field_ty), program, environment, ^check)
+                checked_value: sema_check_expression(tables, payload_expr, Val(field_ty), program, environment, ^check)
                 if checked_value == None {
-                    sema_expression_enum_payload_replace_mismatch(owner.name, variant, Val(label), field_ty, payload_expr, diagnostic_start, program, environment, ^check)
+                    sema_expression_enum_payload_replace_mismatch(tables, owner.name, variant, Val(label), field_ty, payload_expr, diagnostic_start, program, environment, ^check)
                     failed = true
                     skip
                 }
                 checked: checked_value
-                if !sema_copy_site_check_guard_owned(checked, program, environment, ^check, false) { return None }
+                if !sema_copy_site_check_guard_owned(tables, checked, program, environment, ^check, false) { return None }
                 compatible: sema_expr_expected_assignable(field_ty, checked.ty, environment, program) ?? return None
                 if !compatible {
-                    check.diagnostics.push(sema_expression_enum_payload_mismatch(owner.name, variant, Val(label), field_ty, checked.ty, expr_span(payload_expr), program, environment, check))
+                    check.diagnostics.push(sema_expression_enum_payload_mismatch(owner.name, variant, Val(label), field_ty, checked.ty, ast_over_expr_span(tables, check.tables_own, payload_expr), program, environment, check))
                     failed = true
                     skip
                 }
-                if !sema_copy_site_record_move(payload_expr, "the variant payload", program, environment, ^check) {
+                if !sema_copy_site_record_move(tables, payload_expr, "the variant payload", program, environment, ^check) {
                     return None
                 }
                 named_values.push(TNamedEnumArg{name: label, value: TEnumArg{value: checked}})
@@ -1430,7 +1474,7 @@ SemaEnumConstructorSignature: struct {
 // `^^` parameter does (E0227). Unhandled, so the literal's own diagnostics
 // apply, for a unit case, a case of no known enum, unknown type arguments,
 // or an expected type that is no function.
-sema_expression_enum_constructor_value: fn(path: SemaExpressionEnumPath, type_args: [Type], variant_span: Span, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_expression_enum_constructor_value: fn(tables: ASTTables, path: SemaExpressionEnumPath, type_args: [Type], variant_span: Span, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     unhandled: SemaMethodSpecialCheck{handled: false, value: None}
     if expected == .Val(required) {
         callable: if sema_expr_unwrap_tag(required) == .Fn(_, _, _, _, _, _) { true } else { false }
@@ -1444,9 +1488,6 @@ sema_expression_enum_constructor_value: fn(path: SemaExpressionEnumPath, type_ar
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     params: [loop (index, convention) in conventions { LambdaParam{name: "__payload_{index}", name_span: variant_span, ty: None, ty_span: None, convention: convention} }]
-    args: [loop (index, label) in signature.labels { if label == "" { EnumLitArg.Positional{value: Expr.Ident{name: "__payload_{index}", span: variant_span, id: AST_NODE_GENERATED}} } else { EnumLitArg.Named{label: label, expr: Expr.Ident{name: "__payload_{index}", span: variant_span, id: AST_NODE_GENERATED}} } }]
-    body: Expr.EnumLit{type_name: path.enum_name, variant: path.variant, variant_span: Val(variant_span), args: args, leading_dot: false, span: span, id: AST_NODE_GENERATED}
-    lambda: Lambda{take_names: [NamedSpan]{}, params: params, effects: None, body: LambdaBody.Expr{value: body}, span: span, meta: ast_empty_lambda_meta()}
     labeled: loop label in signature.labels {
         if label != "" {
             break true
@@ -1484,7 +1525,17 @@ sema_expression_enum_constructor_value: fn(path: SemaExpressionEnumPath, type_ar
     }
     returned: if slot_err == .Val(err) { Type.Result{ok: signature.result, err: err} } else { signature.result }
     constructor_ty: Type.Fn{params: signature.params, ret: Val(returned), effect_bound: None, param_contract: contract, call_metadata: metadata, return_view_provenance: None}
-    value: sema_check_expression(Expr.Lambda{lambda: lambda, id: AST_NODE_GENERATED}, Val(constructor_ty), program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    // The lambda is fresh: it is built into the check's own tables
+    // (SemaBodyCheck `tables_own`).
+    args: [loop (index, label) in signature.labels {
+        slot: ast_add_expr_ident(^check.tables_own, "__payload_{index}", variant_span, AST_NODE_GENERATED)
+        if label == "" { EnumLitArg.Positional{value: slot} } else { EnumLitArg.Named{label: label, expr: slot} }
+    }]
+    // copy: `path` is a read parameter that keeps its names; the constructor's EnumLit owns these
+    body: ast_add_expr_enum_lit(^check.tables_own, path.enum_name.copy(), path.variant.copy(), Val(variant_span), args, false, span, AST_NODE_GENERATED)
+    lambda: Lambda{take_names: [NamedSpan]{}, params: params, effects: None, body: LambdaBody.Expr{value: body}, span: span, meta: ast_empty_lambda_meta()}
+    lambda_expr: ast_add_expr_lambda(^check.tables_own, lambda, AST_NODE_GENERATED)
+    value: sema_check_expression(tables, lambda_expr, Val(constructor_ty), program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, environment, program, ^check.diagnostics)}
 }
 
@@ -1595,7 +1646,7 @@ sema_expression_enum_constructor_taken: fn(display: String, label: String, ty: T
 
 // A variant of a Core enum without a loaded declaration: unit variants take no
 // payload and payload variants take one positional value per row type.
-sema_expression_core_enum_literal: fn(enum_name: String, display_name: String, variants: [String], variant: String, args: [EnumLitArg], variant_span: Span?, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_expression_core_enum_literal: fn(tables: ASTTables, enum_name: String, display_name: String, variants: [String], variant: String, args: [EnumLitArg], variant_span: Span?, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     payload_types: core_enum_variant_payload(enum_name, variant) ?? {
         check.diagnostics.push(sema_enum_unknown_variant(enum_name, variant, variants, span, variant_span))
         return None
@@ -1604,7 +1655,7 @@ sema_expression_core_enum_literal: fn(enum_name: String, display_name: String, v
         check.diagnostics.push(sema_enum_unit_payload(enum_name, variant, span))
         return None
     }
-    sema_expression_core_enum_positional_literal(enum_name, display_name, variant, payload_types, Type.Named{name: enum_name}, args, span, expected, program, environment, ^check)
+    sema_expression_core_enum_positional_literal(tables, enum_name, display_name, variant, payload_types, Type.Named{name: enum_name}, args, span, expected, program, environment, ^check)
 }
 
 // `HookDecision` is compiler-owned: core.event exports it as a generic leaf,
@@ -1618,7 +1669,7 @@ sema_expression_hook_decision_variants: fn(name: String) -> [String]? {
 // A `HookDecision` variant: `Transform` carries the hook's `T`, `Fail` its
 // `E`, and the other two are unit. The decision type is the expected
 // `HookDecision<T, E>` (a decision hook handler's result).
-sema_expression_hook_decision_literal: fn(variant: String, args: [EnumLitArg], variant_span: Span?, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_expression_hook_decision_literal: fn(tables: ASTTables, variant: String, args: [EnumLitArg], variant_span: Span?, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     variants: sema_expression_hook_decision_variants("HookDecision") ?? return None
     if !variants.contains(variant) {
         check.diagnostics.push(sema_enum_unknown_variant("HookDecision", variant, variants, span, variant_span))
@@ -1642,7 +1693,7 @@ sema_expression_hook_decision_literal: fn(variant: String, args: [EnumLitArg], v
         return None
     }
     decision_ty: Type.Apply{name: SEMA_CORE_HOOK_DECISION, args: type_args}
-    sema_expression_core_enum_positional_literal("HookDecision", "HookDecision", variant, payload_types, decision_ty, args, span, expected, program, environment, ^check)
+    sema_expression_core_enum_positional_literal(tables, "HookDecision", "HookDecision", variant, payload_types, decision_ty, args, span, expected, program, environment, ^check)
 }
 
 // The payload of the named case `variant` that the expected union lists.
@@ -1658,17 +1709,17 @@ sema_expression_union_case_payload: fn(expected: Type?, variant: String) -> Type
 
 // `.Celsius(value)`: the named case `variant` of `union_ty`, whose one
 // positional value checks against the case payload `payload_ty`.
-sema_expression_union_case_literal: fn(union_ty: Type, variant: String, payload_ty: Type, args: [EnumLitArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_expression_union_case_literal: fn(tables: ASTTables, union_ty: Type, variant: String, payload_ty: Type, args: [EnumLitArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     if args.len() != 1 || args[0] == .Named(_, _) {
         check.diagnostics.push(sema_error("E0104", span, "case `{variant}` takes one value", "a named union case carries exactly one positional payload value", "write `.{variant}(value)`"))
         return None
     }
-    sema_expression_core_enum_positional_literal("", type_name(union_ty), variant, [Type]{payload_ty}, union_ty, args, span, expected, program, environment, ^check)
+    sema_expression_core_enum_positional_literal(tables, "", type_name(union_ty), variant, [Type]{payload_ty}, union_ty, args, span, expected, program, environment, ^check)
 }
 
 // The positional payload of a Core enum variant without a source
 // declaration, checked against `payload_types`; the literal has `result_ty`.
-sema_expression_core_enum_positional_literal: fn(enum_name: String, display_name: String, variant: String, payload_types: [Type], result_ty: Type, args: [EnumLitArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_expression_core_enum_positional_literal: fn(tables: ASTTables, enum_name: String, display_name: String, variant: String, payload_types: [Type], result_ty: Type, args: [EnumLitArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     if args.len() != payload_types.len() {
         check.diagnostics.push(sema_error("E0104", span, "variant `{variant}` expects {payload_types.len()} payload values", "this Core enum variant has positional payload fields", "pass exactly {payload_types.len()} values"))
         return None
@@ -1682,19 +1733,19 @@ sema_expression_core_enum_positional_literal: fn(enum_name: String, display_name
             }
         }
         payload_ty: payload_types[index]
-        sema_copy_site_check_field(payload_expr, program, environment, ^check)
+        sema_copy_site_check_field(tables, payload_expr, program, environment, ^check)
         diagnostic_start: check.diagnostics.len()
-        checked: sema_check_expression(payload_expr, Val(payload_ty), program, environment, ^check) ?? {
-            sema_expression_enum_payload_replace_mismatch(display_name, variant, None, payload_ty, payload_expr, diagnostic_start, program, environment, ^check)
+        checked: sema_check_expression(tables, payload_expr, Val(payload_ty), program, environment, ^check) ?? {
+            sema_expression_enum_payload_replace_mismatch(tables, display_name, variant, None, payload_ty, payload_expr, diagnostic_start, program, environment, ^check)
             return None
         }
-        if !sema_copy_site_check_guard_owned(checked, program, environment, ^check, false) { return None }
+        if !sema_copy_site_check_guard_owned(tables, checked, program, environment, ^check, false) { return None }
         compatible: sema_expr_expected_assignable(payload_ty, checked.ty, environment, program) ?? return None
         if !compatible {
-            check.diagnostics.push(sema_expression_enum_payload_mismatch(display_name, variant, None, payload_ty, checked.ty, expr_span(payload_expr), program, environment, check))
+            check.diagnostics.push(sema_expression_enum_payload_mismatch(display_name, variant, None, payload_ty, checked.ty, ast_over_expr_span(tables, check.tables_own, payload_expr), program, environment, check))
             return None
         }
-        if !sema_copy_site_record_move(payload_expr, "the variant payload", program, environment, ^check) { return None }
+        if !sema_copy_site_record_move(tables, payload_expr, "the variant payload", program, environment, ^check) { return None }
         TEnumArg{value: checked}
     }]
     payload: if checked_args.len() == 0 { TEnumPayload.Unit } else { TEnumPayload.Positional{args: checked_args} }
@@ -1714,7 +1765,7 @@ sema_expression_enum_named_positional: fn(owner: String, variant: String, labels
 // the edit renames the label; a label written alone (`{height}`) keeps its
 // value's name by becoming `h: height`. A label the source holds in neither
 // form keeps the report at its value, with no edit.
-sema_expression_unknown_payload_label: fn(variant: String, label: String, declared: [String], args: [EnumLitArg], value: Expr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Diagnostic {
+sema_expression_unknown_payload_label: fn(tables: ASTTables, variant: String, label: String, declared: [String], args: [EnumLitArg], value: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Diagnostic {
     written: [loop declared_name in declared {
         ^found: false
         loop arg in args {
@@ -1724,7 +1775,7 @@ sema_expression_unknown_payload_label: fn(variant: String, label: String, declar
         }
         found
     }]
-    value_span: expr_span(value)
+    value_span: ast_over_expr_span(tables, check.tables_own, value)
     label_span: sema_expression_payload_label_span(label, value_span, program, environment, check)
     suggestion: sema_payload_label_suggestion(label, declared, written)
     fix: if suggestion == .Val(near) { "did you mean `{near}`?" } else { "use a declared payload field" }
@@ -1845,11 +1896,11 @@ sema_expression_enum_payload_mismatch: fn(enum_name: String, variant: String, fi
 // The payload's own check rejected it against the declared slot with the
 // generic E0108 at the value; that report becomes the payload-specific one,
 // with the value's own type inferred without the slot as a target.
-sema_expression_enum_payload_replace_mismatch: fn(enum_name: String, variant: String, field: String?, declared: Type, value: Expr, diagnostic_start: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
-    value_span: expr_span(value)
+sema_expression_enum_payload_replace_mismatch: fn(tables: ASTTables, enum_name: String, variant: String, field: String?, declared: Type, value: ExprNode, diagnostic_start: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+    value_span: ast_over_expr_span(tables, check.tables_own, value)
     mismatch_index: sema_value_mismatch_index(check.diagnostics, diagnostic_start, value_span) ?? return
     ^probe_diagnostics: [Diagnostic]{}
-    offered: sema_probe_expression(value, None, program, environment, ^check, ^probe_diagnostics) ?? return
+    offered: sema_probe_expression(tables, value, None, program, environment, ^check, ^probe_diagnostics) ?? return
     check.diagnostics[mismatch_index] = sema_expression_enum_payload_mismatch(enum_name, variant, field, declared, offered.ty, value_span, program, environment, check)
 }
 
@@ -2096,15 +2147,19 @@ sema_expression_dsl_impl_target: fn(graph: SemaRegistrationGraph, module_index: 
     })
 }
 
-sema_expression_dsl_static_method_call: fn(receiver: Expr, method_name: String, method_span: Span, owner_type_args: [Type], type_args: [Type], args: [CallArg], expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    type_name_value: if receiver == {
-        .Ident(name, _, _) -> name
-        .Field(_, _, _, _) -> {
+sema_expression_dsl_static_method_call: fn(tables: ASTTables, receiver: ExprNode, method_name: String, method_span: Span, owner_type_args: [Type], type_args: [Type], args: [CallArg], expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+    type_name_value: if ast_over_expr_kind(tables, check.tables_own, receiver) == {
+        .Ident -> {
+            ident_view: ast_over_expr_ident(tables, check.tables_own, receiver)
+            name: ident_view.name
+            name
+        }
+        .Field -> {
             if method_name != "raw" { return SemaMethodSpecialCheck{handled: false, value: None} }
-            segments: sema_expression_path_segments(receiver) ?? return SemaMethodSpecialCheck{handled: false, value: None}
+            segments: sema_expression_path_segments(tables, check.tables_own, receiver) ?? return SemaMethodSpecialCheck{handled: false, value: None}
             segments.join(".")
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {
             return SemaMethodSpecialCheck{handled: false, value: None}
         }
     }
@@ -2120,14 +2175,16 @@ sema_expression_dsl_static_method_call: fn(receiver: Expr, method_name: String, 
             check.diagnostics.push(sema_error("E0387", method_span, "`SQL.raw` requires a mandatory non-empty reason string", "Every raw SQL escape must record why checked `SQL{{...}}` could not be used", "Write `SQL.raw(text, \"why raw SQL is needed\")` inside `#Unsafe(\"reason\") {{ … }}`"))
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
-        if args[1].expr == .Str(parts, _, _) {
+        if ast_over_expr_kind(tables, check.tables_own, args[1].expr) == .Str {
+            str_view: ast_over_expr_str(tables, check.tables_own, args[1].expr)
+            parts: str_view.parts
             ^all_lit: true
             ^combined: ""
             loop part in parts {
                 if part == .Lit(piece) { combined = "{combined}{piece}" } else { all_lit = false }
             }
             if all_lit && combined.trim().len() == 0 {
-                check.diagnostics.push(sema_error("E0387", expr_span(args[1].expr), "`SQL.raw` reason cannot be empty", "Every raw SQL escape must state a concrete audit reason", "Pass a non-empty reason explaining why checked `SQL{{...}}` cannot be used"))
+                check.diagnostics.push(sema_error("E0387", ast_over_expr_span(tables, check.tables_own, args[1].expr), "`SQL.raw` reason cannot be empty", "Every raw SQL escape must state a concrete audit reason", "Pass a non-empty reason explaining why checked `SQL{{...}}` cannot be used"))
                 return SemaMethodSpecialCheck{handled: true, value: None}
             }
         }
@@ -2139,10 +2196,10 @@ sema_expression_dsl_static_method_call: fn(receiver: Expr, method_name: String, 
         return SemaMethodSpecialCheck{handled: false, value: None}
     }
     if method_name == "raw" {
-        return sema_expression_dsl_raw(target, type_name_value, method_span, args, expected, program, environment, ^check)
+        return sema_expression_dsl_raw(tables, target, type_name_value, method_span, args, expected, program, environment, ^check)
     }
     if method_name == "from" && target.build == None {
-        return sema_expression_dsl_distinct_from(target, type_name_value, method_span, args, expected, program, environment, ^check)
+        return sema_expression_dsl_distinct_from(tables, target, type_name_value, method_span, args, expected, program, environment, ^check)
     }
     function_opt: if method_name == {
         "parse" -> target.parse
@@ -2175,7 +2232,7 @@ sema_expression_dsl_static_method_call: fn(receiver: Expr, method_name: String, 
         type_args: type_args,
         args: args,
     }
-    checked: sema_call_check_direct_target_owned(program, environment, ^check, direct, call, [SemaCallDefaultValue]{}, expected) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    checked: sema_call_check_direct_target_owned(tables, program, environment, ^check, direct, call, [SemaCallDefaultValue]{}, expected) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     check.context.call_return_views.push(SemaCallReturnView{span: method_span, facts: checked.return_view_facts})
     if !sema_expr_record_call_fact(program, environment, ^check, method_span, checked) {
         return SemaMethodSpecialCheck{handled: true, value: None}
@@ -2185,10 +2242,10 @@ sema_expression_dsl_static_method_call: fn(receiver: Expr, method_name: String, 
 
 // `Type.from(text)` for a `distinct String` DSL type without `build`:
 // validates `text` through `Type.parse(text)` at runtime and returns `Type DSLError!`.
-sema_expression_dsl_distinct_from: fn(target: SemaExpressionDSLTarget, type_name_value: String, method_span: Span, args: [CallArg], expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_expression_dsl_distinct_from: fn(tables: ASTTables, target: SemaExpressionDSLTarget, type_name_value: String, method_span: Span, args: [CallArg], expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     if args.len() != 1 {
         check.diagnostics.push(sema_error("E0103", method_span, "`{type_name_value}.from` takes exactly one String", "a DSL boundary receives one complete text value", "write `{type_name_value}.from(text)`"))
-        loop argument in args { ^_: sema_check_expression(argument.expr, None, program, environment, ^check) }
+        loop argument in args { ^_: sema_check_expression(tables, argument.expr, None, program, environment, ^check) }
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     parse_fn: target.parse ?? return SemaMethodSpecialCheck{handled: false, value: None}
@@ -2197,10 +2254,10 @@ sema_expression_dsl_distinct_from: fn(target: SemaExpressionDSLTarget, type_name
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     source_local: checked_generated_local("__dsl_from_source_{method_span.start}", method_span, Type.String)
-    arg_checked: sema_check_expression(args[0].expr, Val(Type.String), program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    arg_checked: sema_check_expression(tables, args[0].expr, Val(Type.String), program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     source_val: sema_tree_node(Type.String, TExprKind.Local{local: source_local}, method_span)
     direct: sema_call_direct_target_from_registration(parse_fn, program.registration_graph, environment.module_identity, environment.package_identity, environment.generic_params, [Type]{}, method_span, ^check.diagnostics) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    parse_checked: sema_call_check_direct_target_owned(program, environment, ^check, direct, Call{name: "{type_name_value}.parse", name_span: method_span, type_args: [Type]{}, args: [CallArg]{args[0]}}, [SemaCallDefaultValue]{}, None) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    parse_checked: sema_call_check_direct_target_owned(tables, program, environment, ^check, direct, Call{name: "{type_name_value}.parse", name_span: method_span, type_args: [Type]{}, args: [CallArg]{args[0]}}, [SemaCallDefaultValue]{}, None) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     check.context.call_return_views.push(SemaCallReturnView{span: method_span, facts: parse_checked.return_view_facts})
     if !sema_expr_record_call_fact(program, environment, ^check, method_span, parse_checked) {
         return SemaMethodSpecialCheck{handled: true, value: None}
@@ -2236,14 +2293,21 @@ sema_expression_dsl_distinct_from: fn(target: SemaExpressionDSLTarget, type_name
     declared_ok: sema_scope_declare_local(^check.scopes, res_symbol, res_key, false, AccessConvention.Read, None, false)
     if declared_ok { sema_ownership_declare_binding(^check.state, res_symbol, false) }
     res_local: checked_symbol_local(res_name, method_span, res_id, res_ty)
-    res_ident: Expr.Ident{name: res_name, span: method_span, id: AST_NODE_GENERATED}
-    errors_ast: Expr.Field{base: res_ident, member: "errors", span: method_span, id: AST_NODE_GENERATED}
-    len_ast: Expr.MethodCall{receiver: errors_ast, method: "len", method_span: method_span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{}, id: AST_NODE_GENERATED}
-    has_err_ast: Expr.Binary{op: BinOp.Gt, left: len_ast, right: Expr.Int{value: 0, span: method_span, width: None, raw: None, id: AST_NODE_GENERATED}, span: method_span, id: AST_NODE_GENERATED}
-    first_err_ast: Expr.Index{base: errors_ast, index: Expr.Int{value: 0, span: method_span, width: None, raw: None, id: AST_NODE_GENERATED}, span: method_span, kind: IndexKind.Unknown, id: AST_NODE_GENERATED}
-    err_msg_ast: Expr.Field{base: first_err_ast, member: "message", span: method_span, id: AST_NODE_GENERATED}
-    has_err_checked: sema_check_expression(has_err_ast, Val(Type.Bool), program, environment, ^check)
-    err_msg_checked: sema_check_expression(err_msg_ast, Val(Type.String), program, environment, ^check)
+    // `res.errors.len() > 0` and `res.errors[0].message` are fresh: built into
+    // the check's own tables (SemaBodyCheck `tables_own`), each reading
+    // `res.errors` through its own nodes.
+    len_res: ast_add_expr_ident(^check.tables_own, "__dsl_from_res_{method_span.start}", method_span, AST_NODE_GENERATED)
+    len_errors: ast_add_expr_field(^check.tables_own, len_res, "errors", method_span, AST_NODE_GENERATED)
+    len_ast: ast_add_expr_method_call(^check.tables_own, len_errors, "len", method_span, [Type]{}, [Type]{}, [CallArg]{}, AST_NODE_GENERATED)
+    len_zero_ast: ast_add_expr_int(^check.tables_own, 0, method_span, None, None, AST_NODE_GENERATED)
+    has_err_ast: ast_add_expr_binary(^check.tables_own, BinOp.Gt, len_ast, len_zero_ast, method_span, AST_NODE_GENERATED)
+    first_res: ast_add_expr_ident(^check.tables_own, "__dsl_from_res_{method_span.start}", method_span, AST_NODE_GENERATED)
+    first_errors: ast_add_expr_field(^check.tables_own, first_res, "errors", method_span, AST_NODE_GENERATED)
+    first_index: ast_add_expr_int(^check.tables_own, 0, method_span, None, None, AST_NODE_GENERATED)
+    first_err_ast: ast_add_expr_index(^check.tables_own, first_errors, first_index, method_span, IndexKind.Unknown, AST_NODE_GENERATED)
+    err_msg_ast: ast_add_expr_field(^check.tables_own, first_err_ast, "message", method_span, AST_NODE_GENERATED)
+    has_err_checked: sema_check_expression(tables, has_err_ast, Val(Type.Bool), program, environment, ^check)
+    err_msg_checked: sema_check_expression(tables, err_msg_ast, Val(Type.String), program, environment, ^check)
     sema_scope_leave(^check.scopes, ^check.state)
     sema_scope_rollback(^check.scopes, mark)
     len_zero: has_err_checked ?? return SemaMethodSpecialCheck{handled: true, value: None}
@@ -2276,25 +2340,25 @@ sema_expression_dsl_distinct_from: fn(target: SemaExpressionDSLTarget, type_name
 
 // `Type.raw(text)` is the expert escape that wraps one audited String without
 // running the declared `DSL.parse`, so it needs an audited `#Unsafe` region (E0387).
-sema_expression_dsl_raw: fn(target: SemaExpressionDSLTarget, type_name_value: String, method_span: Span, args: [CallArg], expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_expression_dsl_raw: fn(tables: ASTTables, target: SemaExpressionDSLTarget, type_name_value: String, method_span: Span, args: [CallArg], expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     ^_: target
     callee: "{type_name_value}.raw"
     if args.len() != 1 {
         check.diagnostics.push(sema_error("E0103", method_span, "`{callee}` takes exactly one String", "a DSL boundary receives one complete text value", "write `{callee}(text)`"))
-        loop argument in args { ^_: sema_check_expression(argument.expr, None, program, environment, ^check) }
+        loop argument in args { ^_: sema_check_expression(tables, argument.expr, None, program, environment, ^check) }
     }
     if check.context.unsafe_depth == 0 {
         check.diagnostics.push(sema_error("E0387", method_span, "Raw DSL construction requires an audited `#Unsafe` region", "`Type.raw(text)` bypasses the declared `DSL` parser and is an expert-only escape", "Wrap the call in `#Unsafe(\"reason\") {{ … }}`, or use `Type{{...}}` / `Type.from(text)` for validation"))
     }
     if args.len() != 1 { return SemaMethodSpecialCheck{handled: true, value: None} }
-    argument: sema_check_expression(args[0].expr, Val(Type.String), program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    argument: sema_check_expression(tables, args[0].expr, Val(Type.String), program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     if argument.ty != Type.String {
-        check.diagnostics.push(sema_type_mismatch(Type.String, argument.ty, expr_span(args[0].expr), program))
+        check.diagnostics.push(sema_type_mismatch(Type.String, argument.ty, ast_over_expr_span(tables, check.tables_own, args[0].expr), program))
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     params: [SemaCallParam]{SemaCallParam{label: "arg0", name: "arg0", zone: ParamZone.PositionalOnly, default: None, default_ref: None, convention: AccessConvention.Read, ty: Val(Type.String), variadic: false}}
     ^ownership_args: args
-    ownership: sema_ownership_check_call_arguments(program, environment, ^check.state, callee, params, ^ownership_args, check.scopes, ^check.diagnostics)
+    ownership: sema_ownership_check_call_arguments(tables, ^check.tables_own, program, environment, ^check.state, callee, params, ^ownership_args, check.scopes, ^check.diagnostics)
     if !ownership.accepted || !ownership.complete {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
@@ -2365,7 +2429,7 @@ sema_dsl_extract_raw: fn(body: TypedLitBody, span: Span, graph: SemaRegistration
 }
 
 // Unified 4-step compile-time DSL literal handler (`Type{ ... }` and `Type{ `...` }`).
-sema_expression_dsl_literal: fn(head: Type, source_head: Type?, body: TypedLitBody, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaExpressionDSLLiteral {
+sema_expression_dsl_literal: fn(tables: ASTTables, head: Type, source_head: Type?, body: TypedLitBody, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaExpressionDSLLiteral {
     type_name_value: if head == .Named(name) { name } else {
         return SemaExpressionDSLLiteral{handled: false, value: None}
     }
@@ -2376,8 +2440,8 @@ sema_expression_dsl_literal: fn(head: Type, source_head: Type?, body: TypedLitBo
         // - If unfenced (`Point{ x: 1 + }`), re-parse to report exact Jet struct parse errors.
         if typed_lit_body_as_dsl(body) == .Val(dsl) {
             if dsl.fenced {
-                str_val: Expr.Str{parts: [StrPart]{StrPart.Lit{text: dsl.raw}}, span: dsl.raw_span, id: AST_NODE_GENERATED}
-                return SemaExpressionDSLLiteral{handled: true, value: sema_expression_typed_literal(source_head, TypedLitBody.Value{value: str_val}, span, expected, program, environment, ^check)}
+                str_val: ast_add_expr_str(^check.tables_own, [StrPart]{StrPart.Lit{text: dsl.raw}}, dsl.raw_span, AST_NODE_GENERATED)
+                return SemaExpressionDSLLiteral{handled: true, value: sema_expression_typed_literal(tables, source_head, TypedLitBody.Value{value: str_val}, span, expected, program, environment, ^check)}
             }
             graph: program.registration_graph
             ^source_bytes: [U8]{}
@@ -2422,7 +2486,7 @@ sema_expression_dsl_literal: fn(head: Type, source_head: Type?, body: TypedLitBo
     reference_start: check.context.name_references.len()
     staged: runtime_owner != None
     if staged { check.scopes.comptime_execution_depth += 1 }
-    checked_value: sema_check_expression_carrier(parse_call, None, program, environment, ^check)
+    checked_value: sema_check_expression_carrier(tables, parse_call, None, program, environment, ^check)
     if staged { check.scopes.comptime_execution_depth -= 1 }
     checked: checked_value ?? return SemaExpressionDSLLiteral{handled: true, value: None}
     types: sema_dsl_result_types(checked.ty) ?? {
@@ -2435,9 +2499,9 @@ sema_expression_dsl_literal: fn(head: Type, source_head: Type?, body: TypedLitBo
         landed: sema_comptime_body_value_find(check.context, environment.module_identity, owner_key, raw_span, span) ?? {
             _: sema_comptime_body_capture(^check.context, environment, program, check.scopes, "{type_name_value} DSL literal", parse_call, checked.ty, raw_span, span)
             sema_dsl_mark_hole_reads(raw_text, ^check)
-            return SemaExpressionDSLLiteral{handled: true, value: sema_dsl_inline_placeholder(head, type_name_value, target, parse_call, raw_text, span, expected, program, environment, ^check)}
+            return SemaExpressionDSLLiteral{handled: true, value: sema_dsl_inline_placeholder(tables, head, type_name_value, target, parse_call, raw_text, span, expected, program, environment, ^check)}
         }
-        return sema_expression_dsl_landed(head, type_name_value, target, landed.value.move(), parse_call, raw_text, raw_span, source_bytes, types, owner_key, false, span, expected, program, environment, ^check) ?? SemaExpressionDSLLiteral{handled: true, value: None}
+        return sema_expression_dsl_landed(tables, head, type_name_value, target, landed.value.move(), parse_call, raw_text, raw_span, source_bytes, types, owner_key, false, span, expected, program, environment, ^check) ?? SemaExpressionDSLLiteral{handled: true, value: None}
     }
     // Code that runs while building (a module value, a `#run` operand, a
     // function a compile-time run calls): the literal stages `Type.parse(raw)`
@@ -2450,11 +2514,12 @@ sema_expression_dsl_literal: fn(head: Type, source_head: Type?, body: TypedLitBo
     landed_at_build: sema_comptime_body_value_find(check.context, environment.module_identity, key, raw_span, span)
     if landed_at_build == .Val(landed) {
         accepts_start: check.context.comptime_requests.len()
-        if sema_expression_dsl_landed(head, type_name_value, target, landed.value.copy(), parse_call, raw_text, raw_span, source_bytes, types, key, true, span, expected, program, environment, ^check) == .Val(done) { return done }
+        // copy: `sema_expression_dsl_landed` stores its own `landed.value`; `landed` is bound from a borrowed value.
+        if sema_expression_dsl_landed(tables, head, type_name_value, target, landed.value.copy(), parse_call, raw_text, raw_span, source_bytes, types, key, true, span, expected, program, environment, ^check) == .Val(done) { return done }
         // Its holes' `accepts` runs are staged, not landed: the inline
         // `parse` stands in while they run.
         if check.context.comptime_requests.len() > accepts_start {
-            return SemaExpressionDSLLiteral{handled: true, value: sema_dsl_inline_placeholder(head, type_name_value, target, parse_call, raw_text, span, expected, program, environment, ^check)}
+            return SemaExpressionDSLLiteral{handled: true, value: sema_dsl_inline_placeholder(tables, head, type_name_value, target, parse_call, raw_text, span, expected, program, environment, ^check)}
         }
     }
     ^staged_keys: [String]{}
@@ -2498,7 +2563,7 @@ sema_expression_dsl_literal: fn(head: Type, source_head: Type?, body: TypedLitBo
             dsl: Val(evaluation),
         },
     )
-    SemaExpressionDSLLiteral{handled: true, value: sema_dsl_inline_placeholder(head, type_name_value, target, parse_call, raw_text, span, expected, program, environment, ^check)}
+    SemaExpressionDSLLiteral{handled: true, value: sema_dsl_inline_placeholder(tables, head, type_name_value, target, parse_call, raw_text, span, expected, program, environment, ^check)}
 }
 
 // Steps 2-4 of a DSL literal whose staged `Type.parse(raw)` value landed
@@ -2507,7 +2572,7 @@ sema_expression_dsl_literal: fn(head: Type, source_head: Type?, body: TypedLitBo
 // At build time a body without holes folds through its inline `parse_call`,
 // and the staged runs report a rejected body and a refused hole themselves:
 // None leaves the literal on its inline `parse`, waiting on them.
-sema_expression_dsl_landed: fn(head: Type, type_name_value: String, target: SemaExpressionDSLTarget, value: ^^TComptimeValue, parse_call: Expr, raw_text: String, raw_span: Span, source_bytes: [U8], types: [Type], owner_key: String, build_time: Bool, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaExpressionDSLLiteral? {
+sema_expression_dsl_landed: fn(tables: ASTTables, head: Type, type_name_value: String, target: SemaExpressionDSLTarget, value: ^^TComptimeValue, parse_call: ExprNode, raw_text: String, raw_span: Span, source_bytes: [U8], types: [Type], owner_key: String, build_time: Bool, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaExpressionDSLLiteral? {
     diagnostic_mark: check.diagnostics.len()
     // Step 2: Unpack `DSLParseResult{shape, holes, tokens, errors}` and report exact errors.
     parsed_result: sema_dsl_unpack_landed(type_name_value, value.move(), raw_span, span, ^check) ?? {
@@ -2516,7 +2581,7 @@ sema_expression_dsl_landed: fn(head: Type, type_name_value: String, target: Sema
         return None
     }
     if build_time && parsed_result.holes.len() == 0 {
-        return Val(SemaExpressionDSLLiteral{handled: true, value: sema_dsl_inline_placeholder(head, type_name_value, target, parse_call, raw_text, span, expected, program, environment, ^check)})
+        return Val(SemaExpressionDSLLiteral{handled: true, value: sema_dsl_inline_placeholder(tables, head, type_name_value, target, parse_call, raw_text, span, expected, program, environment, ^check)})
     }
     // Step 3: Sub-parse and typecheck every embedded Jet hole in the enclosing scope.
     ^holes: [Expr]{}
@@ -2554,16 +2619,16 @@ sema_expression_dsl_landed: fn(head: Type, type_name_value: String, target: Sema
         return Val(SemaExpressionDSLLiteral{handled: true, value: None})
     }
     if build_time {
-        if !sema_expression_dsl_accepted_at_build(type_name_value, target, holes, hole_slots, types[1], owner_key, program, environment, ^check) { return None }
-    } else if sema_expression_dsl_refused(type_name_value, target, holes, hole_slots, Val(types[1]), owner_key, span, program, environment, ^check) {
+        if !sema_expression_dsl_accepted_at_build(tables, type_name_value, target, holes, hole_slots, types[1], owner_key, program, environment, ^check) { return None }
+    } else if sema_expression_dsl_refused(tables, type_name_value, target, holes, hole_slots, Val(types[1]), owner_key, span, program, environment, ^check) {
         sema_dsl_mark_refused_hole_reads(raw_text, parsed_result.holes, ^check)
         return Val(SemaExpressionDSLLiteral{handled: true, value: None})
     }
     // Step 4: Lower to `Type.build(CONST_SHAPE, holes)` (or `DistinctCtor` for `distinct String`).
     if target.build != None {
-        return Val(SemaExpressionDSLLiteral{handled: true, value: sema_dsl_lower_prepared_build(type_name_value, parsed_result.shape, hole_slots, types, holes, owner_key, span, expected, program, environment, ^check)})
+        return Val(SemaExpressionDSLLiteral{handled: true, value: sema_dsl_lower_prepared_build(tables, type_name_value, parsed_result.shape, hole_slots, types, holes, owner_key, span, expected, program, environment, ^check)})
     }
-    Val(SemaExpressionDSLLiteral{handled: true, value: sema_dsl_lower_prepared_distinct(head, type_name_value, parsed_result.shape, raw_text, parsed_result.holes, holes, hole_slots, types[1], owner_key, span, expected, program, environment, ^check)})
+    Val(SemaExpressionDSLLiteral{handled: true, value: sema_dsl_lower_prepared_distinct(tables, head, type_name_value, parsed_result.shape, raw_text, parsed_result.holes, holes, hole_slots, types[1], owner_key, span, expected, program, environment, ^check)})
 }
 
 // The functions a staged DSL run reaches: those called by the code checked
@@ -2608,7 +2673,7 @@ sema_dsl_run_absent: fn(evaluation: SemaDSLEvaluation, value: TComptimeValue) ->
 // of `Type.accepts(slot, TypeId)`, which reports a refusal (E2715) as a
 // rejected body is reported. True once every verdict landed and accepts its
 // hole; otherwise the literal waits on the runs staged here.
-sema_expression_dsl_accepted_at_build: fn(type_name_value: String, target: SemaExpressionDSLTarget, holes: [Expr], slots: [TComptimeValue], slot_type: Type, owner_key: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+sema_expression_dsl_accepted_at_build: fn(tables: ASTTables, type_name_value: String, target: SemaExpressionDSLTarget, holes: [ExprNode], slots: [TComptimeValue], slot_type: Type, owner_key: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     accepts: target.accepts ?? return true
     graph: program.registration_graph
     module_name: sema_scope_environment_module_text(environment, program)
@@ -2616,12 +2681,14 @@ sema_expression_dsl_accepted_at_build: fn(type_name_value: String, target: SemaE
     accepts_key: symbol_table_key(graph.symbols, accepts.symbol.id)
     ^accepted: true
     loop (index, hole) in holes {
-        hole_span: expr_span(hole)
+        hole_span: ast_over_expr_span(tables, check.tables_own, hole)
         key: "{owner_key}.accepts@{hole_span.start}:{hole_span.end}"
         // The verdict lands where the run's source expression, the hole, sits:
         // at its raw body when the hole is itself a DSL literal.
         ^verdict_source: hole_span
-        if hole == .TypedLit(_, body, _, _) {
+        if ast_over_expr_kind(tables, check.tables_own, hole) == .TypedLit {
+            typed_lit_view: ast_over_expr_typed_lit(tables, check.tables_own, hole)
+            body: typed_lit_view.body.move()
             if typed_lit_body_as_dsl(body) == .Val(dsl) { verdict_source = dsl.raw_span }
         }
         verdict: sema_comptime_body_value_find(check.context, environment.module_identity, key, verdict_source, hole_span)
@@ -2629,7 +2696,7 @@ sema_expression_dsl_accepted_at_build: fn(type_name_value: String, target: SemaE
         // A hole that fails its own check stages no verdict: lowering checks
         // it as a Jet expression and reports why.
         ^probe_diagnostics: [Diagnostic]{}
-        probed: sema_probe_expression(hole, None, program, environment, ^check, ^probe_diagnostics) ?? skip
+        probed: sema_probe_expression(tables, hole, None, program, environment, ^check, ^probe_diagnostics) ?? skip
         accepted = false
         owner: "{owner_key}/dsl-accepts@{hole_span.start}"
         mark: sema_scope_mark(^check.scopes)
@@ -2637,16 +2704,14 @@ sema_expression_dsl_accepted_at_build: fn(type_name_value: String, target: SemaE
         type_id: sema_comptime_reflection_type_id(graph, ^check.context.type_delta, caller, probed.ty)
         fact_start: check.context.call_facts.len()
         if sema_expression_dsl_prepare(SEMA_DSL_ACCEPTS_HOLE_LOCAL, Type.Named{name: "TypeId"}, type_id, owner, module_name, hole_span, program, environment, ^check) && sema_expression_dsl_prepare(SEMA_DSL_ACCEPTS_SLOT_LOCAL, slot_type, slots[index], owner, module_name, hole_span, program, environment, ^check) {
-            call: Expr.MethodCall{
-                receiver: Expr.Ident{name: type_name_value, span: hole_span, id: AST_NODE_GENERATED},
-                method: "accepts",
-                method_span: hole_span,
-                owner_type_args: [Type]{},
-                type_args: [Type]{},
-                args: [CallArg]{sema_expression_dsl_arg(Expr.Ident{name: SEMA_DSL_ACCEPTS_SLOT_LOCAL, span: hole_span, id: AST_NODE_GENERATED}, hole_span), sema_expression_dsl_arg(Expr.Ident{name: SEMA_DSL_ACCEPTS_HOLE_LOCAL, span: hole_span, id: AST_NODE_GENERATED}, hole_span)},
-                id: AST_NODE_GENERATED,
-            }
-            if sema_check_expression(call, Val(Type.Option{inner: Type.String}), program, environment, ^check) == .Val(checked) {
+            // The `accepts` call is fresh: built into the check's own tables
+            // (SemaBodyCheck `tables_own`).
+            // copy: `type_name_value` is a read parameter the loop reads for each hole; the `accepts` receiver owns this one
+            receiver: ast_add_expr_ident(^check.tables_own, type_name_value.copy(), hole_span, AST_NODE_GENERATED)
+            slot_read: ast_add_expr_ident(^check.tables_own, SEMA_DSL_ACCEPTS_SLOT_LOCAL, hole_span, AST_NODE_GENERATED)
+            hole_read: ast_add_expr_ident(^check.tables_own, SEMA_DSL_ACCEPTS_HOLE_LOCAL, hole_span, AST_NODE_GENERATED)
+            call: ast_add_expr_method_call(^check.tables_own, receiver, "accepts", hole_span, [Type]{}, [Type]{}, [CallArg]{sema_expression_dsl_arg(slot_read, hole_span), sema_expression_dsl_arg(hole_read, hole_span)}, AST_NODE_GENERATED)
+            if sema_check_expression(tables, call, Val(Type.Option{inner: Type.String}), program, environment, ^check) == .Val(checked) {
                 evaluation: SemaDSLEvaluation{
                     module_identity: environment.module_identity,
                     key: key,
@@ -2823,11 +2888,8 @@ sema_dsl_error_diagnostic: fn(item: TComptimeValue, raw_span: Span, fallback_spa
 // Extracts diagnostics from a staged `SemaComptimeItemKind.DSL` evaluation
 // (module constants & `#run` bodies) when `DSLParseResult.errors` is non-empty,
 // or when a staged `accepts` verdict refuses its hole with a reason.
-sema_dsl_parse_result_errors: fn(literal: Expr, value: TComptimeValue, span: Span, code: String, what: String, fix: String) -> [Diagnostic] {
-    ^raw_span: span
-    if literal == .TypedLit(_, body, _, _) {
-        if typed_lit_body_as_dsl(body) == .Val(dsl) { raw_span = dsl.raw_span }
-    }
+// `raw_span` is the literal's DSL text, or `span` when it has none.
+sema_dsl_parse_result_errors: fn(raw_span: Span, value: TComptimeValue, span: Span, code: String, what: String, fix: String) -> [Diagnostic] {
     unwrapped: if value == {
         .Present(inner) -> inner
         .Int(_) | .Float(_, _) | .Bool(_) | .Char(_) | .String(_) | .BigInt(_) | .Bytes(_) | .List(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Failed(_) | .Unit | .Function(_) -> value
@@ -2849,7 +2911,7 @@ sema_dsl_parse_result_errors: fn(literal: Expr, value: TComptimeValue, span: Spa
 }
 
 // Preserved entry point for Pipeline.jet when a comptime DSL parse fails via Result/Failed.
-sema_dsl_reports: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, result: Type, literal: Expr, report: TComptimeReport, span: Span, code: String, what: String, fix: String) -> [Diagnostic] {
+sema_dsl_reports: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, result: Type, literal: ExprNode, report: TComptimeReport, span: Span, code: String, what: String, fix: String) -> [Diagnostic] {
     ^_: graph
     ^_: module_identity
     ^_: result
@@ -2876,14 +2938,14 @@ sema_dsl_result_types: fn(ty: Type) -> [Type]? {
 // Each call is staged at the literal's span as its source and the hole as its
 // site: the literal's own `parse` sits at its raw body, which a body that is one
 // hole (`Complex{x}`) shares with that hole.
-sema_expression_dsl_refused: fn(type_name_value: String, target: SemaExpressionDSLTarget, holes: [Expr], slots: [TComptimeValue], slot_type: Type?, owner_key: String, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+sema_expression_dsl_refused: fn(tables: ASTTables, type_name_value: String, target: SemaExpressionDSLTarget, holes: [ExprNode], slots: [TComptimeValue], slot_type: Type?, owner_key: String, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     if target.accepts == None { return false }
     graph: program.registration_graph
     module_name: sema_scope_environment_module_text(environment, program)
     caller: sema_scope_caller_row(environment, graph)
     ^refused: false
     loop (index, hole) in holes {
-        hole_span: expr_span(hole)
+        hole_span: ast_over_expr_span(tables, check.tables_own, hole)
         if sema_comptime_body_value_find(check.context, environment.module_identity, owner_key, span, hole_span) == .Val(landed) {
             if landed.value == .Present(answer) && answer == .String(reason) {
                 check.diagnostics.push(sema_error("E2715", hole_span, "`{type_name_value}` refuses this hole's type where it sits", reason, SEMA_DSL_HOLE_SLOT_FIX))
@@ -2892,7 +2954,7 @@ sema_expression_dsl_refused: fn(type_name_value: String, target: SemaExpressionD
             skip
         }
         ^probe_diagnostics: [Diagnostic]{}
-        probed: sema_probe_expression(hole, None, program, environment, ^check, ^probe_diagnostics) ?? skip
+        probed: sema_probe_expression(tables, hole, None, program, environment, ^check, ^probe_diagnostics) ?? skip
         if sema_ownership_type_mentions_generic(probed.ty, environment.generic_params) { skip }
         owner: "{owner_key}/dsl-accepts@{hole_span.start}"
         mark: sema_scope_mark(^check.scopes)
@@ -2924,23 +2986,24 @@ sema_expression_dsl_refused: fn(type_name_value: String, target: SemaExpressionD
 
 // Lowers a landed `DSL` literal with `build`: binds `CONST_SHAPE` and each
 // `slot_i` as prepared locals so `parse` never runs at runtime.
-sema_dsl_lower_prepared_build: fn(type_name_value: String, shape: TComptimeValue, landed_slots: [TComptimeValue], types: [Type], holes: [Expr], owner_key: String, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_dsl_lower_prepared_build: fn(tables: ASTTables, type_name_value: String, shape: TComptimeValue, landed_slots: [TComptimeValue], types: [Type], holes: [ExprNode], owner_key: String, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     owner: "{owner_key}/dsl@{span.start}"
     module_name: sema_scope_environment_module_text(environment, program)
     mark: sema_scope_mark(^check.scopes)
     sema_scope_enter(^check.scopes, ^check.state, owner)
     ^declared: sema_expression_dsl_prepare(SEMA_DSL_SHAPE_LOCAL, types[0], shape, owner, module_name, span, program, environment, ^check)
-    ^slots: [Expr]{}
+    ^slots: [ExprNode]{}
     loop (index, slot) in landed_slots {
         name: "{SEMA_DSL_SLOT_LOCAL}{index}"
         if !sema_expression_dsl_prepare(name, types[1], slot, owner, module_name, span, program, environment, ^check) { declared = false }
-        slots.push(Expr.Ident{name: name, span: span, id: AST_NODE_GENERATED})
+        slots.push(ast_add_expr_ident(^check.tables_own, name, span, AST_NODE_GENERATED))
     }
     if !declared {
         sema_scope_leave(^check.scopes, ^check.state)
         return None
     }
-    value: sema_expression_dsl_build(type_name_value, Expr.Ident{name: SEMA_DSL_SHAPE_LOCAL, span: span, id: AST_NODE_GENERATED}, slots, holes, span, expected, program, environment, ^check) ?? {
+    shape_read: ast_add_expr_ident(^check.tables_own, SEMA_DSL_SHAPE_LOCAL, span, AST_NODE_GENERATED)
+    value: sema_expression_dsl_build(tables, type_name_value, shape_read, slots, holes, span, expected, program, environment, ^check) ?? {
         sema_scope_leave(^check.scopes, ^check.state)
         return None
     }
@@ -2950,7 +3013,7 @@ sema_dsl_lower_prepared_build: fn(type_name_value: String, shape: TComptimeValue
 }
 
 // Lowers a landed `DSL` literal on a `distinct String` type without `build`.
-sema_dsl_lower_prepared_distinct: fn(head: Type, type_name_value: String, shape: TComptimeValue, raw_text: String, hole_specs: [SemaDSLLandedHole], holes: [Expr], landed_slots: [TComptimeValue], slot_type: Type, owner_key: String, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_dsl_lower_prepared_distinct: fn(tables: ASTTables, head: Type, type_name_value: String, shape: TComptimeValue, raw_text: String, hole_specs: [SemaDSLLandedHole], holes: [ExprNode], landed_slots: [TComptimeValue], slot_type: Type, owner_key: String, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     if holes.len() == 0 {
         ^text_val: raw_text
         if shape == .List(parts) && parts.len() == 1 && parts[0] == .String(s) { text_val = s }
@@ -2963,14 +3026,14 @@ sema_dsl_lower_prepared_distinct: fn(head: Type, type_name_value: String, shape:
     module_name: sema_scope_environment_module_text(environment, program)
     mark: sema_scope_mark(^check.scopes)
     sema_scope_enter(^check.scopes, ^check.state, owner)
-    ^slots: [Expr]{}
+    ^slots: [ExprNode]{}
     loop (index, slot) in landed_slots {
         name: "{SEMA_DSL_SLOT_LOCAL}{index}"
         if !sema_expression_dsl_prepare(name, slot_type, slot, owner, module_name, span, program, environment, ^check) {
             sema_scope_leave(^check.scopes, ^check.state)
             return None
         }
-        slots.push(Expr.Ident{name: name, span: span, id: AST_NODE_GENERATED})
+        slots.push(ast_add_expr_ident(^check.tables_own, name, span, AST_NODE_GENERATED))
     }
     ^parts_expr: [StrPart]{}
     ^used_shape_parts: false
@@ -2984,7 +3047,8 @@ sema_dsl_lower_prepared_distinct: fn(head: Type, type_name_value: String, shape:
             used_shape_parts = true
             parts_expr.push(StrPart.Lit{text: lit_pieces[0]})
             loop index in 0..<holes.len() {
-                enc: sema_expression_dsl_stops(sema_expression_dsl_encoder(type_name_value, holes[index], slots[index]), "{type_name_value}.encode_hole failed", expr_span(holes[index]))
+                encoder: sema_expression_dsl_encoder(tables, type_name_value, holes[index], slots[index], ^check)
+                enc: sema_expression_dsl_stops(encoder, "{type_name_value}.encode_hole failed", ast_over_expr_span(tables, check.tables_own, holes[index]), ^check)
                 parts_expr.push(StrPart.Interp{expr: enc, format: None})
                 parts_expr.push(StrPart.Lit{text: lit_pieces[index + 1]})
             }
@@ -2997,14 +3061,15 @@ sema_dsl_lower_prepared_distinct: fn(head: Type, type_name_value: String, shape:
             hs: hole_specs[index]
             piece_end: if hs.start > cursor && hs.start <= raw_bytes.len() { hs.start } else { cursor }
             if piece_end > cursor { parts_expr.push(StrPart.Lit{text: foundation_byte_text(raw_bytes, cursor, piece_end)}) }
-            enc: sema_expression_dsl_stops(sema_expression_dsl_encoder(type_name_value, holes[index], slots[index]), "{type_name_value}.encode_hole failed", expr_span(holes[index]))
+            encoder: sema_expression_dsl_encoder(tables, type_name_value, holes[index], slots[index], ^check)
+            enc: sema_expression_dsl_stops(encoder, "{type_name_value}.encode_hole failed", ast_over_expr_span(tables, check.tables_own, holes[index]), ^check)
             parts_expr.push(StrPart.Interp{expr: enc, format: None})
             cursor = hs.end
         }
         if cursor < raw_bytes.len() { parts_expr.push(StrPart.Lit{text: foundation_byte_text(raw_bytes, cursor, raw_bytes.len())}) }
     }
-    joined_expr: Expr.Str{parts: parts_expr, span: span, id: AST_NODE_GENERATED}
-    joined_checked: sema_check_expression(joined_expr, Val(Type.String), program, environment, ^check) ?? {
+    joined_expr: ast_add_expr_str(^check.tables_own, parts_expr, span, AST_NODE_GENERATED)
+    joined_checked: sema_check_expression(tables, joined_expr, Val(Type.String), program, environment, ^check) ?? {
         sema_scope_leave(^check.scopes, ^check.state)
         return None
     }
@@ -3115,25 +3180,27 @@ sema_dsl_word_end: fn(bytes: [U8], start: Int, end: Int) -> Int {
 // `accepts`) has not landed: it builds from the inline `parse` with no hole,
 // and the check holding it waits for the runs, then is checked again. It is
 // also the value of a build-time literal whose landed body has no hole.
-sema_dsl_inline_placeholder: fn(head: Type, type_name_value: String, target: SemaExpressionDSLTarget, parse_call: Expr, raw_text: String, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_dsl_inline_placeholder: fn(tables: ASTTables, head: Type, type_name_value: String, target: SemaExpressionDSLTarget, parse_call: ExprNode, raw_text: String, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     if target.build == None {
         lit: sema_tree_node(Type.String, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Literal{text: raw_text}}}, span)
         wrapped: sema_tree_node(head, TExprKind.DistinctCtor{argument: lit}, span)
         return sema_expr_expected(wrapped, expected, environment, program, ^check.diagnostics)
     }
-    parsed_call: sema_expression_dsl_stops(parse_call, "{type_name_value}.parse failed on this {type_name_value} literal", span)
-    binding: sema_expr_pipe_binding(SEMA_DSL_CHECKED_LOCAL, parsed_call, span)
-    shape_opt: Expr.Field{base: sema_expression_dsl_checked_ref(span), member: "shape", span: span, id: AST_NODE_GENERATED}
-    shape: sema_expression_dsl_stops(shape_opt, "{type_name_value}.parse rejected this {type_name_value} literal", span)
+    // copy: `parse_call` is a read parameter the caller also stages as the comptime body; this fallback owns one
+    parsed_call: sema_expression_dsl_stops(parse_call.copy(), "{type_name_value}.parse failed on this {type_name_value} literal", span, ^check)
+    binding: sema_expr_pipe_binding(SEMA_DSL_CHECKED_LOCAL, parsed_call, span, ^check)
+    checked_ref: sema_expression_dsl_checked_ref(span, ^check)
+    shape_opt: ast_add_expr_field(^check.tables_own, checked_ref, "shape", span, AST_NODE_GENERATED)
+    shape: sema_expression_dsl_stops(shape_opt, "{type_name_value}.parse rejected this {type_name_value} literal", span, ^check)
     return_type: check.scopes.return_type
     mark: sema_scope_mark(^check.scopes)
     sema_scope_enter(^check.scopes, ^check.state, "dsl@{span.start}")
-    checked_bindings: sema_check_statements([Stmt]{binding}, return_type, program, environment, ^check, check.scopes.loop_depth)
+    checked_bindings: sema_check_statements(tables, [Stmt]{binding}, return_type, program, environment, ^check, check.scopes.loop_depth)
     if !checked_bindings.complete {
         sema_scope_leave(^check.scopes, ^check.state)
         return None
     }
-    value: sema_expression_dsl_build(type_name_value, shape, [Expr]{}, [Expr]{}, span, expected, program, environment, ^check) ?? {
+    value: sema_expression_dsl_build(tables, type_name_value, shape, [Expr]{}, [Expr]{}, span, expected, program, environment, ^check) ?? {
         sema_scope_leave(^check.scopes, ^check.state)
         return None
     }
@@ -3144,13 +3211,13 @@ sema_dsl_inline_placeholder: fn(head: Type, type_name_value: String, target: Sem
     Val(sema_tree_node(value.ty, TExprKind.InlineBlock{body: body}, span))
 }
 
-sema_expression_dsl_checked_ref: fn(span: Span) -> Expr {
-    Expr.Ident{name: SEMA_DSL_CHECKED_LOCAL, span: span, id: AST_NODE_GENERATED}
+sema_expression_dsl_checked_ref: fn(span: Span, check: ^SemaBodyCheck) -> ExprNode {
+    ast_add_expr_ident(^check.tables_own, SEMA_DSL_CHECKED_LOCAL, span, AST_NODE_GENERATED)
 }
 
 // `Type.parse(raw)` (or `core.grammar.grammar_dsl_parse_from(Type.grammar(), raw)` when
 // `impl T.DSL` provides `grammar()` without a custom `parse`).
-sema_dsl_parse_call: fn(type_name_value: String, target: SemaExpressionDSLTarget, raw_text: String, span: Span) -> Expr {
+sema_dsl_parse_call: fn(type_name_value: String, target: SemaExpressionDSLTarget, raw_text: String, span: Span) -> ExprNode {
     raw_arg: sema_expression_dsl_arg(sema_expression_dsl_piece(raw_text.copy(), span), span)
     if target.parse != None {
         return Expr.MethodCall{
@@ -3183,51 +3250,43 @@ sema_dsl_parse_call: fn(type_name_value: String, target: SemaExpressionDSLTarget
     }
 }
 
-sema_expression_dsl_arg: fn(value: Expr, span: Span) -> CallArg {
+sema_expression_dsl_arg: fn(value: ExprNode, span: Span) -> CallArg {
     CallArg{convention: AccessConvention.Read, expr: value.copy(), span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
 }
 
-sema_expression_dsl_piece: fn(text: ^^String, span: Span) -> Expr {
+sema_expression_dsl_piece: fn(text: ^^String, span: Span) -> ExprNode {
     Expr.Str{parts: [StrPart]{StrPart.Lit{text: text.move()}}, span: span, id: AST_NODE_GENERATED}
 }
 
-sema_expression_dsl_text_slot: fn(span: Span) -> Expr {
+sema_expression_dsl_text_slot: fn(span: Span) -> ExprNode {
     Expr.EnumLit{type_name: "", variant: "Text", variant_span: None, args: [EnumLitArg]{}, leading_dot: true, span: span, id: AST_NODE_GENERATED}
 }
 
-sema_expression_dsl_encoder: fn(type_name_value: String, value: Expr, slot: Expr) -> Expr {
-    span: expr_span(value)
-    Expr.MethodCall{
-        receiver: Expr.Ident{name: type_name_value, span: span, id: AST_NODE_GENERATED},
-        method: "encode_hole",
-        method_span: span,
-        owner_type_args: [Type]{},
-        type_args: [Type]{},
-        args: [CallArg]{sema_expression_dsl_arg(value, span), sema_expression_dsl_arg(slot, span)},
-        id: AST_NODE_GENERATED,
-    }
+sema_expression_dsl_encoder: fn(tables: ASTTables, type_name_value: String, value: ExprNode, slot: ExprNode, check: ^SemaBodyCheck) -> ExprNode {
+    span: ast_over_expr_span(tables, check.tables_own, value)
+    // copy: `type_name_value` is a read parameter the caller reads for each hole; the `encode_hole` receiver owns this one
+    receiver: ast_add_expr_ident(^check.tables_own, type_name_value.copy(), span, AST_NODE_GENERATED)
+    ast_add_expr_method_call(^check.tables_own, receiver, "encode_hole", span, [Type]{}, [Type]{}, [CallArg]{sema_expression_dsl_arg(value, span), sema_expression_dsl_arg(slot, span)}, AST_NODE_GENERATED)
 }
 
-sema_expression_dsl_stops: fn(call: Expr, message: String, span: Span) -> Expr {
-    text: Expr.Str{parts: [StrPart]{StrPart.Lit{text: message}}, span: span, id: AST_NODE_GENERATED}
+sema_expression_dsl_stops: fn(call: ^^ExprNode, message: String, span: Span, check: ^SemaBodyCheck) -> ExprNode {
+    text: ast_add_expr_str(^check.tables_own, [StrPart]{StrPart.Lit{text: message}}, span, AST_NODE_GENERATED)
     argument: CallArg{convention: AccessConvention.Read, expr: text, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
-    stop: Expr.Call{call: Call{name: "panic", name_span: span, type_args: [Type]{}, args: [CallArg]{argument}}, id: AST_NODE_GENERATED}
-    Expr.OrFallback{value: call, fallback: OrFallback.Value{value: stop}, is_option: false, span: span, id: AST_NODE_GENERATED}
+    stop: ast_add_expr_call(^check.tables_own, Call{name: "panic", name_span: span, type_args: [Type]{}, args: [CallArg]{argument}}, AST_NODE_GENERATED)
+    ast_add_expr_or_fallback(^check.tables_own, call, OrFallback.Value{value: stop}, false, span, AST_NODE_GENERATED)
 }
 
-sema_expression_dsl_build: fn(type_name_value: String, shape: Expr, slots: [Expr], holes: [Expr], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    hole_exprs: [loop index in 0..<holes.len() { sema_expression_dsl_stops(sema_expression_dsl_encoder(type_name_value, holes[index], slots[index]), "{type_name_value}.encode_hole failed on a hole of this {type_name_value} literal", expr_span(holes[index])) }]
-    build_call: Expr.MethodCall{
-        receiver: Expr.Ident{name: type_name_value, span: span, id: AST_NODE_GENERATED},
-        method: "build",
-        method_span: span,
-        owner_type_args: [Type]{},
-        type_args: [Type]{},
-        args: [CallArg]{sema_expression_dsl_arg(shape, span), sema_expression_dsl_arg(Expr.ListLit{elements: hole_exprs, span: span, id: AST_NODE_GENERATED}, span)},
-        id: AST_NODE_GENERATED,
-    }
-    built: sema_expression_dsl_stops(build_call, "{type_name_value}.build failed on this {type_name_value} literal", span)
-    sema_check_expression(built, expected, program, environment, ^check)
+sema_expression_dsl_build: fn(tables: ASTTables, type_name_value: String, shape: ExprNode, slots: [ExprNode], holes: [ExprNode], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    hole_exprs: [loop index in 0..<holes.len() {
+        encoder: sema_expression_dsl_encoder(tables, type_name_value, holes[index], slots[index], ^check)
+        sema_expression_dsl_stops(encoder, "{type_name_value}.encode_hole failed on a hole of this {type_name_value} literal", ast_over_expr_span(tables, check.tables_own, holes[index]), ^check)
+    }]
+    // copy: `type_name_value` is a read parameter the caller keeps; the `build` receiver owns this one
+    receiver: ast_add_expr_ident(^check.tables_own, type_name_value.copy(), span, AST_NODE_GENERATED)
+    holes_list: ast_add_expr_list_lit(^check.tables_own, hole_exprs, span, AST_NODE_GENERATED)
+    build_call: ast_add_expr_method_call(^check.tables_own, receiver, "build", span, [Type]{}, [Type]{}, [CallArg]{sema_expression_dsl_arg(shape, span), sema_expression_dsl_arg(holes_list, span)}, AST_NODE_GENERATED)
+    built: sema_expression_dsl_stops(build_call, "{type_name_value}.build failed on this {type_name_value} literal", span, ^check)
+    sema_check_expression(tables, built, expected, program, environment, ^check)
 }
 
 // The bytes a `[U8]{"…"}` body spells. ASCII text contributes
@@ -3276,18 +3335,18 @@ sema_expression_typed_literal_mismatch: fn(head: Type, span: Span, diagnostics: 
 // runs on snapshots, so the caller re-checks the chosen reading and every
 // diagnostic is reported once. Spreads and inferred-head bodies (`{…}`,
 // `.{…}`) always use element notation.
-sema_expression_typed_literal_whole_value: fn(head: Type, value: Expr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
-    if value == {
-        .Spread(_, _, _) -> return false
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
+sema_expression_typed_literal_whole_value: fn(tables: ASTTables, head: Type, value: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+    if ast_over_expr_kind(tables, check.tables_own, value) == {
+        .Spread -> return false
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
     }
-    if sema_expression_list_element_needs_expected_type(value) || sema_expression_never_whole_list(value) {
+    if sema_expression_list_element_needs_expected_type(tables, check.tables_own, value) || sema_expression_never_whole_list(tables, check.tables_own, value) {
         return false
     }
     ^probe_diagnostics: [Diagnostic]{}
     // The probe reads the enclosing statement tails (its liveness frames in
     // `context` index this store), so it shares the store, never a fresh one.
-    checked: sema_probe_expression(value, Val(head), program, environment, ^check, ^probe_diagnostics) ?? return false
+    checked: sema_probe_expression(tables, value, Val(head), program, environment, ^check, ^probe_diagnostics) ?? return false
     if probe_diagnostics.len() != 0 { return false }
     ^_: sema_expr_expected(checked, Val(head), environment, program, ^probe_diagnostics) ?? return false
     probe_diagnostics.len() == 0
@@ -3297,22 +3356,27 @@ sema_expression_typed_literal_whole_value: fn(head: Type, value: Expr, program: 
 // literal, or a named record or variant literal whose every field is written
 // `name: value` (a shorthand body may be an alias head's elements). Its
 // whole-value probe always fails, so the element reading is taken without it.
-sema_expression_never_whole_list: fn(value: Expr) -> Bool {
-    if value == {
-        .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Char(_, _, _) -> true
-        .StructLit(type_name, _, _, as_trait, fields, inferred, _, _) -> {
+sema_expression_never_whole_list: fn(tables: ASTTables, own: ASTTables, value: ExprNode) -> Bool {
+    if ast_over_expr_kind(tables, own, value) == {
+        .Int | .Float | .Bool | .Char -> true
+        .StructLit -> {
+            struct_lit_view: ast_over_expr_struct_lit(tables, own, value)
+            type_name: struct_lit_view.type_name
+            as_trait: struct_lit_view.as_trait
+            fields: struct_lit_view.fields
+            inferred: struct_lit_view.inferred
             if type_name == "" || inferred || as_trait != None || fields.len() == 0 { return false }
             loop field in fields {
-                if sema_expression_field_is_shorthand(field) { return false }
+                if sema_expression_field_is_shorthand(tables, own, field) { return false }
             }
             true
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Unit(_, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
+        .Str | .StrMatchLit | .BinMatchLit | .Unit | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
     }
 }
 
-sema_expression_typed_literal_whole: fn(head: Type, value: Expr, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    checked: sema_check_expression(value, Val(head), program, environment, ^check) ?? return None
+sema_expression_typed_literal_whole: fn(tables: ASTTables, head: Type, value: ExprNode, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    checked: sema_check_expression(tables, value, Val(head), program, environment, ^check) ?? return None
     typed: sema_expr_expected(checked, Val(head), environment, program, ^check.diagnostics) ?? return None
     sema_expr_expected(typed, expected, environment, program, ^check.diagnostics)
 }
@@ -3353,8 +3417,11 @@ sema_expression_variant_head: fn(head: Type, program: SemaProgramTables, environ
 
 // A record field written as the bare shorthand `{name}`: the parser gives its
 // value the field name's own identifier and span.
-sema_expression_field_is_shorthand: fn(field: ExprField) -> Bool {
-    if field.value == .Ident(name, value_span, _) {
+sema_expression_field_is_shorthand: fn(tables: ASTTables, own: ASTTables, field: ExprField) -> Bool {
+    if ast_over_expr_kind(tables, own, field.value) == .Ident {
+        ident_view: ast_over_expr_ident(tables, own, field.value)
+        name: ident_view.name
+        value_span: ident_view.span
         return name == field.name && value_span.start == field.name_span.start && value_span.end == field.name_span.end
     }
     false
@@ -3391,10 +3458,10 @@ sema_expression_conversion_head: fn(head: Type?, shorthand: String?, program: Se
     false
 }
 
-sema_expression_conversion_for_head: fn(head: Type?, value: Expr, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_expression_conversion_for_head: fn(tables: ASTTables, head: Type?, value: ExprNode, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     written: head ?? return None
     if sema_expr_unwrap_tag(written) == .Named(written_name) {
-        return sema_expression_conversion(written_name, value, span, expected, program, environment, ^check)
+        return sema_expression_conversion(tables, written_name, value, span, expected, program, environment, ^check)
     }
     None
 }
@@ -3411,7 +3478,7 @@ sema_expression_item_has_conversion_block: fn(item: Item) -> Bool {
 
 // `Celsius{x}` through a conversion is the static call `Celsius.from(x)`,
 // which picks the impl by the type of `x`.
-sema_expression_conversion: fn(written_name: String, value: Expr, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_expression_conversion: fn(tables: ASTTables, written_name: String, value: ExprNode, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     ^receiver: Expr?{None}
     bytes: written_name.bytes()
     ^segment_start: 0
@@ -3419,21 +3486,22 @@ sema_expression_conversion: fn(written_name: String, value: Expr, span: Span, ex
         if index < bytes.len() && (Int{bytes[index]}) != 46 { skip }
         part: foundation_byte_text(bytes, segment_start, index)
         receiver = if receiver == {
-            .Val(base) -> Val(Expr.Field{base: base, member: part, span: span, id: AST_NODE_GENERATED})
-            .None -> Val(Expr.Ident{name: part, span: span, id: AST_NODE_GENERATED})
+            .Val(base) -> Val(ast_add_expr_field(^check.tables_own, base, part, span, AST_NODE_GENERATED))
+            .None -> Val(ast_add_expr_ident(^check.tables_own, part, span, AST_NODE_GENERATED))
         }
         segment_start = index + 1
     }
     owner: receiver ?? return None
-    argument: CallArg{convention: AccessConvention.Read, expr: value.copy(), span: expr_span(value), flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
-    call: Expr.MethodCall{receiver: owner, method: "from", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{argument}, id: AST_NODE_GENERATED}
-    sema_check_expression(call, expected, program, environment, ^check)
+    // copy: the literal holds its own `value`; the caller keeps `value`.
+    argument: CallArg{convention: AccessConvention.Read, expr: value.copy(), span: ast_over_expr_span(tables, check.tables_own, value), flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
+    call: ast_add_expr_method_call(^check.tables_own, owner, "from", span, [Type]{}, [Type]{}, [CallArg]{argument}, AST_NODE_GENERATED)
+    sema_check_expression(tables, call, expected, program, environment, ^check)
 }
 
 // Whether `Float{c}` has a conversion into the built-in head
 // (`impl Float.From(Celsius)`) that takes `value`'s type as its source; the
 // value is probed, so its diagnostics and moves come from the call it becomes.
-sema_expression_has_builtin_conversion: fn(head: Type, value: Expr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+sema_expression_has_builtin_conversion: fn(tables: ASTTables, head: Type, value: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     head_name: type_name(head)
     if sema_registration_builtin_scalar(head_name) == None { return false }
     graph: program.registration_graph
@@ -3448,7 +3516,7 @@ sema_expression_has_builtin_conversion: fn(head: Type, value: Expr, program: Sem
     }]
     if sources.len() == 0 { return false }
     ^probe_diagnostics: [Diagnostic]{}
-    probed: sema_probe_expression(value, None, program, environment, ^check, ^probe_diagnostics) ?? return false
+    probed: sema_probe_expression(tables, value, None, program, environment, ^check, ^probe_diagnostics) ?? return false
     sources.contains(sema_expression_type_leaf(type_name(probed.ty)))
 }
 
@@ -3485,24 +3553,24 @@ sema_expression_typed_literal_distinct_mismatch: fn(head: Type, value: TExpr, pr
 // against a distinct head, so `UserID{42}` is the base conversion
 // `UserID.from_int(42)` and a range type checks the literal (E0135). A typed
 // value body (`CustomerID{n}`) keeps the E0753 mismatch.
-sema_expression_typed_literal_distinct_literal: fn(head: Type, value: Expr, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    if sema_expression_typed_literal_written_integer(value) == None && !sema_expr_decimal_literal_operand(value, false) {
+sema_expression_typed_literal_distinct_literal: fn(tables: ASTTables, head: Type, value: ExprNode, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+    if sema_expression_typed_literal_written_integer(tables, check.tables_own, value) == None && !sema_expr_decimal_literal_operand(tables, check.tables_own, value, false) {
         return SemaMethodSpecialCheck{handled: false, value: None}
     }
     facts: sema_expr_distinct_facts(head, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: false, value: None}
     owner: sema_expression_type_symbol(^check.scopes, environment, program, facts.name) ?? return SemaMethodSpecialCheck{handled: false, value: None}
-    argument: CallArg{convention: AccessConvention.Read, expr: value, span: expr_span(value), flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
-    sema_call_try_distinct_conversion(owner, facts.name, sema_call_distinct_base_method(facts.base), [CallArg]{argument}, span, expected, program, environment, ^check)
+    argument: CallArg{convention: AccessConvention.Read, expr: value, span: ast_over_expr_span(tables, check.tables_own, value), flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
+    sema_call_try_distinct_conversion(tables, owner, facts.name, sema_call_distinct_base_method(facts.base), [CallArg]{argument}, span, expected, program, environment, ^check)
 }
 
-sema_expression_typed_literal: fn(head: Type?, body: TypedLitBody, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_expression_typed_literal: fn(tables: ASTTables, head: Type?, body: TypedLitBody, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     // An overflow word written around this literal (sema_call_check_special_overflow)
     // covers this conversion alone, so it is taken before the body is checked.
     word: check.context.overflow_word
     check.context.overflow_word = None
     if check.context.compiler_records && head == .Val(written) && body == .Fields(fields) {
         if written == .Named(name) && SEMA_CALL_RULE_RECORDS.contains(name) {
-            return sema_expression_compiler_record_literal(name, fields, span, expected, program, environment, ^check)
+            return sema_expression_compiler_record_literal(tables, name, fields, span, expected, program, environment, ^check)
         }
     }
     if head == .Val(written) {
@@ -3514,16 +3582,16 @@ sema_expression_typed_literal: fn(head: Type?, body: TypedLitBody, span: Span, e
             if body == {
                 .Fields(fields) -> {
                     args: [loop field in fields { EnumLitArg.Named{label: field.name, expr: field.value} }]
-                    return sema_expression_enum_literal(variant_head.enum_name, owner_args, variant_head.variant, args, false, None, span, expected, program, environment, ^check)
+                    return sema_expression_enum_literal(tables, variant_head.enum_name, owner_args, variant_head.variant, args, false, None, span, expected, program, environment, ^check)
                 }
-                .Empty -> return sema_expression_enum_literal(variant_head.enum_name, owner_args, variant_head.variant, [EnumLitArg]{}, false, None, span, expected, program, environment, ^check)
+                .Empty -> return sema_expression_enum_literal(tables, variant_head.enum_name, owner_args, variant_head.variant, [EnumLitArg]{}, false, None, span, expected, program, environment, ^check)
                 .Elements(_) | .Entries(_) | .Value(_) | .ByteText(_) -> {}
             }
         }
     }
-    type_value: sema_type_value_literal(head, body, expected, program, environment, ^check)
+    type_value: sema_type_value_literal(tables, head, body, expected, program, environment, ^check)
     if type_value.handled { return type_value.value }
-    key_path_value: sema_key_path_literal(head, body, expected, program, environment, ^check)
+    key_path_value: sema_key_path_literal(tables, head, body, expected, program, environment, ^check)
     if key_path_value.handled { return key_path_value.value }
     // A head that names no type is that unknown type (E0119), not a body
     // that fails to match it, and so is a list or map head over one
@@ -3550,11 +3618,12 @@ sema_expression_typed_literal: fn(head: Type?, body: TypedLitBody, span: Span, e
         return None
     })
     result_head: sema_expr_expected_type(sema_expr_unwrap_tag(written_head), environment, program)
-    if sema_loop_value_typed_head(result_head, body, span) == .Val(value_loop) {
-        checked_loop: sema_check_expression(value_loop, Val(result_head), program, environment, ^check) ?? return None
+    typed_head: sema_loop_value_typed_head(tables, result_head, body, span, ^check)
+    if typed_head == .Val(value_loop) {
+        checked_loop: sema_check_expression(tables, value_loop, Val(result_head), program, environment, ^check) ?? return None
         return sema_expr_expected_owned(checked_loop, expected, environment, program, ^check.diagnostics)
     }
-    dsl_literal: sema_expression_dsl_literal(result_head, head, body, span, expected, program, environment, ^check)
+    dsl_literal: sema_expression_dsl_literal(tables, result_head, head, body, span, expected, program, environment, ^check)
     if dsl_literal.handled { return dsl_literal.value }
 
     if result_head == {
@@ -3566,40 +3635,41 @@ sema_expression_typed_literal: fn(head: Type?, body: TypedLitBody, span: Span, e
                         constant: sema_tree_node(result_head, TExprKind.CtLit{value: TComptimeValue.Bytes{value: bytes}}, span)
                         return sema_expr_expected_owned(constant, expected, environment, program, ^check.diagnostics)
                     }
-                    // `[U8; N]{"…"}` and other element heads check each byte as an element.
-                    elements: [loop byte in bytes { Expr.Int{value: (Int{byte}), span: span, width: None, raw: Val("{Int{byte}}"), id: AST_NODE_GENERATED} }]
-                    checked: sema_expression_list(Expr.ListLit{elements: elements, span: span, id: AST_NODE_GENERATED}, elements, span, Val(result_head), program, environment, ^check) ?? return None
+                    // `[U8; N]{"…"}` and other element heads check each byte as an
+                    // element, built fresh into the check's own tables
+                    // (SemaBodyCheck `tables_own`).
+                    elements: [loop byte in bytes { ast_add_expr_int(^check.tables_own, Int{byte}, span, None, Val("{Int{byte}}"), AST_NODE_GENERATED) }]
+                    checked: sema_expression_list(tables, elements, span, Val(result_head), program, environment, ^check) ?? return None
                     return sema_expr_expected_owned(checked, expected, environment, program, ^check.diagnostics)
                 }
                 .Empty -> {
-                    checked: sema_expression_list(Expr.ListLit{elements: [Expr]{}, span: span, id: AST_NODE_GENERATED}, [Expr]{}, span, Val(result_head), program, environment, ^check) ?? return None
+                    checked: sema_expression_list(tables, [ExprNode]{}, span, Val(result_head), program, environment, ^check) ?? return None
                     return sema_expr_expected_owned(checked, expected, environment, program, ^check.diagnostics)
                 }
                 .Elements(elements) -> {
-                    if elements.len() == 1 && sema_expression_typed_literal_whole_value(result_head, elements[0], program, environment, ^check) {
-                        return sema_expression_typed_literal_whole(result_head, elements[0], expected, program, environment, ^check)
+                    if elements.len() == 1 && sema_expression_typed_literal_whole_value(tables, result_head, elements[0], program, environment, ^check) {
+                        return sema_expression_typed_literal_whole(tables, result_head, elements[0], expected, program, environment, ^check)
                     }
-                    checked: sema_expression_list(Expr.ListLit{elements: elements, span: span, id: AST_NODE_GENERATED}, elements, span, Val(result_head), program, environment, ^check) ?? return None
+                    checked: sema_expression_list(tables, elements, span, Val(result_head), program, environment, ^check) ?? return None
                     return sema_expr_expected_owned(checked, expected, environment, program, ^check.diagnostics)
                 }
                 .Value(value) -> {
-                    if sema_expression_typed_literal_whole_value(result_head, value, program, environment, ^check) {
-                        return sema_expression_typed_literal_whole(result_head, value, expected, program, environment, ^check)
+                    if sema_expression_typed_literal_whole_value(tables, result_head, value, program, environment, ^check) {
+                        return sema_expression_typed_literal_whole(tables, result_head, value, expected, program, environment, ^check)
                     }
-                    elements: [Expr]{value}
-                    checked: sema_expression_list(Expr.ListLit{elements: elements, span: span, id: AST_NODE_GENERATED}, elements, span, Val(result_head), program, environment, ^check) ?? return None
+                    checked: sema_expression_list(tables, [ExprNode]{value}, span, Val(result_head), program, environment, ^check) ?? return None
                     return sema_expr_expected_owned(checked, expected, environment, program, ^check.diagnostics)
                 }
                 // A list alias's items that are all bare names (`Grid<Int>{top, bottom}`)
                 // parse as record shorthand before types are known; they are its elements.
                 .Fields(fields) -> {
                     values: [loop field in fields {
-                        if !sema_expression_field_is_shorthand(field) {
+                        if !sema_expression_field_is_shorthand(tables, check.tables_own, field) {
                             return sema_expression_typed_literal_mismatch(result_head, span, ^check.diagnostics)
                         }
                         field.value.copy()
                     }]
-                    return sema_expression_typed_literal(head, TypedLitBody.Elements{elements: values}, span, expected, program, environment, ^check)
+                    return sema_expression_typed_literal(tables, head, TypedLitBody.Elements{elements: values}, span, expected, program, environment, ^check)
                 }
                 .Entries(_) -> return sema_expression_typed_literal_mismatch(result_head, span, ^check.diagnostics)
             }
@@ -3607,29 +3677,30 @@ sema_expression_typed_literal: fn(head: Type?, body: TypedLitBody, span: Span, e
         .Map(_, _, _) -> {
             if body == {
                 .Empty -> {
-                    checked: sema_expression_map(Expr.MapLit{entries: [ExprPair]{}, span: span, id: AST_NODE_GENERATED}, [ExprPair]{}, span, Val(result_head), program, environment, ^check) ?? return None
+                    checked: sema_expression_map(tables, [ExprPair]{}, span, Val(result_head), program, environment, ^check) ?? return None
                     return sema_expr_expected_owned(checked, expected, environment, program, ^check.diagnostics)
                 }
                 .Entries(entries) -> {
-                    checked: sema_expression_map(Expr.MapLit{entries: entries, span: span, id: AST_NODE_GENERATED}, entries, span, Val(result_head), program, environment, ^check) ?? return None
+                    checked: sema_expression_map(tables, entries, span, Val(result_head), program, environment, ^check) ?? return None
                     return sema_expr_expected_owned(checked, expected, environment, program, ^check.diagnostics)
                 }
                 // #3739: a map body without `:` can only be the whole value.
-                .Value(value) -> return sema_expression_typed_literal_whole(result_head, value, expected, program, environment, ^check)
+                .Value(value) -> return sema_expression_typed_literal_whole(tables, result_head, value, expected, program, environment, ^check)
                 // A map alias's body parses as record fields when its keys are bare
                 // names (`Table<Int>{key: 3}`); each is an entry keyed by that name's
                 // value, as under a written map head, and a lone `{m}` is the whole value.
                 .Fields(fields) -> {
-                    if fields.len() == 1 && sema_expression_field_is_shorthand(fields[0]) {
-                        return sema_expression_typed_literal_whole(result_head, fields[0].value, expected, program, environment, ^check)
+                    if fields.len() == 1 && sema_expression_field_is_shorthand(tables, check.tables_own, fields[0]) {
+                        return sema_expression_typed_literal_whole(tables, result_head, fields[0].value, expected, program, environment, ^check)
                     }
                     entries: [loop field in fields {
-                        if sema_expression_field_is_shorthand(field) {
+                        if sema_expression_field_is_shorthand(tables, check.tables_own, field) {
                             return sema_expression_typed_literal_mismatch(result_head, span, ^check.diagnostics)
                         }
-                        ExprPair{key: Expr.Ident{name: field.name.copy(), span: field.name_span, id: AST_NODE_GENERATED}, value: field.value.copy()}
+                        // copy: `ast_add_expr_ident` stores its own `field.name`; `field` is used again below; the literal holds its own `field.value`; `field` is a loop's read view of its list.
+                        ExprPair{key: ast_add_expr_ident(^check.tables_own, field.name.copy(), field.name_span, AST_NODE_GENERATED), value: field.value.copy()}
                     }]
-                    return sema_expression_typed_literal(head, TypedLitBody.Entries{entries: entries}, span, expected, program, environment, ^check)
+                    return sema_expression_typed_literal(tables, head, TypedLitBody.Entries{entries: entries}, span, expected, program, environment, ^check)
                 }
                 .Elements(_) | .ByteText(_) -> return sema_expression_typed_literal_mismatch(result_head, span, ^check.diagnostics)
             }
@@ -3640,11 +3711,11 @@ sema_expression_typed_literal: fn(head: Type?, body: TypedLitBody, span: Span, e
                 carrier_arg: if body == {
                     .Value(value) -> Val(value)
                     .Elements(elements) -> if elements.len() == 1 { Val(elements[0]) } else { None }
-                    .Fields(fields) -> if fields.len() == 1 && sema_expression_field_is_shorthand(fields[0]) && fields[0].name != "bits" && fields[0].name != "raw" { Val(fields[0].value) } else { None }
+                    .Fields(fields) -> if fields.len() == 1 && sema_expression_field_is_shorthand(tables, check.tables_own, fields[0]) && fields[0].name != "bits" && fields[0].name != "raw" { Val(fields[0].value) } else { None }
                     .Empty | .Entries(_) | .ByteText(_) -> None
                 }
                 if carrier_arg == .Val(arg) {
-                    return sema_expression_numeric_carrier_construct(carrier_leaf, result_head, arg, word, span, expected, program, environment, ^check)
+                    return sema_expression_numeric_carrier_construct(tables, carrier_leaf, result_head, arg, word, span, expected, program, environment, ^check)
                 }
             }
             if body == {
@@ -3652,35 +3723,35 @@ sema_expression_typed_literal: fn(head: Type?, body: TypedLitBody, span: Span, e
                     // (#4764): a distinct head is not a record, so `CustomerID{n}`
                     // is its one-expression body (the parser reads `{n}` as a field
                     // shorthand before types are known) and reaches the E0753 conversion rule.
-                    if fields.len() == 1 && sema_expression_field_is_shorthand(fields[0]) && sema_expr_distinct_facts(result_head, program, environment, ^check) != None {
+                    if fields.len() == 1 && sema_expression_field_is_shorthand(tables, check.tables_own, fields[0]) && sema_expr_distinct_facts(result_head, program, environment, ^check) != None {
                         if sema_expression_conversion_head(head, None, program, environment, ^check) {
-                            return sema_expression_conversion_for_head(head, fields[0].value, span, expected, program, environment, ^check)
+                            return sema_expression_conversion_for_head(tables, head, fields[0].value, span, expected, program, environment, ^check)
                         }
-                        return sema_expression_typed_literal_single_value(written_head, result_head, fields[0].value, word, true, span, expected, program, environment, ^check)
+                        return sema_expression_typed_literal_single_value(tables, written_head, result_head, fields[0].value, word, true, span, expected, program, environment, ^check)
                     }
                     // `Celsius{reading}` converts `reading` through `Celsius.From`
                     // when `reading` names no field of `Celsius`.
-                    if fields.len() == 1 && sema_expression_field_is_shorthand(fields[0]) {
+                    if fields.len() == 1 && sema_expression_field_is_shorthand(tables, check.tables_own, fields[0]) {
                         if sema_expression_conversion_head(head, Val(fields[0].name), program, environment, ^check) {
-                            return sema_expression_conversion_for_head(head, fields[0].value, span, expected, program, environment, ^check)
+                            return sema_expression_conversion_for_head(tables, head, fields[0].value, span, expected, program, environment, ^check)
                         }
                     }
-                    checked: sema_expression_struct_literal(name, [Type]{}, fields, false, None, span, Val(result_head), program, environment, ^check) ?? return None
+                    checked: sema_expression_struct_literal(tables, name, [Type]{}, fields, false, None, span, Val(result_head), program, environment, ^check) ?? return None
                     return sema_expr_expected_owned(checked, expected, environment, program, ^check.diagnostics)
                 }
                 .Empty -> {
-                    checked: sema_expression_struct_literal(name, [Type]{}, [ExprField]{}, false, None, span, Val(result_head), program, environment, ^check) ?? return None
+                    checked: sema_expression_struct_literal(tables, name, [Type]{}, [ExprField]{}, false, None, span, Val(result_head), program, environment, ^check) ?? return None
                     return sema_expr_expected_owned(checked, expected, environment, program, ^check.diagnostics)
                 }
                 .Value(value) -> {
                     if sema_expression_conversion_head(head, None, program, environment, ^check) {
-                        return sema_expression_conversion_for_head(head, value, span, expected, program, environment, ^check)
+                        return sema_expression_conversion_for_head(tables, head, value, span, expected, program, environment, ^check)
                     }
                 }
                 .Elements(elements) -> {
                     if elements.len() == 1 {
                         if sema_expression_conversion_head(head, None, program, environment, ^check) {
-                            return sema_expression_conversion_for_head(head, elements[0], span, expected, program, environment, ^check)
+                            return sema_expression_conversion_for_head(tables, head, elements[0], span, expected, program, environment, ^check)
                         }
                     }
                 }
@@ -3690,11 +3761,11 @@ sema_expression_typed_literal: fn(head: Type?, body: TypedLitBody, span: Span, e
         .Apply(name, args) -> {
             if body == {
                 .Fields(fields) -> {
-                    checked: sema_expression_struct_literal(name, args, fields, false, None, span, Val(result_head), program, environment, ^check) ?? return None
+                    checked: sema_expression_struct_literal(tables, name, args, fields, false, None, span, Val(result_head), program, environment, ^check) ?? return None
                     return sema_expr_expected_owned(checked, expected, environment, program, ^check.diagnostics)
                 }
                 .Empty -> {
-                    checked: sema_expression_struct_literal(name, args, [ExprField]{}, false, None, span, Val(result_head), program, environment, ^check) ?? return None
+                    checked: sema_expression_struct_literal(tables, name, args, [ExprField]{}, false, None, span, Val(result_head), program, environment, ^check) ?? return None
                     return sema_expr_expected_owned(checked, expected, environment, program, ^check.diagnostics)
                 }
                 .Elements(_) | .Entries(_) | .Value(_) | .ByteText(_) -> {}
@@ -3705,7 +3776,7 @@ sema_expression_typed_literal: fn(head: Type?, body: TypedLitBody, span: Span, e
         .Option(_) -> {
             if body == {
                 .Value(value) -> {
-                    checked: sema_check_expression(value, Val(result_head), program, environment, ^check) ?? return None
+                    checked: sema_check_expression(tables, value, Val(result_head), program, environment, ^check) ?? return None
                     typed: sema_expr_expected(checked, Val(result_head), environment, program, ^check.diagnostics) ?? return None
                     return sema_expr_expected_owned(typed, expected, environment, program, ^check.diagnostics)
                 }
@@ -3718,22 +3789,22 @@ sema_expression_typed_literal: fn(head: Type?, body: TypedLitBody, span: Span, e
     // `Float{c}` with `impl Float.From(Celsius)` is `Float.from(c)`.
     if body == {
         .Value(source) -> {
-            if sema_expression_has_builtin_conversion(result_head, source, program, environment, ^check) {
-                return sema_expression_conversion(type_name(result_head), source, span, expected, program, environment, ^check)
+            if sema_expression_has_builtin_conversion(tables, result_head, source, program, environment, ^check) {
+                return sema_expression_conversion(tables, type_name(result_head), source, span, expected, program, environment, ^check)
             }
         }
         .Elements(elements) -> {
-            if elements.len() == 1 && sema_expression_has_builtin_conversion(result_head, elements[0], program, environment, ^check) {
-                return sema_expression_conversion(type_name(result_head), elements[0], span, expected, program, environment, ^check)
+            if elements.len() == 1 && sema_expression_has_builtin_conversion(tables, result_head, elements[0], program, environment, ^check) {
+                return sema_expression_conversion(tables, type_name(result_head), elements[0], span, expected, program, environment, ^check)
             }
         }
         .Fields(_) | .Entries(_) | .ByteText(_) | .Empty -> {}
     }
     if body == {
-        .Value(value) -> return sema_expression_typed_literal_single_value(written_head, result_head, value, word, true, span, expected, program, environment, ^check)
+        .Value(value) -> return sema_expression_typed_literal_single_value(tables, written_head, result_head, value, word, true, span, expected, program, environment, ^check)
         .Elements(elements) -> {
             if elements.len() == 1 {
-                return sema_expression_typed_literal_single_value(written_head, result_head, elements[0], word, false, span, expected, program, environment, ^check)
+                return sema_expression_typed_literal_single_value(tables, written_head, result_head, elements[0], word, false, span, expected, program, environment, ^check)
             }
         }
         // A scalar head reached through a type parameter (`T{ value }` in a
@@ -3743,8 +3814,8 @@ sema_expression_typed_literal: fn(head: Type?, body: TypedLitBody, span: Span, e
         // known; it is the one-expression body, under the overflow word
         // written around this literal (`checked(U32{value})` stays `U32?`).
         .Fields(fields) -> {
-            if fields.len() == 1 && sema_expression_field_is_shorthand(fields[0]) {
-                return sema_expression_typed_literal_single_value(written_head, result_head, fields[0].value, word, true, span, expected, program, environment, ^check)
+            if fields.len() == 1 && sema_expression_field_is_shorthand(tables, check.tables_own, fields[0]) {
+                return sema_expression_typed_literal_single_value(tables, written_head, result_head, fields[0].value, word, true, span, expected, program, environment, ^check)
             }
         }
         .Entries(_) | .ByteText(_) | .Empty -> {}
@@ -3754,17 +3825,20 @@ sema_expression_typed_literal: fn(head: Type?, body: TypedLitBody, span: Span, e
 
 // One-expression typed literal body for scalar, distinct, unit, and
 // precise conversions, borrowing `value` directly without re-wrapping it.
-sema_expression_typed_literal_single_value: fn(written_head: Type, result_head: Type, value: Expr, word: String?, allow_regex_and_unit: Bool, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_expression_typed_literal_single_value: fn(tables: ASTTables, written_head: Type, result_head: Type, value: ExprNode, word: String?, allow_regex_and_unit: Bool, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     ^_: written_head
     if word == .Val(name) {
-        if sema_expression_typed_literal_word_literal(name, result_head, value, ^check.diagnostics) {
+        if sema_expression_typed_literal_word_literal(tables, check.tables_own, name, result_head, value, ^check.diagnostics) {
             return None
         }
     }
-    distinct_literal: sema_expression_typed_literal_distinct_literal(result_head, value, span, expected, program, environment, ^check)
+    distinct_literal: sema_expression_typed_literal_distinct_literal(tables, result_head, value, span, expected, program, environment, ^check)
     if distinct_literal.handled { return distinct_literal.value }
     if result_head == (Type.IntN{signed: false, bits: 8}) {
-        if value == .Char(ch, ch_span, _) {
+        if ast_over_expr_kind(tables, check.tables_own, value) == .Char {
+            char_view: ast_over_expr_char(tables, check.tables_own, value)
+            ch: char_view.value
+            ch_span: char_view.span
             bytes: ch.bytes()
             if bytes.len() == 1 && (Int{bytes[0]}) <= 127 {
                 folded: sema_tree_node(result_head, TExprKind.IntLit{value: Int{bytes[0]}, width: Val(TIntegerWidth{signed: false, bits: 8})}, span)
@@ -3774,9 +3848,9 @@ sema_expression_typed_literal_single_value: fn(written_head: Type, result_head: 
             return None
         }
     }
-    ^checked: sema_check_expression(value, sema_expression_typed_literal_body_expected(value, result_head), program, environment, ^check) ?? return None
+    ^checked: sema_check_expression(tables, value, sema_expression_typed_literal_body_expected(tables, check.tables_own, value, result_head), program, environment, ^check) ?? return None
     if sema_expr_precise_name(result_head) == (Val("Decimal")) && checked.ty == Type.Int {
-        precise_dec: sema_expr_precise_integer(checked, "Decimal", expr_span(value)) ?? sema_expr_decimal_from_int(checked, expr_span(value))
+        precise_dec: sema_expr_precise_integer(checked, "Decimal", ast_over_expr_span(tables, check.tables_own, value)) ?? sema_expr_decimal_from_int(checked, ast_over_expr_span(tables, check.tables_own, value))
         return sema_expr_expected_owned(precise_dec, expected, environment, program, ^check.diagnostics)
     }
     if sema_expr_is_numeric(result_head) {
@@ -3784,25 +3858,26 @@ sema_expression_typed_literal_single_value: fn(written_head: Type, result_head: 
             if src_leaf == "F16" {
                 checked = sema_tree_node(Type.Float, TExprKind.PreciseBuiltin{type_name: "F16", function: "to_float", args: [TExpr]{checked}}, checked.span)
             } else {
-                getter: Expr.MethodCall{receiver: value, method: "get", method_span: expr_span(value), owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{}, id: AST_NODE_GENERATED}
-                checked = sema_check_expression(getter, None, program, environment, ^check) ?? return None
+                // copy: `value` is a read parameter this function reads again below; the getter call owns this one
+                getter: ast_add_expr_method_call(^check.tables_own, value.copy(), "get", ast_over_expr_span(tables, check.tables_own, value), [Type]{}, [Type]{}, [CallArg]{}, AST_NODE_GENERATED)
+                checked = sema_check_expression(tables, getter, None, program, environment, ^check) ?? return None
             }
         }
     }
     if sema_expression_typed_literal_float_exact_applies(result_head, checked.ty) {
-        exact_line: sema_source_line_at(environment.source_segments, expr_span(value)) ?? 0
-        exact: sema_expression_typed_literal_float_exact(result_head, checked, value, word, exact_line, ^check.diagnostics) ?? return None
+        exact_line: sema_source_line_at(environment.source_segments, ast_over_expr_span(tables, check.tables_own, value)) ?? 0
+        exact: sema_expression_typed_literal_float_exact(tables, check.tables_own, result_head, checked, value, word, exact_line, ^check.diagnostics) ?? return None
         return sema_expr_expected_owned(exact, expected, environment, program, ^check.diagnostics)
     }
     if sema_expression_typed_literal_precise_source(result_head, checked.ty) == .Val(precise) {
-        exact: sema_expression_typed_literal_precise_int(precise.move(), checked.move(), word, expr_span(value), ^check.diagnostics) ?? return None
+        exact: sema_expression_typed_literal_precise_int(precise.move(), checked.move(), word, ast_over_expr_span(tables, check.tables_own, value), ^check.diagnostics) ?? return None
         return sema_expr_expected_owned(exact, expected, environment, program, ^check.diagnostics)
     }
     if sema_expression_typed_literal_float_to_integer(result_head, checked.ty, checked.span, ^check.diagnostics) {
         return None
     }
     ^converted: checked
-    value_span: expr_span(value)
+    value_span: ast_over_expr_span(tables, check.tables_own, value)
     line: sema_source_line_at(environment.source_segments, value_span) ?? 0
     needs_conversion: sema_expression_typed_literal_needs_conversion(checked.ty, result_head)
     if needs_conversion {
@@ -3824,7 +3899,7 @@ sema_expression_typed_literal_single_value: fn(written_head: Type, result_head: 
     }
     diagnostic_start: check.diagnostics.len()
     typed: sema_expr_expected(converted, Val(result_head), environment, program, ^check.diagnostics) ?? {
-        sema_expression_typed_literal_text_mismatch(result_head, value, diagnostic_start, ^check.diagnostics)
+        sema_expression_typed_literal_text_mismatch(tables, check.tables_own, result_head, value, diagnostic_start, ^check.diagnostics)
         return None
     }
     sema_expr_expected_owned(typed, expected, environment, program, ^check.diagnostics)
@@ -3868,24 +3943,26 @@ sema_expression_endian_leaf: fn(ty: Type) -> String? {
 
 // Construct `F16{arg}` or `U16be{arg}`..`F64le{arg}` by converting `arg` to
 // the carrier's native scalar type and encoding it into the carrier struct.
-sema_expression_numeric_carrier_construct: fn(leaf: String, result_head: Type, arg: Expr, word: String?, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_expression_numeric_carrier_construct: fn(tables: ASTTables, leaf: String, result_head: Type, arg: ExprNode, word: String?, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     native_ty: sema_expression_numeric_carrier_scalar(leaf) ?? return None
     if leaf == "F16" {
-        native_val: sema_expression_typed_literal_single_value(native_ty, native_ty, arg, word, false, span, Val(native_ty), program, environment, ^check) ?? return None
+        native_val: sema_expression_typed_literal_single_value(tables, native_ty, native_ty, arg, word, false, span, Val(native_ty), program, environment, ^check) ?? return None
         encoded: sema_tree_node(result_head, TExprKind.PreciseBuiltin{type_name: "F16", function: "from_float", args: [TExpr]{native_val}}, span)
         return sema_expr_expected_owned(encoded, expected, environment, program, ^check.diagnostics)
     }
-    typed_arg: Expr.TypedLit{head: Val(native_ty), body: TypedLitBody.Value{value: arg}, span: span, id: AST_NODE_GENERATED}
+    typed_arg: ast_add_expr_typed_lit(^check.tables_own, Val(native_ty), TypedLitBody.Value{value: arg}, span, AST_NODE_GENERATED)
     call_arg: CallArg{convention: AccessConvention.Read, expr: typed_arg, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
-    call: Expr.MethodCall{receiver: Expr.Ident{name: leaf, span: span, id: AST_NODE_GENERATED}, method: "new", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{call_arg}, id: AST_NODE_GENERATED}
-    sema_check_expression(call, expected, program, environment, ^check)
+    // copy: `leaf` is a read parameter the caller keeps; the carrier name read owns this one
+    carrier_name: ast_add_expr_ident(^check.tables_own, leaf.copy(), span, AST_NODE_GENERATED)
+    call: ast_add_expr_method_call(^check.tables_own, carrier_name, "new", span, [Type]{}, [Type]{}, [CallArg]{call_arg}, AST_NODE_GENERATED)
+    sema_check_expression(tables, call, expected, program, environment, ^check)
 }
 
 // A named type with no `DSL` impl reads no quoted text body.
-sema_expression_typed_literal_text_mismatch: fn(head: Type, value: Expr, diagnostic_start: Int, diagnostics: ^[Diagnostic]) {
-    if value == .Str(_, _, _) {
+sema_expression_typed_literal_text_mismatch: fn(tables: ASTTables, own: ASTTables, head: Type, value: ExprNode, diagnostic_start: Int, diagnostics: ^[Diagnostic]) {
+    if ast_over_expr_kind(tables, own, value) == .Str {
         if head == .Named(_) {
-            value_span: expr_span(value)
+            value_span: ast_over_expr_span(tables, own, value)
             index: sema_value_mismatch_index(diagnostics, diagnostic_start, value_span) ?? return
             shown: type_name(head)
             diagnostics[index] = sema_error("E0108", value_span, "`{shown}` isn't a `DSL` type, so it reads no text body", "only a type with a `DSL` impl, such as `SQL`, `HTML`, `Sh`, `Regex`, `Path` or `URL`, accepts a DSL literal body", "build `{shown}` from its fields, or write `impl {shown}.DSL {{ … }}` to give it a DSL grammar")
@@ -3946,8 +4023,8 @@ sema_expression_typed_literal_precise_int: fn(precise: ^^String, checked: ^^TExp
 // signed 64-bit range here. A written literal body is checked now, so
 // `Int{2.5}` is refused before it runs. Only a written word picks the
 // outcome: an active overflow mode governs integer narrowing, not a Float.
-sema_expression_typed_literal_float_exact: fn(head: Type, checked: TExpr, value: Expr, word: String?, line: Int, diagnostics: ^[Diagnostic]) -> TExpr? {
-    value_span: expr_span(value)
+sema_expression_typed_literal_float_exact: fn(tables: ASTTables, own: ASTTables, head: Type, checked: TExpr, value: ExprNode, word: String?, line: Int, diagnostics: ^[Diagnostic]) -> TExpr? {
+    value_span: ast_over_expr_span(tables, own, value)
     shown: type_name(head)
     if word == .Val(name) {
         if name == "wrapping" {
@@ -3957,8 +4034,8 @@ sema_expression_typed_literal_float_exact: fn(head: Type, checked: TExpr, value:
     }
     outcome: sema_expr_narrow_outcome(word, None)
     if outcome == TNarrowOutcome.Stop {
-        if sema_expression_typed_literal_written_float(value) == .Val(number) {
-            if !sema_expression_typed_literal_float_fits(head, number, sema_expression_typed_literal_float_spelling(value, number), value_span, ^diagnostics) {
+        if sema_expression_typed_literal_written_float(tables, own, value) == .Val(number) {
+            if !sema_expression_typed_literal_float_fits(head, number, sema_expression_typed_literal_float_spelling(tables, own, value, number), value_span, ^diagnostics) {
                 return None
             }
         }
@@ -3991,29 +4068,44 @@ sema_expression_typed_literal_float_fits: fn(head: Type, number: Float, spelling
 // How a body sema_expression_typed_literal_written_float reads as `number`
 // is written: the literal's source text (`1.0e19`, not `1e19`), after a `-`
 // for a negation.
-sema_expression_typed_literal_float_spelling: fn(value: Expr, number: Float) -> String {
-    if value == .Float(_, _, _, raw, _) { return raw ?? "{number}" }
-    if value == .Paren(inner, _, _) {
-        return sema_expression_typed_literal_float_spelling(inner, number)
+sema_expression_typed_literal_float_spelling: fn(tables: ASTTables, own: ASTTables, value: ExprNode, number: Float) -> String {
+    if ast_over_expr_kind(tables, own, value) == .Float { return ast_over_expr_float(tables, own, value).raw ?? "{number}" }
+    if ast_over_expr_kind(tables, own, value) == .Paren {
+        paren_view: ast_over_expr_paren(tables, own, value)
+        inner: paren_view.value
+        return sema_expression_typed_literal_float_spelling(tables, own, inner, number)
     }
-    if value == .Unary(_, inner, _, _) {
-        return "-{sema_expression_typed_literal_float_spelling(inner, -number)}"
+    if ast_over_expr_kind(tables, own, value) == .Unary {
+        unary_view: ast_over_expr_unary(tables, own, value)
+        inner: unary_view.operand
+        return "-{sema_expression_typed_literal_float_spelling(tables, own, inner, -number)}"
     }
     "{number}"
 }
 
 // The Float a body is written as: a decimal literal, or its negation.
-sema_expression_typed_literal_written_float: fn(value: Expr) -> Float? {
-    if value == {
-        .Float(number, _, _, _, _) -> return Val(number)
-        .Paren(inner, _, _) -> return sema_expression_typed_literal_written_float(inner)
-        .Unary(op, inner, _, _) -> {
+sema_expression_typed_literal_written_float: fn(tables: ASTTables, own: ASTTables, value: ExprNode) -> Float? {
+    if ast_over_expr_kind(tables, own, value) == {
+        .Float -> {
+            float_view: ast_over_expr_float(tables, own, value)
+            number: float_view.value
+            return Val(number)
+        }
+        .Paren -> {
+            paren_view: ast_over_expr_paren(tables, own, value)
+            inner: paren_view.value
+            return sema_expression_typed_literal_written_float(tables, own, inner)
+        }
+        .Unary -> {
+            unary_view: ast_over_expr_unary(tables, own, value)
+            op: unary_view.op
+            inner: unary_view.operand
             if op == UnOp.Neg {
-                number: sema_expression_typed_literal_written_float(inner) ?? return None
+                number: sema_expression_typed_literal_written_float(tables, own, inner) ?? return None
                 return Val(-number)
             }
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> {}
     }
     None
 }
@@ -4050,11 +4142,11 @@ sema_expression_typed_literal_fixed_conversion: fn(source: Type, head: Type) -> 
 // `Int{3.7}` (E0112) and `I8{300.0}` (E1003) take the exact Float conversion
 // and are refused where they are written
 // (sema_expression_typed_literal_float_exact).
-sema_expression_typed_literal_body_expected: fn(value: Expr, head: Type) -> Type? {
-    if head == .Apply(_, _) || head == .Result(_, _) || head == .Fn(_, _, _, _, _, _) || head == .Option(_) || head == .Tuple(_) || head == .TraitObject(_) || head == .Union(_) || head == .Shared(_) || sema_expression_typed_literal_value_needs_head(value, head) {
+sema_expression_typed_literal_body_expected: fn(tables: ASTTables, own: ASTTables, value: ExprNode, head: Type) -> Type? {
+    if head == .Apply(_, _) || head == .Result(_, _) || head == .Fn(_, _, _, _, _, _) || head == .Option(_) || head == .Tuple(_) || head == .TraitObject(_) || head == .Union(_) || head == .Shared(_) || sema_expression_typed_literal_value_needs_head(tables, own, value, head) {
         return Val(head)
     }
-    if (head == Type.Int || head == .IntN(_, _)) && sema_expression_typed_literal_written_float(value) != None {
+    if (head == Type.Int || head == .IntN(_, _)) && sema_expression_typed_literal_written_float(tables, own, value) != None {
         return Val(Type.Float)
     }
     None
@@ -4065,38 +4157,58 @@ sema_expression_typed_literal_body_expected: fn(value: Expr, head: Type) -> Type
 // integer literal's carrier, so the literal is range-checked against it.
 // `through_binary = false`: bare/signed decimals contextualize, but compound
 // numeric syntax keeps its operand types (ScalarConversionFixtures.jet).
-sema_expression_typed_literal_value_needs_head: fn(value: Expr, head: Type) -> Bool {
-    if sema_expression_list_element_needs_expected_type(value) { return true }
+sema_expression_typed_literal_value_needs_head: fn(tables: ASTTables, own: ASTTables, value: ExprNode, head: Type) -> Bool {
+    if sema_expression_list_element_needs_expected_type(tables, own, value) { return true }
     if head == .IntN(_, _) {
-        if sema_expression_typed_literal_integer_literal(value) { return true }
+        if sema_expression_typed_literal_integer_literal(tables, own, value) { return true }
     }
-    if sema_expr_expects_decimal(Val(head)) && sema_expr_decimal_literal_operand(value, true) { return true }
-    sema_expr_decimal_literal_operand(value, false) && sema_expr_expects_machine_float(Val(head))
+    if sema_expr_expects_decimal(Val(head)) && sema_expr_decimal_literal_operand(tables, own, value, true) { return true }
+    sema_expr_decimal_literal_operand(tables, own, value, false) && sema_expr_expects_machine_float(Val(head))
 }
 
-sema_expression_typed_literal_integer_literal: fn(value: Expr) -> Bool {
-    if value == {
-        .Int(_, _, _, _, _) -> true
-        .Paren(inner, _, _) -> sema_expression_typed_literal_integer_literal(inner)
-        .Unary(op, inner, _, _) -> op == UnOp.Neg && sema_expression_typed_literal_integer_literal(inner)
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
+sema_expression_typed_literal_integer_literal: fn(tables: ASTTables, own: ASTTables, value: ExprNode) -> Bool {
+    if ast_over_expr_kind(tables, own, value) == {
+        .Int -> true
+        .Paren -> {
+            paren_view: ast_over_expr_paren(tables, own, value)
+            inner: paren_view.value
+            sema_expression_typed_literal_integer_literal(tables, own, inner)
+        }
+        .Unary -> {
+            unary_view: ast_over_expr_unary(tables, own, value)
+            op: unary_view.op
+            inner: unary_view.operand
+            op == UnOp.Neg && sema_expression_typed_literal_integer_literal(tables, own, inner)
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
     }
 }
 
 // The exact value of a bare written integer (`200`, `-129`, `(7)`), or None.
-sema_expression_typed_literal_written_integer: fn(value: Expr) -> Int? {
-    if value == {
-        .Int(integer, _, width, raw, _) -> {
+sema_expression_typed_literal_written_integer: fn(tables: ASTTables, own: ASTTables, value: ExprNode) -> Int? {
+    if ast_over_expr_kind(tables, own, value) == {
+        .Int -> {
+            int_view: ast_over_expr_int(tables, own, value)
+            integer: int_view.value
+            width: int_view.width
+            raw: int_view.raw
             if width == None { return Val(sema_expr_exact_integer_literal(integer, raw)) }
         }
-        .Paren(inner, _, _) -> return sema_expression_typed_literal_written_integer(inner)
-        .Unary(op, inner, _, _) -> {
+        .Paren -> {
+            paren_view: ast_over_expr_paren(tables, own, value)
+            inner: paren_view.value
+            return sema_expression_typed_literal_written_integer(tables, own, inner)
+        }
+        .Unary -> {
+            unary_view: ast_over_expr_unary(tables, own, value)
+            op: unary_view.op
+            inner: unary_view.operand
             if op == UnOp.Neg {
-                number: sema_expression_typed_literal_written_integer(inner) ?? return None
+                number: sema_expression_typed_literal_written_integer(tables, own, inner) ?? return None
                 return Val(-number)
             }
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
+        .Str | .StrMatchLit | .BinMatchLit | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> {}
     }
     None
 }
@@ -4105,8 +4217,8 @@ sema_expression_typed_literal_written_integer: fn(value: Expr) -> Int? {
 // is still refused (E1003): the word decides what a value that doesn't fit
 // becomes, and a literal's value is already known, so the fix names what the
 // word would give. True when it was refused.
-sema_expression_typed_literal_word_literal: fn(word: String, head: Type, value: Expr, diagnostics: ^[Diagnostic]) -> Bool {
-    number: sema_expression_typed_literal_written_integer(value) ?? return false
+sema_expression_typed_literal_word_literal: fn(tables: ASTTables, own: ASTTables, word: String, head: Type, value: ExprNode, diagnostics: ^[Diagnostic]) -> Bool {
+    number: sema_expression_typed_literal_written_integer(tables, own, value) ?? return false
     if head == .IntN(signed, bits) {
         if sema_expr_integer_fits(number, signed, bits) { return false }
         bounds: sema_expr_integer_range(signed, bits)
@@ -4121,7 +4233,7 @@ sema_expression_typed_literal_word_literal: fn(word: String, head: Type, value: 
             "saturating" -> if number < bounds.lo { "`{spelling}{open}{bounds.lo}{close}`" } else { "`{spelling}{open}{bounds.hi}{close}`" }
             else -> "`None`"
         }
-        diagnostics.push(sema_error("E1003", expr_span(value), "`{number}` doesn't fit in `{spelling}`, which holds {bounds.lo}..{bounds.hi}", "`{word}` decides what a value that doesn't fit becomes, but a written literal is known now, so it must fit", "write {given}, which is what `{word}` gives for {number}"))
+        diagnostics.push(sema_error("E1003", ast_over_expr_span(tables, own, value), "`{number}` doesn't fit in `{spelling}`, which holds {bounds.lo}..{bounds.hi}", "`{word}` decides what a value that doesn't fit becomes, but a written literal is known now, so it must fit", "write {given}, which is what `{word}` gives for {number}"))
         return true
     }
     false

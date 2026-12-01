@@ -7,7 +7,6 @@ use jet_foundation.[
     module_is_none,
     CallArg,
     Diagnostic,
-    Expr,
     Item,
     OperatorMarker,
     Span,
@@ -20,12 +19,15 @@ use jet_foundation.[
     TraitImplBlock,
     Type,
     AST_EMPTY_CALL_ARG_FLAGS,
-    expr_span,
     owned_operator_role,
     owned_trait_for_role,
     type_identity_equal,
     type_name,
     TTryConvert,
+    ASTTables,
+    ExprNode,
+    ast_over_expr_kind,
+    ast_over_expr_span,
 ]
 
 // The owned operator trait a binary operator calls (`Equatable` for `!=`):
@@ -155,7 +157,7 @@ sema_expr_operator_ordering_test: fn(op: BinOp, comparison: TExpr, span: Span, l
     sema_tree_node(Type.Bool, TExprKind.Binary{op: test_op, overflow: false, line: line, lhs: comparison, rhs: ordering}, span)
 }
 
-sema_expr_check_operator: fn(op: BinOp, left: Expr, right: Expr, lhs: TExpr, rhs: TExpr, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, line: Int) -> TExpr? {
+sema_expr_check_operator: fn(tables: ASTTables, op: BinOp, left: ExprNode, right: ExprNode, lhs: TExpr, rhs: TExpr, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, line: Int) -> TExpr? {
     ^resolution: SemaExprOperatorResolution?{None}
     if {
         op == BinOp.Eq || op == BinOp.Ne -> {
@@ -192,10 +194,10 @@ sema_expr_check_operator: fn(op: BinOp, left: Expr, right: Expr, lhs: TExpr, rhs
         receiver_value = rhs
         argument_expr = left
     }
-    site: SemaOperatorSite{negated: op == BinOp.Ne, receiver: expr_span(receiver_expr), argument: expr_span(argument_expr), bare: sema_expr_operand_bare(receiver_expr)}
+    site: SemaOperatorSite{negated: op == BinOp.Ne, receiver: ast_over_expr_span(tables, check.tables_own, receiver_expr), argument: ast_over_expr_span(tables, check.tables_own, argument_expr), bare: sema_expr_operand_bare(tables, check.tables_own, receiver_expr)}
     argument: CallArg{convention: AccessConvention.Read, expr: argument_expr, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
     check.scopes.ownership_call_depth += 1
-    checked: sema_call_check_method_candidate_from_value_owned(program, environment, ^check, receiver_expr, receiver_value, resolved.candidate, [CallArg]{argument}, [SemaCallDefaultValue]{}, span, None)
+    checked: sema_call_check_method_candidate_from_value_owned(tables, program, environment, ^check, receiver_expr, receiver_value, resolved.candidate, [CallArg]{argument}, [SemaCallDefaultValue]{}, span, None)
     check.scopes.ownership_call_depth -= 1
     value_checked: checked ?? return None
     check.context.call_return_views.push(SemaCallReturnView{span: span, facts: value_checked.return_view_facts})
@@ -234,11 +236,11 @@ sema_expr_check_operator: fn(op: BinOp, left: Expr, right: Expr, lhs: TExpr, rhs
 
 // Whether `.method(...)` can follow `expr`'s text with no parentheses
 // around it: a name, literal, call, field, index or bracketed form.
-sema_expr_operand_bare: fn(expr: Expr) -> Bool {
-    if expr == .Ident(_, _, _) || expr == .Call(_, _) || expr == .MethodCall(_, _, _, _, _, _, _) || expr == .Field(_, _, _, _) || expr == .Index(_, _, _, _, _) || expr == .Paren(_, _, _) {
+sema_expr_operand_bare: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> Bool {
+    if ast_over_expr_kind(tables, own, expr) == .Ident || ast_over_expr_kind(tables, own, expr) == .Call || ast_over_expr_kind(tables, own, expr) == .MethodCall || ast_over_expr_kind(tables, own, expr) == .Field || ast_over_expr_kind(tables, own, expr) == .Index || ast_over_expr_kind(tables, own, expr) == .Paren {
         return true
     }
-    expr == .TupleLit(_, _, _, _) || expr == .ListLit(_, _, _) || expr == .MapLit(_, _, _) || expr == .Str(_, _, _) || expr == .Int(_, _, _, _, _) || expr == .Bool(_, _, _) || expr == .CallValue(_, _, _, _)
+    ast_over_expr_kind(tables, own, expr) == .TupleLit || ast_over_expr_kind(tables, own, expr) == .ListLit || ast_over_expr_kind(tables, own, expr) == .MapLit || ast_over_expr_kind(tables, own, expr) == .Str || ast_over_expr_kind(tables, own, expr) == .Int || ast_over_expr_kind(tables, own, expr) == .Bool || ast_over_expr_kind(tables, own, expr) == .CallValue
 }
 
 // Whether `implementation` targets `nominal`, registered in `nominal_module`.

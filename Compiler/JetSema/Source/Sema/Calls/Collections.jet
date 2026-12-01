@@ -6,7 +6,6 @@ use jet_foundation.[
     CollectionLaw,
     CollectionResult,
     Diagnostic,
-    Expr,
     Measure,
     ParamZone,
     SemaCollectionMethodContract,
@@ -23,7 +22,6 @@ use jet_foundation.[
     Type,
     ViewSourcePath,
     collection_row_takes_argument,
-    expr_span,
     jet_layout_one_bit_shift,
     measure_kind,
     measure_literal_value,
@@ -34,6 +32,13 @@ use jet_foundation.[
     sema_collection_method_result_type,
     sema_collection_receiver_element,
     type_name,
+    ASTTables,
+    ExprNode,
+    ast_over_expr_enum_lit,
+    ast_over_expr_kind,
+    ast_over_expr_lambda,
+    ast_over_expr_list_lit,
+    ast_over_expr_span,
 ]
 
 sema_call_collections_arity_error: fn(method: String, expected: SemaCollectionMethodContract, actual: Int, span: Span) -> Diagnostic {
@@ -62,7 +67,7 @@ sema_call_collections_fixed_join: fn(operation: SemaCollectionOperation, receive
 // type, so leading-dot variants and anonymous records (`rows.push(.Ready)`,
 // `map.add(key, {x: 1})`) take their type from it. A self-typed numeric read (`map.get(id)` with
 // `id: Int` on a `[U64:V]`) checks on its own and then widens into the slot after inference.
-sema_call_collections_check_argument: fn(argument: CallArg, method: String, index: Int, required: Type, callback: Bool, lending: Bool, borrows_string_view: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_call_collections_check_argument: fn(tables: ASTTables, argument: CallArg, method: String, index: Int, required: Type, callback: Bool, lending: Bool, borrows_string_view: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     reported: check.diagnostics.len()
     previous_lending: check.context.lambda_lending_views
     previous_borrow: check.context.borrow_ctx
@@ -82,25 +87,25 @@ sema_call_collections_check_argument: fn(argument: CallArg, method: String, inde
     failure_open: check.context.callback_failure_open
     ^open_slot: false
     if callback && required == .Fn(_, required_ret, _, _, _, _) {
-        is_lambda: if argument.expr == {
-            .Lambda(_, _) -> true
-            .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> sema_expr_is_bare_member_chain(argument.expr)
+        is_lambda: if ast_over_expr_kind(tables, check.tables_own, argument.expr) == {
+            .Lambda -> true
+            .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> sema_expr_is_bare_member_chain(tables, check.tables_own, argument.expr)
         }
         open_slot = (required_ret == None || failure_open) && !is_lambda
     }
-    self_typed: !callback && sema_stmt_numeric_slot_self_typed(argument.expr, required, program, environment, check)
+    self_typed: !callback && sema_stmt_numeric_slot_self_typed(tables, argument.expr, required, program, environment, check)
     checked: if {
-        open_slot || self_typed -> sema_check_expression(argument.expr, None, program, environment, ^check)
-        callback -> sema_expression_lambda_collection_callback(argument.expr, Val(required), program, environment, ^check)
+        open_slot || self_typed -> sema_check_expression(tables, argument.expr, None, program, environment, ^check)
+        callback -> sema_expression_lambda_collection_callback(tables, argument.expr, Val(required), program, environment, ^check)
         // An open callback result is adopted here and checked below.
-        else -> sema_check_expression(argument.expr, Val(required), program, environment, ^check)
+        else -> sema_check_expression(tables, argument.expr, Val(required), program, environment, ^check)
     }
     check.context.lambda_lending_views = previous_lending
     check.context.borrow_ctx = previous_borrow
     check.context.allow_string_view_read = previous_view_read
     check.context.callback_failure_open = false
     if !callback && !open_slot && !self_typed {
-        sema_value_method_replace_mismatch(argument.expr, method, index, required, reported, program, environment, ^check)
+        sema_value_method_replace_mismatch(tables, argument.expr, method, index, required, reported, program, environment, ^check)
     }
     value: checked ?? return None
     if self_typed { return sema_stmt_numeric_slot_value(value, required, program, environment, ^check) }
@@ -220,19 +225,23 @@ sema_call_collections_ownership_params: fn(contract: SemaCollectionMethodContrac
 // F: a literal `RemoveBy` selector of a two-argument `remove` fixes the removal
 // mode before argument inference, so `.Slot` takes an Int position and `.Val`
 // an element; any other selector stays a run-time choice.
-sema_call_collections_literal_remove_mode: fn(method: String, args: [CallArg]) -> TListRemoveMode? {
+sema_call_collections_literal_remove_mode: fn(tables: ASTTables, own: ASTTables, method: String, args: [CallArg]) -> TListRemoveMode? {
     if method != "remove" || args.len() != 2 { return None }
-    return if args[1].expr == {
-        .EnumLit(_, variant, _, _, _, _, _) -> if {
-            variant == "Slot" -> Val(TListRemoveMode.Slot)
-            variant == "Val" -> Val(TListRemoveMode.Value)
-            else -> None
+    return if ast_over_expr_kind(tables, own, args[1].expr) == {
+        .EnumLit -> {
+            enum_lit_view: ast_over_expr_enum_lit(tables, own, args[1].expr)
+            variant: enum_lit_view.variant
+            if {
+                variant == "Slot" -> Val(TListRemoveMode.Slot)
+                variant == "Val" -> Val(TListRemoveMode.Value)
+                else -> None
+            }
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
     }
 }
 
-sema_call_try_builtin_collections: fn(receiver: Expr, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_try_builtin_collections: fn(tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     if args.len() == 0 && (method == "len" || method == "is_empty") {
         unwrapped_fast: sema_expr_unwrap_tag(receiver_value.ty)
         is_direct_collection: if unwrapped_fast == {
@@ -244,7 +253,7 @@ sema_call_try_builtin_collections: fn(receiver: Expr, receiver_value: TExpr, met
             callee_name: if is_len { "collection.len" } else { "collection.is_empty" }
             consumer_name: if is_len { "`.len()`" } else { "`.is_empty()`" }
             ^empty_args: [CallArg]{}
-            ownership: sema_ownership_check_two_phase_method_call(program, environment, ^check, callee_name, consumer_name, receiver, AccessConvention.Read, false, [SemaCallParam]{}, ^empty_args, span, expr_span(receiver))
+            ownership: sema_ownership_check_two_phase_method_call(tables, program, environment, ^check, callee_name, consumer_name, receiver, AccessConvention.Read, false, [SemaCallParam]{}, ^empty_args, span, ast_over_expr_span(tables, check.tables_own, receiver))
             if !ownership.accepted || !ownership.complete {
                 return SemaMethodSpecialCheck{handled: true, value: None}
             }
@@ -262,23 +271,23 @@ sema_call_try_builtin_collections: fn(receiver: Expr, receiver_value: TExpr, met
     // E0964: length-changing methods are forbidden on a fixed-size `[T#N]`.
     if sema_expr_unwrap_tag(receiver_value.ty) == .FixedList(_, _) && (method == "push" || method == "pop" || method == "insert" || method == "remove" || method == "clear") {
         check.diagnostics.push(sema_error("E0964", span, "`{method}` changes a list's length, but this is a fixed-size {sema_type_show(receiver_value.ty)}", "the length of `[T#N]` is fixed at compile time and cannot change", "bind a growable list to a `^` name (e.g. `^r: [...]`) if you need to change its length"))
-        loop argument in updated_args { ^_: sema_check_expression(argument.expr, None, program, environment, ^check) }
+        loop argument in updated_args { ^_: sema_check_expression(tables, argument.expr, None, program, environment, ^check) }
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     contract: sema_collection_method_contract(receiver_value.ty, method) ?? return SemaMethodSpecialCheck{handled: false, value: None}
     if method != "len" && method != "is_empty" && method != "push" && sema_columnar_list_element(program, environment, check, receiver_value.ty) == .Val(element) {
         check.diagnostics.push(sema_error("E1108", span, "`.{method}()` isn't supported on a columnar list `{sema_type_show(sema_expr_unwrap_tag(receiver_value.ty))}` yet", "`#Layout(columnar)` lists support the core surface in v1: indexing, field access, `len`, `is_empty`, `push`, and iteration", "drop `#Layout(columnar)` from `{element}` to use `.{method}()`, or rewrite the loop with indexing"))
-        loop argument in updated_args { ^_: sema_check_expression(argument.expr, None, program, environment, ^check) }
+        loop argument in updated_args { ^_: sema_check_expression(tables, argument.expr, None, program, environment, ^check) }
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    if contract.receiver_access == AccessConvention.Write && sema_expr_place_root_ident(receiver) == .Val(root) && check.context.iter_borrowed.contains(root) {
-        check.diagnostics.push(sema_collection_changed_in_loop(root, "`{root}.{method}()`", expr_span(receiver)))
+    if contract.receiver_access == AccessConvention.Write && sema_expr_place_root_ident(tables, check.tables_own, receiver) == .Val(root) && check.context.iter_borrowed.contains(root) {
+        check.diagnostics.push(sema_collection_changed_in_loop(root, "`{root}.{method}()`", ast_over_expr_span(tables, check.tables_own, receiver)))
     }
     labels_valid: sema_value_method_check_labels(method, updated_args, ^check.diagnostics)
     if updated_args.len() < contract.minimum_arity || updated_args.len() > contract.maximum_arity {
-        loop argument in updated_args { ^_: sema_check_expression(argument.expr, None, program, environment, ^check) }
+        loop argument in updated_args { ^_: sema_check_expression(tables, argument.expr, None, program, environment, ^check) }
         check.diagnostics.push(sema_call_builtin_method_arity(receiver_value.ty, method, updated_args.len(), span) ?? sema_call_collections_arity_error(method, contract, updated_args.len(), span))
-        ^_: sema_ownership_check_method_receiver(program, environment, ^check, receiver, contract.receiver_access, method, span)
+        ^_: sema_ownership_check_method_receiver(tables, program, environment, ^check, receiver, contract.receiver_access, method, span)
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     copies_receiver: if contract.row.op == {
@@ -286,7 +295,7 @@ sema_call_try_builtin_collections: fn(receiver: Expr, receiver_value: TExpr, met
         .Builtin(_) | .Closure(_) | .SetClosure(_) | .SetMinimum | .IterToSet | .SetBits | .ListShuffle | .SeqMap | .SeqFilter | .SeqEach | .SeqFold | .SetMap | .SetFilter | .SetEach | .SortBy | .SortByDesc | .Sum | .Product | .Min | .Max | .Average | .Indexed | .Unzip | .Split | .SplitWrite | .Partition | .ListRemove | .PriorityQueueRemove | .MapMerge | .MapTopN | .MapToList | .ListMinMax | .ListMinMaxBy -> false
     }
     if copies_receiver {
-        if !sema_ownership_check_call_receiver(program, environment, ^check, receiver, AccessConvention.Read, span) {
+        if !sema_ownership_check_call_receiver(tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
         copied: sema_expr_check_copy_typed(receiver_value, span, expected, environment, program, ^check.context, ^check.diagnostics, false, false)
@@ -296,14 +305,18 @@ sema_call_try_builtin_collections: fn(receiver: Expr, receiver_value: TExpr, met
     is_map: sema_collection_is_map(receiver_value.ty)
     ^comparator: false
     if contract.accepts_comparator && updated_args.len() == 1 {
-        comparator = if updated_args[0].expr == {
-            .Lambda(lambda, _) -> lambda.params.len() == 2
-            .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
+        comparator = if ast_over_expr_kind(tables, check.tables_own, updated_args[0].expr) == {
+            .Lambda -> {
+                lambda_view: ast_over_expr_lambda(tables, check.tables_own, updated_args[0].expr)
+                lambda: lambda_view.lambda
+                lambda.params.len() == 2
+            }
+            .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
         }
     }
     ^typed: [TExpr]{}
     ^args_ok: true
-    literal_remove_mode: sema_call_collections_literal_remove_mode(method, updated_args)
+    literal_remove_mode: sema_call_collections_literal_remove_mode(tables, check.tables_own, method, updated_args)
     ^required_types: [Type]{}
     ^seed: Type?{None}
     ^callback_return: Type?{None}
@@ -321,23 +334,23 @@ sema_call_try_builtin_collections: fn(receiver: Expr, receiver_value: TExpr, met
         if index == 0 && literal_remove_mode == (Val(TListRemoveMode.Slot)) { required = Type.Int }
         // `place.move()` that a storing method receives is the call's take of
         // that place, as a take parameter's is (Calls/Checking.jet).
-        if (contract.row.law == CollectionLaw.Mutate || contract.row.law == CollectionLaw.TryMutate) && contract.row.name != "remove" && sema_expr_argument_move_place(updated_args[index], check.scopes) == .Val(taken) {
+        if (contract.row.law == CollectionLaw.Mutate || contract.row.law == CollectionLaw.TryMutate) && contract.row.name != "remove" && sema_expr_argument_move_place(tables, check.tables_own, updated_args[index], check.scopes) == .Val(taken) {
             updated_args[index].expr = taken
             updated_args[index].convention = AccessConvention.Move
         }
         // A callback whose method gives nothing back (`each`) takes no record
         // from a lambda body that ends in one.
         if callback && contract.row.result == CollectionResult.Unit && updated_args[index].expr.in_place() == .Lambda(lambda, _) {
-            sema_expression_lambda_drop_record_tail(^lambda, ^check.diagnostics)
+            sema_expression_lambda_drop_record_tail(tables, ^lambda, ^check)
         }
         checked_arg: if {
-            seed_argument -> sema_check_expression(updated_args[index].expr, None, program, environment, ^check)
+            seed_argument -> sema_check_expression(tables, updated_args[index].expr, None, program, environment, ^check)
             else -> {
                 // `filter` projects a fallible predicate's failure onto its
                 // `[T] E!` result (sema_collection_filtered).
                 check.context.callback_failure_open = callback && (contract.row.result == CollectionResult.Filtered || contract.row.result == CollectionResult.ListFiltered)
                 borrows_string_view: !callback && !collection_row_takes_argument(contract.row, index) && sema_expr_unwrap_tag(required) == Type.String
-                sema_call_collections_check_argument(updated_args[index], method, index, required, callback, method == "edit_disjoint" && index == 1, borrows_string_view, program, environment, ^check)
+                sema_call_collections_check_argument(tables, updated_args[index], method, index, required, callback, method == "edit_disjoint" && index == 1, borrows_string_view, program, environment, ^check)
             }
         }
         value: checked_arg ?? {
@@ -379,8 +392,8 @@ sema_call_try_builtin_collections: fn(receiver: Expr, receiver_value: TExpr, met
         ^noted_take: false
         value_is_copy: sema_copy_is_copy(value.ty, environment, program, check.context.generic_params)
         required_is_copy: sema_copy_is_copy(required, environment, program, check.context.generic_params)
-        if takes_argument && updated_args[index].convention == AccessConvention.Read && updated_args[index].expr == .Ident(_, _, _) && !value_is_copy && !required_is_copy && !sema_ownership_argument_is_function_item(updated_args[index], check.scopes) {
-            if sema_ownership_note_implicit_take(^check.state, updated_args[index].expr, value.ty, required, environment, program, check.context.generic_params, check.scopes) != None {
+        if takes_argument && updated_args[index].convention == AccessConvention.Read && ast_over_expr_kind(tables, check.tables_own, updated_args[index].expr) == .Ident && !value_is_copy && !required_is_copy && !sema_ownership_argument_is_function_item(tables, check.tables_own, updated_args[index], check.scopes) {
+            if sema_ownership_note_implicit_take(tables, check.tables_own, ^check.state, updated_args[index].expr, value.ty, required, environment, program, check.context.generic_params, check.scopes) != None {
                 noted_take = true
             } else { updated_args[index].convention = AccessConvention.Move }
         }
@@ -392,26 +405,26 @@ sema_call_try_builtin_collections: fn(receiver: Expr, receiver_value: TExpr, met
         // a field place reports at the mark.
         stores_argument: (contract.row.law == CollectionLaw.Mutate || contract.row.law == CollectionLaw.TryMutate) && contract.row.stores
         consuming_mark: stores_argument && (updated_args[index].convention == AccessConvention.Move || noted_take) && !value_is_copy
-        ^taken_place: consuming_mark && sema_call_marked_move_place(updated_args[index].expr, value)
-        walk_reports: takes_argument && updated_args[index].expr == .Ident(_, _, _)
+        ^taken_place: consuming_mark && sema_call_marked_move_place(tables, check.tables_own, updated_args[index].expr, value)
+        walk_reports: takes_argument && ast_over_expr_kind(tables, check.tables_own, updated_args[index].expr) == .Ident
         // A resource has one cleanup owner, so a take that would copy it out
         // of a place read in place (E0211) or out of a borrowed parameter
         // (E0201 naming `^^`) is refused for that, never with a `.copy()` fix.
-        if unmarked_take && (!sema_copy_site_refuse_resource_copy(value, program, environment, ^check) || !sema_copy_site_refuse_borrowed_copy(updated_args[index].expr, "`.{method}()`", program, environment, ^check)) {
+        if unmarked_take && (!sema_copy_site_refuse_resource_copy(value, program, environment, ^check) || !sema_copy_site_refuse_borrowed_copy(tables, updated_args[index].expr, "`.{method}()`", program, environment, ^check)) {
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
-        if taken_place && ((!walk_reports && sema_ownership_reject_read_param_move(^check, updated_args[index].expr)) || sema_ownership_reject_place_alias_move(^check, updated_args[index].expr, "`.{method}()`") || sema_copy_site_refuse_lent_resource_move(program, environment, ^check, updated_args[index].expr, value)) {
+        if taken_place && ((!walk_reports && sema_ownership_reject_read_param_move(tables, ^check, updated_args[index].expr)) || sema_ownership_reject_place_alias_move(tables, ^check, updated_args[index].expr, "`.{method}()`") || sema_copy_site_refuse_lent_resource_move(tables, program, environment, ^check, updated_args[index].expr, value)) {
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
-        if taken_place && sema_ownership_binding_for_expr(^check.state, updated_args[index].expr, check.scopes) == .Val(root) {
+        if taken_place && sema_ownership_binding_for_expr(tables, check.tables_own, ^check.state, updated_args[index].expr, check.scopes) == .Val(root) {
             taken_place = !sema_ownership_binding_is_borrowed_param(root)
         }
-        stored: sema_call_marked_move_value(program, environment, ^check, taken_place, updated_args[index].expr, value) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+        stored: sema_call_marked_move_value(tables, program, environment, ^check, taken_place, updated_args[index].expr, value) ?? return SemaMethodSpecialCheck{handled: true, value: None}
         typed.push(stored)
     }
 
     if !args_ok {
-        ^_: if sema_call_collections_receiver_two_phase(receiver_value.ty, method) { sema_ownership_check_two_phase_method_call(program, environment, ^check, "collection.{method}", "`.{method}()`", receiver, contract.receiver_access, false, sema_call_collections_ownership_params(contract, required_types), ^updated_args, span, expr_span(receiver)) } else { sema_ownership_check_method_call_as(program, environment, ^check, "collection.{method}", "`.{method}()`", receiver, contract.receiver_access, true, false, true, sema_call_collections_ownership_params(contract, required_types), ^updated_args, span, expr_span(receiver)) }
+        ^_: if sema_call_collections_receiver_two_phase(receiver_value.ty, method) { sema_ownership_check_two_phase_method_call(tables, program, environment, ^check, "collection.{method}", "`.{method}()`", receiver, contract.receiver_access, false, sema_call_collections_ownership_params(contract, required_types), ^updated_args, span, ast_over_expr_span(tables, check.tables_own, receiver)) } else { sema_ownership_check_method_call_as(tables, program, environment, ^check, "collection.{method}", "`.{method}()`", receiver, contract.receiver_access, true, false, true, sema_call_collections_ownership_params(contract, required_types), ^updated_args, span, ast_over_expr_span(tables, check.tables_own, receiver)) }
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     if !labels_valid { return SemaMethodSpecialCheck{handled: true, value: None} }
@@ -433,7 +446,7 @@ sema_call_try_builtin_collections: fn(receiver: Expr, receiver_value: TExpr, met
     line: if contract.row.op == CollectionOp.ListRemove || contract.row.op == CollectionOp.PriorityQueueRemove { sema_source_line_at(environment.source_segments, span) ?? 0 } else { 0 }
     operation: sema_collection_method_operation(contract, updated_args.len(), literal_remove_mode, line, callback_return, callback_mutable, comparator)
     result_type: sema_call_collections_fixed_join(operation, receiver_value.ty, typed) ?? listed_type
-    ownership: if sema_call_collections_receiver_two_phase(receiver_value.ty, method) { sema_ownership_check_two_phase_method_call(program, environment, ^check, "collection.{method}", "`.{method}()`", receiver, contract.receiver_access, false, sema_call_collections_ownership_params(contract, required_types), ^updated_args, span, expr_span(receiver)) } else { sema_ownership_check_method_call_as(program, environment, ^check, "collection.{method}", "`.{method}()`", receiver, contract.receiver_access, true, false, true, sema_call_collections_ownership_params(contract, required_types), ^updated_args, span, expr_span(receiver)) }
+    ownership: if sema_call_collections_receiver_two_phase(receiver_value.ty, method) { sema_ownership_check_two_phase_method_call(tables, program, environment, ^check, "collection.{method}", "`.{method}()`", receiver, contract.receiver_access, false, sema_call_collections_ownership_params(contract, required_types), ^updated_args, span, ast_over_expr_span(tables, check.tables_own, receiver)) } else { sema_ownership_check_method_call_as(tables, program, environment, ^check, "collection.{method}", "`.{method}()`", receiver, contract.receiver_access, true, false, true, sema_call_collections_ownership_params(contract, required_types), ^updated_args, span, ast_over_expr_span(tables, check.tables_own, receiver)) }
     if !ownership.accepted || !ownership.complete {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
@@ -445,11 +458,11 @@ sema_call_try_builtin_collections: fn(receiver: Expr, receiver_value: TExpr, met
     // clone refuses it.
     if (contract.row.law == CollectionLaw.Mutate || contract.row.law == CollectionLaw.TryMutate) && contract.row.stores {
         loop index in 0..<updated_args.len() {
-            if index < typed.len() && !sema_copy_site_check_guard_owned(typed[index], program, environment, ^check, false) {
+            if index < typed.len() && !sema_copy_site_check_guard_owned(tables, typed[index], program, environment, ^check, false) {
                 return SemaMethodSpecialCheck{handled: true, value: None}
             }
-            taken_name: collection_row_takes_argument(contract.row, index) && updated_args[index].expr == .Ident(_, _, _)
-            if !taken_name && !sema_copy_site_record_stored(updated_args[index].expr, "`.{method}()`", program, environment, ^check) {
+            taken_name: collection_row_takes_argument(contract.row, index) && ast_over_expr_kind(tables, check.tables_own, updated_args[index].expr) == .Ident
+            if !taken_name && !sema_copy_site_record_stored(tables, updated_args[index].expr, "`.{method}()`", program, environment, ^check) {
                 return SemaMethodSpecialCheck{handled: true, value: None}
             }
         }
@@ -470,7 +483,7 @@ sema_call_try_builtin_collections: fn(receiver: Expr, receiver_value: TExpr, met
         }
     }
     if method == "split_write" || method == "get_disjoint_write" {
-        sema_call_collections_record_disjoint_views(receiver, method, updated_args, span, ^check)
+        sema_call_collections_record_disjoint_views(tables, receiver, method, updated_args, span, ^check)
     }
 
     // A literal selector is fixed in the removal mode, so the route takes the item alone.
@@ -612,18 +625,20 @@ sema_call_collections_list_element: fn(ty: Type) -> Type? {
 
 // A successful runtime proof gives each output slot a distinct Fresh projection
 // on the original owner.
-sema_call_collections_record_disjoint_views: fn(receiver: Expr, method: String, args: [CallArg], span: Span, check: ^SemaBodyCheck) {
+sema_call_collections_record_disjoint_views: fn(tables: ASTTables, receiver: ExprNode, method: String, args: [CallArg], span: Span, check: ^SemaBodyCheck) {
     ^proof_spans: [Span]{}
     ^slots: [[String]]{}
     if method == "split_write" {
         proof_spans.push(span.copy())
-        proof_spans.push(expr_span(args[0].expr))
+        proof_spans.push(ast_over_expr_span(tables, check.tables_own, args[0].expr))
         slots.push([String]{"left"})
         slots.push([String]{"right"})
     } else {
-        if args[0].expr == .ListLit(items, _, _) {
+        if ast_over_expr_kind(tables, check.tables_own, args[0].expr) == .ListLit {
+            list_lit_view: ast_over_expr_list_lit(tables, check.tables_own, args[0].expr)
+            items: list_lit_view.elements
             loop item in items {
-                proof_spans.push(expr_span(item))
+                proof_spans.push(ast_over_expr_span(tables, check.tables_own, item))
                 slots.push([String]{"[]"})
             }
         } else {
@@ -631,7 +646,7 @@ sema_call_collections_record_disjoint_views: fn(receiver: Expr, method: String, 
             slots.push([String]{"[]"})
         }
     }
-    bases: sema_ownership_places_from_expr_in_state(receiver, check.scopes, check.state)
+    bases: sema_ownership_places_from_expr_in_state(tables, check.tables_own, receiver, check.scopes, check.state)
     facts: [loop index in 0..<proof_spans.len() {
         places: [loop base in bases {
             ^place: sema_ownership_place_snapshot(base)

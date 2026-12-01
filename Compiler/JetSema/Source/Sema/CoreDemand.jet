@@ -48,12 +48,10 @@ use jet_foundation.[
     DeclID,
     DeclTable,
     Diagnostic,
-    Expr,
     FnBody,
     failure_into_err_node,
     Func,
     NamedSpan,
-    Stmt,
     SymbolID,
     SymbolKind,
     TTryConvert,
@@ -78,6 +76,73 @@ use jet_foundation.[
     name_table_sized,
     NameTable,
     foundation_byte_text,
+    ExprNode,
+    StmtNode,
+    ASTTables,
+    ast_expr_binary,
+    ast_expr_call,
+    ast_expr_call_value,
+    ast_expr_compare_chain,
+    ast_expr_copy,
+    ast_expr_deref,
+    ast_expr_enum_lit,
+    ast_expr_err,
+    ast_expr_field,
+    ast_expr_ident,
+    ast_expr_if,
+    ast_expr_index,
+    ast_expr_kind,
+    ast_expr_lambda,
+    ast_expr_list_lit,
+    ast_expr_map_lit,
+    ast_expr_member_spread,
+    ast_expr_method_call,
+    ast_expr_ok,
+    ast_expr_opt_field,
+    ast_expr_opt_method_call,
+    ast_expr_or_fallback,
+    ast_expr_paren,
+    ast_expr_pattern_test,
+    ast_expr_pipe,
+    ast_expr_place,
+    ast_expr_present,
+    ast_expr_ptr_from_addr,
+    ast_expr_range,
+    ast_expr_raw_of,
+    ast_expr_slice,
+    ast_expr_spread,
+    ast_expr_str,
+    ast_expr_struct_lit,
+    ast_expr_tainted,
+    ast_expr_try,
+    ast_expr_tuple_lit,
+    ast_expr_typed_lit,
+    ast_expr_unary,
+    ast_stmt_assign,
+    ast_stmt_authority_scope,
+    ast_stmt_break_label_value,
+    ast_stmt_break_value,
+    ast_stmt_counted_loop,
+    ast_stmt_defer,
+    ast_stmt_defer_close,
+    ast_stmt_expr,
+    ast_stmt_for,
+    ast_stmt_kind,
+    ast_stmt_layout,
+    ast_stmt_live,
+    ast_stmt_loop,
+    ast_stmt_policy,
+    ast_stmt_reactive,
+    ast_stmt_region,
+    ast_stmt_return,
+    ast_stmt_shield,
+    ast_stmt_switch,
+    ast_stmt_task_group,
+    ast_stmt_transact,
+    ast_stmt_unsafe,
+    ast_stmt_val,
+    ast_stmt_while,
+    ast_stmt_yield,
 ]
 
 // Indexes the deferred bodies of `graph` for one finalization: none unless
@@ -591,7 +656,7 @@ sema_core_demand_ahead: fn(program: SemaProgramTables, host_hooks: SemaHostHookA
 sema_check_demand_module_in_pass: fn(pass: ^SemaCheckPass, host_hooks: SemaHostHookAccess?, module_index: Int, kind: SemaWaveKind, comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, pending_obligations: Bool, counter_phase: String, trace_sink: CompilerTraceSink?, result: ^SemaGraphModuleResult) -> Int {
     ^summary_checked: 0
     scopes: sema_check_module_summary_scopes(^pass.environment, pass.program, host_hooks, pass.memory_plan, module_index, comptime_functions, comptime_rows, None, counter_phase, trace_sink, ^summary_checked)
-    sema_check_demand_module_lent(^pass.environment, pass.program, host_hooks, pass.memory_plan, module_index, kind, scopes, sema_check_prepared_none(), comptime_functions, comptime_rows, pending_obligations, trace_sink, ^result)
+    sema_check_demand_module_lent(pass.program.registration_graph.modules[pass.environment.module_row].program.tables, ^pass.environment, pass.program, host_hooks, pass.memory_plan, module_index, kind, scopes, sema_check_prepared_none(), comptime_functions, comptime_rows, pending_obligations, trace_sink, ^result)
 }
 
 // One demand wave's part of module `module_index`: the bodies the wave
@@ -608,7 +673,7 @@ sema_check_demand_module_in_pass: fn(pass: ^SemaCheckPass, host_hooks: SemaHostH
 // taken as it is, its methods only while the top-level checks leave the
 // module scope as it was, as the module check takes them; the rest are
 // checked here. Returns how many checked functions it appended.
-sema_check_demand_module_lent: fn(environment: ^SemaScopeEnvironment, program: SemaProgramTables, host_hooks: SemaHostHookAccess?, memory_plan: SemaFunctionMemoryPlan, module_index: Int, kind: SemaWaveKind, owned_scopes: ^^SemaScopeTable, prepared: ^^SemaPreparedBodies, comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, pending_obligations: Bool, trace_sink: CompilerTraceSink?, result: ^SemaGraphModuleResult) -> Int {
+sema_check_demand_module_lent: fn(tables: ASTTables, environment: ^SemaScopeEnvironment, program: SemaProgramTables, host_hooks: SemaHostHookAccess?, memory_plan: SemaFunctionMemoryPlan, module_index: Int, kind: SemaWaveKind, owned_scopes: ^^SemaScopeTable, prepared: ^^SemaPreparedBodies, comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, pending_obligations: Bool, trace_sink: CompilerTraceSink?, result: ^SemaGraphModuleResult) -> Int {
     ^scopes: owned_scopes.move()
     bodies: prepared.move()
     core: kind == SemaWaveKind.Core
@@ -649,7 +714,7 @@ sema_check_demand_module_lent: fn(environment: ^SemaScopeEnvironment, program: S
     loop job in sema_check_registered_method_jobs(environment, program, module_index, ^scanned, false) {
         started: if timed { sema_core_bound_clock(trace_sink) } else { 0 }
         count: result.functions.len()
-        if !sema_check_apply_method_job(module_index, memory_plan, job, ^method_ready, ^method_deltas, ^scopes, ^environment, program, host_hooks, comptime_functions, comptime_rows, ^result.diagnostics, ^result.functions, ^prelude_demands, ^result.type_delta, ^result.call_facts, ^result.comptime_requests, ^result.name_references, ^result.comptime_body_sources, ^result.compute_facts, ^result.failure_facts, ^result.exact_int_reachable, ^result.copy_events, ^result.eval_answers, ^result.core_bodies, ^result.incomplete_reasons, keep_going, pending_obligations) {
+        if !sema_check_apply_method_job(tables, module_index, memory_plan, job, ^method_ready, ^method_deltas, ^scopes, ^environment, program, host_hooks, comptime_functions, comptime_rows, ^result.diagnostics, ^result.functions, ^prelude_demands, ^result.type_delta, ^result.call_facts, ^result.comptime_requests, ^result.name_references, ^result.comptime_body_sources, ^result.compute_facts, ^result.failure_facts, ^result.exact_int_reachable, ^result.copy_events, ^result.eval_answers, ^result.core_bodies, ^result.incomplete_reasons, keep_going, pending_obligations) {
             result.complete = false
         }
         if timed { sema_core_bound_charge(trace_sink, started, count, ^result) }
@@ -657,7 +722,7 @@ sema_check_demand_module_lent: fn(environment: ^SemaScopeEnvironment, program: S
     if core {
         module_identity: sema_check_registered_module_identity(environment, program, module_index)
         injected_from: result.functions.len()
-        if !sema_inject_prelude_error_conversions(sema_check_registered_module_text(program, module_identity), ^environment, program, ^scopes, host_hooks, ^result.functions, prelude_demands, ^result.type_delta, ^result.diagnostics, ^result.call_facts, ^result.comptime_requests, ^result.name_references, ^result.incomplete_reasons, keep_going) {
+        if !sema_inject_prelude_error_conversions(tables, sema_check_registered_module_text(program, module_identity), ^environment, program, ^scopes, host_hooks, ^result.functions, prelude_demands, ^result.type_delta, ^result.diagnostics, ^result.call_facts, ^result.comptime_requests, ^result.name_references, ^result.incomplete_reasons, keep_going) {
             result.complete = false
         }
         loop index in injected_from..<result.functions.len() {
@@ -1230,13 +1295,13 @@ sema_core_demand_join_callees: fn(graph: SemaRegistrationGraph, join: SemaCoreDe
     ^calls: SemaCoreDemandCalls{plain: [String]{}, qualified: [SemaCoreDemandQualified]{}, locals: [NamedSpan]{}}
     if join.row == {
         .Function(owner_module, index) -> {
-            sema_core_demand_calls_func_body(graph.modules[owner_module].functions[index].declaration, sema_registration_function_body(graph.modules[owner_module], graph.modules[owner_module].functions[index]), ^calls)
+            sema_core_demand_calls_func_body(graph.modules[owner_module].program.tables, graph.modules[owner_module].functions[index].declaration, sema_registration_function_body(graph.modules[owner_module], graph.modules[owner_module].functions[index]), ^calls)
         }
         .NominalMethod(owner_module, owner, index) -> {
-            sema_core_demand_calls_func_body(graph.modules[owner_module].nominals[owner].methods[index].declaration, sema_registration_function_body(graph.modules[owner_module], graph.modules[owner_module].nominals[owner].methods[index]), ^calls)
+            sema_core_demand_calls_func_body(graph.modules[owner_module].program.tables, graph.modules[owner_module].nominals[owner].methods[index].declaration, sema_registration_function_body(graph.modules[owner_module], graph.modules[owner_module].nominals[owner].methods[index]), ^calls)
         }
         .ImplMethod(owner_module, owner, index) -> {
-            sema_core_demand_calls_func_body(graph.modules[owner_module].impls[owner].methods[index].declaration, sema_registration_function_body(graph.modules[owner_module], graph.modules[owner_module].impls[owner].methods[index]), ^calls)
+            sema_core_demand_calls_func_body(graph.modules[owner_module].program.tables, graph.modules[owner_module].impls[owner].methods[index].declaration, sema_registration_function_body(graph.modules[owner_module], graph.modules[owner_module].impls[owner].methods[index]), ^calls)
         }
         .Foreign(_, _) -> {}
     }
@@ -1273,210 +1338,269 @@ sema_core_demand_callee: fn(graph: SemaRegistrationGraph, resolved: SemaRegistra
 // The calls of function `declaration`, whose body is `body`
 // (SemaCoreDemandCalls): none for a compiler-generated function or one a
 // template of another module wrote, whose names resolve elsewhere.
-sema_core_demand_calls_func_body: fn(declaration: Func, body: [Stmt], calls: ^SemaCoreDemandCalls) {
+sema_core_demand_calls_func_body: fn(tables: ASTTables, declaration: Func, body: [StmtNode], calls: ^SemaCoreDemandCalls) {
     if declaration.compiler_generated || declaration.definition_module != "" {
         return
     }
     loop parameter in declaration.params {
         calls.locals.push(NamedSpan{name: parameter.name, span: parameter.name_span})
     }
-    sema_core_demand_calls_stmts(body, ^calls)
+    sema_core_demand_calls_stmts(tables, body, ^calls)
 }
 
-sema_core_demand_calls_stmts: fn(body: [Stmt], calls: ^SemaCoreDemandCalls) {
-    loop statement in body { sema_core_demand_calls_stmt(statement, ^calls) }
+sema_core_demand_calls_stmts: fn(tables: ASTTables, body: [StmtNode], calls: ^SemaCoreDemandCalls) {
+    loop statement in body { sema_core_demand_calls_stmt(tables, statement, ^calls) }
 }
 
 // A compile-time branch, switch or block, an `#Impure` or `#AssumeDet`
 // body, and a switched statement are not read: a check may skip them, and
 // what it reaches there it names for a later wave.
-sema_core_demand_calls_stmt: fn(statement: Stmt, calls: ^SemaCoreDemandCalls) {
-    if statement == {
-        .Expr(value) | .DeferClose(value, _) | .Yield(value, _) | .BreakValue(value, _) | .BreakLabelValue(_, _, value, _) -> {
-            sema_core_demand_calls_expr(value, ^calls)
-        }
-        .Val(binding) -> {
+sema_core_demand_calls_stmt: fn(tables: ASTTables, statement: StmtNode, calls: ^SemaCoreDemandCalls) {
+    if ast_stmt_kind(tables, statement) == {
+        .Expr -> { sema_core_demand_calls_expr(tables, ast_stmt_expr(tables, statement).expr, ^calls) }
+        .DeferClose -> { sema_core_demand_calls_expr(tables, ast_stmt_defer_close(tables, statement).close, ^calls) }
+        .Yield -> { sema_core_demand_calls_expr(tables, ast_stmt_yield(tables, statement).value, ^calls) }
+        .BreakValue -> { sema_core_demand_calls_expr(tables, ast_stmt_break_value(tables, statement).value, ^calls) }
+        .BreakLabelValue -> { sema_core_demand_calls_expr(tables, ast_stmt_break_label_value(tables, statement).value, ^calls) }
+        .Val -> {
+            binding: ast_stmt_val(tables, statement).binding
             calls.locals.push(NamedSpan{name: binding.name, span: binding.name_span})
-            sema_core_demand_calls_expr(binding.init, ^calls)
+            sema_core_demand_calls_expr(tables, binding.init, ^calls)
         }
-        .Assign(target, _, _, value) -> {
-            if target == {
+        .Assign -> {
+            assign: ast_stmt_assign(tables, statement)
+            if assign.target == {
                 .Index(base, index, _, _) -> {
-                    sema_core_demand_calls_expr(base, ^calls)
-                    sema_core_demand_calls_expr(index, ^calls)
+                    sema_core_demand_calls_expr(tables, base, ^calls)
+                    sema_core_demand_calls_expr(tables, index, ^calls)
                 }
-                .Field(base, _, _) -> { sema_core_demand_calls_expr(base, ^calls) }
+                .Field(base, _, _) -> { sema_core_demand_calls_expr(tables, base, ^calls) }
                 .Local(_, _) -> {}
             }
-            sema_core_demand_calls_expr(value, ^calls)
+            sema_core_demand_calls_expr(tables, assign.value, ^calls)
         }
-        .Return(returned, _) -> {
-            if returned == .Val(value) { sema_core_demand_calls_expr(value, ^calls) }
+        .Return -> {
+            returned: ast_stmt_return(tables, statement).value
+            if returned == .Val(value) { sema_core_demand_calls_expr(tables, value, ^calls) }
         }
-        .While(cond, body, _, _, _) -> {
-            sema_core_demand_calls_expr(cond, ^calls)
-            sema_core_demand_calls_stmts(body, ^calls)
+        .While -> {
+            while_view: ast_stmt_while(tables, statement)
+            sema_core_demand_calls_expr(tables, while_view.cond, ^calls)
+            sema_core_demand_calls_stmts(tables, while_view.body, ^calls)
         }
-        .For(name, name_span, second, kind, body, _, _, _, _) -> {
-            calls.locals.push(NamedSpan{name: name, span: name_span})
-            if second == .Val(other) {
+        .For -> {
+            for_view: ast_stmt_for(tables, statement)
+            calls.locals.push(NamedSpan{name: for_view.var, span: for_view.var_span})
+            if for_view.var2 == .Val(other) {
                 calls.locals.push(NamedSpan{name: other.name, span: other.span})
             }
-            if kind == {
+            if for_view.kind == {
                 .Range(start, end, step, _) -> {
-                    sema_core_demand_calls_expr(start, ^calls)
-                    sema_core_demand_calls_expr(end, ^calls)
-                    if step == .Val(value) { sema_core_demand_calls_expr(value, ^calls) }
+                    sema_core_demand_calls_expr(tables, start, ^calls)
+                    sema_core_demand_calls_expr(tables, end, ^calls)
+                    if step == .Val(value) { sema_core_demand_calls_expr(tables, value, ^calls) }
                 }
                 .In(collection, step, _) | .InMut(collection, step, _) -> {
-                    sema_core_demand_calls_expr(collection, ^calls)
-                    if step == .Val(value) { sema_core_demand_calls_expr(value, ^calls) }
+                    sema_core_demand_calls_expr(tables, collection, ^calls)
+                    if step == .Val(value) { sema_core_demand_calls_expr(tables, value, ^calls) }
                 }
             }
-            sema_core_demand_calls_stmts(body, ^calls)
+            sema_core_demand_calls_stmts(tables, for_view.body, ^calls)
         }
-        .Switch(subject, arms, else_body, _) -> {
-            sema_core_demand_calls_expr(subject, ^calls)
-            loop arm in arms { sema_core_demand_calls_stmts(arm.body, ^calls) }
-            if else_body == .Val(body) { sema_core_demand_calls_stmts(body, ^calls) }
+        .Switch -> {
+            switch_view: ast_stmt_switch(tables, statement)
+            sema_core_demand_calls_expr(tables, switch_view.subject, ^calls)
+            loop arm in switch_view.arms { sema_core_demand_calls_stmts(tables, arm.body, ^calls) }
+            if switch_view.else_body == .Val(body) { sema_core_demand_calls_stmts(tables, body, ^calls) }
         }
-        .CountedLoop(init, cond, step, body, _, _, _) -> {
-            calls.locals.push(NamedSpan{name: init.name, span: init.name_span})
-            sema_core_demand_calls_expr(init.init, ^calls)
-            sema_core_demand_calls_expr(cond, ^calls)
-            if step == .Val(value) { sema_core_demand_calls_stmt(value, ^calls) }
-            sema_core_demand_calls_stmts(body, ^calls)
+        .CountedLoop -> {
+            counted: ast_stmt_counted_loop(tables, statement)
+            calls.locals.push(NamedSpan{name: counted.init.name, span: counted.init.name_span})
+            sema_core_demand_calls_expr(tables, counted.init.init, ^calls)
+            sema_core_demand_calls_expr(tables, counted.cond, ^calls)
+            if counted.step == .Val(value) { sema_core_demand_calls_stmt(tables, value, ^calls) }
+            sema_core_demand_calls_stmts(tables, counted.body, ^calls)
         }
-        .Unsafe(_, audit, body, _) -> {
-            if audit == .Val(value) { sema_core_demand_calls_expr(value, ^calls) }
-            sema_core_demand_calls_stmts(body, ^calls)
+        .Unsafe -> {
+            unsafe_view: ast_stmt_unsafe(tables, statement)
+            if unsafe_view.audit_expr == .Val(value) { sema_core_demand_calls_expr(tables, value, ^calls) }
+            sema_core_demand_calls_stmts(tables, unsafe_view.body, ^calls)
         }
-        .Loop(body, _, _, _) | .Reactive(body, _) | .Shield(body, _) | .Defer(body, _) | .Region(_, _, body, _) | .Policy(_, body, _) | .TaskGroup(_, _, _, body, _) | .Layout(_, _, body, _) | .AuthorityScope(_, _, _, body, _) | .Live(body, _) | .Transact(_, _, body, _, _) -> {
-            sema_core_demand_calls_stmts(body, ^calls)
-        }
-        .ComptimeIf(_, _, _, _, _, _) | .ComptimeSwitch(_, _, _, _) | .ComptimeBlock(_, _, _) | .Impure(_, _, _, _) | .AssumeDet(_, _, _, _) | .Switched(_, _, _) | .ContextBlock(_, _, _) | .ScopeMember(_, _, _, _, _, _, _, _) | .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> {}
+        .Loop -> { sema_core_demand_calls_stmts(tables, ast_stmt_loop(tables, statement).body, ^calls) }
+        .Reactive -> { sema_core_demand_calls_stmts(tables, ast_stmt_reactive(tables, statement).body, ^calls) }
+        .Shield -> { sema_core_demand_calls_stmts(tables, ast_stmt_shield(tables, statement).body, ^calls) }
+        .Defer -> { sema_core_demand_calls_stmts(tables, ast_stmt_defer(tables, statement).body, ^calls) }
+        .Region -> { sema_core_demand_calls_stmts(tables, ast_stmt_region(tables, statement).body, ^calls) }
+        .Policy -> { sema_core_demand_calls_stmts(tables, ast_stmt_policy(tables, statement).body, ^calls) }
+        .TaskGroup -> { sema_core_demand_calls_stmts(tables, ast_stmt_task_group(tables, statement).body, ^calls) }
+        .Layout -> { sema_core_demand_calls_stmts(tables, ast_stmt_layout(tables, statement).body, ^calls) }
+        .AuthorityScope -> { sema_core_demand_calls_stmts(tables, ast_stmt_authority_scope(tables, statement).body, ^calls) }
+        .Live -> { sema_core_demand_calls_stmts(tables, ast_stmt_live(tables, statement).body, ^calls) }
+        .Transact -> { sema_core_demand_calls_stmts(tables, ast_stmt_transact(tables, statement).body, ^calls) }
+        .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Impure | .AssumeDet | .Switched | .ContextBlock | .ScopeMember | .Break | .Continue | .BreakLabel | .ContinueLabel -> {}
     }
 }
 
 // A lambda's body is read with the function's: its check is the function's.
-sema_core_demand_calls_expr: fn(expr: Expr, calls: ^SemaCoreDemandCalls) {
-    if expr == {
-        .Call(call, _) -> {
+sema_core_demand_calls_expr: fn(tables: ASTTables, expr: ExprNode, calls: ^SemaCoreDemandCalls) {
+    if ast_expr_kind(tables, expr) == {
+        .Call -> {
+            call: ast_expr_call(tables, expr).call
             calls.plain.push(call.name)
-            loop arg in call.args { sema_core_demand_calls_expr(arg.expr, ^calls) }
+            loop arg in call.args { sema_core_demand_calls_expr(tables, arg.expr, ^calls) }
         }
-        .MethodCall(receiver, method, _, _, _, args, _) -> {
-            if receiver == .Ident(alias, _, _) {
-                calls.qualified.push(SemaCoreDemandQualified{alias: alias, name: method})
+        .MethodCall -> {
+            method_call: ast_expr_method_call(tables, expr)
+            if ast_expr_kind(tables, method_call.receiver) == .Ident {
+                calls.qualified.push(SemaCoreDemandQualified{alias: ast_expr_ident(tables, method_call.receiver).name, name: method_call.method})
             }
-            sema_core_demand_calls_expr(receiver, ^calls)
-            loop arg in args { sema_core_demand_calls_expr(arg.expr, ^calls) }
+            sema_core_demand_calls_expr(tables, method_call.receiver, ^calls)
+            loop arg in method_call.args { sema_core_demand_calls_expr(tables, arg.expr, ^calls) }
         }
-        .OptMethodCall(receiver, _, _, _, args, _, _) | .CallValue(receiver, args, _, _) -> {
-            sema_core_demand_calls_expr(receiver, ^calls)
-            loop arg in args { sema_core_demand_calls_expr(arg.expr, ^calls) }
+        .OptMethodCall -> {
+            method_call: ast_expr_opt_method_call(tables, expr)
+            sema_core_demand_calls_expr(tables, method_call.receiver, ^calls)
+            loop arg in method_call.args { sema_core_demand_calls_expr(tables, arg.expr, ^calls) }
         }
-        .Str(parts, _, _) -> {
-            loop part in parts {
-                if part == .Interp(inner, _) { sema_core_demand_calls_expr(inner, ^calls) }
-            }
+        .CallValue -> {
+            call_value: ast_expr_call_value(tables, expr)
+            sema_core_demand_calls_expr(tables, call_value.callee, ^calls)
+            loop arg in call_value.args { sema_core_demand_calls_expr(tables, arg.expr, ^calls) }
         }
-        .ListLit(items, _, _) | .CompareChain(items, _, _, _, _) -> {
-            loop item in items { sema_core_demand_calls_expr(item, ^calls) }
-        }
-        .MemberSpread(inner, _, _, _) | .Spread(inner, _, _) | .Unary(_, inner, _, _) | .Deref(inner, _, _) | .RawOf(inner, _, _) | .Copy(inner, _, _) | .Place(inner, _, _, _) | .Field(inner, _, _, _) | .OptField(inner, _, _, _, _, _) | .Tainted(inner, _, _, _) | .Present(inner, _, _) | .Ok(inner, _, _) | .Err(inner, _, _) | .Paren(inner, _, _) | .PatternTest(inner, _, _, _) | .PtrFromAddr(_, _, _, inner, _, _) -> {
-            sema_core_demand_calls_expr(inner, ^calls)
-        }
-        .Try(inner, _, _, context, _, _) -> {
-            sema_core_demand_calls_expr(inner, ^calls)
-            if context == .Val(value) { sema_core_demand_calls_expr(value, ^calls) }
-        }
-        .Range(left, right, _, _, _) | .Binary(_, left, right, _, _) | .Index(left, right, _, _, _) -> {
-            sema_core_demand_calls_expr(left, ^calls)
-            sema_core_demand_calls_expr(right, ^calls)
-        }
-        .Slice(base, start, end, range, _, _) -> {
-            sema_core_demand_calls_expr(base, ^calls)
-            sema_core_demand_calls_expr(start, ^calls)
-            sema_core_demand_calls_expr(end, ^calls)
-            if range == .Val(whole) { sema_core_demand_calls_expr(whole, ^calls) }
-        }
-        .MapLit(entries, _, _) -> {
-            loop entry in entries {
-                sema_core_demand_calls_expr(entry.key, ^calls)
-                sema_core_demand_calls_expr(entry.value, ^calls)
+        .Str -> {
+            loop part in ast_expr_str(tables, expr).parts {
+                if part == .Interp(inner, _) { sema_core_demand_calls_expr(tables, inner, ^calls) }
             }
         }
-        .StructLit(_, _, _, _, fields, _, _, _) -> {
-            loop field in fields { sema_core_demand_calls_expr(field.value, ^calls) }
+        .ListLit -> {
+            loop item in ast_expr_list_lit(tables, expr).elements { sema_core_demand_calls_expr(tables, item, ^calls) }
         }
-        .TupleLit(fields, _, _, _) -> {
-            loop field in fields { sema_core_demand_calls_expr(field.value, ^calls) }
+        .CompareChain -> {
+            loop item in ast_expr_compare_chain(tables, expr).operands { sema_core_demand_calls_expr(tables, item, ^calls) }
         }
-        .EnumLit(_, _, _, args, _, _, _) -> {
-            loop arg in args {
+        .MemberSpread -> { sema_core_demand_calls_expr(tables, ast_expr_member_spread(tables, expr).base, ^calls) }
+        .Spread -> { sema_core_demand_calls_expr(tables, ast_expr_spread(tables, expr).value, ^calls) }
+        .Unary -> { sema_core_demand_calls_expr(tables, ast_expr_unary(tables, expr).operand, ^calls) }
+        .Deref -> { sema_core_demand_calls_expr(tables, ast_expr_deref(tables, expr).value, ^calls) }
+        .RawOf -> { sema_core_demand_calls_expr(tables, ast_expr_raw_of(tables, expr).value, ^calls) }
+        .Copy -> { sema_core_demand_calls_expr(tables, ast_expr_copy(tables, expr).value, ^calls) }
+        .Place -> { sema_core_demand_calls_expr(tables, ast_expr_place(tables, expr).value, ^calls) }
+        .Field -> { sema_core_demand_calls_expr(tables, ast_expr_field(tables, expr).base, ^calls) }
+        .OptField -> { sema_core_demand_calls_expr(tables, ast_expr_opt_field(tables, expr).base, ^calls) }
+        .Tainted -> { sema_core_demand_calls_expr(tables, ast_expr_tainted(tables, expr).value, ^calls) }
+        .Present -> { sema_core_demand_calls_expr(tables, ast_expr_present(tables, expr).value, ^calls) }
+        .Ok -> { sema_core_demand_calls_expr(tables, ast_expr_ok(tables, expr).value, ^calls) }
+        .Err -> { sema_core_demand_calls_expr(tables, ast_expr_err(tables, expr).value, ^calls) }
+        .Paren -> { sema_core_demand_calls_expr(tables, ast_expr_paren(tables, expr).value, ^calls) }
+        .PatternTest -> { sema_core_demand_calls_expr(tables, ast_expr_pattern_test(tables, expr).subject, ^calls) }
+        .PtrFromAddr -> { sema_core_demand_calls_expr(tables, ast_expr_ptr_from_addr(tables, expr).addr, ^calls) }
+        .Try -> {
+            try_view: ast_expr_try(tables, expr)
+            sema_core_demand_calls_expr(tables, try_view.value, ^calls)
+            if try_view.context == .Val(value) { sema_core_demand_calls_expr(tables, value, ^calls) }
+        }
+        .Range -> {
+            range: ast_expr_range(tables, expr)
+            sema_core_demand_calls_expr(tables, range.start, ^calls)
+            sema_core_demand_calls_expr(tables, range.end, ^calls)
+        }
+        .Binary -> {
+            binary: ast_expr_binary(tables, expr)
+            sema_core_demand_calls_expr(tables, binary.left, ^calls)
+            sema_core_demand_calls_expr(tables, binary.right, ^calls)
+        }
+        .Index -> {
+            index_view: ast_expr_index(tables, expr)
+            sema_core_demand_calls_expr(tables, index_view.base, ^calls)
+            sema_core_demand_calls_expr(tables, index_view.index, ^calls)
+        }
+        .Slice -> {
+            slice: ast_expr_slice(tables, expr)
+            sema_core_demand_calls_expr(tables, slice.base, ^calls)
+            sema_core_demand_calls_expr(tables, slice.start, ^calls)
+            sema_core_demand_calls_expr(tables, slice.end, ^calls)
+            if slice.range == .Val(whole) { sema_core_demand_calls_expr(tables, whole, ^calls) }
+        }
+        .MapLit -> {
+            loop entry in ast_expr_map_lit(tables, expr).entries {
+                sema_core_demand_calls_expr(tables, entry.key, ^calls)
+                sema_core_demand_calls_expr(tables, entry.value, ^calls)
+            }
+        }
+        .StructLit -> {
+            loop field in ast_expr_struct_lit(tables, expr).fields { sema_core_demand_calls_expr(tables, field.value, ^calls) }
+        }
+        .TupleLit -> {
+            loop field in ast_expr_tuple_lit(tables, expr).fields { sema_core_demand_calls_expr(tables, field.value, ^calls) }
+        }
+        .EnumLit -> {
+            loop arg in ast_expr_enum_lit(tables, expr).args {
                 if arg == {
-                    .Positional(value) -> { sema_core_demand_calls_expr(value, ^calls) }
-                    .Named(_, value) -> sema_core_demand_calls_expr(value, ^calls)
+                    .Positional(value) -> { sema_core_demand_calls_expr(tables, value, ^calls) }
+                    .Named(_, value) -> sema_core_demand_calls_expr(tables, value, ^calls)
                 }
             }
         }
-        .OrFallback(value, fallback, _, _, _) -> {
-            sema_core_demand_calls_expr(value, ^calls)
-            if fallback == {
-                .Value(inner) -> { sema_core_demand_calls_expr(inner, ^calls) }
+        .OrFallback -> {
+            or_fallback: ast_expr_or_fallback(tables, expr)
+            sema_core_demand_calls_expr(tables, or_fallback.value, ^calls)
+            if or_fallback.fallback == {
+                .Value(inner) -> { sema_core_demand_calls_expr(tables, inner, ^calls) }
                 .Return(returned, _) -> {
-                    if returned == .Val(inner) { sema_core_demand_calls_expr(inner, ^calls) }
+                    if returned == .Val(inner) { sema_core_demand_calls_expr(tables, inner, ^calls) }
                 }
                 .Block(body, tail, _) -> {
-                    sema_core_demand_calls_stmts(body, ^calls)
-                    if tail == .Val(inner) { sema_core_demand_calls_expr(inner, ^calls) }
+                    sema_core_demand_calls_stmts(tables, body, ^calls)
+                    if tail == .Val(inner) { sema_core_demand_calls_expr(tables, inner, ^calls) }
                 }
                 .Panic(_, args) -> {
-                    loop arg in args { sema_core_demand_calls_expr(arg.expr, ^calls) }
+                    loop arg in args { sema_core_demand_calls_expr(tables, arg.expr, ^calls) }
                 }
                 .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> {}
             }
         }
-        .If(cond, then_body, then_value, else_body, else_value, _, _) -> {
-            sema_core_demand_calls_expr(cond, ^calls)
-            sema_core_demand_calls_stmts(then_body, ^calls)
-            sema_core_demand_calls_expr(then_value, ^calls)
-            sema_core_demand_calls_stmts(else_body, ^calls)
-            sema_core_demand_calls_expr(else_value, ^calls)
+        .If -> {
+            if_view: ast_expr_if(tables, expr)
+            sema_core_demand_calls_expr(tables, if_view.cond, ^calls)
+            sema_core_demand_calls_stmts(tables, if_view.then_body, ^calls)
+            sema_core_demand_calls_expr(tables, if_view.then_value, ^calls)
+            sema_core_demand_calls_stmts(tables, if_view.else_body, ^calls)
+            sema_core_demand_calls_expr(tables, if_view.else_value, ^calls)
         }
-        .Lambda(lambda, _) -> {
+        .Lambda -> {
+            lambda: ast_expr_lambda(tables, expr).lambda
             loop parameter in lambda.params {
                 calls.locals.push(NamedSpan{name: parameter.name, span: parameter.name_span})
             }
             if lambda.body == {
-                .Expr(value) -> { sema_core_demand_calls_expr(value, ^calls) }
-                .Block(body) -> sema_core_demand_calls_stmts(body, ^calls)
+                .Expr(value) -> { sema_core_demand_calls_expr(tables, value, ^calls) }
+                .Block(body) -> sema_core_demand_calls_stmts(tables, body, ^calls)
             }
         }
-        .Pipe(head, steps, _, _) -> {
-            sema_core_demand_calls_expr(head, ^calls)
-            loop step in steps { sema_core_demand_calls_expr(step.value, ^calls) }
+        .Pipe -> {
+            pipe: ast_expr_pipe(tables, expr)
+            sema_core_demand_calls_expr(tables, pipe.head, ^calls)
+            loop step in pipe.steps { sema_core_demand_calls_expr(tables, step.value, ^calls) }
         }
-        .TypedLit(_, body, _, _) -> {
-            if body == {
+        .TypedLit -> {
+            if ast_expr_typed_lit(tables, expr).body == {
                 .Fields(fields) -> {
-                    loop field in fields { sema_core_demand_calls_expr(field.value, ^calls) }
+                    loop field in fields { sema_core_demand_calls_expr(tables, field.value, ^calls) }
                 }
                 .Elements(elements) -> {
-                    loop element in elements { sema_core_demand_calls_expr(element, ^calls) }
+                    loop element in elements { sema_core_demand_calls_expr(tables, element, ^calls) }
                 }
                 .Entries(entries) -> {
                     loop entry in entries {
-                        sema_core_demand_calls_expr(entry.key, ^calls)
-                        sema_core_demand_calls_expr(entry.value, ^calls)
+                        sema_core_demand_calls_expr(tables, entry.key, ^calls)
+                        sema_core_demand_calls_expr(tables, entry.value, ^calls)
                     }
                 }
-                .Value(value) -> sema_core_demand_calls_expr(value, ^calls)
+                .Value(value) -> sema_core_demand_calls_expr(tables, value, ^calls)
                 .ByteText(_) | .Empty -> {}
             }
         }
-        .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .Ident(_, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .ComptimeName(_, _, _, _) | .TypeValue(_, _, _) -> {}
+        .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .Ident | .UnitLit | .Absent | .Todo | .NoElse | .ComptimeName | .TypeValue -> {}
     }
 }
 

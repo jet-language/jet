@@ -32,6 +32,10 @@ use jet_foundation.[
     name_find,
     name_intern,
     name_table_sized,
+    ExprNode,
+    ASTTables,
+    ast_add_expr_str,
+    ast_add_expr_struct_lit,
 ]
 
 // The generated constant holding a module's record.
@@ -113,11 +117,11 @@ sema_module_meta_compiler_field: fn(name: String) -> Bool {
     name == "name" || name == "file" || name == "doc" || name == "package"
 }
 
-sema_module_meta_text: fn(text: String, span: Span) -> Expr {
-    Expr.Str{parts: [StrPart]{StrPart.Lit{text: text}}, span: span, id: AST_NODE_GENERATED}
+sema_module_meta_text: fn(tables: ^ASTTables, text: String, span: Span) -> ExprNode {
+    ast_add_expr_str(^tables, [StrPart]{StrPart.Lit{text: text}}, span, AST_NODE_GENERATED)
 }
 
-sema_module_meta_field: fn(name: String, value: Expr, span: Span) -> ExprField {
+sema_module_meta_field: fn(name: String, value: ExprNode, span: Span) -> ExprField {
     ExprField{name: name, name_span: span, value: value}
 }
 
@@ -170,30 +174,30 @@ sema_module_meta_doc_above: fn(bytes: [U8], at: Int) -> String {
     collected.join("\n")
 }
 
-// The `package` field's record.
-sema_module_meta_package: fn(package: SemaModulePackage, span: Span) -> Expr {
+// The `package` field's record, built in `tables`.
+sema_module_meta_package: fn(tables: ^ASTTables, package: SemaModulePackage, span: Span) -> ExprNode {
     ^fields: [ExprField]{
-        sema_module_meta_field("name", sema_module_meta_text(package.name, span), span),
-        sema_module_meta_field("version", sema_module_meta_text(package.version, span), span),
+        sema_module_meta_field("name", sema_module_meta_text(^tables, package.name, span), span),
+        sema_module_meta_field("version", sema_module_meta_text(^tables, package.version, span), span),
     }
     if package.edition == .Val(edition) {
-        fields.push(sema_module_meta_field("edition", sema_module_meta_text(edition, span), span))
+        fields.push(sema_module_meta_field("edition", sema_module_meta_text(^tables, edition, span), span))
     }
     if package.log == .Val(log) {
-        fields.push(sema_module_meta_field("log", sema_module_meta_text(log, span), span))
+        fields.push(sema_module_meta_field("log", sema_module_meta_text(^tables, log, span), span))
     }
-    Expr.StructLit{type_name: "{sema_module_meta_alias()}.Package", type_args: [Type]{}, import_ns: None, as_trait: None, fields: fields, inferred: false, span: span, id: AST_NODE_GENERATED}
+    ast_add_expr_struct_lit(^tables, "{sema_module_meta_alias()}.Package", [Type]{}, None, None, fields, false, span, AST_NODE_GENERATED)
 }
 
 // The generated constant of a module named `name` whose body starts with
-// `items`: the record of the compiler's fields and the field lines, which
-// leave the body. Setting a compiler-filled field is E0111.
-sema_module_meta_record: fn(items: ^[Item], name: String, doc: String, source: SemaModuleMetaSource, span: Span, diagnostics: ^[Diagnostic]) {
+// `items`, built in `tables`: the record of the compiler's fields and the
+// field lines, which leave the body. Setting a compiler-filled field is E0111.
+sema_module_meta_record: fn(tables: ^ASTTables, items: ^[Item], name: String, doc: String, source: SemaModuleMetaSource, span: Span, diagnostics: ^[Diagnostic]) {
     ^fields: [ExprField]{
-        sema_module_meta_field("name", sema_module_meta_text(name, span), span),
-        sema_module_meta_field("file", sema_module_meta_text(source.file, span), span),
-        sema_module_meta_field("doc", sema_module_meta_text(doc, span), span),
-        sema_module_meta_field("package", sema_module_meta_package(source.package, span), span),
+        sema_module_meta_field("name", sema_module_meta_text(^tables, name, span), span),
+        sema_module_meta_field("file", sema_module_meta_text(^tables, source.file, span), span),
+        sema_module_meta_field("doc", sema_module_meta_text(^tables, doc, span), span),
+        sema_module_meta_field("package", sema_module_meta_package(^tables, source.package, span), span),
     }
     count: sema_module_meta_field_lines(items)
     loop index in 0..<count {
@@ -209,7 +213,8 @@ sema_module_meta_record: fn(items: ^[Item], name: String, doc: String, source: S
     // The record names its type through the core.meta alias, as a source
     // writes `meta.Module`, so a `Module` another loaded module declares
     // can't shadow it.
-    ^record: ast_const(SEMA_MODULE_META, span, span, Expr.StructLit{type_name: "{sema_module_meta_alias()}.Module", type_args: [Type]{}, import_ns: None, as_trait: None, fields: fields, inferred: false, span: span, id: AST_NODE_GENERATED})
+    value: ast_add_expr_struct_lit(^tables, "{sema_module_meta_alias()}.Module", [Type]{}, None, None, fields, false, span, AST_NODE_GENERATED)
+    ^record: ast_const(SEMA_MODULE_META, span, span, value)
     record.is_pub = true
     // The field lines leave the body; every other item follows the record.
     ^kept: [Item]{Item.Const{value: record}}
@@ -261,18 +266,18 @@ sema_module_meta_carries: fn(items: [Item], declared_module: String, reads: Name
 }
 
 // Give each inline module body of `items` that carries a record, nested ones
-// included, its record. True when any record was added.
+// included, its record, built in `tables`. True when any record was added.
 // `bytes` is the module's source text, as sema_module_meta_doc_above reads it.
-sema_module_meta_inline: fn(items: ^[Item], meta_source: SemaModuleMetaSource, bytes: [U8], diagnostics: ^[Diagnostic]) -> Bool {
+sema_module_meta_inline: fn(tables: ^ASTTables, items: ^[Item], meta_source: SemaModuleMetaSource, bytes: [U8], diagnostics: ^[Diagnostic]) -> Bool {
     ^added: false
     loop index in 0..<items.len() {
         ^updated: CodeModule?{None}
         if items[index] == .CodeModule(definition) {
             if !sema_module_meta_tree_has_record(definition, meta_source.reads) { skip }
             ^body: definition.body ?? skip
-            ^_: sema_module_meta_inline(^body, meta_source, bytes, ^diagnostics)
+            ^_: sema_module_meta_inline(^tables, ^body, meta_source, bytes, ^diagnostics)
             if sema_module_meta_has_record(body, definition.name, meta_source.reads) {
-                sema_module_meta_record(^body, definition.name, sema_module_meta_doc_above(bytes, definition.span.start), meta_source, definition.name_span, ^diagnostics)
+                sema_module_meta_record(^tables, ^body, definition.name, sema_module_meta_doc_above(bytes, definition.span.start), meta_source, definition.name_span, ^diagnostics)
             }
             // copy: the module is rebuilt around its lowered body.
             ^module_item: definition.copy()
@@ -292,11 +297,11 @@ sema_module_meta_lower: fn(program: ^Program, declared_module: String, meta_sour
     if !sema_module_meta_wanted(program.items, declared_module) {
         return
     }
-    ^added: sema_module_meta_inline(^program.items, meta_source, text.bytes(), ^diagnostics)
+    ^added: sema_module_meta_inline(^program.tables, ^program.items, meta_source, text.bytes(), ^diagnostics)
     span: Span{start: 0, end: 0}
     if declared_module != "" {
         if sema_module_meta_has_record(program.items, sema_module_meta_leaf(declared_module), meta_source.reads) {
-            sema_module_meta_record(^program.items, sema_module_meta_leaf(declared_module), sema_module_meta_file_doc(text), meta_source, span, ^diagnostics)
+            sema_module_meta_record(^program.tables, ^program.items, sema_module_meta_leaf(declared_module), sema_module_meta_file_doc(text), meta_source, span, ^diagnostics)
             added = true
         }
     }

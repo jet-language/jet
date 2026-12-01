@@ -23,7 +23,6 @@ use jet_foundation.[
     OrFallback,
     PlaceAccess,
     Span,
-    Stmt,
     Symbol,
     SymbolID,
     SymbolKind,
@@ -38,9 +37,7 @@ use jet_foundation.[
     TTryConvert,
     Type,
     TypeTupleField,
-    ast_expr,
     ast_visit_expr,
-    expr_span,
     integer_bounds_exact,
     measure_literal_value,
     symbol_key_text,
@@ -53,6 +50,33 @@ use jet_foundation.[
     TextEdit,
     diagnostic_with_edit,
     checked_persistent_local,
+    StmtNode,
+    ast_add_expr_call_value,
+    ast_add_expr_field,
+    ast_add_expr_ident,
+    ast_add_expr_index,
+    ast_add_expr_int,
+    ast_add_expr_lambda,
+    ast_add_expr_place,
+    ast_over_expr,
+    ast_over_expr_binary,
+    ast_over_expr_call_value,
+    ast_over_expr_field,
+    ast_over_expr_ident,
+    ast_over_expr_index,
+    ast_over_expr_int,
+    ast_over_expr_kind,
+    ast_over_expr_lambda,
+    ast_over_expr_list_lit,
+    ast_over_expr_method_call,
+    ast_over_expr_or_fallback,
+    ast_over_expr_paren,
+    ast_over_expr_place,
+    ast_over_expr_span,
+    ast_over_expr_try,
+    ast_over_expr_tuple_lit,
+    ast_over_stmt_assign,
+    ast_over_stmt_kind,
 ]
 
 sema_stmt_destructure_names: fn(pattern: BindPattern) -> [BindName] {
@@ -254,15 +278,31 @@ sema_stmt_destructure_moves_field: fn(ty: Type, pattern: BindPattern, program: S
 // literal, a take or an explicit copy) moves every field out of it, so
 // `(a, b): f()` never copies a field. Only a place initializer (a name, field,
 // index or view) keeps its value and copies fields out.
-sema_stmt_destructure_init_is_temporary: fn(init: Expr) -> Bool {
-    if init == {
-        .Paren(inner, _, _) -> sema_stmt_destructure_init_is_temporary(inner)
-        .Try(inner, _, _, _, _, _) -> sema_stmt_destructure_init_is_temporary(inner)
-        .OrFallback(inner, _, _, _, _) -> sema_stmt_destructure_init_is_temporary(inner)
-        .Call(_, _) | .CallValue(_, _, _, _) | .MethodCall(_, _, _, _, _, _, _) -> true
-        .TupleLit(_, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .Copy(_, _, _) -> true
-        .Place(_, access, _, _) -> access == PlaceAccess.Take
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .If(_, _, _, _, _, _, _) | .Lambda(_, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
+sema_stmt_destructure_init_is_temporary: fn(tables: ASTTables, own: ASTTables, init: ExprNode) -> Bool {
+    if ast_over_expr_kind(tables, own, init) == {
+        .Paren -> {
+            paren_view: ast_over_expr_paren(tables, own, init)
+            inner: paren_view.value
+            sema_stmt_destructure_init_is_temporary(tables, own, inner)
+        }
+        .Try -> {
+            try_view: ast_over_expr_try(tables, own, init)
+            inner: try_view.value
+            sema_stmt_destructure_init_is_temporary(tables, own, inner)
+        }
+        .OrFallback -> {
+            or_fallback_view: ast_over_expr_or_fallback(tables, own, init)
+            inner: or_fallback_view.value
+            sema_stmt_destructure_init_is_temporary(tables, own, inner)
+        }
+        .Call | .CallValue | .MethodCall -> true
+        .TupleLit | .StructLit | .Copy -> true
+        .Place -> {
+            place_view: ast_over_expr_place(tables, own, init)
+            access: place_view.access
+            access == PlaceAccess.Take
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Field | .OptField | .OptMethodCall | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .If | .Lambda | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
     }
 }
 
@@ -281,13 +321,13 @@ sema_stmt_destructure_alias: fn(ty: Type, program: SemaProgramTables, environmen
     None
 }
 
-sema_stmt_check_destructure: fn(binding: Binding, pattern: BindPattern, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
+sema_stmt_check_destructure: fn(tables: ASTTables, binding: Binding, pattern: BindPattern, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
     if pattern == {
-        .Refutable(inner, fallback, names, span) -> return sema_stmt_check_refutable_binding(binding, inner, fallback, names, span, program, environment, ^check)
+        .Refutable(inner, fallback, names, span) -> return sema_stmt_check_refutable_binding(tables, binding, inner, fallback, names, span, program, environment, ^check)
         .Struct(_, _, _, _, _) | .List(_, _) | .Tuple(_, _) -> {}
     }
     before: check.diagnostics.len()
-    init: sema_check_expression(binding.init, None, program, environment, ^check) ?? {
+    init: sema_check_expression(tables, binding.init, None, program, environment, ^check) ?? {
         sema_stmt_destructure_recover(pattern, binding.mutable, program, environment, ^check)
         return None
     }
@@ -387,7 +427,8 @@ sema_stmt_check_destructure: fn(binding: Binding, pattern: BindPattern, program:
                     return None
                 }
             }
-            if binding.init == .ListLit(items, _, _) && items.len() != elements.len() {
+            if ast_over_expr_kind(tables, check.tables_own, binding.init) == .ListLit && ast_over_expr_list_lit(tables, check.tables_own, binding.init).elements.len() != elements.len() {
+                items: ast_over_expr_list_lit(tables, check.tables_own, binding.init).elements
                 sema_stmt_destructure_count(elements.len(), items.len(), false, true, pattern_span, ^check.diagnostics)
             }
             loop (index, _) in elements {
@@ -419,7 +460,8 @@ sema_stmt_check_destructure: fn(binding: Binding, pattern: BindPattern, program:
                 elements.len() != fields.len() -> {
                     sema_stmt_destructure_count(elements.len(), fields.len(), true, false, pattern_span, ^check.diagnostics)
                 }
-                binding.init == .TupleLit(items, _, _, _) && items.len() != elements.len() -> {
+                ast_over_expr_kind(tables, check.tables_own, binding.init) == .TupleLit && ast_over_expr_tuple_lit(tables, check.tables_own, binding.init).fields.len() != elements.len() -> {
+                    items: ast_over_expr_tuple_lit(tables, check.tables_own, binding.init).fields
                     sema_stmt_destructure_count(elements.len(), items.len(), true, true, pattern_span, ^check.diagnostics)
                 }
             }
@@ -435,7 +477,7 @@ sema_stmt_check_destructure: fn(binding: Binding, pattern: BindPattern, program:
                     if found == .Val(field) { by_name.push(field) }
                 }
                 if by_name.len() == fields.len() { fields = by_name } else {
-                    fixable: if binding.init == .Ident(_, _, id) { id != AST_NODE_GENERATED } else { true }
+                    fixable: if ast_over_expr_kind(tables, check.tables_own, binding.init) == .Ident { ast_over_expr_ident(tables, check.tables_own, binding.init).id != AST_NODE_GENERATED } else { true }
                     check.diagnostics.push(sema_stmt_tuple_destructure_by_name(elements, fields, ty, pattern_span, fixable))
                 }
             }
@@ -444,7 +486,7 @@ sema_stmt_check_destructure: fn(binding: Binding, pattern: BindPattern, program:
     }
     ^locals: [TLocal]{}
     ^binds: [TDestructureBinding]{}
-    ^move_fields: plain_fields && sema_stmt_destructure_init_is_temporary(binding.init)
+    ^move_fields: plain_fields && sema_stmt_destructure_init_is_temporary(tables, check.tables_own, binding.init)
     loop (index, name) in names {
         if index >= fields.len() { break }
         field: fields[index]
@@ -456,19 +498,27 @@ sema_stmt_check_destructure: fn(binding: Binding, pattern: BindPattern, program:
         projected_binding.name_span = local.span
         projected_binding.pattern = None
         projected_binding.ty = Val(field.ty)
+        // copy: every projected field reads the same initializer, and `fields` stays with the destructure
         projected_binding.init = if pattern == {
-            .List(_, _) -> Expr.Index{base: binding.init, index: Expr.Int{value: index, span: span, width: None, raw: None, id: AST_NODE_GENERATED}, span: span, kind: IndexKind.List, id: AST_NODE_GENERATED}
-            .Struct(_, _, _, _, _) | .Tuple(_, _) | .Refutable(_, _, _, _) -> Expr.Field{base: binding.init, member: field.name, span: span, id: AST_NODE_GENERATED}
+            .List(_, _) -> {
+                element: ast_add_expr_int(^check.tables_own, index, span, None, None, AST_NODE_GENERATED)
+                // copy: `ast_add_expr_index` stores its own `binding.init`; the caller keeps `binding`.
+                ast_add_expr_index(^check.tables_own, binding.init.copy(), element, span, IndexKind.List, AST_NODE_GENERATED)
+            }
+            // copy: `ast_add_expr_field` stores its own `binding.init`; the caller keeps `binding`.
+            .Struct(_, _, _, _, _) | .Tuple(_, _) | .Refutable(_, _, _, _) -> ast_add_expr_field(^check.tables_own, binding.init.copy(), field.name.move(), span, AST_NODE_GENERATED)
         }
         may_hold_view: sema_stmt_type_may_hold_view(program, environment.module_identity, field.ty)
-        if !sema_stmt_record_binding_views(projected_binding, field.ty, may_hold_view, check.scopes, ^check.state, ^check.context, ^check.diagnostics) {
+        if !sema_stmt_record_binding_views(tables, ^check.tables_own, projected_binding, field.ty, may_hold_view, check.scopes, ^check.state, ^check.context, ^check.diagnostics) {
             return None
         }
         if sema_stmt_destructure_moves_field(field.ty, pattern, program, environment, check) { move_fields = true }
     }
-    if binding.init == .Ident(name, _, _) {
+    if ast_over_expr_kind(tables, check.tables_own, binding.init) == .Ident {
+        ident_view: ast_over_expr_ident(tables, check.tables_own, binding.init)
+        name: ident_view.name
         source: sema_scope_resolve(check.scopes, name) ?? return None
-        if source.kind != SymbolKind.Parameter && !sema_stmt_move_direct(binding.init, program, environment, ^check, "the destructuring binding") {
+        if source.kind != SymbolKind.Parameter && !sema_stmt_move_direct(tables, binding.init, program, environment, ^check, "the destructuring binding") {
             return None
         }
     }
@@ -558,28 +608,38 @@ sema_stmt_bind_name_local: fn(element: BindName) -> String {
 
 // True when the initializer is itself a call of one of Fixed's constructors
 // (sema_call_memory_fixed_constructor).
-sema_stmt_init_is_fixed_constructor: fn(init: Expr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
-    if init == .MethodCall(receiver, method, _, _, _, _, _) { return sema_call_memory_fixed_constructor(receiver, method, program, environment, check) }
+sema_stmt_init_is_fixed_constructor: fn(tables: ASTTables, init: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+    if ast_over_expr_kind(tables, check.tables_own, init) == .MethodCall {
+        method_call_view: ast_over_expr_method_call(tables, check.tables_own, init)
+        return sema_call_memory_fixed_constructor(tables, method_call_view.receiver, method_call_view.method, program, environment, check)
+    }
     false
 }
 
-sema_stmt_install_binding_loop_label: fn(expr: Expr, name: String, name_span: Span) -> Expr {
-    if expr == {
-        .CallValue(callee, args, span, _) -> {
+sema_stmt_install_binding_loop_label: fn(tables: ASTTables, own: ^ASTTables, expr: ExprNode, name: String, name_span: Span) -> ExprNode {
+    if ast_over_expr_kind(tables, own, expr) == {
+        .CallValue -> {
+            call_value_view: ast_over_expr_call_value(tables, own, expr)
+            callee: call_value_view.callee
+            args: call_value_view.args.move()
+            span: call_value_view.span
             if args.len() == 0 {
-                if callee == {
-                    .Lambda(lambda, _) -> {
+                if ast_over_expr_kind(tables, own, callee) == {
+                    .Lambda -> {
+                        lambda_view: ast_over_expr_lambda(tables, own, callee)
+                        lambda: lambda_view.lambda.move()
                         ^updated_lambda: lambda
                         if updated_lambda.meta.result_loop || updated_lambda.meta.collecting_loop {
                             updated_lambda.meta.loop_label = Val(NamedSpan{name: name, span: name_span})
-                            return Expr.CallValue{callee: Expr.Lambda{lambda: updated_lambda, id: AST_NODE_GENERATED}, args: args, span: span, id: AST_NODE_GENERATED}
+                            labeled: ast_add_expr_lambda(^own, updated_lambda, AST_NODE_GENERATED)
+                            return ast_add_expr_call_value(^own, labeled, args, span, AST_NODE_GENERATED)
                         }
                     }
-                    .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
+                    .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
                 }
             }
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
     }
     // copy: the labeled expression is a new owned Expr. For other kinds it equals `expr`, the
     // caller's AST node (a read parameter), which the caller keeps.
@@ -600,19 +660,19 @@ sema_stmt_declare_unchecked_binding: fn(binding: Binding, program: SemaProgramTa
     ^_: sema_scope_declare_local(^check.scopes, symbol, key, binding.mutable, AccessConvention.Read, None, binding.string_view)
 }
 
-sema_stmt_check_binding: fn(binding: Binding, lambda_escapes: Bool?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
+sema_stmt_check_binding: fn(tables: ASTTables, binding: Binding, lambda_escapes: Bool?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
     loop marker in binding.markers {
-        if marker.name == MARKER_META && !marker.negated && sema_marker_rules_check_rule_signature(marker, program, environment, ^check) {
-            sema_marker_rules_check_local_meta(marker, ^check.diagnostics)
+        if marker.name == MARKER_META && !marker.negated && sema_marker_rules_check_rule_signature(tables, marker, program, environment, ^check) {
+            sema_marker_rules_check_local_meta(tables, check.tables_own, marker, ^check.diagnostics)
         }
     }
-    if sema_ownership_report_lending_view_escape(binding.init, "be stored in a binding", ^check) {
+    if sema_ownership_report_lending_view_escape(tables, binding.init, "be stored in a binding", ^check) {
         return None
     }
     // `y: x` would move an arena view to a new, possibly longer-lived
     // binding. The escape is the binding's one fault: the name is declared
     // unchecked, so the move out of the arena slot reports no second E0201.
-    if sema_ownership_report_arena_view_escape(^check, binding.init, "be stored in another binding") {
+    if sema_ownership_report_arena_view_escape(tables, ^check, binding.init, "be stored in another binding") {
         sema_stmt_declare_unchecked_binding(binding, program, environment, ^check)
         return None
     }
@@ -620,32 +680,33 @@ sema_stmt_check_binding: fn(binding: Binding, lambda_escapes: Bool?, program: Se
     if binding.arena_view { return None }
     // A lambda is already its value, and a function is no compile-time data:
     // `name: #run { () -> … }` binds the lambda as a runtime binding does.
-    if binding.is_comptime && !(binding.init == .Lambda(_, _)) {
-        return sema_stmt_check_prepared_binding(binding, program, environment, ^check)
+    if binding.is_comptime && !(ast_over_expr_kind(tables, check.tables_own, binding.init) == .Lambda) {
+        return sema_stmt_check_prepared_binding(tables, binding, program, environment, ^check)
     }
     if binding.pattern == .Val(pattern) {
-        statement: sema_stmt_check_destructure(binding, pattern, program, environment, ^check)
+        statement: sema_stmt_check_destructure(tables, binding, pattern, program, environment, ^check)
         if statement != None {
             loop name in sema_stmt_destructure_names(pattern) {
                 local_name: if name.rename == .Val(rename) { rename.name } else { name.name }
                 index: sema_scope_resolve_index(check.scopes, local_name) ?? skip
-                sema_ownership_note_frozen_binding(^check.state, check.scopes.bindings[index].symbol.id, binding.init, check.scopes)
+                sema_ownership_note_frozen_binding(tables, check.tables_own, ^check.state, check.scopes.bindings[index].symbol.id, binding.init, check.scopes)
             }
         }
         return statement
     }
     // E0804: a lambda stored in a binding can't call itself through that name.
-    if binding.init == .Lambda(lambda, _) && sema_ownership_last_use_expr(binding.init, binding.name) {
+    if ast_over_expr_kind(tables, check.tables_own, binding.init) == .Lambda && sema_ownership_last_use_expr(tables, check.tables_own, binding.init, binding.name) {
+        lambda: ast_over_expr_lambda(tables, check.tables_own, binding.init).lambda
         check.diagnostics.push(sema_error("E0804", lambda.span, "a lambda can't call itself as `{binding.name}`", "short functions stored in a binding can't recurse in v1", "write a named `fn` instead of assigning the lambda to `{binding.name}`"))
     }
-    sema_copy_site_check_borrowed_binding(binding, program, environment, ^check)
-    ^binding_expr: sema_stmt_install_binding_loop_label(binding.init, binding.name, binding.name_span)
+    sema_copy_site_check_borrowed_binding(tables, binding, program, environment, ^check)
+    ^binding_expr: sema_stmt_install_binding_loop_label(tables, ^check.tables_own, binding.init, binding.name, binding.name_span)
     // An immutable binding of a bare range place is a read window into its
     // source, typed `View<T>`.
-    if !binding.mutable && sema_stmt_is_bare_range_place(binding.init, check.scopes, check.state) {
-        binding_expr = Expr.Place{value: binding_expr, access: PlaceAccess.Read, span: expr_span(binding.init), id: AST_NODE_GENERATED}
+    if !binding.mutable && sema_stmt_is_bare_range_place(tables, check.tables_own, binding.init, check.scopes, check.state) {
+        binding_expr = ast_add_expr_place(^check.tables_own, binding_expr, PlaceAccess.Read, ast_over_expr_span(tables, check.tables_own, binding.init), AST_NODE_GENERATED)
     }
-    range_head: sema_stmt_range_conversion_head(binding.init, program, environment, ^check)
+    range_head: sema_stmt_range_conversion_head(tables, binding.init, program, environment, ^check)
     fact_start: check.context.call_facts.len()
     reference_start: check.context.name_references.len()
     node_start: check.context.arena.tree.nodes.len()
@@ -653,7 +714,7 @@ sema_stmt_check_binding: fn(binding: Binding, lambda_escapes: Bool?, program: Se
     check.context.binding_initializer = true
     // A Fixed constructor is allowed only as the whole initializer.
     previous_fixed_constructor: check.context.allow_fixed_constructor
-    check.context.allow_fixed_constructor = sema_stmt_init_is_fixed_constructor(binding.init, program, environment, check)
+    check.context.allow_fixed_constructor = sema_stmt_init_is_fixed_constructor(tables, binding.init, program, environment, check)
     // A task spawned by this initializer records its binding for the
     // `.detach()` refusals.
     previous_binding_name: check.context.taskgroups.binding_name
@@ -661,8 +722,8 @@ sema_stmt_check_binding: fn(binding: Binding, lambda_escapes: Bool?, program: Se
     // A place-view initializer's overlap with the live views is checked when
     // the binding records its view, naming the binding.
     deferred_before: check.state.deferred_view_opens.len()
-    if sema_stmt_binding_is_place_view(binding_expr) {
-        check.state.deferred_view_opens.push(expr_span(binding_expr))
+    if sema_stmt_binding_is_place_view(tables, check.tables_own, binding_expr) {
+        check.state.deferred_view_opens.push(ast_over_expr_span(tables, check.tables_own, binding_expr))
     }
     // A declared type (a generated binding's) resolves in this module's scope,
     // so an alias-qualified name such as `crypto.Secret` names its nominal. A
@@ -670,7 +731,7 @@ sema_stmt_check_binding: fn(binding: Binding, lambda_escapes: Bool?, program: Se
     // (Expressions/NumberNames.jet).
     declared: if binding.ty == .Val(written) { Val(sema_expr_expected_type(written, environment, program)) } else if binding.mutable { sema_expr_number_retype(binding.name_span, check.context.number_retypes_known) } else { None }
     init_diagnostic_start: check.diagnostics.len()
-    checked_init: if range_head == .Val(head) { sema_stmt_check_range_conversion(binding.init, head, declared, program, environment, ^check) } else { sema_check_expression_with_lambda_escapes(binding_expr, declared, program, environment, ^check, lambda_escapes) }
+    checked_init: if range_head == .Val(head) { sema_stmt_check_range_conversion(tables, binding.init, head, declared, program, environment, ^check) } else { sema_check_expression_with_lambda_escapes(tables, binding_expr, declared, program, environment, ^check, lambda_escapes) }
     loop check.state.deferred_view_opens.len() > deferred_before {
         ^_: check.state.deferred_view_opens.pop()
     }
@@ -684,26 +745,26 @@ sema_stmt_check_binding: fn(binding: Binding, lambda_escapes: Bool?, program: Se
     // A body already reported (an unknown parameter type, say) has no
     // trustworthy last value to call lost.
     if binding.ty == None && check.diagnostics.len() == init_diagnostic_start {
-        sema_stmt_check_stored_lambda_result(binding, checked_value, ^check.diagnostics)
+        sema_stmt_check_stored_lambda_result(tables, check.tables_own, binding, checked_value, ^check.diagnostics)
     }
-    init: sema_stmt_owning_view_init(checked_value, binding, program, environment, ^check)
+    init: sema_stmt_owning_view_init(tables, checked_value, binding, program, environment, ^check)
     is_discard: binding.name == "_"
-    owned: if is_discard { true } else if !binding.mutable && sema_stmt_binding_reads_projection(binding.init, check.scopes) { sema_copy_site_check_view_binding(init, program, environment, ^check) } else { sema_copy_site_check_guard_owned(init, program, environment, ^check, false) }
-    if !owned || (binding.mutable && !is_discard && !sema_copy_site_refuse_borrowed_copy(binding.init, "the binding `{binding.name}`", program, environment, ^check)) {
+    owned: if is_discard { true } else if !binding.mutable && sema_stmt_binding_reads_projection(tables, check.tables_own, binding.init, check.scopes) { sema_copy_site_check_view_binding(tables, init, program, environment, ^check) } else { sema_copy_site_check_guard_owned(tables, init, program, environment, ^check, false) }
+    if !owned || (binding.mutable && !is_discard && !sema_copy_site_refuse_borrowed_copy(tables, binding.init, "the binding `{binding.name}`", program, environment, ^check)) {
         sema_stmt_declare_unchecked_binding(binding, program, environment, ^check)
         return None
     }
-    sema_copy_site_check_conditional(binding.init, declared, program, environment, ^check)
+    sema_copy_site_check_conditional(tables, binding.init, declared, program, environment, ^check)
     // An ExpiringSecret loan lives only while its `.with` callback runs.
     if sema_contains_expiring_secret_loan(init.ty) {
-        check.diagnostics.push(sema_error("E0201", expr_span(binding.init), "an ExpiringSecret loan cannot be stored", "the callback parameter is a temporary read-only loan that ends when `.with` returns", "use the loan inside the callback and store only a non-secret result"))
+        check.diagnostics.push(sema_error("E0201", ast_over_expr_span(tables, check.tables_own, binding.init), "an ExpiringSecret loan cannot be stored", "the callback parameter is a temporary read-only loan that ends when `.with` returns", "use the loan inside the callback and store only a non-secret result"))
     }
     // E2502: a line stream (`.lines()` on a file, stdin, or process reader) is
     // consumed only directly by a loop; binding it lets it escape loop
     // position.
     if init.ty == .Named(stream) && (stream == "FileLines" || stream == "StdinLines" || stream == "ProcessLines") {
         loop_name: if binding.name == "" { "line" } else { binding.name }
-        check.diagnostics.push(sema_error("E2502", expr_span(binding.init), "a line stream can only be used directly in a loop", "`.lines()` hands back a lazy line reader meant to be iterated in place; storing it in a name would let it leave the loop, where it has no use", "iterate it directly: `loop {loop_name} in handle.lines() {{ … }}`"))
+        check.diagnostics.push(sema_error("E2502", ast_over_expr_span(tables, check.tables_own, binding.init), "a line stream can only be used directly in a loop", "`.lines()` hands back a lazy line reader meant to be iterated in place; storing it in a name would let it leave the loop, where it has no use", "iterate it directly: `loop {loop_name} in handle.lines() {{ … }}`"))
     }
     // E1110: a value that holds a `Group` inside it could outlive the group's
     // owner.
@@ -714,10 +775,10 @@ sema_stmt_check_binding: fn(binding: Binding, lambda_escapes: Bool?, program: Se
     // local or parameter `String` binds a scope-bound zero-copy view into `s`;
     // a changeable binding keeps the owned result, since it may later be reassigned
     // an owned `String`. A `s.slice(..)` binding stays owned too.
-    view_sources: if binding.mutable || sema_string_view_is_slice_call(binding.init) { [SemaOwnershipPlace]{} } else { sema_string_view_call_sources(binding.init, check.scopes, check.state) }
+    view_sources: if binding.mutable || sema_string_view_is_slice_call(tables, check.tables_own, binding.init) { [SemaOwnershipPlace]{} } else { sema_string_view_call_sources(tables, check.tables_own, binding.init, check.scopes, check.state) }
     view_init: if view_sources.len() > 0 { sema_string_view_lower_init(init) } else { None }
     string_view: view_init != None
-    if !is_discard && !string_view && !sema_stmt_move_direct(binding_expr, program, environment, ^check, "the binding `{binding.name}`") {
+    if !is_discard && !string_view && !sema_stmt_move_direct(tables, binding_expr, program, environment, ^check, "the binding `{binding.name}`") {
         sema_stmt_declare_unchecked_binding(binding, program, environment, ^check)
         return None
     }
@@ -731,7 +792,7 @@ sema_stmt_check_binding: fn(binding: Binding, lambda_escapes: Bool?, program: Se
     // the build on, at every tier (tree_expr_fold_int).
     folded: if binding.mutable { None } else { tree_expr_fold_int(init) }
     bounds: if folded == .Val(number) { Val(integer_bounds_exact(number)) } else if binding.mutable { None } else { checked_cost_integer_bounds(init) }
-    number_literal: if binding.ty == None { sema_expr_number_literal_init(binding.init, check.scopes) } else { None }
+    number_literal: if binding.ty == None { sema_expr_number_literal_init(tables, binding.init, check.scopes, ^check.tables_own) } else { None }
     if !sema_scope_declare_local(^check.scopes, symbol, key, binding.mutable, AccessConvention.Read, bounds, string_view) {
         check.diagnostics.push(sema_already_defined(binding.name, binding.name_span))
         sema_stmt_shadow_refused_binding(symbol, key, binding.mutable, ^check)
@@ -745,7 +806,7 @@ sema_stmt_check_binding: fn(binding: Binding, lambda_escapes: Bool?, program: Se
     }
     // `name: root.field` / `name: root[i]` reads the
     // place through a view; an exact `name.move()` later would copy it (E0201).
-    if !binding.mutable && !string_view && sema_stmt_binding_reads_projection(binding.init, check.scopes) {
+    if !binding.mutable && !string_view && sema_stmt_binding_reads_projection(tables, check.tables_own, binding.init, check.scopes) {
         sema_scope_mark_place_alias(^check.scopes, binding.name)
     }
     if !binding.mutable && binding.sigil_span != None {
@@ -759,10 +820,12 @@ sema_stmt_check_binding: fn(binding: Binding, lambda_escapes: Bool?, program: Se
             sema_scope_mark_unit_magnitude(^check.scopes, binding.name, magnitude)
         }
     }
-    sema_ownership_note_frozen_binding(^check.state, symbol.id, binding.init, check.scopes)
+    sema_ownership_note_frozen_binding(tables, check.tables_own, ^check.state, symbol.id, binding.init, check.scopes)
     // A bound lambda that takes a capture runs once; one that writes a
     // capture changes it at each call.
-    if binding.init == .Lambda(bound_lambda, _) {
+    if ast_over_expr_kind(tables, check.tables_own, binding.init) == .Lambda {
+        lambda_view: ast_over_expr_lambda(tables, check.tables_own, binding.init)
+        bound_lambda: lambda_view.lambda
         sema_ownership_bind_once_lambda(^check.state, bound_lambda.span, key)
     }
     if init.kind == .Lambda(checked_lambda) && checked_lambda.capture_facts.mutable.len() > 0 {
@@ -778,7 +841,9 @@ sema_stmt_check_binding: fn(binding: Binding, lambda_escapes: Bool?, program: Se
         closure: sema_comptime_reflection_closure_info(graph, ^check.context.type_delta, environment.module_identity, binding.name, binding.name_span, reflected_lambda, closure_location, environment.source_file)
         sema_scope_mark_closure(^check.scopes, binding.name, closure)
     }
-    if binding.init == .Lambda(captured_lambda, _) {
+    if ast_over_expr_kind(tables, check.tables_own, binding.init) == .Lambda {
+        lambda_view: ast_over_expr_lambda(tables, check.tables_own, binding.init)
+        captured_lambda: lambda_view.lambda
         if init.kind == .Lambda(viewing_lambda) {
             sema_ownership_bind_closure_captures(^check.state, key, captured_lambda.span, viewing_lambda.captures, viewing_lambda.capture_facts, check.scopes)
         }
@@ -787,7 +852,7 @@ sema_stmt_check_binding: fn(binding: Binding, lambda_escapes: Bool?, program: Se
     if binding.name == "_" {
         sema_single_use_check_discard(init.ty, binding.name_span, environment, program, ^check.diagnostics)
         if sema_expr_unwrap_tag(init.ty) == .Result(_, _) {
-            check.diagnostics.push(sema_error("E0402", expr_span(binding.init), "a `Result` value can't be discarded into `_`", "a fallible result carries an error that must be handled or explicitly dropped with a reason", "handle it with `!` or `!!`, or write `.drop(\"reason\")` to intentionally discard"))
+            check.diagnostics.push(sema_error("E0402", ast_over_expr_span(tables, check.tables_own, binding.init), "a `Result` value can't be discarded into `_`", "a fallible result carries an error that must be handled or explicitly dropped with a reason", "handle it with `!` or `!!`, or write `.drop(\"reason\")` to intentionally discard"))
         }
         // An ordinary fallible call already propagates its failure in statement
         // position, so its Unit success has nothing to bind.
@@ -808,14 +873,14 @@ sema_stmt_check_binding: fn(binding: Binding, lambda_escapes: Bool?, program: Se
     // is new storage: the binding holds no window into the view's source.
     owned_copy: init.kind == .MaterializeView(_)
     may_hold_view: sema_stmt_type_may_hold_view(program, environment.module_identity, init.ty)
-    if !owned_copy && !sema_stmt_record_binding_views(binding, init.ty, may_hold_view, check.scopes, ^check.state, ^check.context, ^check.diagnostics) {
+    if !owned_copy && !sema_stmt_record_binding_views(tables, ^check.tables_own, binding, init.ty, may_hold_view, check.scopes, ^check.state, ^check.context, ^check.diagnostics) {
         if !sema_has_error_since(check.diagnostics, view_diagnostics_before) {
             sema_check_unsupported(^check.context, "the view held by `{binding.name}` (offset {binding.name_span.start}) could not be recorded")
         }
         return None
     }
-    if !owned_copy && binding.init == .Field(_, _, _, _) {
-        sema_ownership_retire_view_mut_source(^check.state, binding.init, init.ty, Val(symbol.id), "the binding `{binding.name}`", check.scopes)
+    if !owned_copy && ast_over_expr_kind(tables, check.tables_own, binding.init) == .Field {
+        sema_ownership_retire_view_mut_source(tables, check.tables_own, ^check.state, binding.init, init.ty, Val(symbol.id), "the binding `{binding.name}`", check.scopes)
     }
     if string_view && !sema_string_view_record_binding(^check, binding.name, binding.name_span, view_sources) {
         if !sema_has_error_since(check.diagnostics, view_diagnostics_before) {
@@ -832,12 +897,12 @@ sema_stmt_check_binding: fn(binding: Binding, lambda_escapes: Bool?, program: Se
     // The view is a borrowed text place; its source type stays `String`.
     if string_view { let_ty = TLetTy.StrView }
     ^stored: view_init ?? init
-    ^span: Span{start: binding.name_span.start, end: expr_span(binding.init).end}
+    ^span: Span{start: binding.name_span.start, end: ast_over_expr_span(tables, check.tables_own, binding.init).end}
     if folded == .Val(number) {
         stored = sema_tree_node(init.ty, TExprKind.IntLit{value: number, width: None}, init.span)
     } else if !binding.mutable && !string_view && binding.name != "_" {
         // Computed while compiling when it can be (Comptime/LocalValues.jet).
-        computed: sema_comptime_local_value(binding.name, binding.name_span, binding.init, stored, fact_start, reference_start, node_start, program, environment, ^check)
+        computed: sema_comptime_local_value(tables, binding.name, binding.name_span, binding.init, stored, fact_start, reference_start, node_start, program, environment, ^check)
         if computed.value == .Val(value) {
             stored = value
             // A call spans only its name, so the statement of a landed
@@ -860,12 +925,16 @@ sema_stmt_check_binding: fn(binding: Binding, lambda_escapes: Bool?, program: Se
 // read-view initializer (a `View<T>`, or a zero-copy string window such as
 // `s.trim()`) materializes one owned copy (`[T]`, `String`) under the default
 // copy policy. A binding declared `View`/`ViewMut` keeps the view.
-sema_stmt_owning_view_init: fn(init: ^^TExpr, binding: Binding, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr {
+sema_stmt_owning_view_init: fn(tables: ASTTables, init: ^^TExpr, binding: Binding, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr {
     declared_view: if binding.ty == .Val(.Apply(name, _)) { name == "View" || name == "ViewMut" } else { false }
-    value_if: if binding.init == {
-        .If(_, _, _, _, _, _, _) -> true
-        .Paren(inner, _, _) -> inner == .If(_, _, _, _, _, _, _)
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
+    value_if: if ast_over_expr_kind(tables, check.tables_own, binding.init) == {
+        .If -> true
+        .Paren -> {
+            paren_view: ast_over_expr_paren(tables, check.tables_own, binding.init)
+            inner: paren_view.value
+            ast_over_expr_kind(tables, check.tables_own, inner) == .If
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
     }
     if check.scopes.copies_explicit || declared_view || !(binding.mutable || value_if) {
         return init
@@ -887,24 +956,45 @@ sema_stmt_owning_view_init: fn(init: ^^TExpr, binding: Binding, program: SemaPro
 // reads it through a view. A whole name (`x: y`) is the share-or-move rule
 // instead, and a range (`xs[a..b]`) is already a typed View. A type, module
 // or import path (`Mode.Off`, `encoding.DataEvent.Null`) builds a new value.
-sema_stmt_binding_reads_projection: fn(init: Expr, scopes: SemaScopeTable) -> Bool {
-    if init == {
-        .Paren(inner, _, _) -> sema_stmt_binding_reads_projection(inner, scopes)
+sema_stmt_binding_reads_projection: fn(tables: ASTTables, own: ASTTables, init: ExprNode, scopes: SemaScopeTable) -> Bool {
+    if ast_over_expr_kind(tables, own, init) == {
+        .Paren -> {
+            paren_view: ast_over_expr_paren(tables, own, init)
+            inner: paren_view.value
+            sema_stmt_binding_reads_projection(tables, own, inner, scopes)
+        }
         // `name: root.field ?? return …`: a diverging fallback leaves the
         // payload read through the same view (probe: `name.move()` copies it).
-        .OrFallback(value, fallback, _, _, _) -> if fallback == {
-            .Value(_) | .Block(_, _, _) -> false
-            .Return(_, _) | .Panic(_, _) | .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> sema_stmt_binding_reads_projection(value, scopes)
+        .OrFallback -> {
+            or_fallback_view: ast_over_expr_or_fallback(tables, own, init)
+            value: or_fallback_view.value
+            fallback: or_fallback_view.fallback
+            if fallback == {
+                .Value(_) | .Block(_, _, _) -> false
+                .Return(_, _) | .Panic(_, _) | .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> sema_stmt_binding_reads_projection(tables, own, value, scopes)
+            }
         }
-        .Field(base, _, _, _) | .Index(base, _, _, _, _) -> {
-            root: sema_stmt_for_in_expr_root_ident(base) ?? return false
+        .Field -> {
+            field_view: ast_over_expr_field(tables, own, init)
+            base: field_view.base
+            root: sema_stmt_for_in_expr_root_ident(tables, own, base) ?? return false
             index: sema_scope_resolve_index(scopes, root) ?? return false
             if scopes.bindings[index].symbol.kind == {
                 .Local | .Parameter | .Constant -> true
                 .Module | .Function | .Type | .Trait | .Impl | .Field | .Variant | .Import | .Foreign | .Label -> false
             }
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
+        .Index -> {
+            index_view: ast_over_expr_index(tables, own, init)
+            base: index_view.base
+            root: sema_stmt_for_in_expr_root_ident(tables, own, base) ?? return false
+            index: sema_scope_resolve_index(scopes, root) ?? return false
+            if scopes.bindings[index].symbol.kind == {
+                .Local | .Parameter | .Constant -> true
+                .Module | .Function | .Type | .Trait | .Impl | .Field | .Variant | .Import | .Foreign | .Label -> false
+            }
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
     }
 }
 
@@ -912,10 +1002,16 @@ sema_stmt_binding_reads_projection: fn(init: Expr, scopes: SemaScopeTable) -> Bo
 // type's numeric conversion (`Severity.from_int(raw)`). Its Result stays
 // visible to the binding, which reports a runtime value; an inline range
 // conversion reports in its own call check.
-sema_stmt_range_conversion_head: fn(init: Expr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> String? {
-    if init == .MethodCall(receiver, method, _, _, _, args, _) {
+sema_stmt_range_conversion_head: fn(tables: ASTTables, init: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> String? {
+    if ast_over_expr_kind(tables, check.tables_own, init) == .MethodCall {
+        method_call_view: ast_over_expr_method_call(tables, check.tables_own, init)
+        receiver: method_call_view.receiver
+        method: method_call_view.method
+        args: method_call_view.args
         if args.len() != 1 { return None }
-        if receiver == .Ident(name, _, _) {
+        if ast_over_expr_kind(tables, check.tables_own, receiver) == .Ident {
+            ident_view: ast_over_expr_ident(tables, check.tables_own, receiver)
+            name: ident_view.name.move()
             facts: sema_expr_distinct_facts(Type.Named{name: name}, program, environment, ^check) ?? return None
             if facts.range != None && sema_call_distinct_numeric_row(facts.base, method) != None {
                 return Val(name)
@@ -925,11 +1021,14 @@ sema_stmt_range_conversion_head: fn(init: Expr, program: SemaProgramTables, envi
     None
 }
 
-sema_stmt_check_range_conversion: fn(init: Expr, head: String, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    value: sema_check_expression_carrier(init, None, program, environment, ^check) ?? return None
+sema_stmt_check_range_conversion: fn(tables: ASTTables, init: ExprNode, head: String, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    value: sema_check_expression_carrier(tables, init, None, program, environment, ^check) ?? return None
     if sema_expr_unwrap_tag(value.ty) == .Result(success, _) {
-        if init == .MethodCall(_, method, _, _, _, args, _) {
-            check.diagnostics.push(sema_range_runtime_conversion(head, method, expr_span(args[0].expr)))
+        if ast_over_expr_kind(tables, check.tables_own, init) == .MethodCall {
+            method_call_view: ast_over_expr_method_call(tables, check.tables_own, init)
+            method: method_call_view.method
+            args: method_call_view.args
+            check.diagnostics.push(sema_range_runtime_conversion(head, method, ast_over_expr_span(tables, check.tables_own, args[0].expr)))
         }
         return Val(TExpr{ty: success, kind: value.kind, span: value.span})
     }
@@ -998,10 +1097,11 @@ sema_stmt_module_uses_core_mem: fn(program: SemaProgramTables, environment: Sema
 // Record one written slot of a fixed `Type{ uninit }` list. Only a
 // literal in-range index proves a slot; the fact ends once every slot is
 // written.
-sema_stmt_uninit_note_slot_write: fn(state: ^SemaOwnershipState, fact: SemaOwnershipUninitFact, index: Expr) {
+sema_stmt_uninit_note_slot_write: fn(tables: ASTTables, own: ASTTables, state: ^SemaOwnershipState, fact: SemaOwnershipUninitFact, index: ExprNode) {
     ^initialized: [Int]{}
     loop written in fact.initialized { initialized.push(written) }
-    if fact.fixed_len == .Val(length) && index == .Int(slot, _, _, _, _) {
+    if fact.fixed_len == .Val(length) && ast_over_expr_kind(tables, own, index) == .Int {
+        slot: ast_over_expr_int(tables, own, index).value
         if slot >= 0 && slot < length && !initialized.contains(slot) { initialized.push(slot) }
         if initialized.len() == length {
             return
@@ -1031,32 +1131,44 @@ sema_stmt_uninit_fill_loop: fn(state: ^SemaOwnershipState, scopes: SemaScopeTabl
 // value holds no branch or fallback that could leave the pass before the
 // write. When the index is a variable the loop body could change, the value
 // holds no call or lambda either.
-sema_stmt_uninit_fill_write: fn(tables: ASTTables, statement: Stmt, index_name: String, index_mutable: Bool) -> String? {
-    if statement == .Assign(target, op, _, value) {
+sema_stmt_uninit_fill_write: fn(tables: ASTTables, own: ASTTables, statement: StmtNode, index_name: String, index_mutable: Bool) -> String? {
+    if ast_over_stmt_kind(tables, own, statement) == .Assign {
+        assign_view: ast_over_stmt_assign(tables, own, statement)
+        target: assign_view.target
+        op: assign_view.op
+        value: assign_view.value
         if op != None { return None }
         ^leaves: [Bool]{}
-        ast_visit_expr(tables, value, fn(expression: ExprNode) { sema_stmt_uninit_fill_note_exit(^leaves, ast_expr(tables, expression), index_mutable) })
+        ast_visit_expr(tables, own, value, fn(expression: ExprNode) { sema_stmt_uninit_fill_note_exit(tables, own, ^leaves, ast_over_expr(tables, own, expression), index_mutable) })
         if leaves.len() > 0 { return None }
-        if target == .Index(base, index, _, _) && base == .Ident(root, _, _) && index == .Ident(name, _, _) {
+        if target == .Index(base, index, _, _) && ast_over_expr_kind(tables, own, base) == .Ident && ast_over_expr_kind(tables, own, index) == .Ident {
+            root: ast_over_expr_ident(tables, own, base).name
+            name: ast_over_expr_ident(tables, own, index).name
             if name == index_name && root != index_name { return Val(root) }
         }
     }
     None
 }
 
-sema_stmt_uninit_fill_note_exit: fn(leaves: ^[Bool], expression: Expr, calls: Bool) {
-    if expression == .If(_, _, _, _, _, _, _) || expression == .OrFallback(_, _, _, _, _) {
+sema_stmt_uninit_fill_note_exit: fn(tables: ASTTables, own: ASTTables, leaves: ^[Bool], expression: ExprNode, calls: Bool) {
+    if ast_over_expr_kind(tables, own, expression) == .If || ast_over_expr_kind(tables, own, expression) == .OrFallback {
         leaves.push(true)
     }
-    if calls && (expression == .Call(_, _) || expression == .MethodCall(_, _, _, _, _, _, _) || expression == .OptMethodCall(_, _, _, _, _, _, _) || expression == .Lambda(_, _)) {
+    if calls && (ast_over_expr_kind(tables, own, expression) == .Call || ast_over_expr_kind(tables, own, expression) == .MethodCall || ast_over_expr_kind(tables, own, expression) == .OptMethodCall || ast_over_expr_kind(tables, own, expression) == .Lambda) {
         leaves.push(true)
     }
 }
 
 // The pass count of `index < bound` or `index <= bound` from an index that
 // starts at 0.
-sema_stmt_uninit_fill_bound: fn(condition: Expr, index_name: String) -> Int? {
-    if condition == .Binary(op, left, right, _, _) && left == .Ident(name, _, _) && right == .Int(bound, _, _, _, _) && name == index_name {
+sema_stmt_uninit_fill_bound: fn(tables: ASTTables, own: ASTTables, condition: ExprNode, index_name: String) -> Int? {
+    if ast_over_expr_kind(tables, own, condition) != .Binary { return None }
+    binary_view: ast_over_expr_binary(tables, own, condition)
+    op: binary_view.op
+    left: binary_view.left
+    right: binary_view.right
+    if ast_over_expr_kind(tables, own, left) == .Ident && ast_over_expr_kind(tables, own, right) == .Int && ast_over_expr_ident(tables, own, left).name == index_name {
+        bound: ast_over_expr_int(tables, own, right).value
         if op == BinOp.Lt { return Val(bound) }
         if op == BinOp.Le { return Val(bound + 1) }
     }
@@ -1065,15 +1177,16 @@ sema_stmt_uninit_fill_bound: fn(condition: Expr, index_name: String) -> Int? {
 
 // `loop index in 0..<count { root[index] = value … }`: the index is fixed
 // for each pass, and no `break` cuts the passes short.
-sema_stmt_uninit_fill_range: fn(tables: ASTTables, state: ^SemaOwnershipState, scopes: SemaScopeTable, index_name: String, start: Expr, end: Expr, step: Expr?, exclusive: Bool, body: [Stmt]) {
+sema_stmt_uninit_fill_range: fn(tables: ASTTables, own: ASTTables, state: ^SemaOwnershipState, scopes: SemaScopeTable, index_name: String, start: ExprNode, end: ExprNode, step: ExprNode?, exclusive: Bool, body: [StmtNode]) {
     if state.uninit.len() == 0 || step != None || body.len() == 0 {
         return
     }
-    if start == .Int(first, _, _, _, _) && end == .Int(last, _, _, _, _) && first == 0 {
-        if sema_stmt_refutable_loop_body_can_break(body) {
+    if ast_over_expr_kind(tables, own, start) == .Int && ast_over_expr_kind(tables, own, end) == .Int && ast_over_expr_int(tables, own, start).value == 0 {
+        last: ast_over_expr_int(tables, own, end).value
+        if sema_stmt_refutable_loop_body_can_break(tables, own, body) {
             return
         }
-        root: sema_stmt_uninit_fill_write(tables, body[0], index_name, false) ?? return
+        root: sema_stmt_uninit_fill_write(tables, own, body[0], index_name, false) ?? return
         sema_stmt_uninit_fill_loop(^state, scopes, root, if exclusive { last } else { last + 1 })
     }
 }
@@ -1082,29 +1195,33 @@ sema_stmt_uninit_fill_range: fn(tables: ASTTables, state: ^SemaOwnershipState, s
 // the same loop as `^index: 0` then `loop index < count { root[index] =
 // value; index += 1 }`: the body is only the write (and the step), so the
 // index changes nowhere else.
-sema_stmt_uninit_fill_counted: fn(tables: ASTTables, state: ^SemaOwnershipState, scopes: SemaScopeTable, start: Binding, condition: Expr, step: Stmt?, body: [Stmt]) {
+sema_stmt_uninit_fill_counted: fn(tables: ASTTables, own: ASTTables, state: ^SemaOwnershipState, scopes: SemaScopeTable, start: Binding, condition: ExprNode, step: StmtNode?, body: [StmtNode]) {
     if state.uninit.len() == 0 {
         return
     }
-    if start.pattern == None && start.init == .Int(first, _, _, _, _) && first == 0 {
-        count: sema_stmt_uninit_fill_bound(condition, start.name) ?? return
+    if start.pattern == None && ast_over_expr_kind(tables, own, start.init) == .Int && ast_over_expr_int(tables, own, start.init).value == 0 {
+        count: sema_stmt_uninit_fill_bound(tables, own, condition, start.name) ?? return
         ^passes: 1
         if step == None { passes = 2 }
         if body.len() != passes {
             return
         }
-        stepped: if step == .Val(given) { sema_stmt_uninit_fill_steps(given, start.name) } else { sema_stmt_uninit_fill_steps(body[1], start.name) }
+        stepped: if step == .Val(given) { sema_stmt_uninit_fill_steps(tables, own, given, start.name) } else { sema_stmt_uninit_fill_steps(tables, own, body[1], start.name) }
         if !stepped {
             return
         }
-        root: sema_stmt_uninit_fill_write(tables, body[0], start.name, true) ?? return
+        root: sema_stmt_uninit_fill_write(tables, own, body[0], start.name, true) ?? return
         sema_stmt_uninit_fill_loop(^state, scopes, root, count)
     }
 }
 
 // `index += 1`.
-sema_stmt_uninit_fill_steps: fn(statement: Stmt, index_name: String) -> Bool {
-    if statement == .Assign(target, op, _, amount) && target == .Local(name, _) && amount == .Int(one, _, _, _, _) {
+sema_stmt_uninit_fill_steps: fn(tables: ASTTables, own: ASTTables, statement: StmtNode, index_name: String) -> Bool {
+    if ast_over_stmt_kind(tables, own, statement) != .Assign { return false }
+    assign_view: ast_over_stmt_assign(tables, own, statement)
+    if assign_view.target == .Local(name, _) && ast_over_expr_kind(tables, own, assign_view.value) == .Int {
+        op: assign_view.op
+        one: ast_over_expr_int(tables, own, assign_view.value).value
         return name == index_name && op == (Val(BinOp.Add)) && one == 1
     }
     false
@@ -1112,11 +1229,14 @@ sema_stmt_uninit_fill_steps: fn(statement: Stmt, index_name: String) -> Bool {
 
 // A name a write parameter receives does not prove the callee writes every
 // value, so the binding stays unwritten (E0420).
-sema_stmt_uninit_write_arg: fn(arg: CallArg, check: ^SemaBodyCheck) {
+sema_stmt_uninit_write_arg: fn(tables: ASTTables, arg: CallArg, check: ^SemaBodyCheck) {
     if check.state.uninit.len() == 0 {
         return
     }
-    if arg.expr == .Ident(name, span, _) && sema_scope_resolve_index(check.scopes, name) == .Val(index) {
+    if ast_over_expr_kind(tables, check.tables_own, arg.expr) == .Ident && sema_scope_resolve_index(check.scopes, ast_over_expr_ident(tables, check.tables_own, arg.expr).name) == .Val(index) {
+        ident_view: ast_over_expr_ident(tables, check.tables_own, arg.expr)
+        name: ident_view.name
+        span: ident_view.span
         if sema_ownership_uninit_contains(check.state.uninit, check.scopes.bindings[index].key) {
             check.diagnostics.push(sema_error("E0420", span, "`{name}` may be read before it is given a value", "passing `{name}` with write access does not prove that the callee initializes it", "write every value in `{name}` here before passing it to another function"))
         }
@@ -1126,11 +1246,11 @@ sema_stmt_uninit_write_arg: fn(arg: CallArg, check: ^SemaBodyCheck) {
 // `Fixed.over(bytes)` is the one raw-storage adapter: it borrows
 // the storage without claiming it was initialized. The facts it takes are
 // set again after the call is checked.
-sema_stmt_uninit_fixed_over_take: fn(receiver: Expr, method: String, args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> [SemaOwnershipUninitFact] {
+sema_stmt_uninit_fixed_over_take: fn(tables: ASTTables, receiver: ExprNode, method: String, args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> [SemaOwnershipUninitFact] {
     ^taken: [SemaOwnershipUninitFact]{}
-    if check.state.uninit.len() == 0 || sema_call_memory_static_role(receiver, method, program, environment, check) != SEMA_CORE_ROLE_FIXED_OVER { return taken }
+    if check.state.uninit.len() == 0 || sema_call_memory_static_role(tables, receiver, method, program, environment, check) != SEMA_CORE_ROLE_FIXED_OVER { return taken }
     loop arg in args {
-        if arg.expr == .Ident(name, _, _) && sema_scope_resolve_index(check.scopes, name) == .Val(index) {
+        if ast_over_expr_kind(tables, check.tables_own, arg.expr) == .Ident && sema_scope_resolve_index(check.scopes, ast_over_expr_ident(tables, check.tables_own, arg.expr).name) == .Val(index) {
             if sema_ownership_uninit_take(^check.state, check.scopes.bindings[index].key) == .Val(fact) {
                 taken.push(fact)
             }
@@ -1202,9 +1322,9 @@ sema_stmt_path_method_receiver: fn(value: TExpr, method: String) -> TExpr? {
 // parameter's record (`T.reflect()`) has one value per instance: the name
 // is a local bound to the value each instance gives the site
 // (sema_comptime_generic_site_read).
-sema_stmt_check_prepared_binding: fn(binding: Binding, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
+sema_stmt_check_prepared_binding: fn(tables: ASTTables, binding: Binding, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
     if sema_runtime_policy_only(check.context.runtime_policy) {
-        check.diagnostics.push(sema_runtime_only_build_time_diagnostic("This `#run` runs its code", expr_span(binding.init)))
+        check.diagnostics.push(sema_runtime_only_build_time_diagnostic("This `#run` runs its code", ast_over_expr_span(tables, check.tables_own, binding.init)))
         sema_stmt_declare_unchecked_binding(binding, program, environment, ^check)
         return None
     }
@@ -1214,7 +1334,7 @@ sema_stmt_check_prepared_binding: fn(binding: Binding, program: SemaProgramTable
     outer_site: check.context.generic_site
     check.context.generic_site = true
     check.scopes.comptime_execution_depth += 1
-    checked: sema_check_expression(binding.init, binding.ty, program, environment, ^check)
+    checked: sema_check_expression(tables, binding.init, binding.ty, program, environment, ^check)
     check.scopes.comptime_execution_depth -= 1
     check.context.generic_site = outer_site
     init: checked ?? {
@@ -1235,7 +1355,7 @@ sema_stmt_check_prepared_binding: fn(binding: Binding, program: SemaProgramTable
     ^value: sema_expr_comptime_value(init, check.context)
     if value == None { value = sema_fact_constant_path_value(init, check.context) }
     ^ty: init.ty
-    init_span: expr_span(binding.init)
+    init_span: ast_over_expr_span(tables, check.tables_own, binding.init)
     params: sema_comptime_generic_site_params(check.context, reflection_start)
     if params.len() > 0 {
         read: sema_comptime_generic_site_read(program, environment, ^check, binding.name, binding.init, init.ty, params, init_span, binding.name_span)
@@ -1262,7 +1382,7 @@ sema_stmt_check_prepared_binding: fn(binding: Binding, program: SemaProgramTable
     }
     known: value ?? return None
     if !sema_stmt_declare_comptime_local(binding, ty, Val(known), program, environment, ^check) { return None }
-    sema_origin_prepared_projection(binding.init, ty, known, ^check.context)
+    sema_origin_prepared_projection(tables, check.tables_own, binding.init, ty, known, ^check.context)
     Val(TStmt.Inline{body: [TStmt]{}, span: Span{start: binding.name_span.start, end: init_span.end}})
 }
 
@@ -1316,9 +1436,9 @@ sema_stmt_comptime_site_refused: fn(program: SemaProgramTables, environment: Sem
 // `text += "…"` appends to a String place (the binary `+` itself is not text
 // joining, which stays E0109); every other compound op
 // keeps its binary operator typing, and `n /%= 0` its zero-divisor lint.
-sema_stmt_compound_result: fn(op: BinOp, place: Type, offered: Type, value: Expr, span: Span, check: ^SemaBodyCheck) -> Type? {
+sema_stmt_compound_result: fn(tables: ASTTables, op: BinOp, place: Type, offered: Type, value: ExprNode, span: Span, check: ^SemaBodyCheck) -> Type? {
     if op == BinOp.Add && place == Type.String && offered == Type.String { return Val(Type.String) }
-    sema_expr_lint_zero_divisor(op, value, place, offered, span, check.scopes, ^check.diagnostics)
+    sema_expr_lint_zero_divisor(tables, check.tables_own, op, value, place, offered, span, check.scopes, ^check.diagnostics)
     sema_expr_binary_type(op, place, offered, span, ^check.diagnostics)
 }
 
@@ -1334,7 +1454,7 @@ sema_stmt_unknown_assignment_target: fn(name: String, name_span: Span, op: BinOp
     diagnostic_with_edit(declared, TextEdit{span: Span{start: name_span.start, end: op_span.end}, new_text: "^{name}:"})
 }
 
-sema_stmt_check_local_assignment: fn(name: String, name_span: Span, op: BinOp?, op_span: Span, expr: Expr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
+sema_stmt_check_local_assignment: fn(tables: ASTTables, name: String, name_span: Span, op: BinOp?, op_span: Span, expr: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
     index: sema_scope_resolve_index(check.scopes, name)
     if index == None {
         check.diagnostics.push(sema_stmt_unknown_assignment_target(name, name_span, op, op_span, program, environment, check))
@@ -1344,13 +1464,15 @@ sema_stmt_check_local_assignment: fn(name: String, name_span: Span, op: BinOp?, 
     if binding.symbol.kind == SymbolKind.Local || binding.symbol.kind == SymbolKind.Parameter {
         check.context.name_references.push(sema_name_reference(name_span, binding.symbol, Val(binding.symbol.kind)))
     }
-    if sema_ownership_deep_check_change(Expr.Ident{name: name, span: name_span, id: AST_NODE_GENERATED}, "be assigned", check.scopes, ^check.diagnostics) {
+    // copy: `name` is a read parameter the rest of the check keeps reading
+    target: ast_add_expr_ident(^check.tables_own, name.copy(), name_span, AST_NODE_GENERATED)
+    if sema_ownership_deep_check_change(tables, check.tables_own, target, "be assigned", check.scopes, ^check.diagnostics) {
         // The refused value is still checked, so the names it reads count as
         // used.
-        ^_: sema_check_expression(expr, binding.symbol.ty, program, environment, ^check)
+        ^_: sema_check_expression(tables, expr, binding.symbol.ty, program, environment, ^check)
         return None
     }
-    if sema_ownership_reject_frozen_write(check.state, Expr.Ident{name: name, span: name_span, id: AST_NODE_GENERATED}, "be assigned", name_span, check.scopes, ^check.diagnostics) {
+    if sema_ownership_reject_frozen_write(tables, check.tables_own, check.state, target, "be assigned", name_span, check.scopes, ^check.diagnostics) {
         return None
     }
     // A module-level `^name: …` is the one module-level write target; it
@@ -1369,7 +1491,7 @@ sema_stmt_check_local_assignment: fn(name: String, name_span: Span, op: BinOp?, 
             non_sendable: if binding.symbol.ty == .Val(ty) { sema_scope_storage_non_sendable(ty, environment, program, check.scopes, check.context) } else { false }
             check.context.module_writes.push(TEffectSpan{name: name, span: name_span, storage: true, in_unsafe: check.context.unsafe_depth > 0, non_sendable: non_sendable})
             sema_taskgroup_note_global_access(^check.context, binding.symbol, name, name_span, AccessConvention.Write)
-            return sema_stmt_check_module_storage_assignment(binding.symbol, name, name_span, op, op_span, expr, program, environment, ^check)
+            return sema_stmt_check_module_storage_assignment(tables, binding.symbol, name, name_span, op, op_span, expr, program, environment, ^check)
         }
     }
     sema_ownership_note_binding_write(^check.state, binding)
@@ -1380,7 +1502,7 @@ sema_stmt_check_local_assignment: fn(name: String, name_span: Span, op: BinOp?, 
         // a parameter typed `Înt` was meant as `^Int` on a dead-key layout,
         // which the type's E0119 already says.
         if binding.symbol.ty == None || (is_param && dead_key_circumflex_base(param_type) != None) {
-            ^_: sema_check_expression(expr, binding.symbol.ty, program, environment, ^check)
+            ^_: sema_check_expression(tables, expr, binding.symbol.ty, program, environment, ^check)
             return None
         }
         // A loop variable's fix names a copy distinct from it: one function
@@ -1399,19 +1521,19 @@ sema_stmt_check_local_assignment: fn(name: String, name_span: Span, op: BinOp?, 
         // The refused value is still checked, so the names it reads count as
         // used: `total = total + n` must not leave `n` an unused binding whose
         // `_n` rename `jet fix` would apply.
-        ^_: sema_check_expression(expr, binding.symbol.ty, program, environment, ^check)
+        ^_: sema_check_expression(tables, expr, binding.symbol.ty, program, environment, ^check)
         return None
     }
     if binding.symbol.ty == None {
         // An unchecked target already carries its initializer's report.
-        ^_: sema_check_expression(expr, None, program, environment, ^check)
+        ^_: sema_check_expression(tables, expr, None, program, environment, ^check)
         return None
     }
     if op != None {
         if !sema_ownership_note_reference(^check.state, name, name_span, check.scopes, AccessConvention.Read) {
             return None
         }
-        if !sema_ownership_check_use(^check.state, Expr.Ident{name: name, span: name_span, id: AST_NODE_GENERATED}, check.scopes, ^check.diagnostics) {
+        if !sema_ownership_check_use(tables, check.tables_own, ^check.state, target, check.scopes, ^check.diagnostics) {
             return None
         }
     }
@@ -1422,18 +1544,18 @@ sema_stmt_check_local_assignment: fn(name: String, name_span: Span, op: BinOp?, 
     // `total += price`), so a plain write's value is checked on its own and
     // decides it (sema_expr_number_target_retype).
     number_target: sema_expr_number_target_open(index, check)
-    plain_self_typed: op == None && (sema_stmt_numeric_slot_self_typed(expr, required, program, environment, check) || (number_target && sema_expr_number_target_value_typed(expr, program, environment, check)))
+    plain_self_typed: op == None && (sema_stmt_numeric_slot_self_typed(tables, expr, required, program, environment, check) || (number_target && sema_expr_number_target_value_typed(tables, expr, program, environment, check)))
     if op == None && !plain_self_typed { expected = Val(required) }
     // The place type feeds the RHS for compound updates too, so
     // `price += 0.01` with `price: Decimal` or `x *= 2.0` with `x: F32`
     // reads the literal in the place's numeric carrier.
-    if op != None && sema_expr_decimal_literal_operand(expr, true) && (sema_expr_expects_machine_float(Val(required)) || sema_expr_expects_decimal(Val(required))) {
+    if op != None && sema_expr_decimal_literal_operand(tables, check.tables_own, expr, true) && (sema_expr_expects_machine_float(Val(required)) || sema_expr_expects_decimal(Val(required))) {
         expected = Val(required)
     }
-    checked_value: sema_check_expression(expr, expected, program, environment, ^check) ?? return None
-    if number_target { sema_expr_number_target_retype(index, checked_value.ty, name_span, program, environment, ^check) }
-    if !sema_copy_site_check_guard_owned(checked_value, program, environment, ^check, false) { return None }
-    if op == None && !sema_copy_site_refuse_borrowed_copy(expr, "the assignment to `{name}`", program, environment, ^check) {
+    checked_value: sema_check_expression(tables, expr, expected, program, environment, ^check) ?? return None
+    if number_target { sema_expr_number_target_retype(tables, index, checked_value.ty, name_span, program, environment, ^check) }
+    if !sema_copy_site_check_guard_owned(tables, checked_value, program, environment, ^check, false) { return None }
+    if op == None && !sema_copy_site_refuse_borrowed_copy(tables, expr, "the assignment to `{name}`", program, environment, ^check) {
         return None
     }
     ^checked: checked_value
@@ -1446,7 +1568,7 @@ sema_stmt_check_local_assignment: fn(name: String, name_span: Span, op: BinOp?, 
     if plain_self_typed {
         checked = sema_stmt_numeric_slot_value(checked, required, program, environment, ^check) ?? return None
     }
-    if op == None && sema_copy_site_check_assignment(expr, program, environment, ^check) { return None }
+    if op == None && sema_copy_site_check_assignment(tables, expr, program, environment, ^check) { return None }
     // A plain `name = …` gives a `Type{ uninit }`
     // binding its value; a compound update reads it first (E0420).
     if sema_ownership_uninit_take(^check.state, binding.key) != None && op != None {
@@ -1461,27 +1583,27 @@ sema_stmt_check_local_assignment: fn(name: String, name_span: Span, op: BinOp?, 
     ^tree_op: BinOp?{None}
     if op != None {
         operator: op
-        result: sema_stmt_compound_result(operator, required, checked.ty, expr, op_span, ^check) ?? return None
+        result: sema_stmt_compound_result(tables, operator, required, checked.ty, expr, op_span, ^check) ?? return None
         if !sema_type_assignable(required, result) {
             check.diagnostics.push(sema_slot_holds_mismatch("`{name}`", "binding", required, result, name_span))
             return None
         }
         tree_op = Val(operator)
     }
-    owes_nothing: op == None && sema_single_use_write_owes_nothing(check.state, binding.symbol.id, expr)
-    sema_ownership_release_value_only_views(^check, LValue.Local{name: name, name_span: name_span})
-    if !sema_ownership_check_lvalue_write(program, environment, ^check.state, LValue.Local{name: name, name_span: name_span}, check.scopes, ^check.diagnostics) {
+    owes_nothing: op == None && sema_single_use_write_owes_nothing(tables, check.tables_own, check.state, binding.symbol.id, expr)
+    sema_ownership_release_value_only_views(tables, ^check, LValue.Local{name: name, name_span: name_span})
+    if !sema_ownership_check_lvalue_write(tables, ^check.tables_own, program, environment, ^check.state, LValue.Local{name: name, name_span: name_span}, check.scopes, ^check.diagnostics) {
         return None
     }
-    if !sema_stmt_move_direct(expr, program, environment, ^check, "the assignment to `{name}`") { return None }
+    if !sema_stmt_move_direct(tables, expr, program, environment, ^check, "the assignment to `{name}`") { return None }
     if op == None {
-        sema_ownership_note_frozen_binding(^check.state, binding.symbol.id, expr, check.scopes)
+        sema_ownership_note_frozen_binding(tables, check.tables_own, ^check.state, binding.symbol.id, expr, check.scopes)
         if owes_nothing { sema_single_use_note_cleared(^check, binding.symbol) } else { sema_single_use_note_write(program, environment, ^check, binding.symbol) }
     }
     line: sema_source_line_at(environment.source_segments, name_span) ?? return None
     ^local: checked_symbol_local(name, binding.symbol.span, binding.symbol.id, required)
     local.mutable = true
-    span: Span{start: name_span.start, end: expr_span(expr).end}
+    span: Span{start: name_span.start, end: ast_over_expr_span(tables, check.tables_own, expr).end}
     ^value: checked
     if op != None {
         operator: op
@@ -1529,18 +1651,18 @@ sema_stmt_module_storage_binding: fn(program: SemaProgramTables, environment: Se
 // Assignment to a module-level mutable binding: the value checks against the
 // declared place type, and the write lands in the binding's persistent
 // storage cell.
-sema_stmt_check_module_storage_assignment: fn(symbol: Symbol, name: String, name_span: Span, op: BinOp?, op_span: Span, expr: Expr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
+sema_stmt_check_module_storage_assignment: fn(tables: ASTTables, symbol: Symbol, name: String, name_span: Span, op: BinOp?, op_span: Span, expr: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
     required: symbol.ty ?? {
         // An unchecked module binding already carries its initializer's report.
-        ^_: sema_check_expression(expr, None, program, environment, ^check)
+        ^_: sema_check_expression(tables, expr, None, program, environment, ^check)
         return None
     }
     ^expected: Type?{None}
     if op == None { expected = Val(required) }
-    if op != None && sema_expr_decimal_literal_operand(expr, true) && (sema_expr_expects_machine_float(Val(required)) || sema_expr_expects_decimal(Val(required))) {
+    if op != None && sema_expr_decimal_literal_operand(tables, check.tables_own, expr, true) && (sema_expr_expects_machine_float(Val(required)) || sema_expr_expects_decimal(Val(required))) {
         expected = Val(required)
     }
-    checked_value: sema_check_expression(expr, expected, program, environment, ^check) ?? return None
+    checked_value: sema_check_expression(tables, expr, expected, program, environment, ^check) ?? return None
     ^checked: checked_value
     if op != None && sema_stmt_compound_widens(checked, required) {
         widen_line: sema_source_line_at(environment.source_segments, checked.span) ?? 0
@@ -1549,23 +1671,23 @@ sema_stmt_check_module_storage_assignment: fn(symbol: Symbol, name: String, name
     ^tree_op: BinOp?{None}
     if op != None {
         operator: op
-        result: sema_stmt_compound_result(operator, required, checked.ty, expr, op_span, ^check) ?? return None
+        result: sema_stmt_compound_result(tables, operator, required, checked.ty, expr, op_span, ^check) ?? return None
         if !sema_type_assignable(required, result) {
             check.diagnostics.push(sema_type_mismatch(required, result, op_span, program))
             return None
         }
         tree_op = Val(operator)
     }
-    if !sema_copy_site_check_guard_owned(checked, program, environment, ^check, false) { return None }
-    if op == None && !sema_copy_site_refuse_borrowed_copy(expr, "the assignment to `{name}`", program, environment, ^check) {
+    if !sema_copy_site_check_guard_owned(tables, checked, program, environment, ^check, false) { return None }
+    if op == None && !sema_copy_site_refuse_borrowed_copy(tables, expr, "the assignment to `{name}`", program, environment, ^check) {
         return None
     }
-    if !sema_stmt_move_direct(expr, program, environment, ^check, "the assignment to `{name}`") { return None }
+    if !sema_stmt_move_direct(tables, expr, program, environment, ^check, "the assignment to `{name}`") { return None }
     line: sema_source_line_at(environment.source_segments, name_span) ?? return None
     ^storage: checked_persistent_local(name, sema_scope_environment_module_text(environment, program), required, name_span)
     storage.mutable = true
     place: sema_tree_node(required, TExprKind.Local{local: storage}, name_span)
-    span: Span{start: name_span.start, end: expr_span(expr).end}
+    span: Span{start: name_span.start, end: ast_over_expr_span(tables, check.tables_own, expr).end}
     ^value: checked
     if op != None {
         operator: op

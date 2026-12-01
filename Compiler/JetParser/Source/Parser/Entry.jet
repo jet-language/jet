@@ -33,7 +33,6 @@ use {
         compiler_threads_joined,
         compiler_threads_taken,
         compiler_transfer_rows,
-        expr_span,
         foundation_byte_text,
         name_count,
         name_empty,
@@ -48,6 +47,11 @@ use {
         target_os_gates,
         target_os_named,
         type_name,
+        ASTTables,
+        ExprNode,
+        ast_expr_span,
+        ast_expr_kind,
+        ast_expr_typed_lit,
     ]
     jet_lexer.[
         Lexed,
@@ -297,7 +301,7 @@ parser_join_effect_impls: fn(input: ^^ParseResult) -> ParseResult {
     if !derives && !effects { return result }
     ^items: result.program.items.move()
     if derives { parser_join_derive_visibility(^items) }
-    if effects { parser_attach_effect_impls(^items, ^result.diagnostics) }
+    if effects { parser_attach_effect_impls(result.program.tables, ^items, ^result.diagnostics) }
     result.program.items = items.move()
     result
 }
@@ -526,7 +530,7 @@ parser_parse_prepared: fn(input: ^^ParserFenceExpansion, lexer_diagnostics: [Dia
     program.fenced_statements = prepared.fenced_statements
     program.used_import_names = parser_used_import_names(state.tokens, state.tables[0], program.imports, program.items)
     // After the names an import reads: a re-export spells its target.
-    program.items = parser_reexport_declarations(program.items.move(), ^program.imports)
+    program.items = parser_reexport_declarations(state.ast[0], program.items.move(), ^program.imports)
     program.debug_sites = parser_debug_trace_sites(state.tokens, state.tables[0], source)
     program.tables.call_closes = parser_call_closes(state.tokens, state.tables[0])
     ParseResult{program: program, diagnostics: state.diagnostics}
@@ -1315,7 +1319,7 @@ parser_finish_prepared_slots: fn(ready_input: ^^[ParserChunkPrepared], source: [
     program.fenced_statements = fenced_statements.move()
     program.used_import_names = parser_reduce_used_import_names(program.imports, program.items, outputs)
     if any_reexport {
-        program.items = parser_reexport_declarations(program.items.move(), ^program.imports)
+        program.items = parser_reexport_declarations(program.tables, program.items.move(), ^program.imports)
     }
     program.debug_sites = debug_sites.move()
     program.tables.call_closes = call_closes.move()
@@ -1869,7 +1873,7 @@ parser_parse_program: fn(state: ^JetParserState) -> Program {
                 start: parser_current(^state).span
                 errors_before: state.diagnostics.len()
                 statement: parser_parse_binding_statement(^state)
-                definition_option: parser_module_binding_def(statement, start, parser_previous_end(state))
+                definition_option: parser_module_binding_def(state.ast[0], statement, start, parser_previous_end(state))
                 if {
                     parser_error_since(state, errors_before) -> parser_sync_top(^state)
                     definition_option == .Val(definition) -> {
@@ -1916,7 +1920,7 @@ parser_parse_program: fn(state: ^JetParserState) -> Program {
                 destructuring: parser_kind_at(^state, 1) == TOKEN_LBRACE
                 errors_before: state.diagnostics.len()
                 statement: if destructuring { parser_parse_statement(^state) } else { parser_parse_binding_statement(^state) }
-                item: parser_module_binding_item(statement, start, parser_previous_end(state))
+                item: parser_module_binding_item(state.ast[0], statement, start, parser_previous_end(state))
                 if {
                     destructuring -> {
                         parser_add_error_code(^state, "E0003", start, "module globals bind one name at a time", "a module binding is a named value available to every function in the file", "write `name: value` or `^name: value`")
@@ -2220,7 +2224,7 @@ parser_apply_file_marker: fn(state: ^JetParserState, program: ^Program, marker: 
             }
             values: parser_bind_marker_arguments(^state, marker, [String]{"page"}, 1) ?? return
             page: values[0] ?? return
-            program.html_path = parser_html_page_path(page)
+            program.html_path = parser_html_page_path(program.tables, page)
         }
         else -> {}
     }
@@ -2232,11 +2236,14 @@ parser_report_repeated_file_marker: fn(state: ^JetParserState, name: String, spa
 
 // The companion page is `Path{page.html}` or a plain literal string; any
 // other value names no page.
-parser_html_page_path: fn(page: Expr) -> String? {
-    if page == .TypedLit(head, body, _, _) && head == .Val(ty) && ty == .Named(type_name) && type_name == "Path" && body == .Value(inner) {
-        return parser_expr_literal_string(inner)
+parser_html_page_path: fn(tables: ASTTables, page: ExprNode) -> String? {
+    if ast_expr_kind(tables, page) == .TypedLit {
+        typed_view: ast_expr_typed_lit(tables, page)
+        if typed_view.head == .Val(ty) && ty == .Named(type_name) && type_name == "Path" && typed_view.body == .Value(inner) {
+            return parser_expr_literal_string(tables, inner)
+        }
     }
-    parser_expr_literal_string(page)
+    parser_expr_literal_string(tables, page)
 }
 
 // `#Target(Web)` picks the file's default CLI backend, `#Target(Wasm|JS)` caps
@@ -2244,7 +2251,7 @@ parser_html_page_path: fn(page: Expr) -> String? {
 parser_apply_file_target: fn(state: ^JetParserState, program: ^Program, marker: Marker, single: Bool, heads_module: Bool) {
     values: parser_bind_marker_arguments(^state, marker, [String]{"target"}, 1) ?? return
     target: values[0] ?? return
-    name: parser_marker_target_path(target) ?? {
+    name: parser_marker_target_path(program.tables, target) ?? {
         parser_marker_shape_error(^state, marker)
         return
     }
@@ -2253,7 +2260,7 @@ parser_apply_file_target: fn(state: ^JetParserState, program: ^Program, marker: 
     if kept.len() == 2 && kept[0] == "OS" {
         os: kept[1]
         if target_os_named(os) == None {
-            parser_add_error(^state, expr_span(target), "`#Target(OS.{os})` is not a known OS", "OS targets are {target_os_gates()}", "write `#Target(OS.Linux)` or another OS of the list")
+            parser_add_error(^state, ast_expr_span(program.tables, target), "`#Target(OS.{os})` is not a known OS", "OS targets are {target_os_gates()}", "write `#Target(OS.Linux)` or another OS of the list")
             return
         }
         if {
@@ -2287,7 +2294,7 @@ parser_apply_file_target: fn(state: ^JetParserState, program: ^Program, marker: 
         else -> WebBucket?{None}
     }
     if bucket == None {
-        parser_add_error(^state, expr_span(target), "`#Target({name})` is not a known web partition", "web targets are `Wasm` (compute), `JS` (DOM/view), `Web` (default CLI backend), or `OS.Linux`/`OS.MacOS`/`OS.Windows` (native platform gating)", "write `#Target(Wasm)`, `#Target(JS)`, `#Target(Web)`, or `#Target(OS.{{Linux|MacOS|Windows}})`")
+        parser_add_error(^state, ast_expr_span(program.tables, target), "`#Target({name})` is not a known web partition", "web targets are `Wasm` (compute), `JS` (DOM/view), `Web` (default CLI backend), or `OS.Linux`/`OS.MacOS`/`OS.Windows` (native platform gating)", "write `#Target(Wasm)`, `#Target(JS)`, `#Target(Web)`, or `#Target(OS.{{Linux|MacOS|Windows}})`")
         return
     }
     if program.web_target_ceiling != None {

@@ -24,7 +24,7 @@ use {
         GENERATED_NAME_PREFIX,
         SERVICE_FIELD_ENABLE,
     ]
-    jet_foundation.[Call, CtEnumArg, CtValue, Expr, ServiceEntry, Span, ast_comptime_value_show, effect_vocabulary_view_count]
+    jet_foundation.[Call, CtEnumArg, CtValue, ServiceEntry, Span, ast_comptime_value_show, effect_vocabulary_view_count, ASTTables, ExprNode, ast_expr_call, ast_expr_kind]
     jet_pkg_model.[pkg_ascii_lower]
 }
 
@@ -103,36 +103,36 @@ ReadyProbeKind: enum {
 // Plan the values written in one dev service record: a typed readiness
 // probe's arguments one by one (the probe call itself names the probe), and
 // every other field value whole.
-envmodel_plan_dev_service: fn(plan: ^EnvValueProgram, entry: ServiceEntry, globals: [String:CtValue]) EnvModelEvalError! {
+envmodel_plan_dev_service: fn(tables: ASTTables, plan: ^EnvValueProgram, entry: ServiceEntry, globals: [String:CtValue]) EnvModelEvalError! {
     loop field in entry.fields {
         if DevServiceField.parse(field.name) == DevServiceField.Ready {
-            if envmodel_ready_probe_call(field.value) == .Val(probe) {
+            if envmodel_ready_probe_call(tables, field.value) == .Val(probe) {
                 loop arg in probe.call.args {
-                    envmodel_value_plan(^plan, arg.expr, [String:String]{}, globals)!
+                    envmodel_value_plan(tables, ^plan, arg.expr, [String:String]{}, globals)!
                 }
                 skip
             }
         }
-        envmodel_value_plan(^plan, field.value, [String:String]{}, globals)!
+        envmodel_value_plan(tables, ^plan, field.value, [String:String]{}, globals)!
     }
 }
 
 // U12: evaluate one `name: { … }` entry from an `env.<name>` role-module's
 // `services:` map into a `DevServicePlan`.
-envmodel_evaluate_dev_service: fn(entry: ServiceEntry, scope: ModuleEvalScope) -> DevServicePlan EnvModelEvalError! {
+envmodel_evaluate_dev_service: fn(tables: ASTTables, entry: ServiceEntry, scope: ModuleEvalScope) -> DevServicePlan EnvModelEvalError! {
     ^plan: DevServicePlan{name: entry.name}
     ^enable: Bool?{None}
     loop field in entry.fields {
         kind: DevServiceField.parse(field.name)
         if kind == DevServiceField.Ready {
-            if envmodel_ready_probe_call(field.value) == .Val(probe) {
-                plan.ready_probe = Val(envmodel_ready_probe_from(probe.call, probe.kind, scope)!)
+            if envmodel_ready_probe_call(tables, field.value) == .Val(probe) {
+                plan.ready_probe = Val(envmodel_ready_probe_from(tables, probe.call, probe.kind, scope)!)
                 skip
             }
         }
         // A leading-dot `restart:`/`shutdown:` enum value is assembled
         // around the values inside it.
-        value: envmodel_value_of(field.value, scope)!
+        value: envmodel_value_of(tables, field.value, scope)!
         if kind == {
             .Enable -> {
                 if value == {
@@ -235,8 +235,10 @@ envmodel_probe_error: fn(what: String, why: String, fix: String, span: Span) -> 
 // A typed readiness probe call (`exec`/`http`/`notify`/`tcp`) and its kind,
 // or None when `value` is not one and the ordinary `ready:` shell-command
 // path applies.
-envmodel_ready_probe_call: fn(value: Expr) -> {call: Call, kind: ReadyProbeKind}? {
-    if value == .Call(call, _) {
+envmodel_ready_probe_call: fn(tables: ASTTables, value: ExprNode) -> {call: Call, kind: ReadyProbeKind}? {
+    if ast_expr_kind(tables, value) == .Call {
+        call_view: ast_expr_call(tables, value)
+        call: call_view.call
         leaf: call.name.cut_last(".")?.after ?? call.name
         kind: ReadyProbeKind.parse(leaf) ?? return None
         // copy: `call` is a payload of read parameter `value`, which keeps the original
@@ -247,9 +249,9 @@ envmodel_ready_probe_call: fn(value: Expr) -> {call: Call, kind: ReadyProbeKind}
 
 // The typed readiness probe `call` of `kind` spells, from its computed
 // arguments.
-envmodel_ready_probe_from: fn(call: Call, kind: ReadyProbeKind, scope: ModuleEvalScope) -> ReadyProbe EnvModelEvalError! {
+envmodel_ready_probe_from: fn(tables: ASTTables, call: Call, kind: ReadyProbeKind, scope: ModuleEvalScope) -> ReadyProbe EnvModelEvalError! {
     ^values: [CtValue]{}
-    loop arg in call.args { values.push(envmodel_value_of(arg.expr, scope)!) }
+    loop arg in call.args { values.push(envmodel_value_of(tables, arg.expr, scope)!) }
     probe: if kind == {
         .Exec -> {
             command: envmodel_probe_string_at(values, 0) ?? return Err(envmodel_probe_error("typed exec readiness needs one command", "ServiceProbe.exec carries one shell command string", "write ready: .exec(\"...\")", call.name_span))

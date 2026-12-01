@@ -7,7 +7,7 @@
 // writes is a `^` parameter, from a second probe that checks each function
 // with its changeable variables as `^` (sema_script_helper_writes).
 use {
-    jet_foundation.[AST_NODE_GENERATED, AccessConvention, Diagnostic, Expr, Item, NameTable, Param, ParamZone, Program, Span, TargetMachine, name_column, name_column_get, name_column_set_first, name_column_table]
+    jet_foundation.[AST_NODE_GENERATED, ASTTables, AccessConvention, Diagnostic, Item, NameTable, Param, ParamZone, Program, Span, TargetMachine, ast_add_expr_ident, name_column, name_column_get, name_column_set_first, name_column_table]
     jet_sema.[
         SemaComptimeDeclarationStage,
         SemaForeignProviderInput,
@@ -176,7 +176,8 @@ jet_driver_script_add_parameters: fn(load: ^JetDriverLoadResult, reach: [[String
                 loop name in reach[row] {
                     variable_row: name_column_get(names.names, names.rows, name) ?? skip
                     variable: variables[variable_row] ?? skip
-                    updated.params.push(jet_driver_script_parameter(name, variable, updated.name_span))
+                    // The default lands in the entry module's own tables.
+                    updated.params.push(jet_driver_script_parameter(^load.modules[loaded_index].program.tables, name, variable, updated.name_span))
                     if variable.mutable {
                         // copy: the reach keeps its names; the write probe owns its list
                         candidates.rows[row].push(name.copy())
@@ -192,11 +193,12 @@ jet_driver_script_add_parameters: fn(load: ^JetDriverLoadResult, reach: [[String
 }
 
 // The parameter of script variable `name`: its default names the variable,
-// which each call checks where it is made.
-jet_driver_script_parameter: fn(name: String, variable: SemaScriptVariable, at: Span) -> Param {
+// which each call checks where it is made. The default is built into
+// `tables`, those of the module the function is in.
+jet_driver_script_parameter: fn(tables: ^ASTTables, name: String, variable: SemaScriptVariable, at: Span) -> Param {
     convention: if variable.mutable { AccessConvention.Write } else { AccessConvention.Read }
     // copy: the parameter keeps its name; its default names the variable too
-    default: Expr.Ident{name: name.copy(), span: at, id: AST_NODE_GENERATED}
+    default: ast_add_expr_ident(^tables, name.copy(), at, AST_NODE_GENERATED)
     // copy: the probe's answer keeps its type
     ty: variable.ty.copy()
     Param{

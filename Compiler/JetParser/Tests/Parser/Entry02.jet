@@ -1,5 +1,5 @@
 use {
-    jet_foundation.[Binding, Diagnostic, Func, Program, StructDef, TaskForm, Type, TypeAliasDef]
+    jet_foundation.[ASTTables, Binding, Diagnostic, ExprNode, Func, LambdaBody, Program, StructDef, TaskForm, Type, TypeAliasDef, ast_expr_field, ast_expr_ident, ast_expr_kind, ast_expr_lambda, ast_expr_list_lit, ast_expr_method_call, ast_expr_str, ast_expr_call_value, ast_expr_tainted, ast_stmt_expr, ast_stmt_kind]
     jet_lexer.[
         STRING_PART_INTERPOLATION,
         TOKEN_IDENT,
@@ -18,7 +18,23 @@ entry02_errors: fn(source: String) -> [Diagnostic] { parser_test_errors(source) 
 
 entry02_func: fn(program: Program, name: String) -> Func { parser_test_function(program, name) }
 
-entry02_binding: fn(function: Func) -> Binding { parser_test_binding(function) }
+entry02_binding: fn(tables: ASTTables, function: Func) -> Binding { parser_test_binding(tables, function) }
+
+// The lambda body of a `task.spawn` branch.
+entry02_spawned_body: fn(tables: ASTTables, branch: ExprNode) -> LambdaBody {
+    if ast_expr_kind(tables, branch) != .MethodCall { panic("expected a task.spawn branch") }
+    spawn: ast_expr_method_call(tables, branch)
+    assert(spawn.method == parser_test_task_name(TaskForm.Spawn))
+    if ast_expr_kind(tables, spawn.args[0].expr) != .Lambda { panic("expected a spawned lambda") }
+    ast_expr_lambda(tables, spawn.args[0].expr).lambda.body
+}
+
+// Whether `node` is the field read `base.member` on a bare name.
+entry02_is_name_field: fn(tables: ASTTables, node: ExprNode, base: String, member: String) -> Bool {
+    if ast_expr_kind(tables, node) != .Field { return false }
+    field: ast_expr_field(tables, node)
+    field.member == member && ast_expr_kind(tables, field.base) == .Ident && ast_expr_ident(tables, field.base).name == base
+}
 
 entry02_struct: fn(program: Program, name: String) -> StructDef {
     loop item in program.items {
@@ -49,37 +65,18 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
 
 #Test("task_combinators_nest_and_accept_block_branches") {
     p: entry02_program("run: fn() {{\n                result: task.race {{\n                    task.all {{ one(), two() }},\n                    {{ three() }}\n                }}\n            }}\n")
-    binding: entry02_binding(entry02_func(p, "run"))
-    if binding.init == .MethodCall(_, method, _, _, _, args, _) {
-        assert(method == parser_test_task_name(TaskForm.Race))
-        if args[0].expr == .ListLit(branches, _, _) {
-            assert(branches.len() == 2)
-            assert(
-                if branches[0] == {
-                    .MethodCall(_, spawn, _, _, _, aa, _) -> spawn == parser_test_task_name(TaskForm.Spawn) && if aa[0].expr == {
-                        .Lambda(lambda, _) -> if lambda.body == {
-                            .Expr(.MethodCall(_, inner, _, _, _, _, _)) -> inner == parser_test_task_name(TaskForm.All)
-                            .Expr(_) | .Block(_) -> false
-                        }
-                        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
-                    }
-                    .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
-                },
-            )
-            assert(
-                if branches[1] == {
-                    .MethodCall(_, spawn, _, _, _, aa, _) -> spawn == parser_test_task_name(TaskForm.Spawn) && if aa[0].expr == {
-                        .Lambda(lambda, _) -> if lambda.body == {
-                            .Block(_) -> true
-                            .Expr(_) -> false
-                        }
-                        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
-                    }
-                    .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
-                },
-            )
-        } else { panic("expected task.race branch list") }
-    } else { panic("expected task.race method call") }
+    tables: p.tables
+    binding: entry02_binding(tables, entry02_func(p, "run"))
+    if ast_expr_kind(tables, binding.init) != .MethodCall { panic("expected task.race method call") }
+    race: ast_expr_method_call(tables, binding.init)
+    assert(race.method == parser_test_task_name(TaskForm.Race))
+    if ast_expr_kind(tables, race.args[0].expr) != .ListLit { panic("expected task.race branch list") }
+    branches: ast_expr_list_lit(tables, race.args[0].expr).elements
+    assert(branches.len() == 2)
+    first: entry02_spawned_body(tables, branches[0])
+    assert(if first == .Expr(inner) && ast_expr_kind(tables, inner) == .MethodCall { ast_expr_method_call(tables, inner).method == parser_test_task_name(TaskForm.All) } else { false })
+    second: entry02_spawned_body(tables, branches[1])
+    assert(second == .Block(_))
 }
 
 #Test("task_timeout_parses_as_duration_method") {
@@ -319,12 +316,7 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
     p: entry02_program("double: fn(value: Int) -> Int {{\n    adjusted: value + 1\n    adjusted * 2\n}}\n")
     body: entry02_func(p, "double").body
     assert(!body.is_empty())
-    assert(
-        if body[body.len() - 1] == {
-            .Expr(_) -> true
-            .Val(_) | .Assign(_, _, _, _) | .Return(_, _) | .While(_, _, _, _, _) | .For(_, _, _, _, _, _, _, _, _) | .Switch(_, _, _, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .Loop(_, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .Unsafe(_, _, _, _) | .Impure(_, _, _, _) | .Reactive(_, _) | .Shield(_, _) | .Defer(_, _) | .Switched(_, _, _) | .Region(_, _, _, _) | .Policy(_, _, _) | .TaskGroup(_, _, _, _, _) | .Layout(_, _, _, _) | .AuthorityScope(_, _, _, _, _) | .ComptimeIf(_, _, _, _, _, _) | .ComptimeSwitch(_, _, _, _) | .ComptimeBlock(_, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .AssumeDet(_, _, _, _) | .Transact(_, _, _, _, _) | .Yield(_, _) | .ScopeMember(_, _, _, _, _, _, _, _) | .DeferClose(_, _) -> false
-        },
-    )
+    assert(ast_stmt_kind(p.tables, body[body.len() - 1]) == .Expr)
 }
 
 #Test("lambda_interface_lookahead_preserves_grouped_multiplication") {
@@ -332,12 +324,16 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
 }
 
 #Test("adjacent_call_result_parses_as_a_value_call") {
-    body: entry02_func(entry02_program("run: fn() {{ make()(1) }}\n"), "run").body
+    p: entry02_program("run: fn() {{ make()(1) }}\n")
+    tables: p.tables
+    body: entry02_func(p, "run").body
     assert(body.len() == 1)
-    if body[0] == .Expr(value) {
-        if value == .CallValue(callee, args, _, _) {
-            assert(callee == .Call(_, _))
-            assert(args.len() == 1)
+    if ast_stmt_kind(tables, body[0]) == .Expr {
+        value: ast_stmt_expr(tables, body[0]).expr
+        if ast_expr_kind(tables, value) == .CallValue {
+            call: ast_expr_call_value(tables, value)
+            assert(ast_expr_kind(tables, call.callee) == .Call)
+            assert(call.args.len() == 1)
             return
         }
     }
@@ -538,13 +534,9 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
 
 #Test("member_spread_parses") {
     p: entry02_program("run: fn() {{ x: a.[b, c] }}")
-    val: entry02_binding(entry02_func(p, "run"))
-    assert(
-        if val.init == {
-            .MemberSpread(_, _, _, _) | .TypeValue(_, _, _) -> true
-            .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) -> false
-        },
-    )
+    val: entry02_binding(p.tables, entry02_func(p, "run"))
+    kind: ast_expr_kind(p.tables, val.init)
+    assert(kind == .MemberSpread || kind == .TypeValue)
 }
 
 // Named groups keep the original expansion rules while importing table-local
@@ -596,10 +588,13 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
 // hole holds it. A literal number stays the selector's constant.
 #Test("selector_number_may_be_an_int_expression") {
     src: `show: fn(x: String, width: Int) -> String { "[{x:Pad(width)}] [{x:PadLeft(width + 2, ".")}] [{x:Pad(8)}]" }`
-    function: entry02_func(entry02_program(src), "show")
+    p: entry02_program(src)
+    tables: p.tables
+    function: entry02_func(p, "show")
     ^shapes: [String]{}
     loop statement in function.body {
-        if statement == .Expr(.Str(parts, _, _)) {
+        if ast_stmt_kind(tables, statement) == .Expr && ast_expr_kind(tables, ast_stmt_expr(tables, statement).expr) == .Str {
+            parts: ast_expr_str(tables, ast_stmt_expr(tables, statement).expr).parts
             loop part in parts {
                 if part == {
                     .Lit(_) | .Byte(_) -> {}
@@ -618,7 +613,7 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
                             }
                             shapes.push("{selector.name}({args.join(", ")})")
                         } else {
-                            shapes.push(if value == .Ident(name, _, _) { "Computed({name})" } else { "Computed(expr)" })
+                            shapes.push(if ast_expr_kind(tables, value) == .Ident { "Computed({ast_expr_ident(tables, value).name})" } else { "Computed(expr)" })
                         }
                     }
                 }
@@ -647,12 +642,22 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
 // crypto.Secret.from_text(…)` tags the call's value, not `crypto.Secret`.
 #Test("value_tag_reads_a_module_type_static_call") {
     p: entry02_program(`run: fn() { tagged: #Reviewed crypto.Secret.from_text("x") }`)
-    binding: entry02_binding(entry02_func(p, "run"))
-    if binding.init == .Tainted(.MethodCall(receiver, method, _, _, _, args, _), tag, _, _) {
-        assert(tag == Val("Reviewed"), "the tag is `Reviewed`")
-        assert(method == "from_text" && args.len() == 1, method)
-        assert(receiver == .Field(.Ident("crypto", _, _), "Secret", _, _), "the receiver is `crypto.Secret`")
-    } else { panic("expected a tagged `crypto.Secret.from_text` call") }
-    field: entry02_binding(entry02_func(entry02_program(`run: fn() { tagged: #Reviewed holder.value.len() }`), "run"))
-    assert(field.init == .MethodCall(.Tainted(.Field(.Ident("holder", _, _), "value", _, _), _, _, _), "len", _, _, _, _, _), "a value's field keeps the tag on the field")
+    tables: p.tables
+    binding: entry02_binding(tables, entry02_func(p, "run"))
+    if ast_expr_kind(tables, binding.init) != .Tainted { panic("expected a tagged `crypto.Secret.from_text` call") }
+    tagged: ast_expr_tainted(tables, binding.init)
+    if ast_expr_kind(tables, tagged.value) != .MethodCall { panic("expected a tagged `crypto.Secret.from_text` call") }
+    call: ast_expr_method_call(tables, tagged.value)
+    assert(tagged.tag == Val("Reviewed"), "the tag is `Reviewed`")
+    assert(call.method == "from_text" && call.args.len() == 1, call.method)
+    assert(entry02_is_name_field(tables, call.receiver, "crypto", "Secret"), "the receiver is `crypto.Secret`")
+    holder: entry02_program(`run: fn() { tagged: #Reviewed holder.value.len() }`)
+    field: entry02_binding(holder.tables, entry02_func(holder, "run"))
+    assert(
+        if ast_expr_kind(holder.tables, field.init) == .MethodCall {
+            len_call: ast_expr_method_call(holder.tables, field.init)
+            len_call.method == "len" && ast_expr_kind(holder.tables, len_call.receiver) == .Tainted && entry02_is_name_field(holder.tables, ast_expr_tainted(holder.tables, len_call.receiver).value, "holder", "value")
+        } else { false },
+        "a value's field keeps the tag on the field",
+    )
 }

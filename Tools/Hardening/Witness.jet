@@ -12,7 +12,7 @@
 // observed by a later effect, and a never result is its own observation.
 use {
     jet_parser.[parse_source]
-    jet_foundation.[ASTTables, Program, StmtNode, Expr, ExprNode, CallArg, OrFallback, ast_expr, ast_stmt, ast_visit_body]
+    jet_foundation.[ASTTables, Program, StmtNode, ExprNode, CallArg, OrFallback, SwitchArm, ast_visit_body, ast_expr_binary, ast_expr_call, ast_expr_call_value, ast_expr_compare_chain, ast_expr_copy, ast_expr_deref, ast_expr_enum_lit, ast_expr_err, ast_expr_field, ast_expr_ident, ast_expr_if, ast_expr_index, ast_expr_kind, ast_expr_lambda, ast_expr_list_lit, ast_expr_map_lit, ast_expr_member_spread, ast_expr_method_call, ast_expr_ok, ast_expr_opt_field, ast_expr_opt_method_call, ast_expr_or_fallback, ast_expr_paren, ast_expr_pattern_test, ast_expr_pipe, ast_expr_place, ast_expr_present, ast_expr_ptr_from_addr, ast_expr_range, ast_expr_raw_of, ast_expr_slice, ast_expr_spread, ast_expr_str, ast_expr_struct_lit, ast_expr_tainted, ast_expr_try, ast_expr_tuple_lit, ast_expr_typed_lit, ast_expr_unary, ast_stmt_assign, ast_stmt_assume_det, ast_stmt_authority_scope, ast_stmt_break_label_value, ast_stmt_break_value, ast_stmt_comptime_block, ast_stmt_comptime_if, ast_stmt_comptime_switch, ast_stmt_context_block, ast_stmt_counted_loop, ast_stmt_defer, ast_stmt_defer_close, ast_stmt_expr, ast_stmt_for, ast_stmt_impure, ast_stmt_kind, ast_stmt_layout, ast_stmt_live, ast_stmt_loop, ast_stmt_policy, ast_stmt_reactive, ast_stmt_region, ast_stmt_return, ast_stmt_scope_member, ast_stmt_shield, ast_stmt_switch, ast_stmt_switched, ast_stmt_task_group, ast_stmt_transact, ast_stmt_unsafe, ast_stmt_val, ast_stmt_while, ast_stmt_yield]
 }
 
 OBSERVERS: [String]{"print", "eprint", "assert"}
@@ -49,12 +49,24 @@ Hit: struct {
     at: Int,
 }
 
-hit_at: fn(expression: Expr) -> Int {
-    if expression == {
-        .MethodCall(_, _, method_span, _, _, _, _) -> method_span.start
-        .Call(call, _) -> call.name_span.start
-        .Ident(_, span, _) -> span.start
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> -1
+hit_at: fn(tables: ASTTables, expression: ExprNode) -> Int {
+    if ast_expr_kind(tables, expression) == {
+        .MethodCall -> {
+            method_call_view: ast_expr_method_call(tables, expression)
+            method_span: method_call_view.method_span
+            method_span.start
+        }
+        .Call -> {
+            call_view: ast_expr_call(tables, expression)
+            call: call_view.call
+            call.name_span.start
+        }
+        .Ident -> {
+            ident_view: ast_expr_ident(tables, expression)
+            span: ident_view.span
+            span.start
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> -1
     }
 }
 
@@ -147,7 +159,7 @@ is_observer: fn(name: String) -> Bool {
 
 observes: fn(tables: ASTTables, body: [StmtNode]) -> Bool {
     ^names: [String]{}
-    ast_visit_body(tables, body, fn(expression: ExprNode) { note_call_name(tables, ^names, expression) }, true)
+    ast_visit_body(tables, tables, body, fn(expression: ExprNode) { note_call_name(tables, ^names, expression) }, true)
     loop name in names {
         if is_observer(name) { return true }
     }
@@ -162,7 +174,7 @@ observes_from: fn(tables: ASTTables, body: [StmtNode], start: Int) -> Bool {
 }
 
 note_call_name: fn(tables: ASTTables, names: ^[String], expression: ExprNode) {
-    if ast_expr(tables, expression) == .Call(call, _) { names.push(call.name.copy()) }
+    if ast_expr_kind(tables, expression) == .Call { names.push(ast_expr_call(tables, expression).call.name.copy()) }
 }
 
 with_frame: fn(chain: [String], frame: String) -> [String] {
@@ -171,42 +183,45 @@ with_frame: fn(chain: [String], frame: String) -> [String] {
     out
 }
 
-probe_matches: fn(tables: ASTTables, expression: Expr, probe: Probe) -> Bool {
+probe_matches: fn(tables: ASTTables, expression: ExprNode, probe: Probe) -> Bool {
     if probe == {
         .Member(alias, member) -> {
-            if expression == .MethodCall(receiver, method, _, _, _, _, _) {
+            if ast_expr_kind(tables, expression) == .MethodCall {
+                method_call_view: ast_expr_method_call(tables, expression)
+                receiver: method_call_view.receiver
+                method: method_call_view.method
                 if method != member { return false }
-                receiver_view: ast_expr(tables, receiver)
-                if receiver_view == .Ident(name, _, _) { return name == alias }
+                if ast_expr_kind(tables, receiver) == .Ident { return ast_expr_ident(tables, receiver).name == alias }
                 // `alias.Type<T>.member(...)`: the member is reached through a
                 // generic receiver of the module.
-                if receiver_view == .Field(base, _, _, _) {
-                    if ast_expr(tables, base) == .Ident(name, _, _) { return name == alias }
+                if ast_expr_kind(tables, receiver) == .Field {
+                    base: ast_expr_field(tables, receiver).base
+                    if ast_expr_kind(tables, base) == .Ident { return ast_expr_ident(tables, base).name == alias }
                 }
             }
             false
         }
         .Local(name) -> {
-            if expression == .Call(call, _) { return call.name == name }
+            if ast_expr_kind(tables, expression) == .Call { return ast_expr_call(tables, expression).call.name == name }
             false
         }
         .Name(name) -> {
-            if expression == .Ident(found, _, _) { return found == name }
+            if ast_expr_kind(tables, expression) == .Ident { return ast_expr_ident(tables, expression).name == name }
             false
         }
     }
 }
 
-fallback_frame: fn(fallback: OrFallback) -> String {
+fallback_frame: fn(tables: ASTTables, fallback: OrFallback) -> String {
     if fallback == {
         .Panic(_, _) -> "fallback:panic"
         .Value(_) -> "fallback:value"
         .Block(_, _, _) -> "fallback:block"
         .Return(value, _) -> {
             if value == .Val(returned) {
-                if returned == .Err(_, _, _) { return "fallback:return-err" }
-                if returned == .Call(call, _) {
-                    if call.name == "Err" { return "fallback:return-err" }
+                if ast_expr_kind(tables, returned) == .Err { return "fallback:return-err" }
+                if ast_expr_kind(tables, returned) == .Call && ast_expr_call(tables, returned).call.name == "Err" {
+                    return "fallback:return-err"
                 }
             }
             "fallback:return"
@@ -233,9 +248,8 @@ walk_args: fn(tables: ASTTables, args: [CallArg], frame: String, chain: [String]
 }
 
 walk_expr: fn(tables: ASTTables, expression: ExprNode, chain: [String], walk: Walk, hits: ^[Hit]) {
-    view: ast_expr(tables, expression)
-    if probe_matches(tables, view, walk.probe) {
-        at: hit_at(view)
+    if probe_matches(tables, expression, walk.probe) {
+        at: hit_at(tables, expression)
         ^known: false
         loop old in hits {
             if at >= 0 && old.at == at { known = true }
@@ -244,87 +258,195 @@ walk_expr: fn(tables: ASTTables, expression: ExprNode, chain: [String], walk: Wa
             hits.push(Hit{chain: chain.copy(), later: walk.later, function: walk.function.copy(), at: at})
         }
     }
-    if view == {
-        .Str(parts, _, _) -> {
+    if ast_expr_kind(tables, expression) == {
+        .Str -> {
+            str_view: ast_expr_str(tables, expression)
+            parts: str_view.parts.move()
             loop part in parts {
                 if part == .Interp(value, _) {
                     walk_expr(tables, value, with_frame(chain, "interp"), walk, ^hits)
                 }
             }
         }
-        .ListLit(values, _, _) -> {
+        .ListLit -> {
+            list_lit_view: ast_expr_list_lit(tables, expression)
+            values: list_lit_view.elements.move()
             loop value in values { walk_expr(tables, value, with_frame(chain, "wrap"), walk, ^hits) }
         }
-        .CompareChain(values, _, _, _, _) -> {
+        .CompareChain -> {
+            compare_chain_view: ast_expr_compare_chain(tables, expression)
+            values: compare_chain_view.operands.move()
             loop value in values { walk_expr(tables, value, with_frame(chain, "op"), walk, ^hits) }
         }
-        .Unary(_, value, _, _) -> { walk_expr(tables, value, with_frame(chain, "op"), walk, ^hits) }
-        .Binary(_, left, right, _, _) -> {
+        .Unary -> {
+            unary_view: ast_expr_unary(tables, expression)
+            value: unary_view.operand.move()
+            walk_expr(tables, value, with_frame(chain, "op"), walk, ^hits)
+        }
+        .Binary -> {
+            binary_view: ast_expr_binary(tables, expression)
+            left: binary_view.left.move()
+            right: binary_view.right.move()
             walk_expr(tables, left, with_frame(chain, "op"), walk, ^hits)
             walk_expr(tables, right, with_frame(chain, "op"), walk, ^hits)
         }
-        .Paren(value, _, _) -> { walk_expr(tables, value, with_frame(chain, "paren"), walk, ^hits) }
-        .Try(value, _, _, note, _, _) -> {
+        .Paren -> {
+            paren_view: ast_expr_paren(tables, expression)
+            value: paren_view.value.move()
+            walk_expr(tables, value, with_frame(chain, "paren"), walk, ^hits)
+        }
+        .Try -> {
+            try_view: ast_expr_try(tables, expression)
+            value: try_view.value.move()
+            note: try_view.context.move()
             walk_expr(tables, value, with_frame(chain, "fallback:try"), walk, ^hits)
             if note == .Val(note_value) {
                 walk_expr(tables, note_value, with_frame(chain, "other"), walk, ^hits)
             }
         }
-        .Field(value, member, _, _) -> {
+        .Field -> {
+            field_view: ast_expr_field(tables, expression)
+            value: field_view.base.move()
+            member: field_view.member.move()
             walk_expr(tables, value, with_frame(chain, "field:{member}"), walk, ^hits)
         }
-        .OptField(value, member, _, _, _, _) -> {
+        .OptField -> {
+            opt_field_view: ast_expr_opt_field(tables, expression)
+            value: opt_field_view.base.move()
+            member: opt_field_view.member.move()
             walk_expr(tables, value, with_frame(chain, "field:{member}"), walk, ^hits)
         }
-        .MemberSpread(value, _, _, _) | .Spread(value, _, _) | .Ok(value, _, _) | .Err(value, _, _) | .Present(value, _, _) | .Tainted(value, _, _, _) -> {
+        .MemberSpread -> {
+            member_spread_view: ast_expr_member_spread(tables, expression)
+            value: member_spread_view.base.move()
             walk_expr(tables, value, with_frame(chain, "wrap"), walk, ^hits)
         }
-        .Deref(value, _, _) | .RawOf(value, _, _) | .Copy(value, _, _) | .Place(value, _, _, _) -> {
+        .Spread -> {
+            spread_view: ast_expr_spread(tables, expression)
+            value: spread_view.value.move()
+            walk_expr(tables, value, with_frame(chain, "wrap"), walk, ^hits)
+        }
+        .Ok -> {
+            ok_view: ast_expr_ok(tables, expression)
+            value: ok_view.value.move()
+            walk_expr(tables, value, with_frame(chain, "wrap"), walk, ^hits)
+        }
+        .Err -> {
+            err_view: ast_expr_err(tables, expression)
+            value: err_view.value.move()
+            walk_expr(tables, value, with_frame(chain, "wrap"), walk, ^hits)
+        }
+        .Present -> {
+            present_view: ast_expr_present(tables, expression)
+            value: present_view.value.move()
+            walk_expr(tables, value, with_frame(chain, "wrap"), walk, ^hits)
+        }
+        .Tainted -> {
+            tainted_view: ast_expr_tainted(tables, expression)
+            value: tainted_view.value.move()
+            walk_expr(tables, value, with_frame(chain, "wrap"), walk, ^hits)
+        }
+        .Deref -> {
+            deref_view: ast_expr_deref(tables, expression)
+            value: deref_view.value.move()
             walk_expr(tables, value, with_frame(chain, "paren"), walk, ^hits)
         }
-        .MapLit(entries, _, _) -> {
+        .RawOf -> {
+            raw_of_view: ast_expr_raw_of(tables, expression)
+            value: raw_of_view.value.move()
+            walk_expr(tables, value, with_frame(chain, "paren"), walk, ^hits)
+        }
+        .Copy -> {
+            copy_view: ast_expr_copy(tables, expression)
+            value: copy_view.value.move()
+            walk_expr(tables, value, with_frame(chain, "paren"), walk, ^hits)
+        }
+        .Place -> {
+            place_view: ast_expr_place(tables, expression)
+            value: place_view.value.move()
+            walk_expr(tables, value, with_frame(chain, "paren"), walk, ^hits)
+        }
+        .MapLit -> {
+            map_lit_view: ast_expr_map_lit(tables, expression)
+            entries: map_lit_view.entries.move()
             loop entry in entries {
                 walk_expr(tables, entry.key, with_frame(chain, "wrap"), walk, ^hits)
                 walk_expr(tables, entry.value, with_frame(chain, "wrap"), walk, ^hits)
             }
         }
-        .Index(base, index, _, _, _) -> {
+        .Index -> {
+            index_view: ast_expr_index(tables, expression)
+            base: index_view.base.move()
+            index: index_view.index.move()
             walk_expr(tables, base, with_frame(chain, "op"), walk, ^hits)
             walk_expr(tables, index, with_frame(chain, "op"), walk, ^hits)
         }
-        .Slice(base, start, end, range, _, _) -> {
+        .Slice -> {
+            slice_view: ast_expr_slice(tables, expression)
+            base: slice_view.base.move()
+            start: slice_view.start.move()
+            end: slice_view.end.move()
+            range: slice_view.range.move()
             walk_expr(tables, base, with_frame(chain, "op"), walk, ^hits)
             walk_expr(tables, start, with_frame(chain, "op"), walk, ^hits)
             walk_expr(tables, end, with_frame(chain, "op"), walk, ^hits)
             if range == .Val(value) { walk_expr(tables, value, with_frame(chain, "op"), walk, ^hits) }
         }
-        .Range(left, right, _, _, _) -> {
+        .Range -> {
+            range_view: ast_expr_range(tables, expression)
+            left: range_view.start.move()
+            right: range_view.end.move()
             walk_expr(tables, left, with_frame(chain, "op"), walk, ^hits)
             walk_expr(tables, right, with_frame(chain, "op"), walk, ^hits)
         }
-        .Call(call, _) -> walk_args(tables, call.args, "arg:{call.name}", chain, walk, ^hits)
-        .MethodCall(receiver, method, _, _, _, args, _) | .OptMethodCall(receiver, method, _, _, args, _, _) -> {
+        .Call -> {
+            call_view: ast_expr_call(tables, expression)
+            call: call_view.call.move()
+            walk_args(tables, call.args, "arg:{call.name}", chain, walk, ^hits)
+        }
+        .MethodCall -> {
+            method_call_view: ast_expr_method_call(tables, expression)
+            receiver: method_call_view.receiver.move()
+            method: method_call_view.method.move()
+            args: method_call_view.args.move()
             walk_expr(tables, receiver, with_frame(chain, "recv:{method}"), walk, ^hits)
             walk_args(tables, args, "arg:.{method}", chain, walk, ^hits)
         }
-        .CallValue(callee, args, _, _) -> {
+        .OptMethodCall -> {
+            opt_method_call_view: ast_expr_opt_method_call(tables, expression)
+            receiver: opt_method_call_view.receiver.move()
+            method: opt_method_call_view.method.move()
+            args: opt_method_call_view.args.move()
+            walk_expr(tables, receiver, with_frame(chain, "recv:{method}"), walk, ^hits)
+            walk_args(tables, args, "arg:.{method}", chain, walk, ^hits)
+        }
+        .CallValue -> {
+            call_value_view: ast_expr_call_value(tables, expression)
+            callee: call_value_view.callee.move()
+            args: call_value_view.args.move()
             // `print((() -> { call ?? panic(..); true })())`: the observer
             // runs after the invoked body, so the body's effects are observed.
             invoked: if !walk.later && observed_chain(chain) { observed_later(walk) } else { walk.copy() }
             walk_expr(tables, callee, with_frame(chain, "recv:()"), invoked, ^hits)
             walk_args(tables, args, "arg:()", chain, walk, ^hits)
         }
-        .StructLit(_, _, _, _, fields, _, _, _) -> {
+        .StructLit -> {
+            struct_lit_view: ast_expr_struct_lit(tables, expression)
+            fields: struct_lit_view.fields.move()
             loop field in fields {
                 walk_expr(tables, field.value, with_frame(chain, "wrap"), walk, ^hits)
             }
         }
-        .TupleLit(fields, _, _, _) -> {
+        .TupleLit -> {
+            tuple_lit_view: ast_expr_tuple_lit(tables, expression)
+            fields: tuple_lit_view.fields.move()
             loop field in fields {
                 walk_expr(tables, field.value, with_frame(chain, "wrap"), walk, ^hits)
             }
         }
-        .TypedLit(_, body, _, _) -> {
+        .TypedLit -> {
+            typed_lit_view: ast_expr_typed_lit(tables, expression)
+            body: typed_lit_view.body.move()
             if body == {
                 .Fields(fields) -> {
                     loop field in fields {
@@ -346,7 +468,9 @@ walk_expr: fn(tables: ASTTables, expression: ExprNode, chain: [String], walk: Wa
                 .ByteText(_) | .Empty -> {}
             }
         }
-        .EnumLit(_, _, _, args, _, _, _) -> {
+        .EnumLit -> {
+            enum_lit_view: ast_expr_enum_lit(tables, expression)
+            args: enum_lit_view.args.move()
             loop argument in args {
                 if argument == {
                     .Positional(value) | .Named(_, value) -> {
@@ -355,11 +479,16 @@ walk_expr: fn(tables: ASTTables, expression: ExprNode, chain: [String], walk: Wa
                 }
             }
         }
-        .PatternTest(subject, _, _, _) -> {
+        .PatternTest -> {
+            pattern_test_view: ast_expr_pattern_test(tables, expression)
+            subject: pattern_test_view.subject.move()
             walk_expr(tables, subject, with_frame(chain, "op"), walk, ^hits)
         }
-        .OrFallback(value, fallback, _, _, _) -> {
-            walk_expr(tables, value, with_frame(chain, fallback_frame(fallback)), walk, ^hits)
+        .OrFallback -> {
+            or_fallback_view: ast_expr_or_fallback(tables, expression)
+            value: or_fallback_view.value.move()
+            fallback: or_fallback_view.fallback.move()
+            walk_expr(tables, value, with_frame(chain, fallback_frame(tables, fallback)), walk, ^hits)
             other: with_frame(chain, "other")
             if fallback == {
                 .Value(alternative) -> { walk_expr(tables, alternative, other, walk, ^hits) }
@@ -376,7 +505,13 @@ walk_expr: fn(tables: ASTTables, expression: ExprNode, chain: [String], walk: Wa
                 .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> {}
             }
         }
-        .If(condition, then_body, then_value, else_body, else_value, _, _) -> {
+        .If -> {
+            if_view: ast_expr_if(tables, expression)
+            condition: if_view.cond.move()
+            then_body: if_view.then_body.move()
+            then_value: if_view.then_value.move()
+            else_body: if_view.else_body.move()
+            else_value: if_view.else_value.move()
             walk_expr(tables, condition, with_frame(chain, "cond:{observes(tables, then_body) || observes(tables, else_body)}"), walk, ^hits)
             block: with_frame(chain, "block")
             walk_body(tables, then_body, block, walk, ^hits)
@@ -384,7 +519,9 @@ walk_expr: fn(tables: ASTTables, expression: ExprNode, chain: [String], walk: Wa
             walk_body(tables, else_body, block, walk, ^hits)
             walk_expr(tables, else_value, block, walk, ^hits)
         }
-        .Lambda(lambda, _) -> {
+        .Lambda -> {
+            lambda_view: ast_expr_lambda(tables, expression)
+            lambda: lambda_view.lambda.move()
             if lambda.body == {
                 .Expr(value) -> {
                     walk_expr(tables, value, with_frame(chain, "lambda"), walk, ^hits)
@@ -392,16 +529,21 @@ walk_expr: fn(tables: ASTTables, expression: ExprNode, chain: [String], walk: Wa
                 .Block(body) -> walk_body(tables, body, with_frame(chain, "lambda"), walk, ^hits)
             }
         }
-        .PtrFromAddr(_, _, _, address, _, _) -> {
+        .PtrFromAddr -> {
+            ptr_from_addr_view: ast_expr_ptr_from_addr(tables, expression)
+            address: ptr_from_addr_view.addr.move()
             walk_expr(tables, address, with_frame(chain, "other"), walk, ^hits)
         }
-        .Pipe(head, steps, _, _) -> {
+        .Pipe -> {
+            pipe_view: ast_expr_pipe(tables, expression)
+            head: pipe_view.head.move()
+            steps: pipe_view.steps.move()
             walk_expr(tables, head, with_frame(chain, "other"), walk, ^hits)
             loop step in steps {
                 walk_expr(tables, step.value, with_frame(chain, "other"), walk, ^hits)
             }
         }
-        .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .Ident(_, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .ComptimeName(_, _, _, _) | .TypeValue(_, _, _) -> {}
+        .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .Ident | .UnitLit | .Absent | .Todo | .NoElse | .ComptimeName | .TypeValue -> {}
     }
 }
 
@@ -414,74 +556,103 @@ walk_body: fn(tables: ASTTables, body: [StmtNode], chain: [String], walk: Walk, 
 
 walk_statement: fn(tables: ASTTables, statement: StmtNode, chain: [String], walk: Walk, hits: ^[Hit]) {
     block: with_frame(chain, "block")
-    if ast_stmt(tables, statement) == {
-        .Expr(value) | .DeferClose(value, _) -> {
-            walk_expr(tables, value, with_frame(chain, "stmt"), walk, ^hits)
-        }
-        .Val(binding) -> {
+    if ast_stmt_kind(tables, statement) == {
+        .Expr -> walk_expr(tables, ast_stmt_expr(tables, statement).expr, with_frame(chain, "stmt"), walk, ^hits)
+        .DeferClose -> walk_expr(tables, ast_stmt_defer_close(tables, statement).close, with_frame(chain, "stmt"), walk, ^hits)
+        .Val -> {
+            binding: ast_stmt_val(tables, statement).binding
             walk_expr(tables, binding.init, with_frame(chain, "bind:{binding.name}"), walk, ^hits)
         }
-        .Assign(_, _, _, value) -> {
-            walk_expr(tables, value, with_frame(chain, "assign"), walk, ^hits)
-        }
-        .Return(value, _) -> {
-            if value == .Val(value) {
+        .Assign -> walk_expr(tables, ast_stmt_assign(tables, statement).value, with_frame(chain, "assign"), walk, ^hits)
+        .Return -> {
+            if ast_stmt_return(tables, statement).value == .Val(value) {
                 walk_expr(tables, value, with_frame(chain, "return"), walk, ^hits)
             }
         }
-        .BreakValue(value, _) | .Yield(value, _) | .BreakLabelValue(_, _, value, _) -> {
-            walk_expr(tables, value, with_frame(chain, "return"), walk, ^hits)
+        .BreakValue -> walk_expr(tables, ast_stmt_break_value(tables, statement).value, with_frame(chain, "return"), walk, ^hits)
+        .Yield -> walk_expr(tables, ast_stmt_yield(tables, statement).value, with_frame(chain, "return"), walk, ^hits)
+        .BreakLabelValue -> walk_expr(tables, ast_stmt_break_label_value(tables, statement).value, with_frame(chain, "return"), walk, ^hits)
+        .While -> {
+            while_view: ast_stmt_while(tables, statement)
+            walk_expr(tables, while_view.cond, with_frame(chain, "cond:{observes(tables, while_view.body)}"), walk, ^hits)
+            walk_body(tables, while_view.body, block, walk, ^hits)
         }
-        .While(condition, body, _, _, _) -> {
-            walk_expr(tables, condition, with_frame(chain, "cond:{observes(tables, body)}"), walk, ^hits)
-            walk_body(tables, body, block, walk, ^hits)
-        }
-        .For(_, _, _, kind, body, _, _, _, _) -> {
-            iterated: with_frame(chain, "cond:{observes(tables, body)}")
-            if kind == {
+        .For -> {
+            for_view: ast_stmt_for(tables, statement)
+            iterated: with_frame(chain, "cond:{observes(tables, for_view.body)}")
+            if for_view.kind == {
                 .Range(start, end, step, _) -> {
                     walk_expr(tables, start, iterated, walk, ^hits)
                     walk_expr(tables, end, iterated, walk, ^hits)
                     if step == .Val(value) { walk_expr(tables, value, iterated, walk, ^hits) }
                 }
-                .In(collection, step) -> {
+                .In(collection, step, _) | .InMut(collection, step, _) -> {
                     walk_expr(tables, collection, iterated, walk, ^hits)
                     if step == .Val(value) { walk_expr(tables, value, iterated, walk, ^hits) }
                 }
             }
-            walk_body(tables, body, block, walk, ^hits)
+            walk_body(tables, for_view.body, block, walk, ^hits)
         }
-        .Switch(subject, arms, else_body, _) | .ComptimeSwitch(subject, arms, else_body, _) -> {
-            ^observed: false
-            loop arm in arms {
-                if observes(tables, arm.body) { observed = true }
-            }
-            if else_body == .Val(body) {
-                if observes(tables, body) { observed = true }
-            }
-            walk_expr(tables, subject, with_frame(chain, "cond:{observed}"), walk, ^hits)
-            loop arm in arms {
-                walk_expr(tables, arm.cond, block, walk, ^hits)
-                walk_body(tables, arm.body, block, walk, ^hits)
-            }
-            if else_body == .Val(body) { walk_body(tables, body, block, walk, ^hits) }
+        .Switch -> {
+            switch_view: ast_stmt_switch(tables, statement)
+            walk_switch(tables, switch_view.subject, switch_view.arms, switch_view.else_body, chain, walk, ^hits)
         }
-        .Loop(body, _, _, _) | .Reactive(body, _) | .Shield(body, _) | .Defer(body, _) | .Switched(_, body, _) | .Region(_, _, body, _) | .Policy(_, body, _) | .AuthorityScope(_, _, _, body, _) | .ComptimeBlock(body, _, _) | .Live(body, _) | .Transact(_, _, body, _, _) | .Layout(_, _, body, _) | .Unsafe(_, _, body, _) | .Impure(_, _, body, _) | .TaskGroup(_, _, _, body, _) | .ContextBlock(_, body, _) | .AssumeDet(_, _, body, _) | .ScopeMember(_, _, _, _, body, _, _, _) -> {
-            walk_body(tables, body, block, walk, ^hits)
+        .ComptimeSwitch -> {
+            switch_view: ast_stmt_comptime_switch(tables, statement)
+            walk_switch(tables, switch_view.subject, switch_view.arms, switch_view.else_body, chain, walk, ^hits)
         }
-        .CountedLoop(init, condition, step, body, _, _, _) -> {
-            walk_expr(tables, init.init, with_frame(chain, "bind:{init.name}"), walk, ^hits)
-            walk_expr(tables, condition, with_frame(chain, "cond:{observes(tables, body)}"), walk, ^hits)
-            if step == .Val(value) { walk_statement(tables, value, block, walk, ^hits) }
-            walk_body(tables, body, block, walk, ^hits)
+        .Loop -> walk_body(tables, ast_stmt_loop(tables, statement).body, block, walk, ^hits)
+        .Reactive -> walk_body(tables, ast_stmt_reactive(tables, statement).body, block, walk, ^hits)
+        .Shield -> walk_body(tables, ast_stmt_shield(tables, statement).body, block, walk, ^hits)
+        .Defer -> walk_body(tables, ast_stmt_defer(tables, statement).body, block, walk, ^hits)
+        .Switched -> walk_body(tables, ast_stmt_switched(tables, statement).body, block, walk, ^hits)
+        .Region -> walk_body(tables, ast_stmt_region(tables, statement).body, block, walk, ^hits)
+        .Policy -> walk_body(tables, ast_stmt_policy(tables, statement).body, block, walk, ^hits)
+        .AuthorityScope -> walk_body(tables, ast_stmt_authority_scope(tables, statement).body, block, walk, ^hits)
+        .ComptimeBlock -> walk_body(tables, ast_stmt_comptime_block(tables, statement).body, block, walk, ^hits)
+        .Live -> walk_body(tables, ast_stmt_live(tables, statement).body, block, walk, ^hits)
+        .Transact -> walk_body(tables, ast_stmt_transact(tables, statement).body, block, walk, ^hits)
+        .Layout -> walk_body(tables, ast_stmt_layout(tables, statement).body, block, walk, ^hits)
+        .Unsafe -> walk_body(tables, ast_stmt_unsafe(tables, statement).body, block, walk, ^hits)
+        .Impure -> walk_body(tables, ast_stmt_impure(tables, statement).body, block, walk, ^hits)
+        .TaskGroup -> walk_body(tables, ast_stmt_task_group(tables, statement).body, block, walk, ^hits)
+        .ContextBlock -> walk_body(tables, ast_stmt_context_block(tables, statement).body, block, walk, ^hits)
+        .AssumeDet -> walk_body(tables, ast_stmt_assume_det(tables, statement).body, block, walk, ^hits)
+        .ScopeMember -> walk_body(tables, ast_stmt_scope_member(tables, statement).body, block, walk, ^hits)
+        .CountedLoop -> {
+            counted_view: ast_stmt_counted_loop(tables, statement)
+            walk_expr(tables, counted_view.init.init, with_frame(chain, "bind:{counted_view.init.name}"), walk, ^hits)
+            walk_expr(tables, counted_view.cond, with_frame(chain, "cond:{observes(tables, counted_view.body)}"), walk, ^hits)
+            if counted_view.step == .Val(value) { walk_statement(tables, value, block, walk, ^hits) }
+            walk_body(tables, counted_view.body, block, walk, ^hits)
         }
-        .ComptimeIf(condition, _, then_body, else_body, _, _) -> {
-            walk_expr(tables, condition, with_frame(chain, "other"), walk, ^hits)
-            walk_body(tables, then_body, block, walk, ^hits)
-            if else_body == .Val(body) { walk_body(tables, body, block, walk, ^hits) }
+        .ComptimeIf -> {
+            comptime_if_view: ast_stmt_comptime_if(tables, statement)
+            walk_expr(tables, comptime_if_view.cond, with_frame(chain, "other"), walk, ^hits)
+            walk_body(tables, comptime_if_view.then_body, block, walk, ^hits)
+            if comptime_if_view.else_body == .Val(body) { walk_body(tables, body, block, walk, ^hits) }
         }
-        .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> {}
+        .Break | .Continue | .BreakLabel | .ContinueLabel -> {}
     }
+}
+
+// A `switch` or comptime `switch`: its subject is a condition the arms'
+// observations depend on.
+walk_switch: fn(tables: ASTTables, subject: ExprNode, arms: [SwitchArm], else_body: [StmtNode]?, chain: [String], walk: Walk, hits: ^[Hit]) {
+    block: with_frame(chain, "block")
+    ^observed: false
+    loop arm in arms {
+        if observes(tables, arm.body) { observed = true }
+    }
+    if else_body == .Val(body) {
+        if observes(tables, body) { observed = true }
+    }
+    walk_expr(tables, subject, with_frame(chain, "cond:{observed}"), walk, ^hits)
+    loop arm in arms {
+        walk_expr(tables, arm.cond, block, walk, ^hits)
+        walk_body(tables, arm.body, block, walk, ^hits)
+    }
+    if else_body == .Val(body) { walk_body(tables, body, block, walk, ^hits) }
 }
 
 scan: fn(program: Program, probe: Probe) -> [Hit] {
@@ -629,7 +800,7 @@ inspect_witness: fn(key: String, text: String, module_name: String, member: Stri
             if function.name == "run" {
                 run_found = true
                 run_unit = function.return_type == None
-                ast_visit_body(program.tables, function.body, fn(expression: ExprNode) { note_call_name(program.tables, ^run_calls, expression) }, true)
+                ast_visit_body(program.tables, program.tables, function.body, fn(expression: ExprNode) { note_call_name(program.tables, ^run_calls, expression) }, true)
             }
         }
     }

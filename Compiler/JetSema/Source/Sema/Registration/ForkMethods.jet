@@ -28,6 +28,11 @@ use jet_foundation.[
     name_intern,
     name_table_sized,
     name_text,
+    ASTTables,
+    StmtNode,
+    ast_add_expr_copy,
+    ast_add_expr_ident,
+    ast_add_stmt_return,
 ]
 
 // The item index of each type the items declare, at the type name's id in `names`.
@@ -47,7 +52,9 @@ sema_fork_parts_row: fn(types: ^SemaForkParts, name: String) -> Int {
 
 FORK_METHOD_NAME: "__fork"
 
-sema_fork_methods_expand: fn(items: ^[Item]) {
+// Each struct and enum of `items` that holds itself and a Clock gains its
+// `__fork` method, built in `tables`, the module's.
+sema_fork_methods_expand: fn(tables: ^ASTTables, items: ^[Item]) {
     ^types: SemaForkParts{}
     loop (item_index, item) in items {
         if item == {
@@ -87,20 +94,20 @@ sema_fork_methods_expand: fn(items: ^[Item]) {
         }
     }
     loop index in wanted {
-        sema_fork_method_append(^items[index])
+        sema_fork_method_append(^tables, ^items[index])
     }
 }
 
-priv sema_fork_method_append: fn(item: ^Item) {
+priv sema_fork_method_append: fn(tables: ^ASTTables, item: ^Item) {
     if item.in_place() == {
         .Struct(definition) -> {
-            ^method: sema_fork_method(definition.name, definition.name_span)
+            ^method: sema_fork_method(^tables, definition.name, definition.name_span)
             method.is_pub = definition.is_pub
             method.is_package_pub = definition.is_package_pub
             definition.methods.push(method)
         }
         .Enum(definition) -> {
-            ^method: sema_fork_method(definition.name, definition.name_span)
+            ^method: sema_fork_method(^tables, definition.name, definition.name_span)
             method.is_pub = definition.is_pub
             method.is_package_pub = definition.is_package_pub
             definition.methods.push(method)
@@ -215,14 +222,15 @@ sema_fork_methods_name: fn(items: [Item], name: String, bound: [TypeParam], type
 // which a function reaching itself through its parts cannot settle (each
 // list part's `.map(item -> item.copy())` would read as fallible). The caller
 // makes it as visible as its type, so a copy anywhere the type is reached can
-// call it.
-sema_fork_method: fn(type_name: String, span: Span) -> Func {
+// call it. Its body is built in `tables`.
+sema_fork_method: fn(tables: ^ASTTables, type_name: String, span: Span) -> Func {
     ^method: ast_func(FORK_METHOD_NAME, span, span)
     method.params = [Param]{Param{convention: AccessConvention.Read, root: false, name: "self", name_span: span, public_label: None, zone: ParamZone.Either, ty: Type.Named{name: ""}, ty_span: span, default: None, variadic: false, variadic_bound_list: None, declared_view_from_names: None, declared_footprint: None}}
     method.return_type = Val(Type.Result{ok: Type.Named{name: type_name.copy()}, err: Type.Never})
     method.return_type_span = Val(span)
     method.compiler_generated = true
-    copied: Expr.Copy{value: Expr.Ident{name: "self", span: span, id: AST_NODE_GENERATED}, span: span, id: AST_NODE_GENERATED}
-    method.body = [Stmt]{Stmt.Return{value: Val(copied), span: span}}
+    receiver: ast_add_expr_ident(^tables, "self", span, AST_NODE_GENERATED)
+    copied: ast_add_expr_copy(^tables, receiver, span, AST_NODE_GENERATED)
+    method.body = [StmtNode]{ast_add_stmt_return(^tables, Val(copied), span)}
     method
 }

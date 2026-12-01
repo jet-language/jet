@@ -11,25 +11,40 @@ use jet_foundation.[
     Diagnostic,
     DiagnosticFixApplicability,
     DiagnosticFixSafety,
-    Expr,
     PlaceAccess,
     Span,
     SymbolKind,
     TextEdit,
     Type,
     diagnostic_with_edit_grade,
-    expr_node_id,
-    expr_source_span,
-    expr_source_start,
     pipe_value_is_name,
+    ASTTables,
+    ExprNode,
+    ast_over_expr_field,
+    ast_over_expr_id,
+    ast_over_expr_ident,
+    ast_over_expr_index,
+    ast_over_expr_int,
+    ast_over_expr_kind,
+    ast_over_expr_method_call,
+    ast_over_expr_place,
+    ast_over_expr_range,
+    ast_over_expr_slice,
+    ast_over_expr_source_span,
+    ast_over_expr_source_start,
 ]
 
 // The mark a receiver written `^xs.push(4)` / `^^buf.seal()` carries: the
 // parser's Place starts at the mark, before its value. A Place sema builds
 // spans its value and carries no written mark.
-sema_call_marks_written_receiver: fn(receiver: Expr) -> PlaceAccess? {
-    if receiver == .Place(value, access, span, id) {
-        if id != AST_NODE_GENERATED && access != PlaceAccess.Read && span.start < expr_source_start(value) {
+sema_call_marks_written_receiver: fn(tables: ASTTables, own: ASTTables, receiver: ExprNode) -> PlaceAccess? {
+    if ast_over_expr_kind(tables, own, receiver) == .Place {
+        place_view: ast_over_expr_place(tables, own, receiver)
+        value: place_view.value
+        access: place_view.access
+        span: place_view.span
+        id: place_view.id
+        if id != AST_NODE_GENERATED && access != PlaceAccess.Read && span.start < ast_over_expr_source_start(tables, own, value) {
             return Val(access)
         }
     }
@@ -54,25 +69,58 @@ sema_call_marks_shown_root: fn(scopes: SemaScopeTable, root: String) -> String {
     "{root}"
 }
 
-sema_call_marks_simple_expr: fn(scopes: SemaScopeTable, expr: Expr) -> String {
-    if expr == {
-        .Ident(name, _, _) -> sema_call_marks_shown_root(scopes, name)
-        .Int(value, _, _, _, _) -> "{value}"
-        .Range(lo, hi, exclusive, _, _) -> "{sema_call_marks_simple_expr(scopes, lo)}{if exclusive { "..<" } else { ".." }}{sema_call_marks_simple_expr(scopes, hi)}"
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .TypeValue(_, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) -> "…"
+sema_call_marks_simple_expr: fn(tables: ASTTables, own: ASTTables, scopes: SemaScopeTable, expr: ExprNode) -> String {
+    if ast_over_expr_kind(tables, own, expr) == {
+        .Ident -> {
+            ident_view: ast_over_expr_ident(tables, own, expr)
+            name: ident_view.name
+            sema_call_marks_shown_root(scopes, name)
+        }
+        .Int -> {
+            int_view: ast_over_expr_int(tables, own, expr)
+            value: int_view.value
+            "{value}"
+        }
+        .Range -> {
+            range_view: ast_over_expr_range(tables, own, expr)
+            lo: range_view.start
+            hi: range_view.end
+            exclusive: range_view.exclusive
+            "{sema_call_marks_simple_expr(tables, own, scopes, lo)}{if exclusive { "..<" } else { ".." }}{sema_call_marks_simple_expr(tables, own, scopes, hi)}"
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Paren | .Pipe -> "…"
     }
 }
 
-sema_call_marks_place_text: fn(scopes: SemaScopeTable, expr: Expr) -> String {
-    if expr == {
-        .Ident(name, _, _) -> sema_call_marks_shown_root(scopes, name)
-        .Field(base, field, _, _) -> "{sema_call_marks_place_text(scopes, base)}.{field}"
-        .Index(base, index, _, _, _) -> "{sema_call_marks_place_text(scopes, base)}[{sema_call_marks_simple_expr(scopes, index)}]"
-        .Slice(base, start, end, range, _, _) -> {
-            if range == .Val(range_expr) { return "{sema_call_marks_place_text(scopes, base)}[{sema_call_marks_simple_expr(scopes, range_expr)}]" }
-            "{sema_call_marks_place_text(scopes, base)}[{sema_call_marks_simple_expr(scopes, start)}..{sema_call_marks_simple_expr(scopes, end)}]"
+sema_call_marks_place_text: fn(tables: ASTTables, own: ASTTables, scopes: SemaScopeTable, expr: ExprNode) -> String {
+    if ast_over_expr_kind(tables, own, expr) == {
+        .Ident -> {
+            ident_view: ast_over_expr_ident(tables, own, expr)
+            name: ident_view.name
+            sema_call_marks_shown_root(scopes, name)
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .TypeValue(_, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) -> ""
+        .Field -> {
+            field_view: ast_over_expr_field(tables, own, expr)
+            base: field_view.base
+            field: field_view.member
+            "{sema_call_marks_place_text(tables, own, scopes, base)}.{field}"
+        }
+        .Index -> {
+            index_view: ast_over_expr_index(tables, own, expr)
+            base: index_view.base
+            index: index_view.index
+            "{sema_call_marks_place_text(tables, own, scopes, base)}[{sema_call_marks_simple_expr(tables, own, scopes, index)}]"
+        }
+        .Slice -> {
+            slice_view: ast_over_expr_slice(tables, own, expr)
+            base: slice_view.base
+            start: slice_view.start
+            end: slice_view.end
+            range: slice_view.range
+            if range == .Val(range_expr) { return "{sema_call_marks_place_text(tables, own, scopes, base)}[{sema_call_marks_simple_expr(tables, own, scopes, range_expr)}]" }
+            "{sema_call_marks_place_text(tables, own, scopes, base)}[{sema_call_marks_simple_expr(tables, own, scopes, start)}..{sema_call_marks_simple_expr(tables, own, scopes, end)}]"
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Paren | .Pipe -> ""
     }
 }
 
@@ -83,16 +131,20 @@ sema_call_marks_ident_is_function_item: fn(name: String, span: Span, scopes: Sem
 
 // A pure field chain over a local/parameter name (`owner.field`, `a.b.c`):
 // `.move()` can take it out of its owner, unlike an indexed element (`xs[0]`).
-sema_call_marks_is_field_chain_root: fn(expr: Expr) -> Bool {
-    if expr == {
-        .Ident(_, _, _) -> true
-        .Field(base, _, _, _) -> sema_call_marks_is_field_chain_root(base)
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .TypeValue(_, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) -> false
+sema_call_marks_is_field_chain_root: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> Bool {
+    if ast_over_expr_kind(tables, own, expr) == {
+        .Ident -> true
+        .Field -> {
+            field_view: ast_over_expr_field(tables, own, expr)
+            base: field_view.base
+            sema_call_marks_is_field_chain_root(tables, own, base)
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Paren | .Pipe -> false
     }
 }
 
-sema_call_marks_is_movable_field: fn(expr: Expr) -> Bool {
-    if expr == .Field(base, _, _, _) { return sema_call_marks_is_field_chain_root(base) }
+sema_call_marks_is_movable_field: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> Bool {
+    if ast_over_expr_kind(tables, own, expr) == .Field { return sema_call_marks_is_field_chain_root(tables, own, ast_over_expr_field(tables, own, expr).base) }
     false
 }
 
@@ -100,8 +152,8 @@ sema_call_marks_is_movable_field: fn(expr: Expr) -> Bool {
 // is the ownership walk's Copy judgment of its type
 // (sema_ownership_state_type_is_copy); `signature` is built only when a
 // report needs it.
-sema_call_marks_check_argument: fn(scopes: SemaScopeTable, callee: String, receiver: AccessConvention?, params: [SemaCallParam], param: SemaCallParam, arg: CallArg, copied: Bool, diagnostics: ^[Diagnostic]) {
-    if expr_node_id(arg.expr) == AST_NODE_GENERATED {
+sema_call_marks_check_argument: fn(tables: ASTTables, own: ASTTables, scopes: SemaScopeTable, callee: String, receiver: AccessConvention?, params: [SemaCallParam], param: SemaCallParam, arg: CallArg, copied: Bool, diagnostics: ^[Diagnostic]) {
+    if ast_over_expr_id(tables, own, arg.expr) == AST_NODE_GENERATED {
         return
     }
     call_name: "`{sema_window_plain_name(callee)}`"
@@ -109,12 +161,21 @@ sema_call_marks_check_argument: fn(scopes: SemaScopeTable, callee: String, recei
     // one call-site spelling: `^^name` (or plain `name`). Field moves
     // (`owner.field.move()`) and non-call value positions keep `.move()`.
     if param.convention == AccessConvention.Move && arg.mark == None {
-        if arg.expr == .MethodCall(base, method, _, owner_type_args, type_args, margs, _) {
+        if ast_over_expr_kind(tables, own, arg.expr) == .MethodCall {
+            method_call_view: ast_over_expr_method_call(tables, own, arg.expr)
+            base: method_call_view.receiver
+            method: method_call_view.method
+            owner_type_args: method_call_view.owner_type_args
+            type_args: method_call_view.type_args
+            margs: method_call_view.args
             if method == "move" && owner_type_args.len() == 0 && type_args.len() == 0 && margs.len() == 0 {
-                if base == .Ident(name, span, _) {
+                if ast_over_expr_kind(tables, own, base) == .Ident {
+                    ident_view: ast_over_expr_ident(tables, own, base)
+                    name: ident_view.name.move()
+                    span: ident_view.span
                     if !pipe_value_is_name(name) && !copied && !sema_call_marks_ident_is_function_item(name, span, scopes) {
                         shown: sema_call_marks_shown_root(scopes, name)
-                        place_span: expr_source_span(arg.expr)
+                        place_span: ast_over_expr_source_span(tables, own, arg.expr)
                         signature: sema_ownership_signature_line(callee, receiver, params)
                         reported: sema_error("E0225", place_span, "write `^^{shown}` instead of `{shown}.move()` for a `^^` parameter", "{signature} takes this input, and a call into a `^^` parameter spells a whole-name move as `^^{shown}` (or plain `{shown}`), not `{shown}.move()`", "write `^^{shown}`")
                         diagnostics.push(diagnostic_with_edit_grade(reported, TextEdit{span: place_span, new_text: "^^{shown}"}, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving))
@@ -124,7 +185,7 @@ sema_call_marks_check_argument: fn(scopes: SemaScopeTable, callee: String, recei
             }
         }
     }
-    root: sema_receiver_mark_place_root(arg.expr) ?? {
+    root: sema_receiver_mark_place_root(tables, own, arg.expr) ?? {
         if arg.mark == .Val(mark) {
             diagnostics.push(sema_call_marks_unused(call_name, "", mark.access, mark.span, sema_ownership_signature_line(callee, receiver, params), SemaCallMarkExtraKind.NotNamedPlace, param.convention))
         }
@@ -132,7 +193,7 @@ sema_call_marks_check_argument: fn(scopes: SemaScopeTable, callee: String, recei
     }
     shown: sema_call_marks_shown_root(scopes, root)
     if param.convention == AccessConvention.Write {
-        place_text: sema_call_marks_place_text(scopes, arg.expr)
+        place_text: sema_call_marks_place_text(tables, own, scopes, arg.expr)
         shown_place: if place_text != "" { place_text } else { shown }
         if arg.mark == .Val(mark) {
             if mark.access == PlaceAccess.Write { return }
@@ -141,20 +202,20 @@ sema_call_marks_check_argument: fn(scopes: SemaScopeTable, callee: String, recei
             diagnostics.push(diagnostic_with_edit_grade(diagnostic, TextEdit{span: mark.span, new_text: "^"}, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving))
             return
         }
-        at: expr_source_start(arg.expr)
+        at: ast_over_expr_source_start(tables, own, arg.expr)
         signature: sema_ownership_signature_line(callee, receiver, params)
-        diagnostic: sema_error("E0228", expr_source_span(arg.expr), "{call_name} changes `{shown_place}`, so the call writes `^{shown_place}`", "{signature} changes this input, and every call writes `^` before a named argument it changes", "write `^{shown_place}`, or run `jet fmt` / `jet fix`")
+        diagnostic: sema_error("E0228", ast_over_expr_source_span(tables, own, arg.expr), "{call_name} changes `{shown_place}`, so the call writes `^{shown_place}`", "{signature} changes this input, and every call writes `^` before a named argument it changes", "write `^{shown_place}`, or run `jet fmt` / `jet fix`")
         diagnostics.push(diagnostic_with_edit_grade(diagnostic, TextEdit{span: Span{start: at, end: at}, new_text: "^"}, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving))
         return
     }
     if param.convention == AccessConvention.Move {
         mark: arg.mark ?? return
-        if arg.expr == .Ident(_, _, _) {
+        if ast_over_expr_kind(tables, own, arg.expr) == .Ident {
             if copied {
                 diagnostics.push(sema_call_marks_unused(call_name, shown, mark.access, mark.span, sema_ownership_signature_line(callee, receiver, params), SemaCallMarkExtraKind.MoveCopyType, param.convention))
                 return
             }
-            if sema_ownership_argument_is_function_item(arg, scopes) {
+            if sema_ownership_argument_is_function_item(tables, own, arg, scopes) {
                 diagnostics.push(sema_call_marks_unused(call_name, shown, mark.access, mark.span, sema_ownership_signature_line(callee, receiver, params), SemaCallMarkExtraKind.MoveFunctionItem, param.convention))
                 return
             }
@@ -165,8 +226,8 @@ sema_call_marks_check_argument: fn(scopes: SemaScopeTable, callee: String, recei
             return
         }
         signature: sema_ownership_signature_line(callee, receiver, params)
-        if mark.access == PlaceAccess.Take && !copied && sema_call_marks_is_movable_field(arg.expr) {
-            place_end: expr_source_span(arg.expr).end
+        if mark.access == PlaceAccess.Take && !copied && sema_call_marks_is_movable_field(tables, own, arg.expr) {
+            place_end: ast_over_expr_source_span(tables, own, arg.expr).end
             reported: sema_error("E0225", mark.span, "`^^` marks a whole name, not a field of `{shown}`", "{signature} takes this input, and a field moves out with `.move()`, not a leading `^^`", "write `.move()` on the field instead of `^^`")
             ^diagnostic: diagnostic_with_edit_grade(reported, TextEdit{span: mark.span, new_text: ""}, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
             diagnostic.fix_edits.push(TextEdit{span: Span{start: place_end, end: place_end}, new_text: ".move()"})
@@ -182,11 +243,11 @@ sema_call_marks_check_argument: fn(scopes: SemaScopeTable, callee: String, recei
 
 // The receiver of a checked method call: receivers are never marked in Jet, so
 // any written `^` or `^^` before a method receiver is refused with E0225.
-sema_call_marks_check_receiver: fn(check: ^SemaBodyCheck, receiver: Expr, unmarked: Expr, frame: SemaReceiverMarkFrame, method: String) {
-    have: sema_call_marks_written_receiver(receiver)
+sema_call_marks_check_receiver: fn(tables: ASTTables, check: ^SemaBodyCheck, receiver: ExprNode, unmarked: ExprNode, frame: SemaReceiverMarkFrame, method: String) {
+    have: sema_call_marks_written_receiver(tables, check.tables_own, receiver)
     if have == .Val(access) {
-        shown: if sema_receiver_mark_place_root(unmarked) == .Val(root) { sema_call_marks_shown_root(check.scopes, root) } else { "" }
-        mark_span: sema_call_marks_receiver_mark_span(receiver, access)
+        shown: if sema_receiver_mark_place_root(tables, check.tables_own, unmarked) == .Val(root) { sema_call_marks_shown_root(check.scopes, root) } else { "" }
+        mark_span: sema_call_marks_receiver_mark_span(tables, check.tables_own, receiver, access)
         signature: if frame.signature == "" { "`.{method}()`" } else { frame.signature }
         convention: frame.convention ?? AccessConvention.Read
         check.diagnostics.push(sema_call_marks_receiver_unused(shown, access, mark_span, signature, convention))
@@ -237,8 +298,8 @@ sema_call_marks_unused: fn(call: String, root: String, written: PlaceAccess, mar
     diagnostic_with_edit_grade(diagnostic, TextEdit{span: mark_span, new_text: ""}, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
 }
 
-sema_call_marks_receiver_mark_span: fn(receiver: Expr, access: PlaceAccess) -> Span {
-    start: expr_source_start(receiver)
+sema_call_marks_receiver_mark_span: fn(tables: ASTTables, own: ASTTables, receiver: ExprNode, access: PlaceAccess) -> Span {
+    start: ast_over_expr_source_start(tables, own, receiver)
     Span{start: start, end: start + sema_call_marks_text(access).len()}
 }
 

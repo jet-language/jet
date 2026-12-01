@@ -6,7 +6,6 @@
 use {
     jet_foundation.[
         CallLabel,
-        Expr,
         Func,
         Item,
         Marker,
@@ -19,6 +18,11 @@ use {
         diagnostic_with_alternative_edit,
         diagnostic_with_edit,
         owned_trait_auto_derive_marker,
+        ASTTables,
+        ExprNode,
+        ast_over_expr_enum_lit,
+        ast_over_expr_field,
+        ast_over_expr_kind,
     ]
     jet_lexer.[
         TOKEN_COLON,
@@ -140,13 +144,13 @@ parser_parse_inbody_marker: fn(state: ^JetParserState) -> Marker? {
 
 // The one bare argument of a marker line; a longer value is rewound and
 // reported.
-parser_parse_inbody_marker_value: fn(state: ^JetParserState, first: Token) -> Expr? {
+parser_parse_inbody_marker_value: fn(state: ^JetParserState, first: Token) -> ExprNode? {
     position: state.position
     diagnostics: state.diagnostics.len()
     blocks: state.block_spans.len()
     else_arms: state.else_arms.len()
     parsed: parser_parse_expression(^state, 1, 2)
-    if parser_marker_simple_value(parsed.expr) && parser_inbody_line_ends(^state) && !parser_error_since(state, diagnostics) {
+    if parser_marker_simple_value(state.ast[0], state.ast[0], parsed.expr) && parser_inbody_line_ends(^state) && !parser_error_since(state, diagnostics) {
         return Val(parsed.expr)
     }
     parser_rewind(^state, position, diagnostics, blocks, else_arms)
@@ -182,35 +186,53 @@ parser_report_inbody_parentheses: fn(state: ^JetParserState, value_start: Int) {
 
 // A value a marker line writes without parentheses: a name path, a string or
 // a number. A Bool is not one, since `true` alone means "no arguments".
-parser_marker_simple_value: fn(value: Expr) -> Bool {
-    if value == {
-        .Ident(_, _, _) -> true
-        .Field(base, _, _, _) -> parser_marker_name_path(base)
-        .EnumLit(_, _, _, enum_args, leading_dot, _, _) -> enum_args.len() == 0 && !leading_dot
-        .Str(_, _, _) -> true
-        .Int(_, _, _, _, _) -> true
-        .Float(_, _, _, _, _) -> true
-        .UnitLit(_, _, _, _, _, _, _) -> true
-        .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
+parser_marker_simple_value: fn(tables: ASTTables, own: ASTTables, value: ExprNode) -> Bool {
+    if ast_over_expr_kind(tables, own, value) == {
+        .Ident -> true
+        .Field -> {
+            field_view: ast_over_expr_field(tables, own, value)
+            base: field_view.base
+            parser_marker_name_path(tables, own, base)
+        }
+        .EnumLit -> {
+            enum_lit_view: ast_over_expr_enum_lit(tables, own, value)
+            enum_args: enum_lit_view.args
+            leading_dot: enum_lit_view.leading_dot
+            enum_args.len() == 0 && !leading_dot
+        }
+        .Str -> true
+        .Int -> true
+        .Float -> true
+        .UnitLit -> true
+        .StrMatchLit | .BinMatchLit | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
     }
 }
 
-parser_marker_name_path: fn(value: Expr) -> Bool {
-    if value == {
-        .Ident(_, _, _) -> true
-        .Field(base, _, _, _) -> parser_marker_name_path(base)
-        .EnumLit(_, _, _, enum_args, leading_dot, _, _) -> enum_args.len() == 0 && !leading_dot
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
+parser_marker_name_path: fn(tables: ASTTables, own: ASTTables, value: ExprNode) -> Bool {
+    if ast_over_expr_kind(tables, own, value) == {
+        .Ident -> true
+        .Field -> {
+            field_view: ast_over_expr_field(tables, own, value)
+            base: field_view.base
+            parser_marker_name_path(tables, own, base)
+        }
+        .EnumLit -> {
+            enum_lit_view: ast_over_expr_enum_lit(tables, own, value)
+            enum_args: enum_lit_view.args
+            leading_dot: enum_lit_view.leading_dot
+            enum_args.len() == 0 && !leading_dot
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
     }
 }
 
 // A marker whose one unlabeled argument is written bare on its line.
-parser_marker_has_simple_value: fn(marker: Marker) -> Bool {
+parser_marker_has_simple_value: fn(tables: ASTTables, own: ASTTables, marker: Marker) -> Bool {
     if marker.args.len() != 1 { return false }
     if marker.arg_labels.len() > 0 {
         if marker.arg_labels[0] != None { return false }
     }
-    if marker.args[0] == .Expr(value) { return parser_marker_simple_value(value) }
+    if marker.args[0] == .Expr(value) { return parser_marker_simple_value(tables, own, value) }
     false
 }
 
@@ -238,11 +260,11 @@ parser_merge_inbody_markers: fn(state: ^JetParserState, above: [Marker], inside:
         state.diagnostics.push(diagnostic)
         return merged
     }
-    upward: parser_marker_move_edit(state.sources[0], merged, head, close, false, false) ?? {
+    upward: parser_marker_move_edit(state.ast[0], state.sources[0], merged, head, close, false, false) ?? {
         state.diagnostics.push(diagnostic)
         return merged
     }
-    downward: parser_marker_move_edit(state.sources[0], merged, head, close, true, false) ?? {
+    downward: parser_marker_move_edit(state.ast[0], state.sources[0], merged, head, close, true, false) ?? {
         state.diagnostics.push(diagnostic_with_edit(diagnostic, upward))
         return merged
     }
@@ -252,27 +274,27 @@ parser_merge_inbody_markers: fn(state: ^JetParserState, above: [Marker], inside:
 
 // The text of one marker after its `#`, as `jet fmt` prints it above a
 // declaration.
-parser_marker_above_text: fn(marker: Marker) -> String {
+parser_marker_above_text: fn(tables: ASTTables, marker: Marker) -> String {
     ^f: jfmt_new(ast_program(), "", [Token]{}, false)
-    jfmt_fmt_marker(^f, marker)
+    jfmt_fmt_marker(tables, tables, ^f, marker)
     jfmt_out_text(f)
 }
 
 // One marker as a body line, as `jet fmt` prints it.
-parser_marker_inside_text: fn(marker: Marker) -> String {
+parser_marker_inside_text: fn(tables: ASTTables, marker: Marker) -> String {
     ^f: jfmt_new(ast_program(), "", [Token]{}, false)
-    jfmt_fmt_inbody_marker(^f, marker)
+    jfmt_fmt_inbody_marker(tables, tables, ^f, marker)
     jfmt_out_text(f)
 }
 
 // The lines of a marker set above a declaration: one bare marker per line
 // while every marker names the same rule, else one `#[A, B]` list.
-parser_marker_above_lines: fn(markers: [Marker], order: [Int]) -> [String] {
+parser_marker_above_lines: fn(tables: ASTTables, markers: [Marker], order: [Int]) -> [String] {
     ^distinct: [String]{}
     loop idx in order {
         if !distinct.contains(markers[idx].name) { distinct.push(markers[idx].name) }
     }
-    texts: [loop idx in order { parser_marker_above_text(markers[idx]) }]
+    texts: [loop idx in order { parser_marker_above_text(tables, markers[idx]) }]
     if distinct.len() > 1 {
         joined: texts.join(", ")
         return [String]{"#[{joined}]"}
@@ -348,7 +370,7 @@ parser_marker_line_cut: fn(source: [U8], span: Span) -> ParserMarkerSplice {
 // starts; markers moved there go on the same line when `same_line` (a
 // module's, since a lone `#Policy(…)` line is the file's policy). None when
 // the set already sits there or `close` is not a `}`.
-parser_marker_move_edit: fn(source: [U8], markers: [Marker], head: Int, close: Int, inside: Bool, same_line: Bool) -> TextEdit? {
+parser_marker_move_edit: fn(tables: ASTTables, source: [U8], markers: [Marker], head: Int, close: Int, inside: Bool, same_line: Bool) -> TextEdit? {
     if markers.len() == 0 || parser_marker_byte(source, close) != 125 { return None }
     ^placed: true
     loop marker in markers {
@@ -378,7 +400,7 @@ parser_marker_move_edit: fn(source: [U8], markers: [Marker], head: Int, close: I
             }
         }
         else -> {
-            lines: parser_marker_above_lines(markers, ordered)
+            lines: parser_marker_above_lines(tables, markers, ordered)
             joined: lines.join("\n{indent}")
             if {
                 above.len() > 0 -> {
@@ -396,7 +418,7 @@ parser_marker_move_edit: fn(source: [U8], markers: [Marker], head: Int, close: I
     loop idx in within { splices.push(parser_marker_line_cut(source, markers[idx].span)) }
     if inside {
         ^text: ""
-        loop idx in ordered { text = "{text}{indent}    {parser_marker_inside_text(markers[idx])}\n" }
+        loop idx in ordered { text = "{text}{indent}    {parser_marker_inside_text(tables, markers[idx])}\n" }
         brace_line: parser_marker_line_start(source, close)
         ^blank: true
         loop offset in brace_line..<close {
@@ -475,46 +497,46 @@ parser_marker_placements: fn(source: [U8], inside: Bool, at: Int) -> [TextEdit] 
     parsed: parse_source(source)
     ^edits: [TextEdit]{}
     loop item in parsed.program.items {
-        parser_marker_item_placement(source, item, inside, at, ^edits)
+        parser_marker_item_placement(parsed.program.tables, source, item, inside, at, ^edits)
     }
     edits
 }
 
-parser_marker_item_placement: fn(source: [U8], item: Item, inside: Bool, at: Int, edits: ^[TextEdit]) {
+parser_marker_item_placement: fn(tables: ASTTables, source: [U8], item: Item, inside: Bool, at: Int, edits: ^[TextEdit]) {
     if item == {
-        .Func(function) -> { parser_marker_function_placement(source, function, inside, at, ^edits) }
+        .Func(function) -> { parser_marker_function_placement(tables, source, function, inside, at, ^edits) }
         .Struct(definition) -> {
-            parser_marker_place(source, definition.type_markers, definition.span, inside, false, at, ^edits)
+            parser_marker_place(tables, source, definition.type_markers, definition.span, inside, false, at, ^edits)
             loop method in definition.methods {
-                parser_marker_function_placement(source, method, inside, at, ^edits)
+                parser_marker_function_placement(tables, source, method, inside, at, ^edits)
             }
             loop block in definition.trait_impls {
-                parser_marker_block_placement(source, block, inside, at, ^edits)
+                parser_marker_block_placement(tables, source, block, inside, at, ^edits)
             }
         }
         .Enum(definition) -> {
-            parser_marker_place(source, definition.type_markers, definition.span, inside, false, at, ^edits)
+            parser_marker_place(tables, source, definition.type_markers, definition.span, inside, false, at, ^edits)
             loop method in definition.methods {
-                parser_marker_function_placement(source, method, inside, at, ^edits)
+                parser_marker_function_placement(tables, source, method, inside, at, ^edits)
             }
             loop block in definition.trait_impls {
-                parser_marker_block_placement(source, block, inside, at, ^edits)
+                parser_marker_block_placement(tables, source, block, inside, at, ^edits)
             }
         }
         .Trait(definition) -> {
-            parser_marker_place(source, definition.markers, definition.span, inside, false, at, ^edits)
+            parser_marker_place(tables, source, definition.markers, definition.span, inside, false, at, ^edits)
         }
         .Impl(implementation) -> {
-            parser_marker_place(source, implementation.markers, implementation.span, inside, false, at, ^edits)
+            parser_marker_place(tables, source, implementation.markers, implementation.span, inside, false, at, ^edits)
             loop method in implementation.methods {
-                parser_marker_function_placement(source, method, inside, at, ^edits)
+                parser_marker_function_placement(tables, source, method, inside, at, ^edits)
             }
         }
         .CodeModule(code_module) -> {
-            parser_marker_place(source, code_module.markers, code_module.span, inside, true, at, ^edits)
+            parser_marker_place(tables, source, code_module.markers, code_module.span, inside, true, at, ^edits)
             if code_module.body == .Val(body) {
                 loop nested in body {
-                    parser_marker_item_placement(source, nested, inside, at, ^edits)
+                    parser_marker_item_placement(tables, source, nested, inside, at, ^edits)
                 }
             }
         }
@@ -522,29 +544,29 @@ parser_marker_item_placement: fn(source: [U8], item: Item, inside: Bool, at: Int
     }
 }
 
-parser_marker_function_placement: fn(source: [U8], function: Func, inside: Bool, at: Int, edits: ^[TextEdit]) {
+parser_marker_function_placement: fn(tables: ASTTables, source: [U8], function: Func, inside: Bool, at: Int, edits: ^[TextEdit]) {
     if inside {
         loop marker in function.markers {
-            if parser_marker_spells_body_shape(marker) {
+            if parser_marker_spells_body_shape(tables, marker) {
                 return
             }
         }
     }
-    parser_marker_place(source, function.markers, function.span, inside, false, at, ^edits)
+    parser_marker_place(tables, source, function.markers, function.span, inside, false, at, ^edits)
 }
 
-parser_marker_block_placement: fn(source: [U8], block: TraitImplBlock, inside: Bool, at: Int, edits: ^[TextEdit]) {
+parser_marker_block_placement: fn(tables: ASTTables, source: [U8], block: TraitImplBlock, inside: Bool, at: Int, edits: ^[TextEdit]) {
     span: block.span ?? return
-    parser_marker_place(source, block.markers, span, inside, false, at, ^edits)
+    parser_marker_place(tables, source, block.markers, span, inside, false, at, ^edits)
     loop method in block.methods {
-        parser_marker_function_placement(source, method, inside, at, ^edits)
+        parser_marker_function_placement(tables, source, method, inside, at, ^edits)
     }
 }
 
 // One declaration spanning `span`, whose body closes at its last byte. Its
 // text starts at the first non-blank byte of the line `span` starts on, so
 // a visibility word before the keyword stays after the markers.
-parser_marker_place: fn(source: [U8], markers: [Marker], span: Span, inside: Bool, same_line: Bool, at: Int, edits: ^[TextEdit]) {
+parser_marker_place: fn(tables: ASTTables, source: [U8], markers: [Marker], span: Span, inside: Bool, same_line: Bool, at: Int, edits: ^[TextEdit]) {
     if markers.len() == 0 || span.end <= span.start {
         return
     }
@@ -552,7 +574,7 @@ parser_marker_place: fn(source: [U8], markers: [Marker], span: Span, inside: Boo
     loop head < span.start && (parser_marker_byte(source, head) == 32 || parser_marker_byte(source, head) == 9) {
         head += 1
     }
-    edit: parser_marker_move_edit(source, markers, head, span.end - 1, inside, same_line) ?? return
+    edit: parser_marker_move_edit(tables, source, markers, head, span.end - 1, inside, same_line) ?? return
     low: if edit.span.start < head { edit.span.start } else { head }
     if at >= 0 && (at < low || at >= span.end) {
         return

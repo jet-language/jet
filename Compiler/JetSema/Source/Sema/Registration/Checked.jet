@@ -102,7 +102,6 @@ use {
         comptime_walk_calls,
         comptime_walk_identifiers,
         core_bare_source_module,
-        expr_span,
         jet_target_layout_engine_with_registry,
         jet_target_layout_enum_c_tag,
         jet_target_layout_enum_facts_in_module,
@@ -131,6 +130,28 @@ use {
         access_sigil,
         CModule,
         type_written_head,
+        ASTTables,
+        ExprNode,
+        ast_expr_kind,
+        ast_expr_paren,
+        ast_expr_span,
+        ast_expr_str,
+        ast_expr_typed_lit,
+        ast_expr_unary,
+        ast_over_expr_enum_lit,
+        ast_over_expr_field,
+        ast_over_expr_ident,
+        ast_over_expr_kind,
+        ast_over_expr_list_lit,
+        ast_over_expr_map_lit,
+        ast_over_expr_method_call,
+        ast_over_expr_paren,
+        ast_over_expr_present,
+        ast_over_expr_span,
+        ast_over_expr_str,
+        ast_over_expr_struct_lit,
+        ast_over_expr_typed_lit,
+        ast_over_expr_unary,
     ]
     jet_parser.[parser_guest_import_symbol, parser_service_import]
 }
@@ -196,21 +217,27 @@ sema_checked_marker: fn(markers: [Marker], name: String) -> Marker? {
     None
 }
 
-sema_checked_marker_text: fn(marker: Marker) -> String? {
+sema_checked_marker_text: fn(tables: ASTTables, own: ASTTables, marker: Marker) -> String? {
     if marker.ct == .Val(value) {
         if value == .Str(text) { return Val(text) }
     }
     if marker.args.len() == 0 { return None }
     if marker.args[0] == {
-        .Expr(expression) -> if expression == {
-            .Ident(name, _, _) -> Val(name)
-            .Str(parts, _, _) -> {
+        .Expr(expression) -> if ast_over_expr_kind(tables, own, expression) == {
+            .Ident -> {
+                ident_view: ast_over_expr_ident(tables, own, expression)
+                name: ident_view.name.move()
+                Val(name)
+            }
+            .Str -> {
+                str_view: ast_over_expr_str(tables, own, expression)
+                parts: str_view.parts.move()
                 if parts.len() == 1 {
                     if parts[0] == .Lit(text) { return Val(text) }
                 }
                 None
             }
-            .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
+            .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
         }
         .EffectRow(_, _) -> None
     }
@@ -220,18 +247,20 @@ sema_checked_marker_text: fn(marker: Marker) -> String? {
 // fields or variants. The style is the casing menu's word (`camel`); a
 // NamingCase the menu doesn't know comes back as written so E2409 can name
 // it. None when the type has no casing `#Rename`.
-sema_checked_rename_case: fn(markers: [Marker]) -> String? {
+sema_checked_rename_case: fn(tables: ASTTables, own: ASTTables, markers: [Marker]) -> String? {
     loop marker in markers {
         if marker.name != MARKER_RENAME || marker.negated { skip }
-        return sema_checked_rename_case_word(marker)
+        return sema_checked_rename_case_word(tables, own, marker)
     }
     None
 }
 
-sema_checked_rename_case_word: fn(marker: Marker) -> String? {
+sema_checked_rename_case_word: fn(tables: ASTTables, own: ASTTables, marker: Marker) -> String? {
     if marker.args.len() == 0 { return None }
     if marker.args[0] == .Expr(expression) {
-        if expression == .EnumLit(_, name, _, _, _, _, _) {
+        if ast_over_expr_kind(tables, own, expression) == .EnumLit {
+            enum_lit_view: ast_over_expr_enum_lit(tables, own, expression)
+            name: enum_lit_view.variant.move()
             return if name == {
                 "Camel" -> Val("camel")
                 "Snake" -> Val("snake")
@@ -245,21 +274,27 @@ sema_checked_rename_case_word: fn(marker: Marker) -> String? {
     None
 }
 
-sema_checked_marker_text_label: fn(marker: Marker, label: String) -> String? {
+sema_checked_marker_text_label: fn(tables: ASTTables, own: ASTTables, marker: Marker, label: String) -> String? {
     loop index in 0..<marker.arg_labels.len() {
         if marker.arg_labels[index] == .Val(value) {
             if value.name == label && index < marker.args.len() {
                 if marker.args[index] == {
                     .Expr(expression) -> {
-                        if expression == {
-                            .Str(parts, _, _) -> {
+                        if ast_over_expr_kind(tables, own, expression) == {
+                            .Str -> {
+                                str_view: ast_over_expr_str(tables, own, expression)
+                                parts: str_view.parts.move()
                                 if parts.len() == 1 {
                                     if parts[0] == .Lit(text) { return Val(text) }
                                 }
                                 return None
                             }
-                            .Ident(name, _, _) -> return Val(name)
-                            .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> return None
+                            .Ident -> {
+                                ident_view: ast_over_expr_ident(tables, own, expression)
+                                name: ident_view.name.move()
+                                return Val(name)
+                            }
+                            .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> return None
                         }
                     }
                     .EffectRow(_, _) -> return None
@@ -340,44 +375,44 @@ sema_checked_shape_names: fn(name: String) -> TShapeFieldNames {
 // The codec format keys of a `#Rename`: each label beyond its own
 // parameters names a format (sema_marker_rules_marker_signature_bindings
 // checks the name), with its written text.
-sema_checked_rename_formats: fn(marker: Marker) -> [TShapeFormatName] {
+sema_checked_rename_formats: fn(tables: ASTTables, own: ASTTables, marker: Marker) -> [TShapeFormatName] {
     formats: [loop label in marker.arg_labels {
         written: label ?? skip
         if RENAME_PARAMETERS.contains(written.name) { skip }
-        key: sema_checked_marker_text_label(marker, written.name) ?? skip
+        key: sema_checked_marker_text_label(tables, own, marker, written.name) ?? skip
         TShapeFormatName{format: written.name, name: key}
     }]
     formats
 }
 
-sema_checked_field_shape_names: fn(definition: StructDef, field: Field) -> TShapeFieldNames {
-    style: sema_checked_rename_case(definition.serde_markers)
+sema_checked_field_shape_names: fn(tables: ASTTables, own: ASTTables, definition: StructDef, field: Field) -> TShapeFieldNames {
+    style: sema_checked_rename_case(tables, own, definition.serde_markers)
     rename: sema_checked_marker(field.serde_markers, "Rename")
     ^shared: sema_checked_wire_case(style, field.name)
-    if rename == .Val(marker) { shared = sema_checked_marker_text(marker) ?? shared }
+    if rename == .Val(marker) { shared = sema_checked_marker_text(tables, own, marker) ?? shared }
     ^names: sema_checked_shape_names(shared)
     if rename == .Val(rename_marker) {
         names = TShapeFieldNames{
             text: names.text,
-            formats: sema_checked_rename_formats(rename_marker),
-            args: sema_checked_marker_text_label(rename_marker, "args") ?? names.args,
-            env: sema_checked_marker_text_label(rename_marker, "env") ?? names.env,
-            db: sema_checked_marker_text_label(rename_marker, "db"),
-            layout: sema_checked_marker_text_label(rename_marker, "layout"),
+            formats: sema_checked_rename_formats(tables, own, rename_marker),
+            args: sema_checked_marker_text_label(tables, own, rename_marker, "args") ?? names.args,
+            env: sema_checked_marker_text_label(tables, own, rename_marker, "env") ?? names.env,
+            db: sema_checked_marker_text_label(tables, own, rename_marker, "db"),
+            layout: sema_checked_marker_text_label(tables, own, rename_marker, "layout"),
         }
     }
     // `#Arg(env:)` names the field's environment fallback.
-    if sema_registration_cli_arg_text(field.serde_markers, "env") == .Val(env) { names.env = env }
+    if sema_registration_cli_arg_text(tables, own, field.serde_markers, "env") == .Val(env) { names.env = env }
     names
 }
 
 // The serde attributes of a type: its `#Rename`, then the type options of its
 // `#Codable`.
-sema_checked_serde_attributes: fn(markers: [Marker], type_markers: [Marker]) -> [TSerdeAttribute] {
+sema_checked_serde_attributes: fn(tables: ASTTables, own: ASTTables, markers: [Marker], type_markers: [Marker]) -> [TSerdeAttribute] {
     ^attributes: [TSerdeAttribute]{}
     loop marker in markers {
         if marker.negated || marker.name != MARKER_RENAME { skip }
-        attributes.push(TSerdeAttribute{kind: TSerdeAttributeKind.RenameAll, value: sema_checked_rename_case_word(marker), span: marker.span})
+        attributes.push(TSerdeAttribute{kind: TSerdeAttributeKind.RenameAll, value: sema_checked_rename_case_word(tables, own, marker), span: marker.span})
     }
     codable: codable_marker(type_markers) ?? return attributes
     if codable_denies_unknown(type_markers) {
@@ -2017,8 +2052,8 @@ sema_checked_inline_foreign_row: fn(graph: SemaRegistrationGraph, module_row: Se
 // is the same row with the service ABI, whose calls the host answers by the
 // symbol (IR ir_foreign_call).
 sema_checked_guest_import_foreign_row: fn(graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, registered: SemaRegistrationFunction) -> SemaCheckedForeignFunction? {
-    service: parser_service_import(registered.declaration)
-    symbol: if service == .Val(named) { named.symbol } else { parser_guest_import_symbol(registered.declaration) ?? return None }
+    service: parser_service_import(module_row.program.tables, registered.declaration)
+    symbol: if service == .Val(named) { named.symbol } else { parser_guest_import_symbol(module_row.program.tables, registered.declaration) ?? return None }
     module_identity: module_row.module_identity
     params: sema_checked_foreign_params(graph, module_identity, registered.parameters)
     // An import that writes no failure contract, or `T Never!`, can't fail (a
@@ -2026,9 +2061,9 @@ sema_checked_guest_import_foreign_row: fn(graph: SemaRegistrationGraph, module_r
     ^written: registered.declaration.return_type
     if written == .Val(.Result(ok, err)) && err == (Type.Never) { written = Val(ok) }
     return_type: sema_checked_foreign_return_type(graph, module_identity, written)
-    bridge_eligible: service == None && sema_guest_import_bridge_compatible(registered.declaration)
+    bridge_eligible: service == None && sema_guest_import_bridge_compatible(module_row.program.tables, registered.declaration)
     // A runtime binding crosses the runtime's route carriers (#6615).
-    runtime_binding: sema_guest_runtime_binding(module_row.package_identity, registered.declaration)
+    runtime_binding: sema_guest_runtime_binding(module_row.program.tables, module_row.package_identity, registered.declaration)
     // A plain written return is the no-failure carrier at every call site;
     // the C value is that carrier's success.
     wraps_default_failure: if registered.declaration.return_type == {
@@ -2341,22 +2376,26 @@ sema_checked_wire_case: fn(style: String?, name: String) -> String {
     }
 }
 
-sema_checked_variant_wire_name: fn(variant: Variant, style: String?) -> String {
+sema_checked_variant_wire_name: fn(tables: ASTTables, own: ASTTables, variant: Variant, style: String?) -> String {
     rename: sema_checked_marker(variant.serde_markers, "Rename")
     if rename == {
         .Val(marker) -> {
-            if sema_checked_marker_text_label(marker, "json") == .Val(label) { return label }
-            sema_checked_marker_text(marker) ?? variant.name
+            if sema_checked_marker_text_label(tables, own, marker, "json") == .Val(label) { return label }
+            sema_checked_marker_text(tables, own, marker) ?? variant.name
         }
         .None -> sema_checked_wire_case(style, variant.name)
     }
 }
 
-sema_checked_cli_bindings: fn(module_name: String, definition: StructDef) -> [TCLIBinding] {
+sema_checked_cli_bindings: fn(tables: ASTTables, own: ASTTables, module_name: String, definition: StructDef) -> [TCLIBinding] {
     result: [loop binding in definition.cli_bindings {
-        target_name: if binding.target == {
-            .Ident(name, _, _) -> name
-            .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> binding.name
+        target_name: if ast_over_expr_kind(tables, own, binding.target) == {
+            .Ident -> {
+                ident_view: ast_over_expr_ident(tables, own, binding.target)
+                name: ident_view.name
+                name
+            }
+            .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> binding.name
         }
         markers: [loop marker in binding.markers if !marker.negated { marker.name }]
         TCLIBinding{name: binding.name, span: binding.name_span, function_key: sema_checked_module_key(module_name, target_name), markers: markers}
@@ -2411,15 +2450,15 @@ sema_checked_member_types_name_nothing: fn(graph: SemaRegistrationGraph, module_
     unknown.len() > 0
 }
 
-sema_checked_struct_fields: fn(graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, definition: StructDef, generic_params: [TGenericParam], diagnostics: ^[Diagnostic]) -> [TField] {
+sema_checked_struct_fields: fn(tables: ASTTables, own: ASTTables, graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, definition: StructDef, generic_params: [TGenericParam], diagnostics: ^[Diagnostic]) -> [TField] {
     fields: [loop source_index in 0..<definition.fields.len() {
         sema_checked_member_type_names(graph, module_row, definition.fields[source_index].ty, definition.fields[source_index].ty_span, generic_params, ^diagnostics)
         ty: sema_checked_qualify_type_with_generics(graph, definition.fields[source_index].ty, module_row.module_identity, generic_params)
         if sema_type_has_forbidden_never(definition.fields[source_index].ty, false) {
             diagnostics.push(sema_never_as_value(definition.fields[source_index].ty_span))
         }
-        sema_checked_validate_struct_field(definition, definition.fields[source_index], ^diagnostics)
-        sema_checked_field(definition.fields[source_index], ty, sema_checked_field_shape_names(definition, definition.fields[source_index]))
+        sema_checked_validate_struct_field(tables, own, definition, definition.fields[source_index], ^diagnostics)
+        sema_checked_field(definition.fields[source_index], ty, sema_checked_field_shape_names(tables, own, definition, definition.fields[source_index]))
     }]
     fields
 }
@@ -2529,7 +2568,7 @@ sema_checked_cell_guard_storage: fn(place: String, span: Span) -> Diagnostic {
     sema_error("E0217", span, "a Cell guard cannot be stored in {place}", "a Cell guard is a temporary loan handle; storing it inside another value could keep the loan after its local scope ends", "keep the guard in a local name or a tuple, and use `.map(...)` or `.split(...)` for projections")
 }
 
-sema_checked_validate_struct_field: fn(definition: StructDef, field: Field, diagnostics: ^[Diagnostic]) {
+sema_checked_validate_struct_field: fn(tables: ASTTables, own: ASTTables, definition: StructDef, field: Field, diagnostics: ^[Diagnostic]) {
     if field.computed == None && sema_checked_type_contains_name(field.ty, [String]{"CellReadGuard", "CellEditGuard"}) {
         diagnostics.push(sema_checked_cell_guard_storage("struct field `{field.name}`", field.name_span))
     }
@@ -2539,7 +2578,7 @@ sema_checked_validate_struct_field: fn(definition: StructDef, field: Field, diag
     if sema_checked_layout_is_c(definition.layout) && sema_checked_type_is_growable(field.ty) {
         diagnostics.push(sema_error("E1104", definition.layout_span ?? field.name_span, "`#Layout(c)` struct `{definition.name}` has a growable field `{field.name}` ({type_name(field.ty)})", "growable types (`[T]`, `Map`, `String`) don't have a stable C layout", "use a fixed-size array `[T#N]` instead, or remove `#Layout(c)`"))
     }
-    if sema_checked_type_is_float(field.ty) && sema_checked_money_like_name(field.name) && !sema_checked_allows_float_money(field.serde_markers) && !sema_checked_allows_float_money(definition.serde_markers) {
+    if sema_checked_type_is_float(field.ty) && sema_checked_money_like_name(field.name) && !sema_checked_allows_float_money(tables, own, field.serde_markers) && !sema_checked_allows_float_money(tables, own, definition.serde_markers) {
         diagnostics.push(sema_lint("L0504", field.name_span, "field `{field.name}` looks like money but has type `Float`", "floating-point money loses cents on common values like `0.1 + 0.2`", "use `Decimal` for exact money, or suppress with `#Allow(Jet.FloatMoney, \"why\")` on the field"))
     }
 }
@@ -2565,9 +2604,9 @@ sema_checked_money_like_name: fn(name: String) -> Bool {
     false
 }
 
-sema_checked_allows_float_money: fn(markers: [Marker]) -> Bool {
+sema_checked_allows_float_money: fn(tables: ASTTables, own: ASTTables, markers: [Marker]) -> Bool {
     loop marker in markers {
-        if (sema_lint_allowance_name(marker) ?? skip) == "Jet.FloatMoney" { return true }
+        if (sema_lint_allowance_name(tables, own, marker) ?? skip) == "Jet.FloatMoney" { return true }
     }
     false
 }
@@ -2650,7 +2689,7 @@ sema_checked_usable_alignment: fn(alignment: Int, target_mode: Bool) -> Int {
 
 // `process_computed_fields`: E0382 for a field `#Memo` without a bare formula,
 // then E0338 for a computed-field cycle.
-sema_checked_validate_field_policy: fn(definition: StructDef, diagnostics: ^[Diagnostic]) {
+sema_checked_validate_field_policy: fn(tables: ASTTables, own: ASTTables, definition: StructDef, diagnostics: ^[Diagnostic]) {
     loop field_index in 0..<definition.fields.len() {
         loop marker in definition.fields[field_index].serde_markers {
             if marker.name != MARKER_MEMO { skip }
@@ -2676,8 +2715,8 @@ sema_checked_validate_field_policy: fn(definition: StructDef, diagnostics: ^[Dia
     // `expr_refs_name`: an identifier read or a call name.
     deps: [loop formula in formulas {
         ^referenced: [String]{}
-        loop site in comptime_walk_identifiers(formula) { referenced.push(site.name) }
-        loop site in comptime_walk_calls(formula) { referenced.push(site.name) }
+        loop site in comptime_walk_identifiers(tables, own, formula) { referenced.push(site.name) }
+        loop site in comptime_walk_calls(tables, own, formula) { referenced.push(site.name) }
         edges: [loop index in 0..<names.len() if referenced.contains(names[index]) { index }]
         edges
     }]
@@ -2773,9 +2812,9 @@ sema_checked_variant_cell_guards: fn(variant: Variant, diagnostics: ^[Diagnostic
     }
 }
 
-sema_checked_variants: fn(graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, definition: EnumDef, generic_params: [TGenericParam], diagnostics: ^[Diagnostic]) -> [TVariant] {
+sema_checked_variants: fn(tables: ASTTables, own: ASTTables, graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, definition: EnumDef, generic_params: [TGenericParam], diagnostics: ^[Diagnostic]) -> [TVariant] {
     ^variants: [TVariant]{}
-    style: sema_checked_rename_case(definition.serde_markers)
+    style: sema_checked_rename_case(tables, own, definition.serde_markers)
     loop (index, variant) in definition.variants {
         duplicate: loop previous in 0..<index {
             if definition.variants[previous].name == variant.name {
@@ -2785,7 +2824,7 @@ sema_checked_variants: fn(graph: SemaRegistrationGraph, module_row: SemaRegistra
         if duplicate {
             diagnostics.push(sema_defined_twice(variant.name, "enum variants share one namespace", variant.name_span))
         }
-        wire_name: sema_checked_variant_wire_name(variant, style)
+        wire_name: sema_checked_variant_wire_name(tables, own, variant, style)
         loop existing in variants {
             if existing.wire_name == wire_name {
                 diagnostics.push(sema_defined_twice(wire_name, "enum variants must have distinct checked wire names", variant.name_span))
@@ -3246,7 +3285,7 @@ sema_checked_shared_witness: fn(graph: SemaRegistrationGraph, owner: SymbolID, c
     }
 }
 
-sema_checked_type_def: fn(graph: SemaRegistrationGraph, boxed: [U32:[String]], module_row: SemaRegistrationModule, layout_engine: TargetLayoutEngine?, nominal: SemaRegistrationNominal, diagnostics: ^[Diagnostic]) -> TTypeDef? {
+sema_checked_type_def: fn(tables: ASTTables, own: ASTTables, graph: SemaRegistrationGraph, boxed: [U32:[String]], module_row: SemaRegistrationModule, layout_engine: TargetLayoutEngine?, nominal: SemaRegistrationNominal, diagnostics: ^[Diagnostic]) -> TTypeDef? {
     definition: sema_registration_nominal_source_item(nominal.source) ?? return None
     if nominal.kind == SemaRegistrationNominalKind.Trait { return None }
     name: nominal.symbol.name
@@ -3284,17 +3323,17 @@ sema_checked_type_def: fn(graph: SemaRegistrationGraph, boxed: [U32:[String]], m
             single_use = value.is_single_use
             must_use = value.is_must_use
             layout = value.layout
-            serde = sema_checked_serde_attributes(value.serde_markers, value.type_markers)
-            cli_bindings = sema_checked_cli_bindings(module_text(graph.module_table, module_row.module_identity), value)
+            serde = sema_checked_serde_attributes(tables, own, value.serde_markers, value.type_markers)
+            cli_bindings = sema_checked_cli_bindings(tables, own, module_text(graph.module_table, module_row.module_identity), value)
             ownership = sema_checked_ownership(single_use)
-            sema_checked_validate_field_policy(value, ^diagnostics)
+            sema_checked_validate_field_policy(tables, own, value, ^diagnostics)
             sema_checked_validate_patchable(value, ^diagnostics)
             sema_checked_validate_layout(value, ^diagnostics)
-            sema_receipt_validate_declaration(value, ^diagnostics)
+            sema_receipt_validate_declaration(tables, own, value, ^diagnostics)
             if !nominal.compiler_owned {
                 sema_checked_validate_static_only(graph, nominal, value, leaf, ^diagnostics)
             }
-            fields: sema_checked_struct_fields(graph, module_row, value, generic_params, ^diagnostics)
+            fields: sema_checked_struct_fields(tables, own, graph, module_row, value, generic_params, ^diagnostics)
             kind = Val(TTypeDefKind.Struct{fields: fields, methods: sema_checked_nominal_methods(graph, definition, nominal.methods)})
         }
         .Enum(value) -> {
@@ -3303,7 +3342,7 @@ sema_checked_type_def: fn(graph: SemaRegistrationGraph, boxed: [U32:[String]], m
             auto_derive_default = value.auto_derive_default
             single_use = value.is_single_use
             must_use = value.is_must_use
-            serde = sema_checked_serde_attributes(value.serde_markers, value.type_markers)
+            serde = sema_checked_serde_attributes(tables, own, value.serde_markers, value.type_markers)
             ownership = sema_checked_ownership(single_use)
             c_layout_tag = jet_target_layout_enum_c_tag(value)
             if c_layout_tag != None {
@@ -3315,7 +3354,7 @@ sema_checked_type_def: fn(graph: SemaRegistrationGraph, boxed: [U32:[String]], m
                 enum_layout = Val(jet_target_layout_enum_facts_in_module(engine, value, module_text(graph.module_table, module_row.module_identity)))
             }
             enum_fields = sema_checked_enum_fields(graph, module_row, value, generic_params, ^diagnostics)
-            variants: sema_checked_variants(graph, module_row, value, generic_params, ^diagnostics)
+            variants: sema_checked_variants(tables, own, graph, module_row, value, generic_params, ^diagnostics)
             kind = Val(TTypeDefKind.Enum{variants: variants, methods: sema_checked_nominal_methods(graph, definition, nominal.methods)})
         }
         .Distinct(value) -> {
@@ -3330,7 +3369,7 @@ sema_checked_type_def: fn(graph: SemaRegistrationGraph, boxed: [U32:[String]], m
                 sema_checked_private_written_types(graph, module_row, choice.target, choice.target_span, ^diagnostics)
             }
             if value.choices.len() > 0 {
-                sema_checked_computed_alias(graph, module_row, value, ^diagnostics)
+                sema_checked_computed_alias(tables, own, graph, module_row, value, ^diagnostics)
             }
             kind = Val(TTypeDefKind.Alias{target: sema_checked_qualify_type_with_generics(graph, value.target, module_row.module_identity, generic_params)})
         }
@@ -3395,7 +3434,7 @@ sema_checked_private_written_types: fn(graph: SemaRegistrationGraph, module_row:
 // else { Heap } }`) is bounded by a trait every choice implements, and each
 // condition is a `Bool` decided by its number parameters and the module's
 // constants alone.
-sema_checked_computed_alias: fn(graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, definition: TypeAliasDef, diagnostics: ^[Diagnostic]) {
+sema_checked_computed_alias: fn(tables: ASTTables, own: ASTTables, graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, definition: TypeAliasDef, diagnostics: ^[Diagnostic]) {
     ^bound: ""
     if definition.target == .Named(name) {
         if sema_registration_lookup_name(graph, module_row.module_identity, name) == .Val(symbol) {
@@ -3411,16 +3450,16 @@ sema_checked_computed_alias: fn(graph: SemaRegistrationGraph, module_row: SemaRe
         if param.prep != None { sema_inline_type_put(^numbers, param.name, Type.Int) }
     }
     module_index: sema_registration_module_index(graph, module_row.module_identity) ?? -1
-    loop name in sema_type_alias_constant_names(definition) {
+    loop name in sema_type_alias_constant_names(tables, own, definition) {
         if sema_type_measure_constant(graph, module_index, name, 0) != None {
             sema_inline_type_put(^numbers, name, Type.Int)
         }
     }
     loop choice in definition.choices {
         if choice.cond == .Val(cond) {
-            decided: sema_genmod_value_type(cond, numbers, SemaGenericModuleEnums{})
+            decided: sema_genmod_value_type(tables, own, cond, numbers, SemaGenericModuleEnums{})
             if decided != .Val(Type.Bool) {
-                diagnostics.push(sema_error("E0391", expr_span(cond), "this condition isn't a `Bool` decided while building", "a computed alias chooses its type while building, from its number parameters and the module's constants", "compare the `Int` parameters with literals or constants, such as `N <= 16`"))
+                diagnostics.push(sema_error("E0391", ast_over_expr_span(tables, own, cond), "this condition isn't a `Bool` decided while building", "a computed alias chooses its type while building, from its number parameters and the module's constants", "compare the `Int` parameters with literals or constants, such as `N <= 16`"))
             }
         }
         if !sema_genmod_implements(graph, module_row.module_identity, choice.target, bound) {
@@ -3890,7 +3929,7 @@ sema_checked_coherence_operator_marker: fn(marker: OperatorMarker?, trait_name: 
 // Trait impl validation up to the orphan rule (E0731, E0908, E0902), then the
 // owned-trait contract. A compiler-generated impl writes its own methods, so
 // only its operator identity is checked.
-sema_checked_coherence_register: fn(graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, owner_name: String, trait_name: String, operator_rhs: Type?, operator_marker: OperatorMarker?, methods: [Func], associated: [NamedType], generated: Bool, local_type: Bool, span: Span, state: ^SemaCheckedCoherence, diagnostics: ^[Diagnostic]) {
+sema_checked_coherence_register: fn(tables: ASTTables, graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, owner_name: String, trait_name: String, operator_rhs: Type?, operator_marker: OperatorMarker?, methods: [Func], associated: [NamedType], generated: Bool, local_type: Bool, span: Span, state: ^SemaCheckedCoherence, diagnostics: ^[Diagnostic]) {
     if !sema_checked_coherence_operator_marker(operator_marker, Val(trait_name), operator_rhs, span, ^diagnostics) {
         return
     }
@@ -3948,7 +3987,7 @@ sema_checked_coherence_register: fn(graph: SemaRegistrationGraph, module_row: Se
     }
     valid: sema_owned_check_impl(owned, owner_type, rhs, methods, associated, sibling, sema_inline_type_of(state.distinct_bases, owner_name), span, ^diagnostics, defaults_unknown: sema_trait_defaults_unknown(module_row.trait_defaults_unread, trait_name))
     if keyed && valid { sema_checked_coherence_add_operator(^state, owner_name, trait_name, rhs) }
-    if key_by && valid { sema_key_by_alone(graph, module_row, owner_name, span, ^diagnostics) }
+    if key_by && valid { sema_key_by_alone(tables, graph, module_row, owner_name, span, ^diagnostics) }
 }
 
 // E0902: neither the trait nor the type is this program's; an operator hook
@@ -4018,7 +4057,7 @@ sema_checked_coherence_add_operator: fn(state: ^SemaCheckedCoherence, left: Stri
 
 // A `using` delegation registers its pair without the coherence checks (sema
 // owns its E2401 field check); a literal capability is still validated in full.
-sema_checked_coherence_impl: fn(graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, implementation: SemaRegistrationImpl, state: ^SemaCheckedCoherence, diagnostics: ^[Diagnostic]) {
+sema_checked_coherence_impl: fn(tables: ASTTables, graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, implementation: SemaRegistrationImpl, state: ^SemaCheckedCoherence, diagnostics: ^[Diagnostic]) {
     definition: implementation.declaration
     if !sema_checked_coherence_operator_marker(definition.operator_marker, definition.trait_name, definition.operator_rhs, definition.type_span, ^diagnostics) {
         return
@@ -4034,7 +4073,7 @@ sema_checked_coherence_impl: fn(graph: SemaRegistrationGraph, module_row: SemaRe
         return
     }
     local_type: sema_checked_coherence_local_type(state, definition.type_name) || !module_is_none(implementation.target_module_identity)
-    sema_checked_coherence_register(graph, module_row, definition.type_name, trait_name, definition.operator_rhs, None, definition.methods, definition.assoc_type_impls, definition.is_generated_serde, local_type, definition.type_span, ^state, ^diagnostics)
+    sema_checked_coherence_register(tables, graph, module_row, definition.type_name, trait_name, definition.operator_rhs, None, definition.methods, definition.assoc_type_impls, definition.is_generated_serde, local_type, definition.type_span, ^state, ^diagnostics)
 }
 
 sema_checked_coherence_derives: fn(state: SemaCheckedCoherence, derives: [NamedSpan], diagnostics: ^[Diagnostic]) {
@@ -4045,7 +4084,7 @@ sema_checked_coherence_derives: fn(state: SemaCheckedCoherence, derives: [NamedS
     }
 }
 
-sema_checked_coherence_blocks: fn(graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, owner_name: String, blocks: [TraitImplBlock], state: ^SemaCheckedCoherence, diagnostics: ^[Diagnostic]) {
+sema_checked_coherence_blocks: fn(tables: ASTTables, graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, owner_name: String, blocks: [TraitImplBlock], state: ^SemaCheckedCoherence, diagnostics: ^[Diagnostic]) {
     loop block in blocks {
         if block.delegation_field != None {
             state.trait_keys[name_pair_slot(^state.pairs, owner_name, block.trait_name)] = true
@@ -4055,7 +4094,7 @@ sema_checked_coherence_blocks: fn(graph: SemaRegistrationGraph, module_row: Sema
             }
             skip
         }
-        sema_checked_coherence_register(graph, module_row, owner_name, block.trait_name, block.operator_rhs, block.operator_marker, block.methods, block.assoc_type_impls, block.compiler_generated, true, block.trait_span, ^state, ^diagnostics)
+        sema_checked_coherence_register(tables, graph, module_row, owner_name, block.trait_name, block.operator_rhs, block.operator_marker, block.methods, block.assoc_type_impls, block.compiler_generated, true, block.trait_span, ^state, ^diagnostics)
     }
 }
 
@@ -4157,14 +4196,14 @@ sema_checked_generated_helper: fn(method: SemaRegistrationFunction) -> Bool {
     method.declaration.compiler_generated && method.symbol.name.starts_with("__")
 }
 
-sema_checked_impl_coherence: fn(graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, diagnostics: ^[Diagnostic]) {
+sema_checked_impl_coherence: fn(tables: ASTTables, graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, diagnostics: ^[Diagnostic]) {
     sema_checked_member_names(graph, module_row, ^diagnostics)
     ^state: sema_checked_coherence_state(module_row)
     // Written impls claim their traits first: the top-level ones, then the
     // inline trait blocks; a generated codec repeating one reports the repeat.
     loop implementation_index in 0..<module_row.impls.len() {
         if !module_row.impls[implementation_index].declaration.is_generated_serde {
-            sema_checked_coherence_impl(graph, module_row, module_row.impls[implementation_index], ^state, ^diagnostics)
+            sema_checked_coherence_impl(tables, graph, module_row, module_row.impls[implementation_index], ^state, ^diagnostics)
         }
     }
     // The struct and enum sources are read in place (derives first, then
@@ -4184,10 +4223,10 @@ sema_checked_impl_coherence: fn(graph: SemaRegistrationGraph, module_row: SemaRe
         if module_row.nominals[nominal_index].source == .SourceAST(item) {
             if item == {
                 .Struct(value) -> {
-                    sema_checked_coherence_blocks(graph, module_row, value.name, value.trait_impls, ^state, ^diagnostics)
+                    sema_checked_coherence_blocks(tables, graph, module_row, value.name, value.trait_impls, ^state, ^diagnostics)
                 }
                 .Enum(value) -> {
-                    sema_checked_coherence_blocks(graph, module_row, value.name, value.trait_impls, ^state, ^diagnostics)
+                    sema_checked_coherence_blocks(tables, graph, module_row, value.name, value.trait_impls, ^state, ^diagnostics)
                 }
                 .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
             }
@@ -4195,7 +4234,7 @@ sema_checked_impl_coherence: fn(graph: SemaRegistrationGraph, module_row: SemaRe
     }
     loop implementation_index in 0..<module_row.impls.len() {
         if module_row.impls[implementation_index].declaration.is_generated_serde {
-            sema_checked_coherence_impl(graph, module_row, module_row.impls[implementation_index], ^state, ^diagnostics)
+            sema_checked_coherence_impl(tables, graph, module_row, module_row.impls[implementation_index], ^state, ^diagnostics)
         }
     }
     loop implementation_index in 0..<module_row.impls.len() {
@@ -4341,23 +4380,30 @@ sema_checked_comptime: fn(source: CtValue) -> TComptimeValue? {
     }
 }
 
-sema_checked_constant_type: fn(definition: ConstDef) -> Type? {
+sema_checked_constant_type: fn(tables: ASTTables, definition: ConstDef) -> Type? {
     if definition.ty != None { return definition.ty }
-    if definition.value == {
-        .Int(_, _, _, _, _) -> Val(Type.Int)
-        .Float(_, _, _, _, _) -> Val(Type.Float)
-        .Bool(_, _, _) -> Val(Type.Bool)
-        .Char(_, _, _) -> Val(Type.Char)
-        .Str(parts, _, _) -> if parts.len() == 1 && parts[0] == .Lit(_) { Val(Type.String) } else { None }
-        .TypedLit(_, _, _, _) -> sema_checked_typed_scalar_literal_type(definition.value)
-        .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Unit(_, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
+    if ast_expr_kind(tables, definition.value) == {
+        .Int -> Val(Type.Int)
+        .Float -> Val(Type.Float)
+        .Bool -> Val(Type.Bool)
+        .Char -> Val(Type.Char)
+        .Str -> {
+            str_view: ast_expr_str(tables, definition.value)
+            parts: str_view.parts
+            if parts.len() == 1 && parts[0] == .Lit(_) { Val(Type.String) } else { None }
+        }
+        .TypedLit -> sema_checked_typed_scalar_literal_type(tables, definition.value)
+        .StrMatchLit | .BinMatchLit | .Unit | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
     }
 }
 
 // Preserve the type on a scalar literal when no staged type
 // has been installed yet. Calls/operators remain outside module storage.
-sema_checked_typed_scalar_literal_type: fn(value: Expr) -> Type? {
-    if value == .TypedLit(head, body, _, _) {
+sema_checked_typed_scalar_literal_type: fn(tables: ASTTables, value: ExprNode) -> Type? {
+    if ast_expr_kind(tables, value) == .TypedLit {
+        typed_lit_view: ast_expr_typed_lit(tables, value)
+        head: typed_lit_view.head
+        body: typed_lit_view.body
         ty: head ?? return None
         if ty == {
             .Int | .IntN(_, _) | .Float | .Float32 | .Bool -> {}
@@ -4375,31 +4421,40 @@ sema_checked_typed_scalar_literal_type: fn(value: Expr) -> Type? {
                 return None
             }
         }
-        if sema_checked_module_scalar_literal(inner) { return Val(ty) }
+        if sema_checked_module_scalar_literal(tables, inner) { return Val(ty) }
     }
     None
 }
 
-sema_checked_module_scalar_literal: fn(value: Expr) -> Bool {
-    if value == {
-        .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) -> true
-        .Unary(op, inner, _, _) -> op == UnOp.Neg && (inner == .Int(_, _, _, _, _) || inner == .Float(_, _, _, _, _))
-        .Paren(inner, _, _) -> sema_checked_module_scalar_literal(inner)
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
+sema_checked_module_scalar_literal: fn(tables: ASTTables, value: ExprNode) -> Bool {
+    if ast_expr_kind(tables, value) == {
+        .Int | .Float | .Bool -> true
+        .Unary -> {
+            unary_view: ast_expr_unary(tables, value)
+            op: unary_view.op
+            inner: unary_view.operand
+            op == UnOp.Neg && (ast_expr_kind(tables, inner) == .Int || ast_expr_kind(tables, inner) == .Float)
+        }
+        .Paren -> {
+            paren_view: ast_expr_paren(tables, value)
+            inner: paren_view.value
+            sema_checked_module_scalar_literal(tables, inner)
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
     }
 }
 
-sema_checked_constant: fn(graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, definition: ConstDef, diagnostics: ^[Diagnostic]) -> TConstantDef? {
+sema_checked_constant: fn(tables: ASTTables, graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, definition: ConstDef, diagnostics: ^[Diagnostic]) -> TConstantDef? {
     value: definition.ct ?? return None
     checked_value: sema_checked_comptime(value) ?? {
         diagnostics.push(sema_error("E0109", definition.span, "this constant value is not representable in the checked tree", "module constants need a closed compile-time value", "use a supported scalar, string, byte-list, or closed aggregate literal"))
         return None
     }
     if !sema_checked_runtime_constant_supported(definition, value) {
-        diagnostics.push(sema_checked_module_value_error(definition))
+        diagnostics.push(sema_checked_module_value_error(tables, definition))
         return None
     }
-    ty: sema_checked_constant_type(definition) ?? {
+    ty: sema_checked_constant_type(tables, definition) ?? {
         diagnostics.push(sema_error("E0109", definition.span, "this constant has no checked type", "constant declarations need a stable value type", "provide a supported constant literal"))
         return None
     }
@@ -4436,14 +4491,14 @@ sema_checked_runtime_tvalue_supported: fn(definition: ConstDef, value: TComptime
     }
 }
 
-sema_checked_constant_from_value: fn(graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, constant: SemaRegistrationConstant, value: SemaComptimeItemValue, diagnostics: ^[Diagnostic]) -> TConstantDef? {
+sema_checked_constant_from_value: fn(tables: ASTTables, graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, constant: SemaRegistrationConstant, value: SemaComptimeItemValue, diagnostics: ^[Diagnostic]) -> TConstantDef? {
     if !sema_checked_runtime_tvalue_supported(constant.declaration, value.value) {
-        diagnostics.push(sema_checked_module_value_error(constant.declaration))
+        diagnostics.push(sema_checked_module_value_error(tables, constant.declaration))
         return None
     }
     ^ty: constant.declaration.ty ?? value.ty
     if ty == (Type.Named{name: ""}) {
-        ty = sema_checked_constant_type(constant.declaration) ?? {
+        ty = sema_checked_constant_type(tables, constant.declaration) ?? {
             diagnostics.push(sema_error("E0109", constant.declaration.span, "this constant has no checked type", "constant declarations need a stable value type", "provide a supported constant literal"))
             return None
         }
@@ -4457,119 +4512,160 @@ sema_checked_constant_from_value: fn(graph: SemaRegistrationGraph, module_row: S
 }
 
 // `staged` is the constant's staged value, if it has one.
-sema_checked_constant_with_values: fn(graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, constant: SemaRegistrationConstant, staged: SemaComptimeItemValue?, diagnostics: ^[Diagnostic]) -> TConstantDef? {
+sema_checked_constant_with_values: fn(tables: ASTTables, graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, constant: SemaRegistrationConstant, staged: SemaComptimeItemValue?, diagnostics: ^[Diagnostic]) -> TConstantDef? {
     if sema_output_metadata_binding(constant.declaration) { return None }
-    if !sema_checked_module_value_evaluates(constant.declaration) && !sema_checked_module_value_computed(constant.declaration) {
-        diagnostics.push(sema_checked_module_value_error(constant.declaration))
+    if !sema_checked_module_value_evaluates(tables, constant.declaration) && !sema_checked_module_value_computed(tables, constant.declaration) {
+        diagnostics.push(sema_checked_module_value_error(tables, constant.declaration))
         return None
     }
     if staged == {
-        .Val(value) -> sema_checked_constant_from_value(graph, module_row, constant, value, ^diagnostics)
-        .None -> sema_checked_constant(graph, module_row, constant.declaration, ^diagnostics)
+        .Val(value) -> sema_checked_constant_from_value(tables, graph, module_row, constant, value, ^diagnostics)
+        .None -> sema_checked_constant(tables, graph, module_row, constant.declaration, ^diagnostics)
     }
 }
 
 // A comptime `@name` binding evaluates any pure expression,
 // and a typed Output carries its own closed shape. Every other module binding
 // holds literal data, which the compile-time evaluator folds once.
-sema_checked_module_value_evaluates: fn(definition: ConstDef) -> Bool {
+sema_checked_module_value_evaluates: fn(tables: ASTTables, definition: ConstDef) -> Bool {
     if definition.is_comptime { return true }
     ty: definition.ty ?? Type.Named{name: ""}
     if ty == (Type.Named{name: "Output"}) || ty == (Type.Named{name: "__OutputDefaults"}) {
         return true
     }
-    sema_checked_module_literal(definition.value)
+    sema_checked_module_literal(tables, tables, definition.value)
 }
 
 // A module binding other than `#Persist` whose value is not literal data:
 // the build computes it, and refuses it (E0643) when its evaluation is
 // impure or fails. A `#Persist` cell still needs a literal.
-sema_checked_module_value_computed: fn(definition: ConstDef) -> Bool {
+sema_checked_module_value_computed: fn(tables: ASTTables, definition: ConstDef) -> Bool {
     if definition.is_persist { return false }
-    !sema_checked_module_value_evaluates(definition)
+    !sema_checked_module_value_evaluates(tables, definition)
 }
 
-sema_checked_module_value_error: fn(definition: ConstDef) -> Diagnostic {
-    sema_error("E0622", expr_span(definition.value), "a `#Persist` binding's value must be a literal", "a `#Persist` module global is hot-reload state, which every execution tier initializes from a scalar literal before `run: fn`", "use an integer, float, or bool literal, or drop `#Persist` so the build computes the global's starting value")
+sema_checked_module_value_error: fn(tables: ASTTables, definition: ConstDef) -> Diagnostic {
+    sema_error("E0622", ast_expr_span(tables, definition.value), "a `#Persist` binding's value must be a literal", "a `#Persist` module global is hot-reload state, which every execution tier initializes from a scalar literal before `run: fn`", "use an integer, float, or bool literal, or drop `#Persist` so the build computes the global's starting value")
 }
 
 // Literal data only: no calls, operators, or name reads. An uppercase
 // `Type.Case` path, optionally `Type.Case(args)`, names an enum case.
-sema_checked_module_literal: fn(value: Expr) -> Bool {
-    if value == {
-        .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Char(_, _, _) | .Unit(_, _) | .Absent(_, _) -> true
-        .Str(parts, _, _) -> {
+sema_checked_module_literal: fn(tables: ASTTables, own: ASTTables, value: ExprNode) -> Bool {
+    if ast_over_expr_kind(tables, own, value) == {
+        .Int | .Float | .Bool | .Char | .Unit | .Absent -> true
+        .Str -> {
+            str_view: ast_over_expr_str(tables, own, value)
+            parts: str_view.parts
             loop part in parts {
                 if part == .Lit(_) { skip }
                 return false
             }
             true
         }
-        .Unary(op, operand, _, _) -> op == UnOp.Neg && (operand == .Int(_, _, _, _, _) || operand == .Float(_, _, _, _, _))
-        .Paren(inner, _, _) -> sema_checked_module_literal(inner)
-        .Present(inner, _, _) -> sema_checked_module_literal(inner)
-        .ListLit(elements, _, _) -> sema_checked_module_literal_list(elements)
-        .MapLit(entries, _, _) -> sema_checked_module_literal_pairs(entries)
-        .StructLit(_, _, _, _, fields, _, _, _) -> sema_checked_module_literal_fields(fields)
-        .TypedLit(_, body, _, _) -> if body == {
-            .Fields(fields) -> sema_checked_module_literal_fields(fields)
-            .Elements(elements) -> sema_checked_module_literal_list(elements)
-            .Entries(entries) -> sema_checked_module_literal_pairs(entries)
-            .Value(inner) -> sema_checked_module_literal(inner)
-            .ByteText(_) | .Empty -> true
+        .Unary -> {
+            unary_view: ast_over_expr_unary(tables, own, value)
+            op: unary_view.op
+            operand: unary_view.operand
+            op == UnOp.Neg && (ast_over_expr_kind(tables, own, operand) == .Int || ast_over_expr_kind(tables, own, operand) == .Float)
         }
-        .EnumLit(_, _, _, args, _, _, _) -> {
+        .Paren -> {
+            paren_view: ast_over_expr_paren(tables, own, value)
+            inner: paren_view.value
+            sema_checked_module_literal(tables, own, inner)
+        }
+        .Present -> {
+            present_view: ast_over_expr_present(tables, own, value)
+            inner: present_view.value
+            sema_checked_module_literal(tables, own, inner)
+        }
+        .ListLit -> {
+            list_lit_view: ast_over_expr_list_lit(tables, own, value)
+            elements: list_lit_view.elements
+            sema_checked_module_literal_list(tables, own, elements)
+        }
+        .MapLit -> {
+            map_lit_view: ast_over_expr_map_lit(tables, own, value)
+            entries: map_lit_view.entries
+            sema_checked_module_literal_pairs(tables, own, entries)
+        }
+        .StructLit -> {
+            struct_lit_view: ast_over_expr_struct_lit(tables, own, value)
+            fields: struct_lit_view.fields
+            sema_checked_module_literal_fields(tables, own, fields)
+        }
+        .TypedLit -> {
+            typed_lit_view: ast_over_expr_typed_lit(tables, own, value)
+            body: typed_lit_view.body
+            if body == {
+                .Fields(fields) -> sema_checked_module_literal_fields(tables, own, fields)
+                .Elements(elements) -> sema_checked_module_literal_list(tables, own, elements)
+                .Entries(entries) -> sema_checked_module_literal_pairs(tables, own, entries)
+                .Value(inner) -> sema_checked_module_literal(tables, own, inner)
+                .ByteText(_) | .Empty -> true
+            }
+        }
+        .EnumLit -> {
+            enum_lit_view: ast_over_expr_enum_lit(tables, own, value)
+            args: enum_lit_view.args
             loop argument in args {
                 item: if argument == {
                     .Positional(inner) -> inner
                     .Named(_, inner) -> inner
                 }
-                if !sema_checked_module_literal(item) { return false }
+                if !sema_checked_module_literal(tables, own, item) { return false }
             }
             true
         }
-        .Field(_, _, _, _) -> sema_checked_module_type_path(value)
-        .MethodCall(receiver, method, _, _, type_args, args, _) -> {
-            if type_args.len() != 0 || !sema_checked_module_uppercase(method) || !sema_checked_module_type_path(receiver) {
+        .Field -> sema_checked_module_type_path(tables, own, value)
+        .MethodCall -> {
+            method_call_view: ast_over_expr_method_call(tables, own, value)
+            receiver: method_call_view.receiver
+            method: method_call_view.method
+            type_args: method_call_view.type_args
+            args: method_call_view.args
+            if type_args.len() != 0 || !sema_checked_module_uppercase(method) || !sema_checked_module_type_path(tables, own, receiver) {
                 return false
             }
             loop argument in args {
-                if !sema_checked_module_literal(argument.expr) { return false }
+                if !sema_checked_module_literal(tables, own, argument.expr) { return false }
             }
             true
         }
-        .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
+        .StrMatchLit | .BinMatchLit | .MemberSpread | .Spread | .Index | .Slice | .Range | .Ident | .Call | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .OptMethodCall | .Tainted | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
     }
 }
 
-sema_checked_module_literal_list: fn(values: [Expr]) -> Bool {
+sema_checked_module_literal_list: fn(tables: ASTTables, own: ASTTables, values: [ExprNode]) -> Bool {
     loop value in values {
-        if !sema_checked_module_literal(value) { return false }
+        if !sema_checked_module_literal(tables, own, value) { return false }
     }
     true
 }
 
-sema_checked_module_literal_pairs: fn(entries: [ExprPair]) -> Bool {
+sema_checked_module_literal_pairs: fn(tables: ASTTables, own: ASTTables, entries: [ExprPair]) -> Bool {
     loop entry in entries {
-        if !sema_checked_module_literal(entry.key) || !sema_checked_module_literal(entry.value) {
+        if !sema_checked_module_literal(tables, own, entry.key) || !sema_checked_module_literal(tables, own, entry.value) {
             return false
         }
     }
     true
 }
 
-sema_checked_module_literal_fields: fn(fields: [ExprField]) -> Bool {
+sema_checked_module_literal_fields: fn(tables: ASTTables, own: ASTTables, fields: [ExprField]) -> Bool {
     loop field in fields {
-        if !sema_checked_module_literal(field.value) { return false }
+        if !sema_checked_module_literal(tables, own, field.value) { return false }
     }
     true
 }
 
-sema_checked_module_type_path: fn(value: Expr) -> Bool {
-    if value == {
-        .Ident(name, _, _) -> sema_checked_module_uppercase(name)
-        .Field(base, member, _, _) -> sema_checked_module_uppercase(member) && sema_checked_module_type_path(base)
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
+sema_checked_module_type_path: fn(tables: ASTTables, own: ASTTables, value: ExprNode) -> Bool {
+    if ast_over_expr_kind(tables, own, value) == {
+        .Ident -> sema_checked_module_uppercase(ast_over_expr_ident(tables, own, value).name)
+        .Field -> {
+            field_view: ast_over_expr_field(tables, own, value)
+            sema_checked_module_uppercase(field_view.member) && sema_checked_module_type_path(tables, own, field_view.base)
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
     }
 }
 
@@ -4621,17 +4717,17 @@ sema_checked_qualify_type_with_generics: fn(graph: SemaRegistrationGraph, ty: Ty
 
 // The implementation blocks a struct or enum writes inside its body, each
 // with its checked trait constants.
-sema_checked_add_nested_impls: fn(graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, definition: Item, impls: ^[TImplDef], diagnostics: ^[Diagnostic]) {
+sema_checked_add_nested_impls: fn(tables: ASTTables, graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, definition: Item, impls: ^[TImplDef], diagnostics: ^[Diagnostic]) {
     if definition == {
         .Struct(value) -> {
             loop block in value.trait_impls {
-                constants: sema_trait_constants_check_impl(graph, module_row.module_identity, Val(block.trait_name), value.name, block.constants, block.trait_span, ^diagnostics)
+                constants: sema_trait_constants_check_impl(tables, graph, module_row.module_identity, Val(block.trait_name), value.name, block.constants, block.trait_span, ^diagnostics)
                 impls.push(sema_checked_nested_impl_row(graph, module_row, value.name, block, constants))
             }
         }
         .Enum(value) -> {
             loop block in value.trait_impls {
-                constants: sema_trait_constants_check_impl(graph, module_row.module_identity, Val(block.trait_name), value.name, block.constants, block.trait_span, ^diagnostics)
+                constants: sema_trait_constants_check_impl(tables, graph, module_row.module_identity, Val(block.trait_name), value.name, block.constants, block.trait_span, ^diagnostics)
                 impls.push(sema_checked_nested_impl_row(graph, module_row, value.name, block, constants))
             }
         }
@@ -4737,7 +4833,7 @@ sema_checked_layout_engine: fn(graph: SemaRegistrationGraph, module_row: SemaReg
     jet_target_layout_engine_with_registry([Item]{}, qualified_items, name_resolutions, jet_target_layout_from_machine(graph.target_machine))
 }
 
-sema_checked_declaration_facts: fn(graph: SemaRegistrationGraph, module_index: Int, diagnostics: ^[Diagnostic], values: [SemaComptimeItemValue], boxed: [U32:[String]]) -> TDeclarationFacts {
+sema_checked_declaration_facts: fn(tables: ASTTables, graph: SemaRegistrationGraph, module_index: Int, diagnostics: ^[Diagnostic], values: [SemaComptimeItemValue], boxed: [U32:[String]]) -> TDeclarationFacts {
     if module_index < 0 || module_index >= graph.modules.len() {
         return TDeclarationFacts{type_defs: [TTypeDef]{}, traits: [TTraitDef]{}, impls: [TImplDef]{}, constants: [TConstantDef]{}, core_builtin_owners: [TCoreBuiltinOwner]{}}
     }
@@ -4759,26 +4855,26 @@ sema_checked_declaration_facts: fn(graph: SemaRegistrationGraph, module_index: I
         }
         trait_row: sema_checked_trait_row(graph, module_row, nominal)
         if trait_row == .Val(value) { traits.push(value) }
-        definition: sema_checked_type_def(graph, boxed, module_row, layout_engine, nominal, ^diagnostics)
+        definition: sema_checked_type_def(tables, tables, graph, boxed, module_row, layout_engine, nominal, ^diagnostics)
         if definition == .Val(value) { type_defs.push(value) }
         if source_item == .Val(item) {
             if item == .UnitFamily(value) {
                 sema_checked_standard_unit_defs(module_row, module_text(graph.module_table, module_row.module_identity), value, ^type_defs)
             }
             if item == .Trait(value) {
-                sema_trait_constants_check_trait(graph, module_row.module_identity, value, ^diagnostics)
+                sema_trait_constants_check_trait(tables, graph, module_row.module_identity, value, ^diagnostics)
                 sema_checked_trait_method_type_names(graph, module_index, value, ^diagnostics)
             }
-            sema_checked_add_nested_impls(graph, module_row, item, ^impls, ^diagnostics)
+            sema_checked_add_nested_impls(tables, graph, module_row, item, ^impls, ^diagnostics)
             loop block in sema_registration_item_trait_blocks(item) {
                 sema_checked_validate_nested_impl(graph, module_row, nominal, block, ^diagnostics)
             }
         }
     }
-    sema_checked_impl_coherence(graph, module_row, ^diagnostics)
+    sema_checked_impl_coherence(tables, graph, module_row, ^diagnostics)
     loop implementation in module_row.impls {
         sema_checked_validate_impl(graph, module_row, implementation, ^diagnostics)
-        impl_constants: sema_trait_constants_check_impl(graph, module_row.module_identity, implementation.declaration.trait_name, implementation.declaration.type_name, implementation.declaration.constants, implementation.declaration.type_span, ^diagnostics)
+        impl_constants: sema_trait_constants_check_impl(tables, graph, module_row.module_identity, implementation.declaration.trait_name, implementation.declaration.type_name, implementation.declaration.constants, implementation.declaration.type_span, ^diagnostics)
         impls.push(sema_checked_impl_row(graph, module_row, implementation, impl_constants))
     }
     // The module's staged constant values by symbol, first row winning: one
@@ -4795,13 +4891,13 @@ sema_checked_declaration_facts: fn(graph: SemaRegistrationGraph, module_index: I
     }
     loop constant in module_row.constants {
         if sema_output_metadata_binding(constant.declaration) { skip }
-        row: sema_checked_constant_with_values(graph, module_row, constant, staged_values.get(constant.symbol.id.id), ^diagnostics) ?? skip
+        row: sema_checked_constant_with_values(tables, graph, module_row, constant, staged_values.get(constant.symbol.id.id), ^diagnostics) ?? skip
         constants.push(row)
     }
     TDeclarationFacts{type_defs: type_defs, traits: traits, impls: impls, constants: constants, core_builtin_owners: core_builtin_owners}
 }
 
 // `boxed` is `sema_checked_program_boxed_edges(graph)`, computed once per graph.
-sema_registration_check_declarations_with_values: fn(graph: SemaRegistrationGraph, module_index: Int, diagnostics: ^[Diagnostic], values: [SemaComptimeItemValue], boxed: [U32:[String]]) -> TDeclarationFacts {
-    sema_checked_declaration_facts(graph, module_index, ^diagnostics, values, boxed)
+sema_registration_check_declarations_with_values: fn(tables: ASTTables, graph: SemaRegistrationGraph, module_index: Int, diagnostics: ^[Diagnostic], values: [SemaComptimeItemValue], boxed: [U32:[String]]) -> TDeclarationFacts {
+    sema_checked_declaration_facts(tables, graph, module_index, ^diagnostics, values, boxed)
 }

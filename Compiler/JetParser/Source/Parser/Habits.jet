@@ -5,7 +5,6 @@
 use {
     jet_foundation.[
         COMMENT_PREFIX,
-        Expr,
         KW_BREAK,
         KW_DEFER,
         KW_RETURN,
@@ -15,6 +14,9 @@ use {
         diagnostic_from_registry,
         diagnostic_with_edit,
         name_index,
+        ExprNode,
+        ast_expr_ident,
+        ast_expr_kind,
     ]
     jet_lexer.[
         TOKEN_AND_AND,
@@ -354,8 +356,11 @@ parser_report_pass_habit: fn(state: ^JetParserState) -> Bool {
 
 // Another language's loop word alone on its line (`next`, `continue`): Jet
 // starts a loop's next pass with `skip`. False for any other line.
-parser_report_loop_word_habit: fn(state: ^JetParserState, expr: Expr) -> Bool {
-    if expr == .Ident(name, span, _) {
+parser_report_loop_word_habit: fn(state: ^JetParserState, expr: ExprNode) -> Bool {
+    if ast_expr_kind(state.ast[0], expr) == .Ident {
+        ident_view: ast_expr_ident(state.ast[0], expr)
+        name: ident_view.name
+        span: ident_view.span
         if name != "next" && name != "continue" { return false }
         parser_add_habit(^state, span, "`{name}` is spelled `skip` in Jet", "Jet starts a loop's next pass with `skip`, and `skip(name)` starts the next pass of the loop named `name`", "write `skip`", TextEdit{span: span, new_text: "skip"}, [TextEdit]{})
         return true
@@ -448,8 +453,8 @@ parser_power_habit_ahead: fn(state: ^JetParserState, operator: Int) -> Bool {
 
 // `base ** exponent` is `base.pow(exponent)` in Jet; a base other than a
 // plain name is grouped first.
-parser_report_power_habit: fn(state: ^JetParserState, base: Expr, base_span: Span, operator: Span, exponent: Span) {
-    named: base == .Ident(_, _, _)
+parser_report_power_habit: fn(state: ^JetParserState, base: ExprNode, base_span: Span, operator: Span, exponent: Span) {
+    named: ast_expr_kind(state.ast[0], base) == .Ident
     open: if named { ".pow(" } else { ").pow(" }
     ^more: [TextEdit]{TextEdit{span: Span{start: exponent.end, end: exponent.end}, new_text: ")"}}
     if !named {

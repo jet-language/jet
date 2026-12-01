@@ -25,9 +25,74 @@ use jet_foundation.[
     ast_binding,
     ast_empty_lambda_meta,
     checked_generated_local,
-    expr_span,
     type_identity_equal,
     type_name,
+    ASTTables,
+    ExprNode,
+    StmtNode,
+    ast_add_expr_call_value,
+    ast_add_expr_ident,
+    ast_add_expr_lambda,
+    ast_add_expr_method_call,
+    ast_add_expr_typed_lit,
+    ast_add_stmt_assign,
+    ast_add_stmt_assume_det,
+    ast_add_stmt_authority_scope,
+    ast_add_stmt_break_value,
+    ast_add_stmt_comptime_block,
+    ast_add_stmt_comptime_if,
+    ast_add_stmt_comptime_switch,
+    ast_add_stmt_context_block,
+    ast_add_stmt_counted_loop,
+    ast_add_stmt_defer,
+    ast_add_stmt_expr,
+    ast_add_stmt_for,
+    ast_add_stmt_impure,
+    ast_add_stmt_layout,
+    ast_add_stmt_live,
+    ast_add_stmt_loop,
+    ast_add_stmt_policy,
+    ast_add_stmt_reactive,
+    ast_add_stmt_region,
+    ast_add_stmt_scope_member,
+    ast_add_stmt_shield,
+    ast_add_stmt_switch,
+    ast_add_stmt_switched,
+    ast_add_stmt_task_group,
+    ast_add_stmt_transact,
+    ast_add_stmt_unsafe,
+    ast_add_stmt_val,
+    ast_add_stmt_while,
+    ast_over_expr_call_value,
+    ast_over_expr_kind,
+    ast_over_expr_lambda,
+    ast_over_expr_span,
+    ast_over_stmt_assume_det,
+    ast_over_stmt_authority_scope,
+    ast_over_stmt_comptime_block,
+    ast_over_stmt_comptime_if,
+    ast_over_stmt_comptime_switch,
+    ast_over_stmt_context_block,
+    ast_over_stmt_counted_loop,
+    ast_over_stmt_defer,
+    ast_over_stmt_for,
+    ast_over_stmt_impure,
+    ast_over_stmt_kind,
+    ast_over_stmt_layout,
+    ast_over_stmt_live,
+    ast_over_stmt_loop,
+    ast_over_stmt_policy,
+    ast_over_stmt_reactive,
+    ast_over_stmt_region,
+    ast_over_stmt_scope_member,
+    ast_over_stmt_shield,
+    ast_over_stmt_switch,
+    ast_over_stmt_switched,
+    ast_over_stmt_task_group,
+    ast_over_stmt_transact,
+    ast_over_stmt_unsafe,
+    ast_over_stmt_while,
+    ast_over_stmt_yield,
 ]
 
 sema_loop_value_check_result_exit: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, frame_index: Int, value: TExpr) -> TExpr? {
@@ -53,7 +118,7 @@ sema_loop_value_check_result_exit: fn(program: SemaProgramTables, environment: S
     Val(value)
 }
 
-sema_loop_value_check_collecting_item: fn(value: Expr, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_loop_value_check_collecting_item: fn(tables: ASTTables, value: ExprNode, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     if check.context.collect_item_types.len() == 0 { return None }
     expected: sema_loop_value_collecting_type(check.context)
     ^checked_expected: expected
@@ -61,8 +126,8 @@ sema_loop_value_check_collecting_item: fn(value: Expr, span: Span, program: Sema
         checked_expected = None
     }
     outer_item_if: check.context.collect_item_if
-    check.context.collect_item_if = if value == .If(_, _, _, _, _, _, _) { Val(span) } else { None }
-    checked_value: sema_check_expression(value, checked_expected, program, environment, ^check)
+    check.context.collect_item_if = if ast_over_expr_kind(tables, check.tables_own, value) == .If { Val(span) } else { None }
+    checked_value: sema_check_expression(tables, value, checked_expected, program, environment, ^check)
     check.context.collect_item_if = outer_item_if
     checked: checked_value ?? return None
     if checked.ty == (Type.Named{name: "Unit"}) {
@@ -338,25 +403,28 @@ sema_loop_value_widen_result_breaks: fn(body: ^[TStmt], root_label: String?, res
 // `loop { ^head: <empty head>; <the loop, adding each item to head>; break head }`.
 // Copies: the parts come from the read parameter `body`, and the generated
 // tree owns its own.
-sema_loop_value_typed_head: fn(result_head: Type, body: TypedLitBody, span: Span) -> Expr? {
+sema_loop_value_typed_head: fn(tables: ASTTables, result_head: Type, body: TypedLitBody, span: Span, check: ^SemaBodyCheck) -> ExprNode? {
     ^loop_body: [Stmt]?{None}
     ^entry_value: Expr?{None}
     ^empty: Expr?{None}
     if result_head == {
         .Map(_, _, _) -> {
             if body == .Entries(entries) && entries.len() == 1 {
-                loop_body = sema_loop_value_collecting_body(entries[0].key)
+                loop_body = sema_loop_value_collecting_body(tables, check.tables_own, entries[0].key)
                 if loop_body != None {
                     entry_value = Val(entries[0].value.copy())
-                    empty = Val(Expr.TypedLit{head: Val(result_head.copy()), body: TypedLitBody.Empty, span: span, id: AST_NODE_GENERATED})
+                    // copy: the result owns its `result_head`; the caller keeps `result_head`.
+                    empty = Val(ast_add_expr_typed_lit(^check.tables_own, Val(result_head.copy()), TypedLitBody.Empty, span, AST_NODE_GENERATED))
                 }
             }
         }
         .Apply(name, args) -> {
             if name == "Set" && args.len() == 1 && body == .Value(value) {
-                loop_body = sema_loop_value_collecting_body(value)
+                loop_body = sema_loop_value_collecting_body(tables, check.tables_own, value)
                 if loop_body != None {
-                    empty = Val(Expr.MethodCall{receiver: Expr.Ident{name: "Set", span: span, id: AST_NODE_GENERATED}, method: "new", method_span: span, owner_type_args: args.copy(), type_args: [Type]{}, args: [CallArg]{}, id: AST_NODE_GENERATED})
+                    set_owner: ast_add_expr_ident(^check.tables_own, "Set", span, AST_NODE_GENERATED)
+                    // copy: `ast_add_expr_method_call` stores its own `args`; `args` is bound from a borrowed value.
+                    empty = Val(ast_add_expr_method_call(^check.tables_own, set_owner, "new", span, args.copy(), [Type]{}, [CallArg]{}, AST_NODE_GENERATED))
                 }
             }
         }
@@ -364,23 +432,30 @@ sema_loop_value_typed_head: fn(result_head: Type, body: TypedLitBody, span: Span
     }
     ^filled: loop_body ?? return None
     head_name: "__jet_head_{span.start}"
-    head: Expr.Ident{name: head_name, span: span, id: AST_NODE_GENERATED}
-    sema_loop_value_head_items(^filled, head, entry_value)
-    ^statements: [Stmt]{Stmt.Val{binding: ast_binding(head_name, span, true, empty ?? return None, Val(span))}}
+    // copy: the head name is both the head's reads and the binding that declares it.
+    head: ast_add_expr_ident(^check.tables_own, head_name.copy(), span, AST_NODE_GENERATED)
+    sema_loop_value_head_items(tables, ^filled, head, entry_value, ^check)
+    head_binding: ast_add_stmt_val(^check.tables_own, ast_binding(head_name, span, true, empty ?? return None, Val(span)))
+    ^statements: [Stmt]{head_binding}
     loop statement in filled { statements.push(statement) }
-    statements.push(Stmt.BreakValue{value: head, span: span})
+    statements.push(ast_add_stmt_break_value(^check.tables_own, head, span))
     ^meta: ast_empty_lambda_meta()
     meta.result_loop = true
-    value_loop: Stmt.Loop{body: statements, span: span, arrow_body: false, label: None}
+    value_loop: ast_add_stmt_loop(^check.tables_own, statements, span, false, None)
     lambda: Lambda{take_names: [NamedSpan]{}, params: [LambdaParam]{}, effects: None, body: LambdaBody.Block{body: [Stmt]{value_loop}}, span: span, meta: meta}
-    Val(Expr.CallValue{callee: Expr.Lambda{lambda: lambda, id: AST_NODE_GENERATED}, args: [CallArg]{}, span: span, id: AST_NODE_GENERATED})
+    callee: ast_add_expr_lambda(^check.tables_own, lambda, AST_NODE_GENERATED)
+    Val(ast_add_expr_call_value(^check.tables_own, callee, [CallArg]{}, span, AST_NODE_GENERATED))
 }
 
 // The statements of a parsed collecting loop (`[loop … { item }]`), which the
 // parser builds as a call of a no-parameter lambda.
-sema_loop_value_collecting_body: fn(value: Expr) -> [Stmt]? {
-    if value == .CallValue(callee, _, _, _) {
-        if callee == .Lambda(lambda, _) {
+sema_loop_value_collecting_body: fn(tables: ASTTables, own: ASTTables, value: ExprNode) -> [StmtNode]? {
+    if ast_over_expr_kind(tables, own, value) == .CallValue {
+        call_value_view: ast_over_expr_call_value(tables, own, value)
+        callee: call_value_view.callee
+        if ast_over_expr_kind(tables, own, callee) == .Lambda {
+            lambda_view: ast_over_expr_lambda(tables, own, callee)
+            lambda: lambda_view.lambda.move()
             if lambda.meta.collecting_loop && lambda.params.len() == 0 && lambda.body == .Block(statements) {
                 return Val(statements.copy())
             }
@@ -394,73 +469,283 @@ sema_loop_value_collecting_body: fn(value: Expr) -> [Stmt]? {
 // the entry's value. Every nested block is walked, loops included, because a
 // `yield` there still feeds this loop. Nested loop values are expressions and
 // keep their own items.
-sema_loop_value_head_items: fn(statements: ^[Stmt], head: Expr, entry_value: Expr?) {
+sema_loop_value_head_items: fn(tables: ASTTables, statements: ^[StmtNode], head: ExprNode, entry_value: ExprNode?, check: ^SemaBodyCheck) {
     ^pending: [Stmt]{}
     loop statements.len() > 0 {
         pending.push(statements.pop() ?? break)
     }
     loop pending.len() > 0 {
         statement: pending.pop() ?? break
-        rebuilt: if statement == {
-            .Yield(item, _) -> {
-                item_span: expr_span(item)
+        rebuilt: if ast_over_stmt_kind(tables, check.tables_own, statement) == {
+            .Yield -> {
+                yield_view: ast_over_stmt_yield(tables, check.tables_own, statement)
+                item: yield_view.value.move()
+                item_span: ast_over_expr_span(tables, check.tables_own, item)
                 if entry_value == {
-                    .Val(value) -> Stmt.Assign{target: LValue.Index{base: head.copy(), index: item, span: item_span, kind: IndexKind.Unknown}, op: None, op_span: item_span, value: value.copy()}
+                    .Val(value) -> {
+                        // copy: the literal holds its own `head`; the caller keeps `head`.
+                        target: LValue.Index{base: head.copy(), index: item, span: item_span, kind: IndexKind.Unknown}
+                        // copy: `ast_add_stmt_assign` stores its own `value`; `value` is bound from a borrowed value.
+                        ast_add_stmt_assign(^check.tables_own, target, None, item_span, value.copy())
+                    }
                     .None -> {
                         argument: CallArg{convention: AccessConvention.Read, expr: item, span: item_span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
-                        Stmt.Expr{expr: Expr.MethodCall{receiver: head.copy(), method: "add", method_span: item_span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{argument}, id: AST_NODE_GENERATED}}
+                        // copy: `ast_add_expr_method_call` stores its own `head`; the caller keeps `head`.
+                        add_call: ast_add_expr_method_call(^check.tables_own, head.copy(), "add", item_span, [Type]{}, [Type]{}, [CallArg]{argument}, AST_NODE_GENERATED)
+                        ast_add_stmt_expr(^check.tables_own, add_call)
                     }
                 }
             }
-            .While(cond, body, span, arrow_body, label) -> Stmt.While{cond: cond, body: sema_loop_value_head_items_in(body, head, entry_value), span: span, arrow_body: arrow_body, label: label}
-            .For(var, var_span, var2, kind, body, span, arrow_body, label, auto_vectorization) -> Stmt.For{var: var, var_span: var_span, var2: var2, kind: kind, body: sema_loop_value_head_items_in(body, head, entry_value), span: span, arrow_body: arrow_body, label: label, auto_vectorization: auto_vectorization}
-            .Loop(body, span, arrow_body, label) -> Stmt.Loop{body: sema_loop_value_head_items_in(body, head, entry_value), span: span, arrow_body: arrow_body, label: label}
-            .CountedLoop(init, cond, step, body, span, arrow_body, label) -> Stmt.CountedLoop{init: init, cond: cond, step: step, body: sema_loop_value_head_items_in(body, head, entry_value), span: span, arrow_body: arrow_body, label: label}
-            .Switch(subject, arms, else_body, span) -> Stmt.Switch{subject: subject, arms: sema_loop_value_head_items_arms(arms, head, entry_value), else_body: sema_loop_value_head_items_else(else_body, head, entry_value), span: span}
-            .ComptimeSwitch(subject, arms, else_body, span) -> Stmt.ComptimeSwitch{subject: subject, arms: sema_loop_value_head_items_arms(arms, head, entry_value), else_body: sema_loop_value_head_items_else(else_body, head, entry_value), span: span}
-            .ComptimeIf(cond, cond_span, then_body, else_body, span, selected_then) -> Stmt.ComptimeIf{cond: cond, cond_span: cond_span, then_body: sema_loop_value_head_items_in(then_body, head, entry_value), else_body: sema_loop_value_head_items_else(else_body, head, entry_value), span: span, selected_then: selected_then}
-            .Unsafe(audit, audit_expr, body, span) -> Stmt.Unsafe{audit: audit, audit_expr: audit_expr, body: sema_loop_value_head_items_in(body, head, entry_value), span: span}
-            .Impure(reason, reason_expr, body, span) -> Stmt.Impure{reason: reason, reason_expr: reason_expr, body: sema_loop_value_head_items_in(body, head, entry_value), span: span}
-            .Reactive(body, span) -> Stmt.Reactive{body: sema_loop_value_head_items_in(body, head, entry_value), span: span}
-            .Shield(body, span) -> Stmt.Shield{body: sema_loop_value_head_items_in(body, head, entry_value), span: span}
-            .Defer(body, span) -> Stmt.Defer{body: sema_loop_value_head_items_in(body, head, entry_value), span: span}
-            .Switched(marker, body, span) -> Stmt.Switched{marker: marker, body: sema_loop_value_head_items_in(body, head, entry_value), span: span}
-            .Region(name, name_span, body, span) -> Stmt.Region{name: name, name_span: name_span, body: sema_loop_value_head_items_in(body, head, entry_value), span: span}
-            .Policy(declarations, body, span) -> Stmt.Policy{declarations: declarations, body: sema_loop_value_head_items_in(body, head, entry_value), span: span}
-            .TaskGroup(name, name_span, args, body, span) -> Stmt.TaskGroup{name: name, name_span: name_span, args: args, body: sema_loop_value_head_items_in(body, head, entry_value), span: span}
-            .Layout(name, name_span, body, span) -> Stmt.Layout{name: name, name_span: name_span, body: sema_loop_value_head_items_in(body, head, entry_value), span: span}
-            .AuthorityScope(caps, caps_span, binding, body, span) -> Stmt.AuthorityScope{caps: caps, caps_span: caps_span, binding: binding, body: sema_loop_value_head_items_in(body, head, entry_value), span: span}
-            .ComptimeBlock(body, is_template_loop, span) -> Stmt.ComptimeBlock{body: sema_loop_value_head_items_in(body, head, entry_value), is_template_loop: is_template_loop, span: span}
-            .ContextBlock(fields, body, span) -> Stmt.ContextBlock{fields: fields, body: sema_loop_value_head_items_in(body, head, entry_value), span: span}
-            .Live(body, span) -> Stmt.Live{body: sema_loop_value_head_items_in(body, head, entry_value), span: span}
-            .AssumeDet(reason, reason_expr, body, span) -> Stmt.AssumeDet{reason: reason, reason_expr: reason_expr, body: sema_loop_value_head_items_in(body, head, entry_value), span: span}
-            .Transact(name, name_span, body, implicit, span) -> Stmt.Transact{name: name, name_span: name_span, body: sema_loop_value_head_items_in(body, head, entry_value), implicit: implicit, span: span}
-            .ScopeMember(name, name_span, args, args_span, body, dsl, dot_span, span) -> Stmt.ScopeMember{name: name, name_span: name_span, args: args, args_span: args_span, body: sema_loop_value_head_items_in(body, head, entry_value), dsl: dsl, dot_span: dot_span, span: span}
-            .Expr(_) | .Val(_) | .Assign(_, _, _, _) | .Return(_, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .DeferClose(_, _) -> statement
+            .While -> {
+                while_view: ast_over_stmt_while(tables, check.tables_own, statement)
+                cond: while_view.cond.move()
+                body: while_view.body.move()
+                span: while_view.span
+                arrow_body: while_view.arrow_body
+                label: while_view.label.move()
+                while_body: sema_loop_value_head_items_in(tables, body, head, entry_value, ^check)
+                ast_add_stmt_while(^check.tables_own, cond, while_body, span, arrow_body, label)
+            }
+            .For -> {
+                for_view: ast_over_stmt_for(tables, check.tables_own, statement)
+                var: for_view.var.move()
+                var_span: for_view.var_span
+                var2: for_view.var2.move()
+                kind: for_view.kind.move()
+                body: for_view.body.move()
+                span: for_view.span
+                arrow_body: for_view.arrow_body
+                label: for_view.label.move()
+                auto_vectorization: for_view.auto_vectorization.move()
+                for_body: sema_loop_value_head_items_in(tables, body, head, entry_value, ^check)
+                ast_add_stmt_for(^check.tables_own, var, var_span, var2, kind, for_body, span, arrow_body, label, auto_vectorization)
+            }
+            .Loop -> {
+                loop_view: ast_over_stmt_loop(tables, check.tables_own, statement)
+                body: loop_view.body.move()
+                span: loop_view.span
+                arrow_body: loop_view.arrow_body
+                label: loop_view.label.move()
+                loop_body: sema_loop_value_head_items_in(tables, body, head, entry_value, ^check)
+                ast_add_stmt_loop(^check.tables_own, loop_body, span, arrow_body, label)
+            }
+            .CountedLoop -> {
+                counted_loop_view: ast_over_stmt_counted_loop(tables, check.tables_own, statement)
+                init: counted_loop_view.init.move()
+                cond: counted_loop_view.cond.move()
+                step: counted_loop_view.step.move()
+                body: counted_loop_view.body.move()
+                span: counted_loop_view.span
+                arrow_body: counted_loop_view.arrow_body
+                label: counted_loop_view.label.move()
+                counted_body: sema_loop_value_head_items_in(tables, body, head, entry_value, ^check)
+                ast_add_stmt_counted_loop(^check.tables_own, init, cond, step, counted_body, span, arrow_body, label)
+            }
+            .Switch -> {
+                switch_view: ast_over_stmt_switch(tables, check.tables_own, statement)
+                subject: switch_view.subject.move()
+                arms: switch_view.arms.move()
+                else_body: switch_view.else_body.move()
+                span: switch_view.span
+                switch_arms: sema_loop_value_head_items_arms(tables, arms, head, entry_value, ^check)
+                switch_else: sema_loop_value_head_items_else(tables, else_body, head, entry_value, ^check)
+                ast_add_stmt_switch(^check.tables_own, subject, switch_arms, switch_else, span)
+            }
+            .ComptimeSwitch -> {
+                comptime_switch_view: ast_over_stmt_comptime_switch(tables, check.tables_own, statement)
+                subject: comptime_switch_view.subject.move()
+                arms: comptime_switch_view.arms.move()
+                else_body: comptime_switch_view.else_body.move()
+                span: comptime_switch_view.span
+                switch_arms: sema_loop_value_head_items_arms(tables, arms, head, entry_value, ^check)
+                switch_else: sema_loop_value_head_items_else(tables, else_body, head, entry_value, ^check)
+                ast_add_stmt_comptime_switch(^check.tables_own, subject, switch_arms, switch_else, span)
+            }
+            .ComptimeIf -> {
+                comptime_if_view: ast_over_stmt_comptime_if(tables, check.tables_own, statement)
+                cond: comptime_if_view.cond.move()
+                cond_span: comptime_if_view.cond_span
+                then_body: comptime_if_view.then_body.move()
+                else_body: comptime_if_view.else_body.move()
+                span: comptime_if_view.span
+                selected_then: comptime_if_view.selected_then
+                if_then: sema_loop_value_head_items_in(tables, then_body, head, entry_value, ^check)
+                if_else: sema_loop_value_head_items_else(tables, else_body, head, entry_value, ^check)
+                ast_add_stmt_comptime_if(^check.tables_own, cond, cond_span, if_then, if_else, span, selected_then)
+            }
+            .Unsafe -> {
+                unsafe_view: ast_over_stmt_unsafe(tables, check.tables_own, statement)
+                audit: unsafe_view.audit.move()
+                audit_expr: unsafe_view.audit_expr.move()
+                body: unsafe_view.body.move()
+                span: unsafe_view.span
+                unsafe_body: sema_loop_value_head_items_in(tables, body, head, entry_value, ^check)
+                ast_add_stmt_unsafe(^check.tables_own, audit, audit_expr, unsafe_body, span)
+            }
+            .Impure -> {
+                impure_view: ast_over_stmt_impure(tables, check.tables_own, statement)
+                reason: impure_view.reason.move()
+                reason_expr: impure_view.reason_expr.move()
+                body: impure_view.body.move()
+                span: impure_view.span
+                impure_body: sema_loop_value_head_items_in(tables, body, head, entry_value, ^check)
+                ast_add_stmt_impure(^check.tables_own, reason, reason_expr, impure_body, span)
+            }
+            .Reactive -> {
+                reactive_view: ast_over_stmt_reactive(tables, check.tables_own, statement)
+                body: reactive_view.body.move()
+                span: reactive_view.span
+                reactive_body: sema_loop_value_head_items_in(tables, body, head, entry_value, ^check)
+                ast_add_stmt_reactive(^check.tables_own, reactive_body, span)
+            }
+            .Shield -> {
+                shield_view: ast_over_stmt_shield(tables, check.tables_own, statement)
+                body: shield_view.body.move()
+                span: shield_view.span
+                shield_body: sema_loop_value_head_items_in(tables, body, head, entry_value, ^check)
+                ast_add_stmt_shield(^check.tables_own, shield_body, span)
+            }
+            .Defer -> {
+                defer_view: ast_over_stmt_defer(tables, check.tables_own, statement)
+                body: defer_view.body.move()
+                span: defer_view.span
+                defer_body: sema_loop_value_head_items_in(tables, body, head, entry_value, ^check)
+                ast_add_stmt_defer(^check.tables_own, defer_body, span)
+            }
+            .Switched -> {
+                switched_view: ast_over_stmt_switched(tables, check.tables_own, statement)
+                marker: switched_view.marker.move()
+                body: switched_view.body.move()
+                span: switched_view.span
+                switched_body: sema_loop_value_head_items_in(tables, body, head, entry_value, ^check)
+                ast_add_stmt_switched(^check.tables_own, marker, switched_body, span)
+            }
+            .Region -> {
+                region_view: ast_over_stmt_region(tables, check.tables_own, statement)
+                name: region_view.name.move()
+                name_span: region_view.name_span
+                body: region_view.body.move()
+                span: region_view.span
+                region_body: sema_loop_value_head_items_in(tables, body, head, entry_value, ^check)
+                ast_add_stmt_region(^check.tables_own, name, name_span, region_body, span)
+            }
+            .Policy -> {
+                policy_view: ast_over_stmt_policy(tables, check.tables_own, statement)
+                declarations: policy_view.declarations.move()
+                body: policy_view.body.move()
+                span: policy_view.span
+                policy_body: sema_loop_value_head_items_in(tables, body, head, entry_value, ^check)
+                ast_add_stmt_policy(^check.tables_own, declarations, policy_body, span)
+            }
+            .TaskGroup -> {
+                task_group_view: ast_over_stmt_task_group(tables, check.tables_own, statement)
+                name: task_group_view.name.move()
+                name_span: task_group_view.name_span
+                args: task_group_view.args.move()
+                body: task_group_view.body.move()
+                span: task_group_view.span
+                task_group_body: sema_loop_value_head_items_in(tables, body, head, entry_value, ^check)
+                ast_add_stmt_task_group(^check.tables_own, name, name_span, args, task_group_body, span)
+            }
+            .Layout -> {
+                layout_view: ast_over_stmt_layout(tables, check.tables_own, statement)
+                name: layout_view.name.move()
+                name_span: layout_view.name_span
+                body: layout_view.body.move()
+                span: layout_view.span
+                layout_body: sema_loop_value_head_items_in(tables, body, head, entry_value, ^check)
+                ast_add_stmt_layout(^check.tables_own, name, name_span, layout_body, span)
+            }
+            .AuthorityScope -> {
+                authority_scope_view: ast_over_stmt_authority_scope(tables, check.tables_own, statement)
+                caps: authority_scope_view.caps.move()
+                caps_span: authority_scope_view.caps_span
+                binding: authority_scope_view.binding.move()
+                body: authority_scope_view.body.move()
+                span: authority_scope_view.span
+                authority_scope_body: sema_loop_value_head_items_in(tables, body, head, entry_value, ^check)
+                ast_add_stmt_authority_scope(^check.tables_own, caps, caps_span, binding, authority_scope_body, span)
+            }
+            .ComptimeBlock -> {
+                comptime_block_view: ast_over_stmt_comptime_block(tables, check.tables_own, statement)
+                body: comptime_block_view.body.move()
+                is_template_loop: comptime_block_view.is_template_loop
+                span: comptime_block_view.span
+                comptime_block_body: sema_loop_value_head_items_in(tables, body, head, entry_value, ^check)
+                ast_add_stmt_comptime_block(^check.tables_own, comptime_block_body, is_template_loop, span)
+            }
+            .ContextBlock -> {
+                context_block_view: ast_over_stmt_context_block(tables, check.tables_own, statement)
+                fields: context_block_view.fields.move()
+                body: context_block_view.body.move()
+                span: context_block_view.span
+                context_block_body: sema_loop_value_head_items_in(tables, body, head, entry_value, ^check)
+                ast_add_stmt_context_block(^check.tables_own, fields, context_block_body, span)
+            }
+            .Live -> {
+                live_view: ast_over_stmt_live(tables, check.tables_own, statement)
+                body: live_view.body.move()
+                span: live_view.span
+                live_body: sema_loop_value_head_items_in(tables, body, head, entry_value, ^check)
+                ast_add_stmt_live(^check.tables_own, live_body, span)
+            }
+            .AssumeDet -> {
+                assume_det_view: ast_over_stmt_assume_det(tables, check.tables_own, statement)
+                reason: assume_det_view.reason.move()
+                reason_expr: assume_det_view.reason_expr.move()
+                body: assume_det_view.body.move()
+                span: assume_det_view.span
+                assume_det_body: sema_loop_value_head_items_in(tables, body, head, entry_value, ^check)
+                ast_add_stmt_assume_det(^check.tables_own, reason, reason_expr, assume_det_body, span)
+            }
+            .Transact -> {
+                transact_view: ast_over_stmt_transact(tables, check.tables_own, statement)
+                name: transact_view.name.move()
+                name_span: transact_view.name_span
+                body: transact_view.body.move()
+                implicit: transact_view.implicit
+                span: transact_view.span
+                transact_body: sema_loop_value_head_items_in(tables, body, head, entry_value, ^check)
+                ast_add_stmt_transact(^check.tables_own, name, name_span, transact_body, implicit, span)
+            }
+            .ScopeMember -> {
+                scope_member_view: ast_over_stmt_scope_member(tables, check.tables_own, statement)
+                name: scope_member_view.name.move()
+                name_span: scope_member_view.name_span
+                args: scope_member_view.args.move()
+                args_span: scope_member_view.args_span
+                body: scope_member_view.body.move()
+                dsl: scope_member_view.dsl
+                dot_span: scope_member_view.dot_span
+                span: scope_member_view.span
+                scope_member_body: sema_loop_value_head_items_in(tables, body, head, entry_value, ^check)
+                ast_add_stmt_scope_member(^check.tables_own, name, name_span, args, args_span, scope_member_body, dsl, dot_span, span)
+            }
+            .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .DeferClose -> statement
         }
         statements.push(rebuilt)
     }
 }
 
-sema_loop_value_head_items_in: fn(body: ^^[Stmt], head: Expr, entry_value: Expr?) -> [Stmt] {
+sema_loop_value_head_items_in: fn(tables: ASTTables, body: ^^[StmtNode], head: ExprNode, entry_value: ExprNode?, check: ^SemaBodyCheck) -> [StmtNode] {
     ^updated: body
-    sema_loop_value_head_items(^updated, head, entry_value)
+    sema_loop_value_head_items(tables, ^updated, head, entry_value, ^check)
     updated
 }
 
-sema_loop_value_head_items_arms: fn(arms: ^^[SwitchArm], head: Expr, entry_value: Expr?) -> [SwitchArm] {
+sema_loop_value_head_items_arms: fn(tables: ASTTables, arms: ^^[SwitchArm], head: ExprNode, entry_value: ExprNode?, check: ^SemaBodyCheck) -> [SwitchArm] {
     ^updated: arms
     loop arm_index in 0..<updated.len() {
         ^arm: updated[arm_index]
-        arm.body = sema_loop_value_head_items_in(arm.body.move(), head, entry_value)
+        arm.body = sema_loop_value_head_items_in(tables, arm.body.move(), head, entry_value, ^check)
         updated[arm_index] = arm
     }
     updated
 }
 
-sema_loop_value_head_items_else: fn(else_body: ^^[Stmt]?, head: Expr, entry_value: Expr?) -> [Stmt]? {
+sema_loop_value_head_items_else: fn(tables: ASTTables, else_body: ^^[StmtNode]?, head: ExprNode, entry_value: ExprNode?, check: ^SemaBodyCheck) -> [StmtNode]? {
     if else_body == {
-        .Val(body) -> Val(sema_loop_value_head_items_in(body, head, entry_value))
+        .Val(body) -> Val(sema_loop_value_head_items_in(tables, body, head, entry_value, ^check))
         .None -> None
     }
 }
@@ -498,35 +783,36 @@ priv sema_set_typed_literal_is_set_head: fn(head: Type?, expected: Type?, progra
     sema_set_typed_literal_expected_element(expected, program, environment, check) != None
 }
 
-priv sema_set_typed_literal_fields_are_elements: fn(fields: [ExprField]) -> Bool {
+priv sema_set_typed_literal_fields_are_elements: fn(tables: ASTTables, own: ASTTables, fields: [ExprField]) -> Bool {
     if fields.len() == 0 { return false }
     loop field in fields {
-        if !sema_expression_field_is_shorthand(field) { return false }
+        if !sema_expression_field_is_shorthand(tables, own, field) { return false }
     }
     true
 }
 
 // True when `head{body}` is an ergonomic `Set<T>{...}` or `Set{...}` literal
 // (excluding collecting loops, which `sema_loop_value_typed_head` handles).
-sema_set_typed_literal_matches: fn(head: Type?, body: TypedLitBody, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+sema_set_typed_literal_matches: fn(tables: ASTTables, head: Type?, body: TypedLitBody, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     if !sema_set_typed_literal_is_set_head(head, expected, program, environment, check) { return false }
     if body == {
         .Empty -> sema_set_typed_literal_element_type(head, expected, program, environment, check) != None
         .Elements(_) -> true
-        .Value(value) -> sema_loop_value_collecting_body(value) == None
-        .Fields(fields) -> sema_set_typed_literal_fields_are_elements(fields)
+        .Value(value) -> sema_loop_value_collecting_body(tables, check.tables_own, value) == None
+        .Fields(fields) -> sema_set_typed_literal_fields_are_elements(tables, check.tables_own, fields)
         .Entries(_) | .ByteText(_) -> false
     }
 }
 
 // Checks `Set<T>{}` -> `Set<T>.new()` and `Set<T>{a, b}` / `Set{a, b}` ->
 // `TBuiltinOp.SetFrom` over the checked element list with full hashability checking.
-sema_check_set_typed_literal: fn(head: Type?, body: TypedLitBody, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_check_set_typed_literal: fn(tables: ASTTables, head: Type?, body: TypedLitBody, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     element_ty: sema_set_typed_literal_element_type(head, expected, program, environment, check)
     if body == .Empty {
         elem: element_ty ?? return None
-        new_expr: Expr.MethodCall{receiver: Expr.Ident{name: "Set", span: span, id: AST_NODE_GENERATED}, method: "new", method_span: span, owner_type_args: [Type]{elem}, type_args: [Type]{}, args: [CallArg]{}, id: AST_NODE_GENERATED}
-        checked_empty: sema_check_expression(new_expr, expected, program, environment, ^check) ?? return None
+        set_owner: ast_add_expr_ident(^check.tables_own, "Set", span, AST_NODE_GENERATED)
+        new_expr: ast_add_expr_method_call(^check.tables_own, set_owner, "new", span, [Type]{elem}, [Type]{}, [CallArg]{}, AST_NODE_GENERATED)
+        checked_empty: sema_check_expression(tables, new_expr, expected, program, environment, ^check) ?? return None
         return sema_expr_expected_owned(checked_empty, expected, environment, program, ^check.diagnostics)
     }
     list_expected: if element_ty == {
@@ -534,9 +820,9 @@ sema_check_set_typed_literal: fn(head: Type?, body: TypedLitBody, span: Span, ex
         .None -> None
     }
     checked_list: if body == {
-        .Elements(items) -> sema_expression_list(Expr.ListLit{elements: [Expr]{}, span: span, id: AST_NODE_GENERATED}, items, span, list_expected, program, environment, ^check) ?? return None
+        .Elements(items) -> sema_expression_list(tables, items, span, list_expected, program, environment, ^check) ?? return None
         .Value(value) -> {
-            item: sema_check_expression(value, element_ty, program, environment, ^check) ?? return None
+            item: sema_check_expression(tables, value, element_ty, program, environment, ^check) ?? return None
             elem_t: element_ty ?? item.ty
             sema_tree_node(Type.List{element: elem_t}, TExprKind.ListLit{values: [TExpr]{item}}, span)
         }
@@ -544,7 +830,7 @@ sema_check_set_typed_literal: fn(head: Type?, body: TypedLitBody, span: Span, ex
             ^checked_items: [TExpr]{}
             ^elem_t: element_ty
             loop field in fields {
-                item: sema_check_expression(field.value, elem_t, program, environment, ^check) ?? return None
+                item: sema_check_expression(tables, field.value, elem_t, program, environment, ^check) ?? return None
                 if elem_t == None { elem_t = Val(item.ty) }
                 checked_items.push(item)
             }
@@ -554,10 +840,10 @@ sema_check_set_typed_literal: fn(head: Type?, body: TypedLitBody, span: Span, ex
         .Empty | .Entries(_) | .ByteText(_) -> return None
     }
     final_elem: if checked_list.ty == .List(elem) { elem } else { element_ty ?? Type.Int }
-    if !sema_type_hashable(environment, program, final_elem) {
+    if !sema_type_hashable(tables, check.tables_own, environment, program, final_elem) {
         element_name: type_name(final_elem)
-        if sema_comparability_written_order_of(environment, program, final_elem) == .Val(written) {
-            check.diagnostics.push(sema_key_by_migrated(sema_error("E0506", span, "`Set<{element_name}>` is not valid — `{element_name}` is not hashable", "`{element_name}` writes its own `{written.trait_name}`, so values its `==` calls the same could still be separate elements", "implement `KeyBy` with the value `{element_name}` compares, and remove the written `{written.trait_name}`"), program, written))
+        if sema_comparability_written_order_of(tables, check.tables_own, environment, program, final_elem) == .Val(written) {
+            check.diagnostics.push(sema_key_by_migrated(tables, check.tables_own, sema_error("E0506", span, "`Set<{element_name}>` is not valid — `{element_name}` is not hashable", "`{element_name}` writes its own `{written.trait_name}`, so values its `==` calls the same could still be separate elements", "implement `KeyBy` with the value `{element_name}` compares, and remove the written `{written.trait_name}`"), program, written))
         } else {
             check.diagnostics.push(sema_error("E0506", span, "`Set<{element_name}>` is not valid — `{element_name}` is not hashable", "Set elements must implement Hash and Eq; use Int, Bool, String, Char, or a named type", "change the element type to a hashable type, or use a `[{element_name}]` list instead"))
         }

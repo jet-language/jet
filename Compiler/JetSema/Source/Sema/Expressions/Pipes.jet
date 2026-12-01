@@ -28,7 +28,19 @@ use jet_foundation.[
     diagnostic_with_alternative_edit,
     diagnostic_with_edit,
     diagnostic_with_edit_grade,
-    expr_span,
+    ExprNode,
+    StmtNode,
+    ASTTables,
+    ast_add_expr_call,
+    ast_add_expr_ident,
+    ast_add_expr_method_call,
+    ast_add_stmt_val,
+    ast_over_expr_bool,
+    ast_over_expr_call,
+    ast_over_expr_ident,
+    ast_over_expr_int,
+    ast_over_expr_kind,
+    ast_over_expr_span,
 ]
 
 // One place `<>` can go: the step as rewritten, the edit that writes it, the
@@ -50,18 +62,18 @@ sema_expr_pipe_unread_step: fn(steps: [PipeStep]) -> Int? {
 
 // E0438 for `step`, whose hidden name `scopes` binds to the value it
 // receives.
-sema_expr_pipe_step_without_value: fn(step: PipeStep, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Diagnostic {
+sema_expr_pipe_step_without_value: fn(tables: ASTTables, step: PipeStep, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Diagnostic {
     what: "This pipe step doesn't use `<>`"
     why: "Each `|>` step receives the value of the line above as `<>`; a step that never reads it drops that value"
     // The method form is a placement only when no function placement fits.
-    placements: sema_expr_pipe_placements(step, program, environment, ^check)
+    placements: sema_expr_pipe_placements(tables, step, program, environment, ^check)
     ^fits: [Int]{}
     forms: [Bool]{false, true}
     loop method in forms {
         if fits.len() > 0 { break }
         loop (index, placement) in placements {
             if placement.method != method { skip }
-            if sema_expr_pipe_fits(placement.value, program, environment, ^check) { fits.push(index) }
+            if sema_expr_pipe_fits(tables, placement.value, program, environment, ^check) { fits.push(index) }
         }
     }
     if fits.len() == 0 {
@@ -80,9 +92,9 @@ sema_expr_pipe_step_without_value: fn(step: PipeStep, program: SemaProgramTables
 }
 
 // Whether `value` checks without an error; the probe leaves nothing behind.
-sema_expr_pipe_fits: fn(value: Expr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+sema_expr_pipe_fits: fn(tables: ASTTables, value: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     ^probe_diagnostics: [Diagnostic]{}
-    probed: sema_probe_expression(value, None, program, environment, ^check, ^probe_diagnostics)
+    probed: sema_probe_expression(tables, value, None, program, environment, ^check, ^probe_diagnostics)
     probed != None && !sema_has_error_since(probe_diagnostics, 0)
 }
 
@@ -90,22 +102,30 @@ sema_expr_pipe_fits: fn(value: Expr, program: SemaProgramTables, environment: Se
 // function call's argument slots first to last, then the method form of a
 // name with no dot. A call that already checks takes no value: its step
 // drops it, and only a person can say where the value goes.
-sema_expr_pipe_placements: fn(step: PipeStep, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> [SemaPipePlacement] {
+sema_expr_pipe_placements: fn(tables: ASTTables, step: PipeStep, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> [SemaPipePlacement] {
     ^placements: [SemaPipePlacement]{}
-    if step.value == .Ident(name, span, id) {
+    if ast_over_expr_kind(tables, check.tables_own, step.value) == .Ident {
+        ident_view: ast_over_expr_ident(tables, check.tables_own, step.value)
+        name: ident_view.name
+        span: ident_view.span
+        id: ident_view.id
         // copy: each placement owns its rewritten step.
-        call: Call{name: name.copy(), name_span: span, type_args: [Type]{}, args: [CallArg]{sema_expr_pipe_argument(step)}}
-        placements.push(SemaPipePlacement{value: Expr.Call{call: call, id: id}, edit: TextEdit{span: Span{start: span.end, end: span.end}, new_text: "(<>)"}, shown: "{name}(<>)", method: false})
+        call: Call{name: name.copy(), name_span: span, type_args: [Type]{}, args: [CallArg]{sema_expr_pipe_argument(step, ^check)}}
+        placements.push(SemaPipePlacement{value: ast_add_expr_call(^check.tables_own, call, id), edit: TextEdit{span: Span{start: span.end, end: span.end}, new_text: "(<>)"}, shown: "{name}(<>)", method: false})
         if !name.contains(".") {
+            receiver: sema_expr_pipe_value(step, ^check)
             // copy: each placement owns its rewritten step.
-            method: Expr.MethodCall{receiver: sema_expr_pipe_value(step), method: name.copy(), method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{}, id: id}
+            method: ast_add_expr_method_call(^check.tables_own, receiver, name.copy(), span, [Type]{}, [Type]{}, [CallArg]{}, id)
             placements.push(SemaPipePlacement{value: method, edit: TextEdit{span: span, new_text: "<>.{name}()"}, shown: "<>.{name}()", method: true})
         }
         return placements
     }
-    if step.value == .Call(call, id) {
-        if sema_expr_pipe_fits(step.value, program, environment, ^check) { return placements }
-        written: [loop arg in call.args { sema_expr_pipe_argument_text(arg) }]
+    if ast_over_expr_kind(tables, check.tables_own, step.value) == .Call {
+        call_view: ast_over_expr_call(tables, check.tables_own, step.value)
+        call: call_view.call
+        id: call_view.id
+        if sema_expr_pipe_fits(tables, step.value, program, environment, ^check) { return placements }
+        written: [loop arg in call.args { sema_expr_pipe_argument_text(tables, check.tables_own, arg) }]
         // The step ends at the call's `)`.
         close: step.span.end - 1
         loop slot in 0..call.args.len() {
@@ -113,7 +133,7 @@ sema_expr_pipe_placements: fn(step: PipeStep, program: SemaProgramTables, enviro
             ^shown: ""
             loop index in 0..<call.args.len() {
                 if index == slot {
-                    args.push(sema_expr_pipe_argument(step))
+                    args.push(sema_expr_pipe_argument(step, ^check))
                     shown = if shown == "" { "<>" } else { "{shown}, <>" }
                 }
                 // copy: each placement owns its rewritten step.
@@ -121,17 +141,18 @@ sema_expr_pipe_placements: fn(step: PipeStep, program: SemaProgramTables, enviro
                 shown = if shown == "" { written[index] } else { "{shown}, {written[index]}" }
             }
             if slot == call.args.len() {
-                args.push(sema_expr_pipe_argument(step))
+                args.push(sema_expr_pipe_argument(step, ^check))
                 shown = if shown == "" { "<>" } else { "{shown}, <>" }
             }
             edit: sema_expr_pipe_slot_edit(call.args, slot, close)
             // copy: each placement owns its rewritten step.
             rewritten: Call{name: call.name.copy(), name_span: call.name_span, type_args: call.type_args.copy(), args: args}
-            placements.push(SemaPipePlacement{value: Expr.Call{call: rewritten, id: id}, edit: edit, shown: "{call.name}({shown})", method: false})
+            placements.push(SemaPipePlacement{value: ast_add_expr_call(^check.tables_own, rewritten, id), edit: edit, shown: "{call.name}({shown})", method: false})
         }
         if !call.name.contains(".") {
+            receiver: sema_expr_pipe_value(step, ^check)
             // copy: each placement owns its rewritten step.
-            method: Expr.MethodCall{receiver: sema_expr_pipe_value(step), method: call.name.copy(), method_span: call.name_span, owner_type_args: [Type]{}, type_args: call.type_args, args: call.args, id: id}
+            method: ast_add_expr_method_call(^check.tables_own, receiver, call.name.copy(), call.name_span, [Type]{}, call.type_args, call.args, id)
             placements.push(SemaPipePlacement{value: method, edit: TextEdit{span: Span{start: call.name_span.start, end: call.name_span.start}, new_text: "<>."}, shown: "<>.{call.name}({written.join(", ")})", method: true})
         }
     }
@@ -149,23 +170,23 @@ sema_expr_pipe_slot_edit: fn(args: [CallArg], slot: Int, close: Int) -> TextEdit
 }
 
 // `<>` as the value `step` receives: its hidden name.
-sema_expr_pipe_value: fn(step: PipeStep) -> Expr {
+sema_expr_pipe_value: fn(step: PipeStep, check: ^SemaBodyCheck) -> ExprNode {
     // copy: the rewritten step owns its own name.
-    Expr.Ident{name: step.name.copy(), span: step.span, id: AST_NODE_GENERATED}
+    ast_add_expr_ident(^check.tables_own, step.name.copy(), step.span, AST_NODE_GENERATED)
 }
 
-sema_expr_pipe_argument: fn(step: PipeStep) -> CallArg {
-    CallArg{convention: AccessConvention.Read, expr: sema_expr_pipe_value(step), span: step.span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
+sema_expr_pipe_argument: fn(step: PipeStep, check: ^SemaBodyCheck) -> CallArg {
+    CallArg{convention: AccessConvention.Read, expr: sema_expr_pipe_value(step, ^check), span: step.span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
 }
 
 // A written argument as the error shows it: a name or a literal as written,
 // anything longer as `…`.
-sema_expr_pipe_argument_text: fn(arg: CallArg) -> String {
+sema_expr_pipe_argument_text: fn(tables: ASTTables, own: ASTTables, arg: CallArg) -> String {
     ^text: "…"
     // copy: the text outlives the argument it reads.
-    if arg.expr == .Ident(name, _, _) { text = name.copy() }
-    if arg.expr == .Int(value, _, _, raw, _) { text = raw ?? "{value}" }
-    if arg.expr == .Bool(value, _, _) { text = "{value}" }
+    if ast_over_expr_kind(tables, own, arg.expr) == .Ident { text = ast_over_expr_ident(tables, own, arg.expr).name.copy() }
+    if ast_over_expr_kind(tables, own, arg.expr) == .Int { text = ast_over_expr_int(tables, own, arg.expr).raw ?? "{ast_over_expr_int(tables, own, arg.expr).value}" }
+    if ast_over_expr_kind(tables, own, arg.expr) == .Bool { text = "{ast_over_expr_bool(tables, own, arg.expr).value}" }
     if arg.label == .Val(label) { return "{label.name}: {text}" }
     text
 }
@@ -178,19 +199,19 @@ sema_expr_pipe_argument_text: fn(arg: CallArg) -> String {
 // checker, so the pipe and the named form check, own and lower the same way.
 // A step that never reads `<>` is E0438: the steps before it are checked, so
 // its fix can probe where the value it receives fits (Expressions/Pipes.jet).
-sema_expr_check_pipe: fn(head: Expr, steps: [PipeStep], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_expr_check_pipe: fn(tables: ASTTables, head: ExprNode, steps: [PipeStep], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     // Step k reads its hidden name, bound to the head (k = 0) or to step k - 1.
     ^bindings: [Stmt]{}
-    in_place: if head == .Ident(name, _, _) { name == steps[0].name } else { false }
+    in_place: if ast_over_expr_kind(tables, check.tables_own, head) == .Ident { ast_over_expr_ident(tables, check.tables_own, head).name == steps[0].name } else { false }
     ^pipe_symbol: SymbolID?{None}
     if in_place {
         if sema_scope_resolve(check.scopes, steps[0].name) == .Val(symbol) {
             pipe_symbol = Val(symbol.id)
         }
     }
-    if !in_place { bindings.push(sema_expr_pipe_binding(steps[0].name, head, steps[0].span)) }
+    if !in_place { bindings.push(sema_expr_pipe_binding(steps[0].name, head, steps[0].span, ^check)) }
     loop index in 1..<steps.len() {
-        bindings.push(sema_expr_pipe_binding(steps[index].name, steps[index - 1].value, steps[index].span))
+        bindings.push(sema_expr_pipe_binding(steps[index].name, steps[index - 1].value, steps[index].span, ^check))
     }
     unread: sema_expr_pipe_unread_step(steps)
     // The bindings up to the one an unread step receives.
@@ -207,26 +228,26 @@ sema_expr_check_pipe: fn(head: Expr, steps: [PipeStep], span: Span, expected: Ty
     ^checked_bindings_stmts: [TStmt]{}
     if in_place && bindings.len() > 0 {
         check.scopes.pipe_in_place_symbol = pipe_symbol
-        first_checked: sema_check_statements([Stmt]{bindings[0]}, return_type, program, environment, ^check, check.scopes.loop_depth)
+        first_checked: sema_check_statements(tables, [Stmt]{bindings[0]}, return_type, program, environment, ^check, check.scopes.loop_depth)
         check.scopes.pipe_in_place_symbol = previous_pipe_symbol
         checked_bindings_complete = first_checked.complete
         loop stmt in first_checked.value { checked_bindings_stmts.push(stmt) }
         if checked_bindings_complete && bindings.len() > 1 {
             ^rest: [Stmt]{}
             loop index in 1..<bindings.len() { rest.push(bindings[index]) }
-            rest_checked: sema_check_statements(rest, return_type, program, environment, ^check, check.scopes.loop_depth)
+            rest_checked: sema_check_statements(tables, rest, return_type, program, environment, ^check, check.scopes.loop_depth)
             checked_bindings_complete = rest_checked.complete
             loop stmt in rest_checked.value { checked_bindings_stmts.push(stmt) }
         }
     } else {
         check.scopes.pipe_in_place_symbol = previous_pipe_symbol
-        checked_bindings: sema_check_statements(bindings, return_type, program, environment, ^check, check.scopes.loop_depth)
+        checked_bindings: sema_check_statements(tables, bindings, return_type, program, environment, ^check, check.scopes.loop_depth)
         checked_bindings_complete = checked_bindings.complete
         checked_bindings_stmts = checked_bindings.value
     }
     if unread == .Val(index) {
         if checked_bindings_complete {
-            check.diagnostics.push(sema_expr_pipe_step_without_value(steps[index], program, environment, ^check))
+            check.diagnostics.push(sema_expr_pipe_step_without_value(tables, steps[index], program, environment, ^check))
         } else {
             check.diagnostics.push(sema_error("E0438", steps[index].span, "This pipe step doesn't use `<>`", "Each `|>` step receives the value of the line above as `<>`; a step that never reads it drops that value", "Write `<>` where the value goes, such as `|> f(<>)`, or end the pipe before this step"))
         }
@@ -242,7 +263,7 @@ sema_expr_check_pipe: fn(head: Expr, steps: [PipeStep], span: Span, expected: Ty
     if in_place && steps.len() == 1 { check.scopes.pipe_in_place_symbol = pipe_symbol } else {
         check.scopes.pipe_in_place_symbol = previous_pipe_symbol
     }
-    checked_last: sema_check_expression(last.value, expected, program, environment, ^check)
+    checked_last: sema_check_expression(tables, last.value, expected, program, environment, ^check)
     check.scopes.pipe_in_place_symbol = previous_pipe_symbol
     value: checked_last ?? {
         sema_scope_leave(^check.scopes, ^check.state)
@@ -251,11 +272,11 @@ sema_expr_check_pipe: fn(head: Expr, steps: [PipeStep], span: Span, expected: Ty
     sema_single_use_leave_scope(^check)
     sema_scope_rollback(^check.scopes, mark)
     ^body: checked_bindings_stmts
-    body.push(TStmt.ExprStmt{value: value, span: expr_span(last.value)})
+    body.push(TStmt.ExprStmt{value: value, span: ast_over_expr_span(tables, check.tables_own, last.value)})
     Val(sema_tree_node(value.ty, TExprKind.InlineBlock{body: body}, span))
 }
 
-sema_expr_pipe_binding: fn(name: String, init: Expr, span: Span) -> Stmt {
+sema_expr_pipe_binding: fn(name: String, init: ExprNode, span: Span, check: ^SemaBodyCheck) -> StmtNode {
     // copy: the binding owns its initializer; the pipe's AST keeps its own.
-    Stmt.Val{binding: Binding{mutable: false, markers: [Marker]{}, reactive_upgrade: false, meta: None, name: name, name_span: span, sigil_span: None, pattern: None, ty: None, ty_span: None, init: init.copy(), is_comptime: false, ct: None, uninit: false, arena_view: false, string_view: false}}
+    ast_add_stmt_val(^check.tables_own, Binding{mutable: false, markers: [Marker]{}, reactive_upgrade: false, meta: None, name: name, name_span: span, sigil_span: None, pattern: None, ty: None, ty_span: None, init: init.copy(), is_comptime: false, ct: None, uninit: false, arena_view: false, string_view: false})
 }

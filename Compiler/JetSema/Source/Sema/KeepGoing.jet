@@ -6,19 +6,22 @@ use jet_foundation.[
     ContractClause,
     DIAGNOSTIC_ERROR,
     Diagnostic,
-    Expr,
     Func,
     Span,
-    Stmt,
+    StmtNode,
     SymbolID,
     SymbolLocalKeys,
     TFuncKind,
+    ast_add_expr_todo,
+    ast_add_stmt_expr,
+    ast_tables_over,
     diagnostic_from_registry,
     module_text,
     symbol_is_local,
     symbol_local_keys_intern,
     symbol_local_keys_text_at,
     symbol_table_key,
+    ASTTables,
 ]
 
 // Keep-going (SemaRegistrationGraph.keep_going): the typed trap that
@@ -27,18 +30,24 @@ use jet_foundation.[
 // lowers to an unreachable stop) and its contracts dropped, so its signature,
 // owner and generic parameters are the declared ones. The trap's own reports
 // are discarded: the real check's reports and reasons already name the
-// failure. None when even the signature does not check.
-sema_keep_going_stub: fn(func: Func, owner_id: SymbolID, function_kind: TFuncKind, raw_protocol_return: Bool, environment: ^SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, host_hooks: SemaHostHookAccess?) -> SemaFunctionResult? {
+// failure. None when even the signature does not check. The trap's `todo`
+// is built in its own delta over the module's tables (ast_tables_over), as a
+// pending codec body is (SemaComptimeFunctionSource.tables_own). Before the
+// flip a node reads the same from either tables, so the check reads the
+// module's; the flip's read pass hands this delta to the check.
+sema_keep_going_stub: fn(tables: ASTTables, func: Func, owner_id: SymbolID, function_kind: TFuncKind, raw_protocol_return: Bool, environment: ^SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, host_hooks: SemaHostHookAccess?) -> SemaFunctionResult? {
     ^stub: func
     stub.pre = [ContractClause]{}
     stub.post = [ContractClause]{}
-    stub.body = [Stmt]{Stmt.Expr{expr: Expr.Todo{span: func.span, expected_type: None, id: AST_NODE_GENERATED}}}
+    ^built: ast_tables_over(tables)
+    todo: ast_add_expr_todo(^built, func.span, None, AST_NODE_GENERATED)
+    stub.body = [StmtNode]{ast_add_stmt_expr(^built, todo)}
     stub.return_type_span = sema_keep_going_trap_return_span(func)
     ^discarded_diagnostics: [Diagnostic]{}
     ^discarded_call_facts: [SemaCallSiteFact]{}
     ^discarded_comptime_requests: [SemaComptimeRequest]{}
     ^discarded_name_references: [SemaNameReferenceFact]{}
-    checked: sema_function_check(stub, sema_program_symbol_key(program, owner_id), function_kind, raw_protocol_return, ^environment, program, ^scopes, host_hooks, ^discarded_diagnostics, ^discarded_call_facts, ^discarded_comptime_requests, ^discarded_name_references)
+    checked: sema_function_check(tables, stub, sema_program_symbol_key(program, owner_id), function_kind, raw_protocol_return, ^environment, program, ^scopes, host_hooks, ^discarded_diagnostics, ^discarded_call_facts, ^discarded_comptime_requests, ^discarded_name_references)
     if !checked.complete || checked.value == None { return None }
     Val(checked)
 }
@@ -134,7 +143,8 @@ sema_keep_going_cause: fn(causes: [String], diagnostics: [Diagnostic], start: In
 
 // A keep-going trap owns its replacement AST. Copy the complete signature and
 // marker metadata, never the body/contracts that the trap immediately discards.
-sema_keep_going_stub_source: fn(func: Func) -> Func {
+sema_keep_going_stub_source: fn(tables: ^ASTTables, func: Func) -> Func {
+    todo: ast_add_expr_todo(^tables, func.span, None, AST_NODE_GENERATED)
     Func{
         span: func.span,
         is_pub: func.is_pub,
@@ -182,38 +192,40 @@ sema_keep_going_stub_source: fn(func: Func) -> Func {
         undo: func.undo,
         markers: func.markers,
         compiler_generated: func.compiler_generated,
-        body: [Stmt]{Stmt.Expr{expr: Expr.Todo{span: func.span, expected_type: None, id: AST_NODE_GENERATED}}},
+        body: [StmtNode]{ast_add_stmt_expr(^tables, todo)},
     }
 }
 
 // This owns only the replacement trap AST. Original body/contracts never
 // escape a read window or survive preparation of the writable checker.
-sema_keep_going_registered_stub_source: fn(declaration: Func, memory_plan: SemaFunctionMemoryPlan, memory_position: Int?) -> Func {
+sema_keep_going_registered_stub_source: fn(tables: ^ASTTables, declaration: Func, memory_plan: SemaFunctionMemoryPlan, memory_position: Int?) -> Func {
     if memory_position == .Val(position) {
         if memory_plan.functions[position].function == .Val(planned) {
-            return sema_keep_going_stub_source(planned)
+            return sema_keep_going_stub_source(^tables, planned)
         }
     }
-    sema_keep_going_stub_source(declaration)
+    sema_keep_going_stub_source(^tables, declaration)
 }
 
-sema_keep_going_registered_stub: fn(declaration: Func, memory_plan: SemaFunctionMemoryPlan, memory_position: Int?, owner_id: SymbolID, function_kind: TFuncKind, raw_protocol_return: Bool, environment: ^SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, host_hooks: SemaHostHookAccess?) -> SemaFunctionResult? {
-    stub: sema_keep_going_registered_stub_source(declaration, memory_plan, memory_position)
+// The trap's `todo` is in its own delta, as sema_keep_going_stub's is.
+sema_keep_going_registered_stub: fn(tables: ASTTables, declaration: Func, memory_plan: SemaFunctionMemoryPlan, memory_position: Int?, owner_id: SymbolID, function_kind: TFuncKind, raw_protocol_return: Bool, environment: ^SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, host_hooks: SemaHostHookAccess?) -> SemaFunctionResult? {
+    ^built: ast_tables_over(tables)
+    stub: sema_keep_going_registered_stub_source(^built, declaration, memory_plan, memory_position)
     ^discarded_diagnostics: [Diagnostic]{}
     ^discarded_call_facts: [SemaCallSiteFact]{}
     ^discarded_comptime_requests: [SemaComptimeRequest]{}
     ^discarded_name_references: [SemaNameReferenceFact]{}
-    checked: sema_function_check(stub, sema_program_symbol_key(program, owner_id), function_kind, raw_protocol_return, ^environment, program, ^scopes, host_hooks, ^discarded_diagnostics, ^discarded_call_facts, ^discarded_comptime_requests, ^discarded_name_references)
+    checked: sema_function_check(tables, stub, sema_program_symbol_key(program, owner_id), function_kind, raw_protocol_return, ^environment, program, ^scopes, host_hooks, ^discarded_diagnostics, ^discarded_call_facts, ^discarded_comptime_requests, ^discarded_name_references)
     if !checked.complete || checked.value == None { return None }
     Val(checked)
 }
 
-sema_check_registered_method_stub: fn(declaration: Func, memory_plan: SemaFunctionMemoryPlan, owner_id: SymbolID, function_kind: TFuncKind, raw_protocol_return: Bool, environment: ^SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, host_hooks: SemaHostHookAccess?) -> SemaFunctionResult? {
+sema_check_registered_method_stub: fn(tables: ASTTables, declaration: Func, memory_plan: SemaFunctionMemoryPlan, owner_id: SymbolID, function_kind: TFuncKind, raw_protocol_return: Bool, environment: ^SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, host_hooks: SemaHostHookAccess?) -> SemaFunctionResult? {
     // copy: `previous_location` restores scopes.location_function after the stub check overwrites
     // it. Jet has no exchange on a field of the write-borrowed table.
     previous_location: scopes.location_function.copy()
     sema_function_check_registered_location(declaration, memory_plan, None, ^scopes)
-    stub: sema_keep_going_registered_stub(declaration, memory_plan, None, owner_id, function_kind, raw_protocol_return, ^environment, program, ^scopes, host_hooks)
+    stub: sema_keep_going_registered_stub(tables, declaration, memory_plan, None, owner_id, function_kind, raw_protocol_return, ^environment, program, ^scopes, host_hooks)
     scopes.location_function = previous_location
     stub
 }

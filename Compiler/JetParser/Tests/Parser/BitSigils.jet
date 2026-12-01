@@ -1,30 +1,39 @@
 // Integer bits are `&`, `|`, `~` (exclusive-or), `&~` (clear) and prefix
 // `~` (complement), with the updates `&=`, `|=`, `~=` and `&~=`.
-use jet_foundation.[BinOp, UnOp]
+use jet_foundation.[ASTTables, BinOp, ExprBinaryView, ExprNode, UnOp, ast_expr_binary, ast_expr_kind, ast_expr_unary, ast_stmt_assign, ast_stmt_kind]
+
+// The binary operation `node` is; panics with `what` when it is not one.
+bit_sigils_binary: fn(tables: ASTTables, node: ExprNode, what: String) -> ExprBinaryView {
+    if ast_expr_kind(tables, node) != .Binary { panic(what) }
+    ast_expr_binary(tables, node)
+}
 
 #Test("bit sigils bind shifts, then and, then exclusive-or, then or, above the comparisons") {
     parsed: parser_test_program(`run: fn() { value: 1 | 2 ~ 3 & 4 << 1 == 5 }`)
-    init: parser_test_binding(parser_test_function(parsed, "run")).init
-    init == .Binary(compare, or_side, _, _, _) ?? panic("comparison at the root")
-    assert(compare == BinOp.Eq)
-    or_side == .Binary(or_op, _, xor_side, _, _) ?? panic("`|` under the comparison")
-    assert(or_op == BinOp.BitOr)
-    xor_side == .Binary(xor_op, _, and_side, _, _) ?? panic("`~` under `|`")
-    assert(xor_op == BinOp.BitXor)
-    and_side == .Binary(and_op, _, shift, _, _) ?? panic("`&` under `~`")
-    assert(and_op == BinOp.BitAnd)
-    shift == .Binary(shift_op, _, _, _, _) ?? panic("`<<` under `&`")
-    assert(shift_op == BinOp.Shl)
+    tables: parsed.tables
+    init: parser_test_binding(tables, parser_test_function(parsed, "run")).init
+    compare: bit_sigils_binary(tables, init, "comparison at the root")
+    assert(compare.op == BinOp.Eq)
+    or_side: bit_sigils_binary(tables, compare.left, "`|` under the comparison")
+    assert(or_side.op == BinOp.BitOr)
+    xor_side: bit_sigils_binary(tables, or_side.right, "`~` under `|`")
+    assert(xor_side.op == BinOp.BitXor)
+    and_side: bit_sigils_binary(tables, xor_side.right, "`&` under `~`")
+    assert(and_side.op == BinOp.BitAnd)
+    shift: bit_sigils_binary(tables, and_side.right, "`<<` under `&`")
+    assert(shift.op == BinOp.Shl)
 }
 
 #Test("and-not is an and whose right operand is complemented") {
     parsed: parser_test_program(`run: fn() { value: flags &~ mask }`)
-    init: parser_test_binding(parser_test_function(parsed, "run")).init
-    init == .Binary(op, _, right, _, _) ?? panic("binary `&~`")
-    assert(op == BinOp.BitAnd)
-    right == .Unary(unary, operand, _, _) ?? panic("complemented right operand")
-    assert(unary == UnOp.Complement)
-    assert(operand == .Ident(_, _, _))
+    tables: parsed.tables
+    init: parser_test_binding(tables, parser_test_function(parsed, "run")).init
+    and_not: bit_sigils_binary(tables, init, "binary `&~`")
+    assert(and_not.op == BinOp.BitAnd)
+    if ast_expr_kind(tables, and_not.right) != .Unary { panic("complemented right operand") }
+    right: ast_expr_unary(tables, and_not.right)
+    assert(right.op == UnOp.Complement)
+    assert(ast_expr_kind(tables, right.operand) == .Ident)
 }
 
 #Test("an and-not update stores the complemented mask") {
@@ -35,11 +44,13 @@ use jet_foundation.[BinOp, UnOp]
 }
 `,
     )
+    tables: parsed.tables
     body: parser_test_function(parsed, "run").body
-    body[1] == .Assign(_, op, _, value) ?? panic("compound update")
-    assert(op == Val(BinOp.BitAnd))
-    value == .Unary(unary, _, _, _) ?? panic("complemented mask")
-    assert(unary == UnOp.Complement)
+    if ast_stmt_kind(tables, body[1]) != .Assign { panic("compound update") }
+    update: ast_stmt_assign(tables, body[1])
+    assert(update.op == Val(BinOp.BitAnd))
+    if ast_expr_kind(tables, update.value) != .Unary { panic("complemented mask") }
+    assert(ast_expr_unary(tables, update.value).op == UnOp.Complement)
 }
 
 #Test("an exclusive-or update in a condition is read as `!=` with an edit to it") {

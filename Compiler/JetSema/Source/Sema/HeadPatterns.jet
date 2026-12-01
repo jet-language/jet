@@ -4,18 +4,34 @@ use jet_foundation.[
     AST_NODE_GENERATED,
     AccessConvention,
     Diagnostic,
-    Expr,
     Func,
     Item,
     Param,
     ParamZone,
-    Pattern,
     Span,
     Stmt,
     SwitchArm,
     Type,
     VariantPayload,
     type_name,
+    PatternNode,
+    ASTTables,
+    ast_pattern_absent,
+    ast_pattern_bin_match,
+    ast_pattern_err,
+    ast_pattern_kind,
+    ast_pattern_list,
+    ast_pattern_map,
+    ast_pattern_ok,
+    ast_pattern_or,
+    ast_pattern_present,
+    ast_pattern_range,
+    ast_pattern_str_match,
+    ast_pattern_struct,
+    ast_pattern_variant,
+    ast_add_expr_ident,
+    ast_add_expr_pattern_test,
+    ast_add_stmt_switch,
 ]
 
 SemaHeadPatternVariant: struct {
@@ -34,9 +50,20 @@ SemaHeadPatternOrderedItem: enum {
     Heads(group_index: Int),
 }
 
-sema_head_pattern_pattern_span: fn(pattern: Pattern) -> Span {
-    if pattern == {
-        .Variant(_, _, _, span) | .Present(_, _, _, span) | .Absent(span) | .Ok(_, _, _, span) | .Err(_, _, _, span) | .Range(_, _, span) | .Or(_, span) | .Struct(_, _, span, _) | .List(_, _, span) | .Map(_, _, span) | .StrMatch(_, span) | .BinMatch(_, span) -> span
+sema_head_pattern_pattern_span: fn(tables: ASTTables, pattern: PatternNode) -> Span {
+    if ast_pattern_kind(tables, pattern) == {
+        .Variant -> ast_pattern_variant(tables, pattern).span
+        .Present -> ast_pattern_present(tables, pattern).span
+        .Absent -> ast_pattern_absent(tables, pattern).span
+        .Ok -> ast_pattern_ok(tables, pattern).span
+        .Err -> ast_pattern_err(tables, pattern).span
+        .Range -> ast_pattern_range(tables, pattern).span
+        .Or -> ast_pattern_or(tables, pattern).span
+        .Struct -> ast_pattern_struct(tables, pattern).span
+        .List -> ast_pattern_list(tables, pattern).span
+        .Map -> ast_pattern_map(tables, pattern).span
+        .StrMatch -> ast_pattern_str_match(tables, pattern).span
+        .BinMatch -> ast_pattern_bin_match(tables, pattern).span
     }
 }
 
@@ -52,7 +79,7 @@ sema_head_pattern_payload_types: fn(payload: VariantPayload) -> [Type] {
     types
 }
 
-sema_head_pattern_fold_function: fn(heads: [Func], variants: [SemaHeadPatternVariant], diagnostics: ^[Diagnostic]) -> Func {
+sema_head_pattern_fold_function: fn(tables: ^ASTTables, heads: [Func], variants: [SemaHeadPatternVariant], diagnostics: ^[Diagnostic]) -> Func {
     ^folded: heads[0]
     ^enum_name: String?{None}
     ^invalid: false
@@ -63,11 +90,10 @@ sema_head_pattern_fold_function: fn(heads: [Func], variants: [SemaHeadPatternVar
             invalid = true
             skip
         }
-        pattern_span: sema_head_pattern_pattern_span(pattern)
+        pattern_span: sema_head_pattern_pattern_span(tables, pattern)
         ^variant_name: String?{None}
-        if pattern == {
-            .Variant(name, _, _, _) -> variant_name = Val(name)
-            .Present(_, _, _, _) | .Absent(_) | .Ok(_, _, _, _) | .Err(_, _, _, _) | .Range(_, _, _) | .Or(_, _) | .Struct(_, _, _, _) | .List(_, _, _) | .Map(_, _, _) | .StrMatch(_, _) | .BinMatch(_, _) -> {}
+        if ast_pattern_kind(tables, pattern) == .Variant {
+            variant_name = Val(ast_pattern_variant(tables, pattern).variant)
         }
         if variant_name == None {
             diagnostics.push(sema_error("E0305", pattern_span, "a multi-head declaration needs an enum variant head", "multi-head coverage is proved by the enum pattern table", "write a variant head such as `Circle(radius: Float)`"))
@@ -124,10 +150,12 @@ sema_head_pattern_fold_function: fn(heads: [Func], variants: [SemaHeadPatternVar
             payload_index += 1
         }
 
-        subject: Expr.Ident{name: "__jet_multi_head_subject", span: folded.name_span, id: AST_NODE_GENERATED}
+        subject: ast_add_expr_ident(^tables, "__jet_multi_head_subject", folded.name_span, AST_NODE_GENERATED)
+        // copy: `heads` is a read parameter the caller keeps; the arm's test owns this head pattern
+        cond: ast_add_expr_pattern_test(^tables, subject, pattern.move(), pattern_span, AST_NODE_GENERATED)
         arms.push(
             SwitchArm{
-                cond: Expr.PatternTest{subject: subject, pattern: pattern, span: pattern_span, id: AST_NODE_GENERATED},
+                cond: cond,
                 body: head.body,
                 span: pattern_span,
             },
@@ -142,7 +170,8 @@ sema_head_pattern_fold_function: fn(heads: [Func], variants: [SemaHeadPatternVar
     last_head: heads[heads.len() - 1]
     full_span: Span{start: folded.span.start, end: last_head.span.end}
     subject_name: "__jet_multi_head_subject"
-    subject: Expr.Ident{name: subject_name, span: folded.name_span, id: AST_NODE_GENERATED}
+    // copy: the folded parameter below is named `subject_name` too
+    subject: ast_add_expr_ident(^tables, subject_name.copy(), folded.name_span, AST_NODE_GENERATED)
     folded.params = [Param]{
         Param{
             convention: AccessConvention.Read,
@@ -160,7 +189,7 @@ sema_head_pattern_fold_function: fn(heads: [Func], variants: [SemaHeadPatternVar
             declared_footprint: None,
         },
     }
-    folded.body = [Stmt]{Stmt.Switch{subject: subject, arms: arms, else_body: None, span: folded.name_span}}
+    folded.body = [Stmt]{ast_add_stmt_switch(^tables, subject, arms, None, folded.name_span)}
     folded.span = full_span
     folded.return_view_provenance = None
     folded.declared_return_view_provenance = None
@@ -172,7 +201,7 @@ sema_head_pattern_fold_function: fn(heads: [Func], variants: [SemaHeadPatternVar
 // into one function over the enum its heads name, at the first head's
 // position. Variants come from the module's enums. Items without a head
 // pattern are left in place, uncopied.
-sema_head_patterns_fold_items: fn(items: ^[Item], diagnostics: ^[Diagnostic]) {
+sema_head_patterns_fold_items: fn(tables: ^ASTTables, items: ^[Item], diagnostics: ^[Diagnostic]) {
     ^has_heads: false
     ^variants: [SemaHeadPatternVariant]{}
     loop item in items {
@@ -217,7 +246,7 @@ sema_head_patterns_fold_items: fn(items: ^[Item], diagnostics: ^[Diagnostic]) {
         if entry == {
             .Item(item) -> { folded.push(item) }
             .Heads(group_index) -> {
-                folded.push(Item.Func{value: sema_head_pattern_fold_function(groups[group_index].heads, variants, ^diagnostics)})
+                folded.push(Item.Func{value: sema_head_pattern_fold_function(^tables, groups[group_index].heads, variants, ^diagnostics)})
             }
         }
     }

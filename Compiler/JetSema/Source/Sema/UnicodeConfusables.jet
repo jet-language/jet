@@ -11,12 +11,10 @@ use {
         ASTTables,
         BindPattern,
         Diagnostic,
-        Expr,
         Func,
         Item,
         Program,
         Span,
-        Stmt,
         diagnostic_with_label,
         ident_utf8_scalar,
         module_is_core,
@@ -24,6 +22,40 @@ use {
         name_index,
         name_intern,
         name_table_sized,
+        ExprNode,
+        StmtNode,
+        ast_expr_if,
+        ast_expr_kind,
+        ast_expr_lambda,
+        ast_stmt_assume_det,
+        ast_stmt_authority_scope,
+        ast_stmt_comptime_block,
+        ast_stmt_comptime_if,
+        ast_stmt_comptime_switch,
+        ast_stmt_context_block,
+        ast_stmt_counted_loop,
+        ast_stmt_defer,
+        ast_stmt_defer_close,
+        ast_stmt_expr,
+        ast_stmt_for,
+        ast_stmt_impure,
+        ast_stmt_kind,
+        ast_stmt_layout,
+        ast_stmt_live,
+        ast_stmt_loop,
+        ast_stmt_policy,
+        ast_stmt_reactive,
+        ast_stmt_region,
+        ast_stmt_return,
+        ast_stmt_shield,
+        ast_stmt_switch,
+        ast_stmt_switched,
+        ast_stmt_task_group,
+        ast_stmt_transact,
+        ast_stmt_unsafe,
+        ast_stmt_val,
+        ast_stmt_while,
+        ast_stmt_yield,
     ]
     unicode: core.text
 }
@@ -404,57 +436,128 @@ sema_confusable_collect_bind_pattern: fn(pattern: BindPattern, out: ^[SemaConfus
     }
 }
 
-sema_confusable_collect_stmts: fn(tables: ASTTables, stmts: [Stmt], out: ^[SemaConfusableDecl], module_index: Int, source_file: String) {
+sema_confusable_collect_stmts: fn(tables: ASTTables, stmts: [StmtNode], out: ^[SemaConfusableDecl], module_index: Int, source_file: String) {
     loop stmt in stmts {
-        if stmt == {
-            .Val(binding) -> {
+        if ast_stmt_kind(tables, stmt) == {
+            .Val -> {
+                val_view: ast_stmt_val(tables, stmt)
+                binding: val_view.binding.move()
                 if binding.pattern == {
                     .Val(pattern) -> sema_confusable_collect_bind_pattern(pattern, ^out, module_index, source_file)
                     .None -> sema_confusable_push_decl(^out, binding.name, binding.name_span, module_index, source_file)
                 }
                 sema_confusable_collect_expr(tables, binding.init, ^out, module_index, source_file)
             }
-            .Expr(expr) | .Yield(expr, _) | .DeferClose(expr, _) -> {
+            .Expr -> {
+                expr_view: ast_stmt_expr(tables, stmt)
+                expr: expr_view.expr.move()
                 sema_confusable_collect_expr(tables, expr, ^out, module_index, source_file)
             }
-            .Return(value, _) -> {
+            .Yield -> {
+                yield_view: ast_stmt_yield(tables, stmt)
+                expr: yield_view.value.move()
+                sema_confusable_collect_expr(tables, expr, ^out, module_index, source_file)
+            }
+            .DeferClose -> {
+                defer_close_view: ast_stmt_defer_close(tables, stmt)
+                expr: defer_close_view.close.move()
+                sema_confusable_collect_expr(tables, expr, ^out, module_index, source_file)
+            }
+            .Return -> {
+                return_view: ast_stmt_return(tables, stmt)
+                value: return_view.value.move()
                 if value == .Val(expr) { sema_confusable_collect_expr(tables, expr, ^out, module_index, source_file) }
             }
-            .Loop(body, _, _, label) -> {
+            .Loop -> {
+                loop_view: ast_stmt_loop(tables, stmt)
+                body: loop_view.body.move()
+                label: loop_view.label.move()
                 if label == .Val(named) { sema_confusable_push_decl(^out, named.name, named.span, module_index, source_file) }
                 sema_confusable_collect_stmts(tables, body, ^out, module_index, source_file)
             }
-            .While(cond, body, _, _, label) -> {
+            .While -> {
+                while_view: ast_stmt_while(tables, stmt)
+                cond: while_view.cond.move()
+                body: while_view.body.move()
+                label: while_view.label.move()
                 if label == .Val(named) { sema_confusable_push_decl(^out, named.name, named.span, module_index, source_file) }
                 sema_confusable_collect_expr(tables, cond, ^out, module_index, source_file)
                 sema_confusable_collect_stmts(tables, body, ^out, module_index, source_file)
             }
-            .For(variable, variable_span, var2, _, body, _, _, label, _) -> {
+            .For -> {
+                for_view: ast_stmt_for(tables, stmt)
+                variable: for_view.var.move()
+                variable_span: for_view.var_span
+                var2: for_view.var2.move()
+                body: for_view.body.move()
+                label: for_view.label.move()
                 sema_confusable_push_decl(^out, variable, variable_span, module_index, source_file)
                 if var2 == .Val(second) { sema_confusable_push_decl(^out, second.name, second.span, module_index, source_file) }
                 if label == .Val(named) { sema_confusable_push_decl(^out, named.name, named.span, module_index, source_file) }
                 sema_confusable_collect_stmts(tables, body, ^out, module_index, source_file)
             }
-            .CountedLoop(init, cond, _, body, _, _, label) -> {
+            .CountedLoop -> {
+                counted_loop_view: ast_stmt_counted_loop(tables, stmt)
+                init: counted_loop_view.init.move()
+                cond: counted_loop_view.cond.move()
+                body: counted_loop_view.body.move()
+                label: counted_loop_view.label.move()
                 sema_confusable_push_decl(^out, init.name, init.name_span, module_index, source_file)
                 sema_confusable_collect_expr(tables, init.init, ^out, module_index, source_file)
                 sema_confusable_collect_expr(tables, cond, ^out, module_index, source_file)
                 if label == .Val(named) { sema_confusable_push_decl(^out, named.name, named.span, module_index, source_file) }
                 sema_confusable_collect_stmts(tables, body, ^out, module_index, source_file)
             }
-            .Defer(body, _) | .Reactive(body, _) | .Shield(body, _) | .Live(body, _) -> {
+            .Defer -> {
+                defer_view: ast_stmt_defer(tables, stmt)
+                body: defer_view.body.move()
                 sema_confusable_collect_stmts(tables, body, ^out, module_index, source_file)
             }
-            .Unsafe(_, _, body, _) | .Impure(_, _, body, _) | .AssumeDet(_, _, body, _) -> {
+            .Reactive -> {
+                reactive_view: ast_stmt_reactive(tables, stmt)
+                body: reactive_view.body.move()
                 sema_confusable_collect_stmts(tables, body, ^out, module_index, source_file)
             }
-            .Transact(handle, handle_span, body, _, _) -> {
+            .Shield -> {
+                shield_view: ast_stmt_shield(tables, stmt)
+                body: shield_view.body.move()
+                sema_confusable_collect_stmts(tables, body, ^out, module_index, source_file)
+            }
+            .Live -> {
+                live_view: ast_stmt_live(tables, stmt)
+                body: live_view.body.move()
+                sema_confusable_collect_stmts(tables, body, ^out, module_index, source_file)
+            }
+            .Unsafe -> {
+                unsafe_view: ast_stmt_unsafe(tables, stmt)
+                body: unsafe_view.body.move()
+                sema_confusable_collect_stmts(tables, body, ^out, module_index, source_file)
+            }
+            .Impure -> {
+                impure_view: ast_stmt_impure(tables, stmt)
+                body: impure_view.body.move()
+                sema_confusable_collect_stmts(tables, body, ^out, module_index, source_file)
+            }
+            .AssumeDet -> {
+                assume_det_view: ast_stmt_assume_det(tables, stmt)
+                body: assume_det_view.body.move()
+                sema_confusable_collect_stmts(tables, body, ^out, module_index, source_file)
+            }
+            .Transact -> {
+                transact_view: ast_stmt_transact(tables, stmt)
+                handle: transact_view.name.move()
+                handle_span: transact_view.name_span
+                body: transact_view.body.move()
                 if handle == .Val(name) {
                     if handle_span == .Val(site) { sema_confusable_push_decl(^out, name, site, module_index, source_file) }
                 }
                 sema_confusable_collect_stmts(tables, body, ^out, module_index, source_file)
             }
-            .Switch(subject, arms, else_body, _) | .ComptimeSwitch(subject, arms, else_body, _) -> {
+            .Switch -> {
+                switch_view: ast_stmt_switch(tables, stmt)
+                subject: switch_view.subject.move()
+                arms: switch_view.arms.move()
+                else_body: switch_view.else_body.move()
                 sema_confusable_collect_expr(tables, subject, ^out, module_index, source_file)
                 loop arm in arms {
                     sema_confusable_collect_expr(tables, arm.cond, ^out, module_index, source_file)
@@ -462,34 +565,88 @@ sema_confusable_collect_stmts: fn(tables: ASTTables, stmts: [Stmt], out: ^[SemaC
                 }
                 if else_body == .Val(body) { sema_confusable_collect_stmts(tables, body, ^out, module_index, source_file) }
             }
-            .ComptimeIf(cond, _, then_body, else_body, _, _) -> {
+            .ComptimeSwitch -> {
+                comptime_switch_view: ast_stmt_comptime_switch(tables, stmt)
+                subject: comptime_switch_view.subject.move()
+                arms: comptime_switch_view.arms.move()
+                else_body: comptime_switch_view.else_body.move()
+                sema_confusable_collect_expr(tables, subject, ^out, module_index, source_file)
+                loop arm in arms {
+                    sema_confusable_collect_expr(tables, arm.cond, ^out, module_index, source_file)
+                    sema_confusable_collect_stmts(tables, arm.body, ^out, module_index, source_file)
+                }
+                if else_body == .Val(body) { sema_confusable_collect_stmts(tables, body, ^out, module_index, source_file) }
+            }
+            .ComptimeIf -> {
+                comptime_if_view: ast_stmt_comptime_if(tables, stmt)
+                cond: comptime_if_view.cond.move()
+                then_body: comptime_if_view.then_body.move()
+                else_body: comptime_if_view.else_body.move()
                 sema_confusable_collect_expr(tables, cond, ^out, module_index, source_file)
                 sema_confusable_collect_stmts(tables, then_body, ^out, module_index, source_file)
                 if else_body == .Val(body) { sema_confusable_collect_stmts(tables, body, ^out, module_index, source_file) }
             }
-            .Region(name, name_span, body, _) | .Layout(name, name_span, body, _) -> {
+            .Region -> {
+                region_view: ast_stmt_region(tables, stmt)
+                name: region_view.name.move()
+                name_span: region_view.name_span
+                body: region_view.body.move()
                 sema_confusable_push_decl(^out, name, name_span, module_index, source_file)
                 sema_confusable_collect_stmts(tables, body, ^out, module_index, source_file)
             }
-            .TaskGroup(name, name_span, _, body, _) -> {
+            .Layout -> {
+                layout_view: ast_stmt_layout(tables, stmt)
+                name: layout_view.name.move()
+                name_span: layout_view.name_span
+                body: layout_view.body.move()
+                sema_confusable_push_decl(^out, name, name_span, module_index, source_file)
+                sema_confusable_collect_stmts(tables, body, ^out, module_index, source_file)
+            }
+            .TaskGroup -> {
+                task_group_view: ast_stmt_task_group(tables, stmt)
+                name: task_group_view.name.move()
+                name_span: task_group_view.name_span
+                body: task_group_view.body.move()
                 if name != "" { sema_confusable_push_decl(^out, name, name_span, module_index, source_file) }
                 sema_confusable_collect_stmts(tables, body, ^out, module_index, source_file)
             }
-            .ContextBlock(_, body, _) | .Switched(_, body, _) | .Policy(_, body, _) | .ComptimeBlock(body, _, _) -> {
+            .ContextBlock -> {
+                context_block_view: ast_stmt_context_block(tables, stmt)
+                body: context_block_view.body.move()
                 sema_confusable_collect_stmts(tables, body, ^out, module_index, source_file)
             }
-            .AuthorityScope(_, _, handle, body, _) -> {
+            .Switched -> {
+                switched_view: ast_stmt_switched(tables, stmt)
+                body: switched_view.body.move()
+                sema_confusable_collect_stmts(tables, body, ^out, module_index, source_file)
+            }
+            .Policy -> {
+                policy_view: ast_stmt_policy(tables, stmt)
+                body: policy_view.body.move()
+                sema_confusable_collect_stmts(tables, body, ^out, module_index, source_file)
+            }
+            .ComptimeBlock -> {
+                comptime_block_view: ast_stmt_comptime_block(tables, stmt)
+                body: comptime_block_view.body.move()
+                sema_confusable_collect_stmts(tables, body, ^out, module_index, source_file)
+            }
+            .AuthorityScope -> {
+                authority_scope_view: ast_stmt_authority_scope(tables, stmt)
+                handle: authority_scope_view.binding.move()
+                body: authority_scope_view.body.move()
                 if handle == .Val(named) { sema_confusable_push_decl(^out, named.name, named.span, module_index, source_file) }
                 sema_confusable_collect_stmts(tables, body, ^out, module_index, source_file)
             }
-            .Assign(_, _, _, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .ScopeMember(_, _, _, _, _, _, _, _) -> {}
+            .Assign | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .ScopeMember -> {}
         }
     }
 }
 
-sema_confusable_collect_expr: fn(tables: ASTTables, expr: Expr, out: ^[SemaConfusableDecl], module_index: Int, source_file: String) {
-    if expr == {
-        .Lambda(lambda, _) -> {
+sema_confusable_collect_expr: fn(tables: ASTTables, expr: ExprNode, out: ^[SemaConfusableDecl], module_index: Int, source_file: String) {
+    if ast_expr_kind(tables, expr) == {
+        .Lambda -> {
+            lambda_view: ast_expr_lambda(tables, expr)
+            lambda: lambda_view.lambda
             loop param in lambda.params {
                 sema_confusable_push_decl(^out, param.name, param.name_span, module_index, source_file)
             }
@@ -498,14 +655,20 @@ sema_confusable_collect_expr: fn(tables: ASTTables, expr: Expr, out: ^[SemaConfu
                 .Expr(v) -> sema_confusable_collect_expr(tables, v, ^out, module_index, source_file)
             }
         }
-        .If(cond, then_body, then_value, else_body, else_value, _, _) -> {
+        .If -> {
+            if_view: ast_expr_if(tables, expr)
+            cond: if_view.cond
+            then_body: if_view.then_body
+            then_value: if_view.then_value
+            else_body: if_view.else_body
+            else_value: if_view.else_value
             sema_confusable_collect_expr(tables, cond, ^out, module_index, source_file)
             sema_confusable_collect_stmts(tables, then_body, ^out, module_index, source_file)
             sema_confusable_collect_expr(tables, then_value, ^out, module_index, source_file)
             sema_confusable_collect_stmts(tables, else_body, ^out, module_index, source_file)
             sema_confusable_collect_expr(tables, else_value, ^out, module_index, source_file)
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .TupleLit(_, _, _, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .TypeValue(_, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) -> {}
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .TupleLit | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Paren | .Pipe -> {}
     }
 }
 

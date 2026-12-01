@@ -1,11 +1,15 @@
 use jet_foundation.[
-    Expr,
     MarkerDecl,
     NamedSpan,
     Span,
     StructDef,
     TagDef,
-    expr_span,
+    ExprNode,
+    ast_expr_enum_lit,
+    ast_expr_kind,
+    ast_expr_span,
+    ASTTables,
+    ast_expr_list_lit,
 ]
 
 // A value tag is a field-less struct whose `impl Marker` block has
@@ -51,19 +55,23 @@ parser_tag_sites: fn(state: ^JetParserState, name: String, declaration: MarkerDe
     loop setting in declaration.params {
         if setting.name != "$sites" { skip }
         written: setting.value ?? return false
-        elements: parser_tag_list(written) ?? return false
+        elements: parser_tag_list(state.ast[0], written) ?? return false
         ^type_use: false
         loop element in elements {
-            if element == .EnumLit(_, variant, _, _, _, _, _) {
+            if ast_expr_kind(state.ast[0], element) == .EnumLit {
+                enum_lit_view: ast_expr_enum_lit(state.ast[0], element)
+                variant: enum_lit_view.variant.move()
                 if variant == "TypeUse" { type_use = true }
             }
         }
         if !type_use { return false }
         loop element in elements {
-            if element == .EnumLit(_, variant, _, _, _, _, _) {
+            if ast_expr_kind(state.ast[0], element) == .EnumLit {
+                enum_lit_view: ast_expr_enum_lit(state.ast[0], element)
+                variant: enum_lit_view.variant.move()
                 if variant == "TypeUse" { skip }
             }
-            parser_tag_error(^state, expr_span(element), "the tag `{name}` names another site beside `.TypeUse`", "a value tag is written only at a type use (`#{name} String`)", "write `sites: [.TypeUse]`, and declare a separate marker for the other sites")
+            parser_tag_error(^state, ast_expr_span(state.ast[0], element), "the tag `{name}` names another site beside `.TypeUse`", "a value tag is written only at a type use (`#{name} String`)", "write `sites: [.TypeUse]`, and declare a separate marker for the other sites")
         }
         return true
     }
@@ -93,37 +101,41 @@ parser_tag_denials: fn(state: ^JetParserState, value: StructDef) -> [NamedSpan] 
 
 // `from: [Effect, module.function, …]`: the sources whose results carry the
 // tag, as written; sema resolves them (E0735).
-parser_tag_from: fn(state: ^JetParserState, name: String, written: Expr) -> [NamedSpan] {
+parser_tag_from: fn(state: ^JetParserState, name: String, written: ExprNode) -> [NamedSpan] {
     ^from: [NamedSpan]{}
-    elements: parser_tag_list(written) ?? {
-        parser_tag_error(^state, expr_span(written), "`from` on the tag `{name}` is not a list", "`from` lists the effects or functions whose results carry the tag", "write `from: [Effect, module.function]`")
+    elements: parser_tag_list(state.ast[0], written) ?? {
+        parser_tag_error(^state, ast_expr_span(state.ast[0], written), "`from` on the tag `{name}` is not a list", "`from` lists the effects or functions whose results carry the tag", "write `from: [Effect, module.function]`")
         return from
     }
     loop element in elements {
-        if parser_marker_ident_path(element) == .Val(path) {
-            from.push(NamedSpan{name: path, span: expr_span(element)})
+        if parser_marker_ident_path(state.ast[0], element) == .Val(path) {
+            from.push(NamedSpan{name: path, span: ast_expr_span(state.ast[0], element)})
             skip
         }
-        parser_tag_error(^state, expr_span(element), "a `from` entry on the tag `{name}` is not an effect or function path", "`from` lists the effects or functions whose results carry the tag", "write an effect such as `Net` or a path such as `store.read`")
+        parser_tag_error(^state, ast_expr_span(state.ast[0], element), "a `from` entry on the tag `{name}` is not an effect or function path", "`from` lists the effects or functions whose results carry the tag", "write an effect such as `Net` or a path such as `store.read`")
     }
     from
 }
 
 // The entries of a `[…]` setting, or None for another value.
-parser_tag_list: fn(written: Expr) -> [Expr]? {
-    if written == .ListLit(elements, _, _) { return Val(elements) }
+parser_tag_list: fn(tables: ASTTables, written: ExprNode) -> [ExprNode]? {
+    if ast_expr_kind(tables, written) == .ListLit { return Val(ast_expr_list_lit(tables, written).elements) }
     None
 }
 
 // `timing: .Free | .Fixed` or `protects: .Secrecy | .Integrity`; another
 // value is E0734.
-parser_tag_case: fn(state: ^JetParserState, name: String, field: String, written: Expr, first: String, second: String) -> NamedSpan? {
-    if written == .EnumLit(_, variant, _, _, leading_dot, span, _) {
+parser_tag_case: fn(state: ^JetParserState, name: String, field: String, written: ExprNode, first: String, second: String) -> NamedSpan? {
+    if ast_expr_kind(state.ast[0], written) == .EnumLit {
+        enum_lit_view: ast_expr_enum_lit(state.ast[0], written)
+        variant: enum_lit_view.variant
+        leading_dot: enum_lit_view.leading_dot
+        span: enum_lit_view.span
         if leading_dot && (variant == first || variant == second) {
             return Val(NamedSpan{name: variant, span: span})
         }
     }
-    parser_tag_error(^state, expr_span(written), "`{field}` on the tag `{name}` is not `.{first}` or `.{second}`", "a tag's `{field}` is a case of core.compiler.lang's Tag{parser_tag_case_type(field)}", "write `{field}: .{first}` or `{field}: .{second}`")
+    parser_tag_error(^state, ast_expr_span(state.ast[0], written), "`{field}` on the tag `{name}` is not `.{first}` or `.{second}`", "a tag's `{field}` is a case of core.compiler.lang's Tag{parser_tag_case_type(field)}", "write `{field}: .{first}` or `{field}: .{second}`")
     None
 }
 

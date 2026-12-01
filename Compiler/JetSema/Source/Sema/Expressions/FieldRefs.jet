@@ -41,10 +41,25 @@ use jet_foundation.[
     ast_empty_lambda_meta,
     core_identity_in_module,
     diagnostic_with_edit,
-    expr_source_start,
-    expr_span,
     type_identity_equal,
     type_name,
+    ASTTables,
+    ExprNode,
+    ast_add_expr_call_value,
+    ast_add_expr_copy,
+    ast_add_expr_field,
+    ast_add_expr_ident,
+    ast_add_expr_lambda,
+    ast_add_expr_method_call,
+    ast_add_stmt_assign,
+    ast_add_stmt_expr,
+    ast_over_expr_enum_lit,
+    ast_over_expr_field,
+    ast_over_expr_ident,
+    ast_over_expr_kind,
+    ast_over_expr_method_call,
+    ast_over_expr_source_start,
+    ast_over_expr_span,
 ]
 
 SemaFieldChainStep: struct {
@@ -114,8 +129,10 @@ sema_field_ref_is_key_path: fn(ref_type: Type) -> Bool {
 
 // Single-field bracket selector `[.name]` is parsed as an internal identifier
 // `\u{0}jet.layout.selector.<name>` (for `#Layout(columnar)`). Extract `<name>`.
-sema_field_ref_layout_selector_name: fn(expr: Expr) -> String? {
-    if expr == .Ident(name, _, _) {
+sema_field_ref_layout_selector_name: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> String? {
+    if ast_over_expr_kind(tables, own, expr) == .Ident {
+        ident_view: ast_over_expr_ident(tables, own, expr)
+        name: ident_view.name
         prefix: "\u{0}jet.layout.selector."
         if name.starts_with(prefix) && name.len() > prefix.len() {
             return Val(name.slice(prefix.len(), name.len()))
@@ -127,10 +144,13 @@ sema_field_ref_layout_selector_name: fn(expr: Expr) -> String? {
 // Whether `expr` is written as a field or key-path selector: a bare member
 // chain, a leading-dot upper-case name, or a single-field bracket selector.
 // Only these meet the selector rule; any other argument is an ordinary value.
-sema_field_ref_selector: fn(expr: Expr) -> Bool {
-    if sema_expr_is_bare_member_chain(expr) { return true }
-    if sema_field_ref_layout_selector_name(expr) != None { return true }
-    if expr == .EnumLit(type_name, _, _, _, leading_dot, _, _) {
+sema_field_ref_selector: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> Bool {
+    if sema_expr_is_bare_member_chain(tables, own, expr) { return true }
+    if sema_field_ref_layout_selector_name(tables, own, expr) != None { return true }
+    if ast_over_expr_kind(tables, own, expr) == .EnumLit {
+        enum_lit_view: ast_over_expr_enum_lit(tables, own, expr)
+        type_name: enum_lit_view.type_name
+        leading_dot: enum_lit_view.leading_dot
         return leading_dot && type_name == ""
     }
     false
@@ -138,12 +158,12 @@ sema_field_ref_selector: fn(expr: Expr) -> Bool {
 
 // The type a selector `expr` has where `ref_type` (a resolved `FieldRef<M, T>`
 // or `KeyPath<T, V>`) is expected. None after a diagnostic in `diagnostics`.
-sema_field_ref_probe: fn(expr: Expr, ref_type: Type, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, context: ^SemaCheckContext, diagnostics: ^[Diagnostic]) -> Type? {
+sema_field_ref_probe: fn(tables: ASTTables, own: ASTTables, expr: ExprNode, ref_type: Type, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, context: ^SemaCheckContext, diagnostics: ^[Diagnostic]) -> Type? {
     if sema_field_ref_is_key_path(ref_type) {
-        chain: sema_field_ref_chain(expr, ref_type, environment, program, ^scopes, ^context, ^diagnostics) ?? return None
+        chain: sema_field_ref_chain(tables, own, expr, ref_type, environment, program, ^scopes, ^context, ^diagnostics) ?? return None
         return sema_field_ref_value_type(ref_type, chain.leaf_type)
     }
-    fact: sema_field_ref_field(expr, ref_type, environment, program, ^scopes, ^context, ^diagnostics) ?? return None
+    fact: sema_field_ref_field(tables, own, expr, ref_type, environment, program, ^scopes, ^context, ^diagnostics) ?? return None
     sema_field_ref_value_type(ref_type, fact.field_ty)
 }
 
@@ -157,25 +177,25 @@ sema_field_ref_value_type: fn(ref_type: Type, field_ty: Type) -> Type? {
 
 // A selector where a `FieldRef<M, T>` or `KeyPath<T, V>` is expected: checked
 // against `expected`. Unhandled for any other expression or expectation.
-sema_field_ref_check: fn(expr: Expr, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
+sema_field_ref_check: fn(tables: ASTTables, expr: ExprNode, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
     wanted: expected ?? return SemaDirectSpecialCheck{handled: false, value: None}
-    if !sema_field_ref_selector(expr) { return SemaDirectSpecialCheck{handled: false, value: None} }
+    if !sema_field_ref_selector(tables, check.tables_own, expr) { return SemaDirectSpecialCheck{handled: false, value: None} }
     if sema_field_ref_resolved(wanted) {
-        return sema_field_ref_check_as(expr, wanted, expected, program, environment, ^check)
+        return sema_field_ref_check_as(tables, expr, wanted, expected, program, environment, ^check)
     }
     ref_type: sema_field_ref_resolve(wanted, program, environment, check) ?? return SemaDirectSpecialCheck{handled: false, value: None}
-    sema_field_ref_check_as(expr, ref_type, expected, program, environment, ^check)
+    sema_field_ref_check_as(tables, expr, ref_type, expected, program, environment, ^check)
 }
 
 // Explicit `KeyPath<T, V>{.field.sub}` typed literal: checks the selector
 // body where `KeyPath<T, V>` is expected. Any other body (such as
 // `KeyPath<T, V>{path_name: "x", ...}`) falls through to normal struct literal
 // checking, which refuses access to the private fields (`E0605`).
-sema_key_path_literal: fn(head: Type?, body: TypedLitBody, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
+sema_key_path_literal: fn(tables: ASTTables, head: Type?, body: TypedLitBody, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
     written_head: head ?? return SemaDirectSpecialCheck{handled: false, value: None}
     kp_type: sema_key_path_resolve(written_head, program, environment, check) ?? return SemaDirectSpecialCheck{handled: false, value: None}
-    if body == .Value(selector) && sema_field_ref_selector(selector) {
-        built: sema_field_ref_check_as(selector, kp_type, Val(kp_type), program, environment, ^check)
+    if body == .Value(selector) && sema_field_ref_selector(tables, check.tables_own, selector) {
+        built: sema_field_ref_check_as(tables, selector, kp_type, Val(kp_type), program, environment, ^check)
         if !built.handled { return built }
         checked: built.value.move() ?? return SemaDirectSpecialCheck{handled: true, value: None}
         return SemaDirectSpecialCheck{handled: true, value: sema_expr_expected_owned(checked, expected, environment, program, ^check.diagnostics)}
@@ -185,19 +205,19 @@ sema_key_path_literal: fn(head: Type?, body: TypedLitBody, expected: Type?, prog
 
 // The selector `expr` checked as the resolved `FieldRef<M, T>` or
 // `KeyPath<T, V>` `ref_type`.
-sema_field_ref_check_as: fn(expr: Expr, ref_type: Type, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
-    member_span: expr_span(expr)
+sema_field_ref_check_as: fn(tables: ASTTables, expr: ExprNode, ref_type: Type, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
+    member_span: ast_over_expr_span(tables, check.tables_own, expr)
     if sema_field_ref_is_key_path(ref_type) {
-        chain: sema_field_ref_chain(expr, ref_type, environment, program, ^check.scopes, ^check.context, ^check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+        chain: sema_field_ref_chain(tables, check.tables_own, expr, ref_type, environment, program, ^check.scopes, ^check.context, ^check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
         value_type: sema_field_ref_value_type(ref_type, chain.leaf_type) ?? return SemaDirectSpecialCheck{handled: true, value: None}
         loop index in 0..<chain.steps.len() {
             check.context.name_references.push(sema_name_reference(chain.spans[index], chain.steps[index].symbol, Val(SymbolKind.Field)))
         }
-        value: sema_key_path_value(value_type, chain.segments, member_span, program, environment, ^check)
+        value: sema_key_path_value(tables, value_type, chain.segments, member_span, program, environment, ^check)
         checked: value ?? return SemaDirectSpecialCheck{handled: true, value: None}
         return SemaDirectSpecialCheck{handled: true, value: sema_expr_expected_owned(checked, expected, environment, program, ^check.diagnostics)}
     }
-    fact: sema_field_ref_field(expr, ref_type, environment, program, ^check.scopes, ^check.context, ^check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    fact: sema_field_ref_field(tables, check.tables_own, expr, ref_type, environment, program, ^check.scopes, ^check.context, ^check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
     value_type: sema_field_ref_value_type(ref_type, fact.field_ty) ?? return SemaDirectSpecialCheck{handled: true, value: None}
     value: sema_field_ref_value(value_type, fact.symbol.name, member_span, program, environment, ^check)
     check.context.name_references.push(sema_name_reference(member_span, fact.symbol, Val(SymbolKind.Field)))
@@ -207,15 +227,19 @@ sema_field_ref_check_as: fn(expr: Expr, ref_type: Type, expected: Type?, program
 
 // Extract `.a.b.c` into ordered steps `[(a, span_a), (b, span_b), (c, span_c)]`.
 // Returns None for calls (`.a()`), uppercase `.Case`, or non-field chains.
-sema_field_ref_extract_chain: fn(expr: Expr) -> [SemaFieldChainStep]? {
-    if sema_field_ref_layout_selector_name(expr) == .Val(member) {
-        return Val([SemaFieldChainStep]{SemaFieldChainStep{name: member, span: expr_span(expr)}})
+sema_field_ref_extract_chain: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> [SemaFieldChainStep]? {
+    if sema_field_ref_layout_selector_name(tables, own, expr) == .Val(member) {
+        return Val([SemaFieldChainStep]{SemaFieldChainStep{name: member, span: ast_over_expr_span(tables, own, expr)}})
     }
-    if expr == .Field(base, member, span, _) {
-        if sema_expr_is_bare_subject(base) {
+    if ast_over_expr_kind(tables, own, expr) == .Field {
+        field_view: ast_over_expr_field(tables, own, expr)
+        base: field_view.base
+        member: field_view.member
+        span: field_view.span
+        if sema_expr_is_bare_subject(tables, own, base) {
             return Val([SemaFieldChainStep]{SemaFieldChainStep{name: member, span: span}})
         }
-        ^prefix: sema_field_ref_extract_chain(base) ?? return None
+        ^prefix: sema_field_ref_extract_chain(tables, own, base) ?? return None
         prefix.push(SemaFieldChainStep{name: member, span: span})
         return Val(prefix)
     }
@@ -223,17 +247,17 @@ sema_field_ref_extract_chain: fn(expr: Expr) -> [SemaFieldChainStep]? {
 }
 
 // Resolve a full stored-field chain for `KeyPath<T, V>`.
-sema_field_ref_chain: fn(expr: Expr, ref_type: Type, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, context: ^SemaCheckContext, diagnostics: ^[Diagnostic]) -> SemaFieldChainResolved? {
+sema_field_ref_chain: fn(tables: ASTTables, own: ASTTables, expr: ExprNode, ref_type: Type, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, context: ^SemaCheckContext, diagnostics: ^[Diagnostic]) -> SemaFieldChainResolved? {
     if ref_type == .Apply(_, ref_args) && ref_args.len() == 2 {
         model: ref_args[0]
-        span: Span{start: expr_source_start(expr), end: expr_span(expr).end}
-        chain_text: if sema_field_ref_layout_selector_name(expr) == .Val(sel_name) { ".{sel_name}" } else if expr == .EnumLit(_, variant, _, _, _, _, _) { ".{variant}" } else { sema_expr_bare_member_chain_text(expr) }
-        if context.implicit_loop_subject_depth > 0 && sema_expr_is_bare_member_chain(expr) {
+        span: Span{start: ast_over_expr_source_start(tables, own, expr), end: ast_over_expr_span(tables, own, expr).end}
+        chain_text: if sema_field_ref_layout_selector_name(tables, own, expr) == .Val(sel_name) { ".{sel_name}" } else if ast_over_expr_kind(tables, own, expr) == .EnumLit { ".{ast_over_expr_enum_lit(tables, own, expr).variant}" } else { sema_expr_bare_member_chain_text(tables, own, expr) }
+        if context.implicit_loop_subject_depth > 0 && sema_expr_is_bare_member_chain(tables, own, expr) {
             diagnostics.push(sema_error("E-SUBJECT-CALL", span, "`{chain_text}` reads the loop's item `it` here, not a key path on `{type_name(model)}`", "inside a loop with no binding a bare `.name` is `it{chain_text}`, a value of the item, before any expected type makes it a key path", "name the loop's binding (`loop item in …`) so `{chain_text}` names the key path, or write the item's field as `it{chain_text}`"))
             return None
         }
-        parsed: sema_field_ref_extract_chain(expr) ?? {
-            sema_field_ref_reject_non_chain(expr, model, chain_text, span, true, environment, program, ^scopes, ^context, ^diagnostics)
+        parsed: sema_field_ref_extract_chain(tables, own, expr) ?? {
+            sema_field_ref_reject_non_chain(tables, own, expr, model, chain_text, span, true, environment, program, ^scopes, ^context, ^diagnostics)
             return None
         }
         ^current: model
@@ -255,19 +279,20 @@ sema_field_ref_chain: fn(expr: Expr, ref_type: Type, environment: SemaScopeEnvir
 
 // `M`'s single stored field the selector `expr` names, `M` being `ref_type`'s
 // model. None after a diagnostic at the selector.
-sema_field_ref_field: fn(expr: Expr, ref_type: Type, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, context: ^SemaCheckContext, diagnostics: ^[Diagnostic]) -> SemaStructFieldFact? {
+sema_field_ref_field: fn(tables: ASTTables, own: ASTTables, expr: ExprNode, ref_type: Type, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, context: ^SemaCheckContext, diagnostics: ^[Diagnostic]) -> SemaStructFieldFact? {
     if ref_type == .Apply(_, ref_args) && ref_args.len() == 2 {
         model: ref_args[0]
-        span: Span{start: expr_source_start(expr), end: expr_span(expr).end}
-        chain: if expr == .EnumLit(_, variant, _, _, _, _, _) { ".{variant}" } else { sema_expr_bare_member_chain_text(expr) }
-        if context.implicit_loop_subject_depth > 0 && sema_expr_is_bare_member_chain(expr) {
+        span: Span{start: ast_over_expr_source_start(tables, own, expr), end: ast_over_expr_span(tables, own, expr).end}
+        chain: if ast_over_expr_kind(tables, own, expr) == .EnumLit { ".{ast_over_expr_enum_lit(tables, own, expr).variant}" } else { sema_expr_bare_member_chain_text(tables, own, expr) }
+        if context.implicit_loop_subject_depth > 0 && sema_expr_is_bare_member_chain(tables, own, expr) {
             diagnostics.push(sema_error("E-SUBJECT-CALL", span, "`{chain}` reads the loop's item `it` here, not a field of `{type_name(model)}`", "inside a loop with no binding a bare `.name` is `it{chain}`, a value of the item, before any expected type makes it a field reference", "name the loop's binding (`loop item in …`) so `{chain}` names the field, or write the item's field as `it{chain}`"))
             return None
         }
-        if expr == .Field(base, member, member_span, _) && sema_expr_is_bare_subject(base) {
-            return sema_field_ref_resolve_step(model, member, member_span, chain, span, false, environment, program, ^scopes, ^context, ^diagnostics)
+        if ast_over_expr_kind(tables, own, expr) == .Field && sema_expr_is_bare_subject(tables, own, ast_over_expr_field(tables, own, expr).base) {
+            field_view: ast_over_expr_field(tables, own, expr)
+            return sema_field_ref_resolve_step(model, field_view.member, field_view.span, chain, span, false, environment, program, ^scopes, ^context, ^diagnostics)
         }
-        sema_field_ref_reject_non_chain(expr, model, chain, span, false, environment, program, ^scopes, ^context, ^diagnostics)
+        sema_field_ref_reject_non_chain(tables, own, expr, model, chain, span, false, environment, program, ^scopes, ^context, ^diagnostics)
     }
     None
 }
@@ -374,8 +399,8 @@ sema_field_ref_find_in_fields: fn(
 
 // Reject a selector that is not a valid field chain (uppercase `.Case`, call
 // `.field()`, or multi-segment chain on single-field `FieldRef`).
-sema_field_ref_reject_non_chain: fn(
-    expr: Expr,
+sema_field_ref_reject_non_chain: fn(tables: ASTTables, own: ASTTables, 
+    expr: ExprNode,
     model: Type,
     chain: String,
     span: Span,
@@ -410,7 +435,7 @@ sema_field_ref_reject_non_chain: fn(
             }
             row
         }]
-        sema_field_ref_refused(expr, chain, owner_symbol.name, struct_def.fields, visible, span, is_key_path, ^diagnostics)
+        sema_field_ref_refused(tables, own, expr, chain, owner_symbol.name, struct_def.fields, visible, span, is_key_path, ^diagnostics)
         return
     }
     if is_key_path {
@@ -423,7 +448,7 @@ sema_field_ref_reject_non_chain: fn(
                     }
                     row
                 }]
-                sema_field_ref_refused(expr, chain, owner_symbol.name, enum_def.fields, visible, span, true, ^diagnostics)
+                sema_field_ref_refused(tables, own, expr, chain, owner_symbol.name, enum_def.fields, visible, span, true, ^diagnostics)
                 return
             }
         }
@@ -466,9 +491,12 @@ sema_field_ref_no_struct: fn(chain: String, model: Type, span: Span, is_key_path
 
 // A selector that names no valid field or chain: a call, an upper-case or
 // payload-carrying name, or (for `FieldRef`) a multi-segment chain.
-sema_field_ref_refused: fn(expr: Expr, chain: String, shown: String, fields: [Field], visible: [Int], span: Span, is_key_path: Bool, diagnostics: ^[Diagnostic]) {
+sema_field_ref_refused: fn(tables: ASTTables, own: ASTTables, expr: ExprNode, chain: String, shown: String, fields: [Field], visible: [Int], span: Span, is_key_path: Bool, diagnostics: ^[Diagnostic]) {
     noun: if is_key_path { "a key path" } else { "a field reference" }
-    if expr == .EnumLit(_, variant, _, payload, _, _, _) {
+    if ast_over_expr_kind(tables, own, expr) == .EnumLit {
+        enum_lit_view: ast_over_expr_enum_lit(tables, own, expr)
+        variant: enum_lit_view.variant
+        payload: enum_lit_view.args
         lower: variant.lower()
         written: if payload.len() > 0 { "`.{variant}(…)`" } else { "`.{variant}`" }
         ^named: false
@@ -515,20 +543,22 @@ sema_field_ref_value: fn(value_type: Type, name: String, span: Span, program: Se
 }
 
 // Build `root.seg0.seg1...` AST expression on a synthetic root local.
-sema_key_path_chain_expr: fn(root_expr: Expr, segments: [String], span: Span) -> Expr {
+sema_key_path_chain_expr: fn(root_expr: ExprNode, segments: [String], span: Span, check: ^SemaBodyCheck) -> ExprNode {
     ^current: root_expr
     loop segment in segments {
-        current = Expr.Field{base: current, member: segment, span: span, id: AST_NODE_GENERATED}
+        // copy: the key path keeps its segments; each field read owns its member name.
+        current = ast_add_expr_field(^check.tables_own, current.move(), segment.copy(), span, AST_NODE_GENERATED)
     }
     current
 }
 
 // Build `root.seg0...seg_{n-1}` as an LValue for assignment.
-sema_key_path_lvalue: fn(root_expr: Expr, segments: [String], span: Span) -> LValue {
+sema_key_path_lvalue: fn(root_expr: ExprNode, segments: [String], span: Span, check: ^SemaBodyCheck) -> LValue {
     ^base: root_expr
     last: segments.len() - 1
     loop index in 0..<last {
-        base = Expr.Field{base: base, member: segments[index], span: span, id: AST_NODE_GENERATED}
+        // copy: the key path keeps its segments; each field read owns its member name.
+        base = ast_add_expr_field(^check.tables_own, base.move(), segments[index].copy(), span, AST_NODE_GENERATED)
     }
     LValue.Field{base: base, field: segments[last], span: span}
 }
@@ -540,7 +570,7 @@ sema_key_path_tcall_arg: fn(value: TExpr) -> TCallArg {
 // Construct a `KeyPath<T, V>` value for `segments` by typechecking compiler-
 // synthesized `reader`, `writer`, and `modifier` lambdas through standard Sema
 // and wrapping them in a Shared cell holding `KeyPathOps<T, V>`.
-sema_key_path_value: fn(value_type: Type, segments: [String], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_key_path_value: fn(tables: ASTTables, value_type: Type, segments: [String], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     path_text: segments.join(".")
     if value_type == .Apply(kp_name, kp_args) && kp_args.len() == 2 {
         root_ty: kp_args[0]
@@ -605,66 +635,63 @@ sema_key_path_value: fn(value_type: Type, segments: [String], span: Span, progra
         modifier_fact: modifier_fact_opt ?? return None
 
         // 1. Reader: `fn(__kp_root: T) -> V Never! { __kp_root.a.b }` (copied when non-Copy)
-        read_chain: sema_key_path_chain_expr(Expr.Ident{name: "__kp_root", span: span, id: AST_NODE_GENERATED}, segments, span)
-        read_body: if sema_ownership_type_is_copy(leaf_ty) { read_chain } else { Expr.Copy{value: read_chain, span: span, id: AST_NODE_GENERATED} }
-        reader_ast: Expr.Lambda{
-            lambda: Lambda{
-                take_names: [NamedSpan]{},
-                params: [LambdaParam]{LambdaParam{name: "__kp_root", name_span: span, ty: Val(root_ty), ty_span: None, convention: AccessConvention.Read}},
-                effects: None,
-                body: LambdaBody.Expr{value: read_body},
-                span: span,
-                meta: ast_empty_lambda_meta(),
-                result: None,
-            },
-            id: AST_NODE_GENERATED,
+        read_root: ast_add_expr_ident(^check.tables_own, "__kp_root", span, AST_NODE_GENERATED)
+        read_chain: sema_key_path_chain_expr(read_root, segments, span, ^check)
+        read_body: if sema_ownership_type_is_copy(leaf_ty) { read_chain } else { ast_add_expr_copy(^check.tables_own, read_chain, span, AST_NODE_GENERATED) }
+        reader_lambda: Lambda{
+            take_names: [NamedSpan]{},
+            params: [LambdaParam]{LambdaParam{name: "__kp_root", name_span: span, ty: Val(root_ty), ty_span: None, convention: AccessConvention.Read}},
+            effects: None,
+            body: LambdaBody.Expr{value: read_body},
+            span: span,
+            meta: ast_empty_lambda_meta(),
+            result: None,
         }
-        reader_val: sema_check_expression(reader_ast, Val(reader_fact.field_ty), program, environment, ^check) ?? return None
+        reader_ast: ast_add_expr_lambda(^check.tables_own, reader_lambda, AST_NODE_GENERATED)
+        reader_val: sema_check_expression(tables, reader_ast, Val(reader_fact.field_ty), program, environment, ^check) ?? return None
 
         // 2. Writer: `fn(__kp_root: ^T, __kp_val: ^^V) Never! { __kp_root.a.b = __kp_val.move() }`
-        write_lval: sema_key_path_lvalue(Expr.Ident{name: "__kp_root", span: span, id: AST_NODE_GENERATED}, segments, span)
-        val_moved: Expr.MethodCall{receiver: Expr.Ident{name: "__kp_val", span: span, id: AST_NODE_GENERATED}, method: "move", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{}, id: AST_NODE_GENERATED}
-        writer_ast: Expr.Lambda{
-            lambda: Lambda{
-                take_names: [NamedSpan]{},
-                params: [LambdaParam]{
-                    LambdaParam{name: "__kp_root", name_span: span, ty: Val(root_ty), ty_span: None, convention: AccessConvention.Write},
-                    LambdaParam{name: "__kp_val", name_span: span, ty: Val(leaf_ty), ty_span: None, convention: AccessConvention.Move},
-                },
-                effects: None,
-                body: LambdaBody.Block{body: [Stmt]{Stmt.Assign{target: write_lval, op: None, op_span: span, value: val_moved}}},
-                span: span,
-                meta: ast_empty_lambda_meta(),
-                result: None,
+        write_root: ast_add_expr_ident(^check.tables_own, "__kp_root", span, AST_NODE_GENERATED)
+        write_lval: sema_key_path_lvalue(write_root, segments, span, ^check)
+        moved_value: ast_add_expr_ident(^check.tables_own, "__kp_val", span, AST_NODE_GENERATED)
+        val_moved: ast_add_expr_method_call(^check.tables_own, moved_value, "move", span, [Type]{}, [Type]{}, [CallArg]{}, AST_NODE_GENERATED)
+        write_stmt: ast_add_stmt_assign(^check.tables_own, write_lval, None, span, val_moved)
+        writer_lambda: Lambda{
+            take_names: [NamedSpan]{},
+            params: [LambdaParam]{
+                LambdaParam{name: "__kp_root", name_span: span, ty: Val(root_ty), ty_span: None, convention: AccessConvention.Write},
+                LambdaParam{name: "__kp_val", name_span: span, ty: Val(leaf_ty), ty_span: None, convention: AccessConvention.Move},
             },
-            id: AST_NODE_GENERATED,
+            effects: None,
+            body: LambdaBody.Block{body: [Stmt]{write_stmt}},
+            span: span,
+            meta: ast_empty_lambda_meta(),
+            result: None,
         }
-        writer_val: sema_check_expression(writer_ast, Val(writer_fact.field_ty), program, environment, ^check) ?? return None
+        writer_ast: ast_add_expr_lambda(^check.tables_own, writer_lambda, AST_NODE_GENERATED)
+        writer_val: sema_check_expression(tables, writer_ast, Val(writer_fact.field_ty), program, environment, ^check) ?? return None
 
         // 3. Modifier: `fn(__kp_root: ^T, __kp_fn: ^^fn(^V) Never!) Never! { __kp_fn(^__kp_root.a.b) }`
-        mod_chain: sema_key_path_chain_expr(Expr.Ident{name: "__kp_root", span: span, id: AST_NODE_GENERATED}, segments, span)
-        mod_call: Expr.CallValue{
-            callee: Expr.Ident{name: "__kp_fn", span: span, id: AST_NODE_GENERATED},
-            args: [CallArg]{CallArg{convention: AccessConvention.Write, expr: mod_chain, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false, mark: Val(CallMark{access: PlaceAccess.Write, span: span})}},
-            span: span,
-            id: AST_NODE_GENERATED,
-        }
-        modifier_ast: Expr.Lambda{
-            lambda: Lambda{
-                take_names: [NamedSpan]{},
-                params: [LambdaParam]{
-                    LambdaParam{name: "__kp_root", name_span: span, ty: Val(root_ty), ty_span: None, convention: AccessConvention.Write},
-                    LambdaParam{name: "__kp_fn", name_span: span, ty: None, ty_span: None, convention: AccessConvention.Move},
-                },
-                effects: None,
-                body: LambdaBody.Block{body: [Stmt]{Stmt.Expr{expr: mod_call}}},
-                span: span,
-                meta: ast_empty_lambda_meta(),
-                result: None,
+        mod_root: ast_add_expr_ident(^check.tables_own, "__kp_root", span, AST_NODE_GENERATED)
+        mod_chain: sema_key_path_chain_expr(mod_root, segments, span, ^check)
+        mod_callee: ast_add_expr_ident(^check.tables_own, "__kp_fn", span, AST_NODE_GENERATED)
+        mod_args: [CallArg]{CallArg{convention: AccessConvention.Write, expr: mod_chain, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false, mark: Val(CallMark{access: PlaceAccess.Write, span: span})}}
+        mod_call: ast_add_expr_call_value(^check.tables_own, mod_callee, mod_args, span, AST_NODE_GENERATED)
+        mod_stmt: ast_add_stmt_expr(^check.tables_own, mod_call)
+        modifier_lambda: Lambda{
+            take_names: [NamedSpan]{},
+            params: [LambdaParam]{
+                LambdaParam{name: "__kp_root", name_span: span, ty: Val(root_ty), ty_span: None, convention: AccessConvention.Write},
+                LambdaParam{name: "__kp_fn", name_span: span, ty: None, ty_span: None, convention: AccessConvention.Move},
             },
-            id: AST_NODE_GENERATED,
+            effects: None,
+            body: LambdaBody.Block{body: [Stmt]{mod_stmt}},
+            span: span,
+            meta: ast_empty_lambda_meta(),
+            result: None,
         }
-        modifier_val: sema_check_expression(modifier_ast, Val(modifier_fact.field_ty), program, environment, ^check) ?? return None
+        modifier_ast: ast_add_expr_lambda(^check.tables_own, modifier_lambda, AST_NODE_GENERATED)
+        modifier_val: sema_check_expression(tables, modifier_ast, Val(modifier_fact.field_ty), program, environment, ^check) ?? return None
 
         ^reader_ref: sema_expression_field_ref(reader_fact.symbol, Val(ops_owner.id), reader_fact.field_ty)
         reader_ref.boxed = reader_fact.boxed
@@ -721,39 +748,33 @@ sema_key_path_base_has_fields: fn(base_ty: Type, program: SemaProgramTables, env
 // Handle `u[.address.city]` (literal selector read) directly as `u.address.city`
 // after validating the key-path chain, giving zero-cost reads and full
 // `#EveryField` visibility.
-sema_key_path_index_selector_read: fn(base: Expr, base_ty: Type, index: Expr, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
-    if !sema_field_ref_selector(index) || !sema_key_path_base_has_fields(base_ty, program, environment, ^check) {
+sema_key_path_index_selector_read: fn(tables: ASTTables, base: ExprNode, base_ty: Type, index: ExprNode, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
+    if !sema_field_ref_selector(tables, check.tables_own, index) || !sema_key_path_base_has_fields(base_ty, program, environment, ^check) {
         return SemaDirectSpecialCheck{handled: false, value: None}
     }
     kp_ref: Type.Apply{name: "core.prelude.KeyPath", args: [Type]{base_ty, Type.Int}}
-    chain: sema_field_ref_chain(index, kp_ref, environment, program, ^check.scopes, ^check.context, ^check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    chain: sema_field_ref_chain(tables, check.tables_own, index, kp_ref, environment, program, ^check.scopes, ^check.context, ^check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
     loop i in 0..<chain.steps.len() {
         check.context.name_references.push(sema_name_reference(chain.spans[i], chain.steps[i].symbol, Val(SymbolKind.Field)))
     }
-    field_expr: sema_key_path_chain_expr(base, chain.segments, span)
-    SemaDirectSpecialCheck{handled: true, value: sema_check_expression(field_expr, expected, program, environment, ^check)}
+    field_expr: sema_key_path_chain_expr(base, chain.segments, span, ^check)
+    SemaDirectSpecialCheck{handled: true, value: sema_check_expression(tables, field_expr, expected, program, environment, ^check)}
 }
 
 // Handle `u[p]` where `p: KeyPath<T, V>` by rewriting to `p.get(u)`.
-sema_key_path_index_read: fn(base: Expr, base_ty: Type, index: Expr, index_ty: Type, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
+sema_key_path_index_read: fn(tables: ASTTables, base: ExprNode, base_ty: Type, index: ExprNode, index_ty: Type, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
     kp_type: sema_key_path_resolve(index_ty, program, environment, check) ?? return SemaDirectSpecialCheck{handled: false, value: None}
     if kp_type == .Apply(_, kp_args) && kp_args.len() == 2 {
         kp_root: sema_expr_expected_type(kp_args[0], environment, program)
         actual_root: sema_expr_expected_type(base_ty, environment, program)
         if !type_identity_equal(actual_root, kp_root) {
-            check.diagnostics.push(sema_error("E0505", expr_span(index), "key path `{type_name(kp_type)}` addresses `{type_name(kp_root)}`, not `{type_name(actual_root)}`", "indexing a value with a `KeyPath<T, V>` requires the path's root type `T` to match the value's type", "use a `KeyPath<{type_name(actual_root)}, …>` to index this value"))
+            check.diagnostics.push(sema_error("E0505", ast_over_expr_span(tables, check.tables_own, index), "key path `{type_name(kp_type)}` addresses `{type_name(kp_root)}`, not `{type_name(actual_root)}`", "indexing a value with a `KeyPath<T, V>` requires the path's root type `T` to match the value's type", "use a `KeyPath<{type_name(actual_root)}, …>` to index this value"))
             return SemaDirectSpecialCheck{handled: true, value: None}
         }
-        get_call: Expr.MethodCall{
-            receiver: index,
-            method: "get",
-            method_span: span,
-            owner_type_args: [Type]{},
-            type_args: [Type]{},
-            args: [CallArg]{CallArg{convention: AccessConvention.Read, expr: base, span: expr_span(base), flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false, mark: None}},
-            id: AST_NODE_GENERATED,
-        }
-        return SemaDirectSpecialCheck{handled: true, value: sema_check_expression(get_call, expected, program, environment, ^check)}
+        get_args: [CallArg]{CallArg{convention: AccessConvention.Read, expr: base, span: ast_over_expr_span(tables, check.tables_own, base), flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false, mark: None}}
+        // copy: the index expression keeps the key path; the `get` call owns its receiver.
+        get_call: ast_add_expr_method_call(^check.tables_own, index.copy(), "get", span, [Type]{}, [Type]{}, get_args, AST_NODE_GENERATED)
+        return SemaDirectSpecialCheck{handled: true, value: sema_check_expression(tables, get_call, expected, program, environment, ^check)}
     }
     SemaDirectSpecialCheck{handled: false, value: None}
 }
@@ -765,26 +786,26 @@ SemaKeyPathAssignResult: struct {
 
 // Check whether `target = expr` (or `target op= expr`) is a key-path index
 // write (`u[.a.b] = v`, `u[p] = v`, or compound `u[p] += d`).
-sema_key_path_try_assign: fn(base: Expr, index: Expr, op: BinOp?, op_span: Span, value: Expr, index_span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaKeyPathAssignResult {
+sema_key_path_try_assign: fn(tables: ASTTables, base: ExprNode, index: ExprNode, op: BinOp?, op_span: Span, value: ExprNode, index_span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaKeyPathAssignResult {
     // Case 1: literal selector `u[.address.city] = v` / `u[.zip] += 1`
-    if sema_field_ref_selector(index) {
-        base_ty_opt: sema_stmt_return_known_type(base, environment, check.scopes)
+    if sema_field_ref_selector(tables, check.tables_own, index) {
+        base_ty_opt: sema_stmt_return_known_type(tables, check.tables_own, base, environment, check.scopes)
         if base_ty_opt == .Val(base_ty) && sema_key_path_base_has_fields(base_ty, program, environment, ^check) {
             kp_ref: Type.Apply{name: "core.prelude.KeyPath", args: [Type]{base_ty, Type.Int}}
-            chain: sema_field_ref_chain(index, kp_ref, environment, program, ^check.scopes, ^check.context, ^check.diagnostics) ?? return SemaKeyPathAssignResult{handled: true, stmt: None}
+            chain: sema_field_ref_chain(tables, check.tables_own, index, kp_ref, environment, program, ^check.scopes, ^check.context, ^check.diagnostics) ?? return SemaKeyPathAssignResult{handled: true, stmt: None}
             loop i in 0..<chain.steps.len() {
                 check.context.name_references.push(sema_name_reference(chain.spans[i], chain.steps[i].symbol, Val(SymbolKind.Field)))
             }
-            field_target: sema_key_path_lvalue(base, chain.segments, index_span)
-            return SemaKeyPathAssignResult{handled: true, stmt: sema_stmt_check_projected_assignment(field_target, op, op_span, value, program, environment, ^check)}
+            field_target: sema_key_path_lvalue(base, chain.segments, index_span, ^check)
+            return SemaKeyPathAssignResult{handled: true, stmt: sema_stmt_check_projected_assignment(tables, field_target, op, op_span, value, program, environment, ^check)}
         }
         return SemaKeyPathAssignResult{handled: false, stmt: None}
     }
     // Case 2: dynamic `KeyPath<T, V>` variable or expression `u[p] = v` / `u[p] += d`
-    ^index_ty_opt: sema_stmt_return_known_type(index, environment, check.scopes)
+    ^index_ty_opt: sema_stmt_return_known_type(tables, check.tables_own, index, environment, check.scopes)
     if index_ty_opt == None {
         ^probe_diags: [Diagnostic]{}
-        if sema_probe_expression(index, None, program, environment, ^check, ^probe_diags) == .Val(probed) {
+        if sema_probe_expression(tables, index, None, program, environment, ^check, ^probe_diags) == .Val(probed) {
             index_ty_opt = Val(probed.ty)
         }
     }
@@ -793,71 +814,59 @@ sema_key_path_try_assign: fn(base: Expr, index: Expr, op: BinOp?, op_span: Span,
     if kp_type == .Apply(_, kp_args) && kp_args.len() == 2 {
         kp_root: sema_expr_expected_type(kp_args[0], environment, program)
         kp_val: kp_args[1]
-        if sema_stmt_return_known_type(base, environment, check.scopes) == .Val(base_ty) {
+        if sema_stmt_return_known_type(tables, check.tables_own, base, environment, check.scopes) == .Val(base_ty) {
             actual_root: sema_expr_expected_type(base_ty, environment, program)
             if !type_identity_equal(actual_root, kp_root) {
-                check.diagnostics.push(sema_error("E0505", expr_span(index), "key path `{type_name(kp_type)}` addresses `{type_name(kp_root)}`, not `{type_name(actual_root)}`", "writing through a `KeyPath<T, V>` requires the path's root type `T` to match the target's type", "use a `KeyPath<{type_name(actual_root)}, …>` to write into this value"))
+                check.diagnostics.push(sema_error("E0505", ast_over_expr_span(tables, check.tables_own, index), "key path `{type_name(kp_type)}` addresses `{type_name(kp_root)}`, not `{type_name(actual_root)}`", "writing through a `KeyPath<T, V>` requires the path's root type `T` to match the target's type", "use a `KeyPath<{type_name(actual_root)}, …>` to write into this value"))
                 return SemaKeyPathAssignResult{handled: true, stmt: None}
             }
         }
-        full_span: Span{start: index_span.start, end: expr_span(value).end}
-        write_base_arg: CallArg{convention: AccessConvention.Write, expr: base, span: expr_span(base), flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false, mark: Val(CallMark{access: PlaceAccess.Write, span: expr_span(base)})}
+        full_span: Span{start: index_span.start, end: ast_over_expr_span(tables, check.tables_own, value).end}
+        write_base_arg: CallArg{convention: AccessConvention.Write, expr: base, span: ast_over_expr_span(tables, check.tables_own, base), flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false, mark: Val(CallMark{access: PlaceAccess.Write, span: ast_over_expr_span(tables, check.tables_own, base)})}
         if op == .Val(operator) {
-            mod_stmt: Stmt.Assign{target: LValue.Local{name: "__kp_cur", name_span: op_span}, op: Val(operator), op_span: op_span, value: value}
-            mod_lambda: Expr.Lambda{
-                lambda: Lambda{
-                    take_names: [NamedSpan]{},
-                    params: [LambdaParam]{LambdaParam{name: "__kp_cur", name_span: op_span, ty: Val(kp_val), ty_span: None, convention: AccessConvention.Write}},
-                    effects: None,
-                    body: LambdaBody.Block{body: [Stmt]{mod_stmt}},
-                    span: full_span,
-                    meta: ast_empty_lambda_meta(),
-                    result: None,
-                },
-                id: AST_NODE_GENERATED,
+            // copy: the assignment keeps its value and key path; the rewritten call owns its own.
+            mod_stmt: ast_add_stmt_assign(^check.tables_own, LValue.Local{name: "__kp_cur", name_span: op_span}, Val(operator), op_span, value.copy())
+            mod_lambda_value: Lambda{
+                take_names: [NamedSpan]{},
+                params: [LambdaParam]{LambdaParam{name: "__kp_cur", name_span: op_span, ty: Val(kp_val), ty_span: None, convention: AccessConvention.Write}},
+                effects: None,
+                body: LambdaBody.Block{body: [Stmt]{mod_stmt}},
+                span: full_span,
+                meta: ast_empty_lambda_meta(),
+                result: None,
             }
-            mod_call: Expr.MethodCall{
-                receiver: index,
-                method: "modify",
-                method_span: index_span,
-                owner_type_args: [Type]{},
-                type_args: [Type]{},
-                args: [CallArg]{
-                    write_base_arg,
-                    CallArg{convention: AccessConvention.Move, expr: mod_lambda, span: full_span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false, mark: None},
-                },
-                id: AST_NODE_GENERATED,
+            mod_lambda: ast_add_expr_lambda(^check.tables_own, mod_lambda_value, AST_NODE_GENERATED)
+            mod_args: [CallArg]{
+                write_base_arg,
+                CallArg{convention: AccessConvention.Move, expr: mod_lambda, span: full_span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false, mark: None},
             }
-            checked: sema_check_expression(mod_call, Val(Type.Named{name: "Unit"}), program, environment, ^check) ?? return SemaKeyPathAssignResult{handled: true, stmt: None}
+            // copy: `ast_add_expr_method_call` stores its own `index`; the caller keeps `index`.
+            mod_call: ast_add_expr_method_call(^check.tables_own, index.copy(), "modify", index_span, [Type]{}, [Type]{}, mod_args, AST_NODE_GENERATED)
+            checked: sema_check_expression(tables, mod_call, Val(Type.Named{name: "Unit"}), program, environment, ^check) ?? return SemaKeyPathAssignResult{handled: true, stmt: None}
             return SemaKeyPathAssignResult{handled: true, stmt: Val(TStmt.ExprStmt{value: checked, span: full_span})}
         }
         ^set_value: value
         ^val_mark: CallMark?{None}
-        if set_value == .MethodCall(moved_recv, moved_name, _, _, _, moved_args, _) && moved_name == "move" && moved_args.len() == 0 {
-            val_mark = Val(CallMark{access: PlaceAccess.Take, span: expr_span(moved_recv)})
+        if ast_over_expr_kind(tables, check.tables_own, set_value) == .MethodCall && ast_over_expr_method_call(tables, check.tables_own, set_value).method == "move" && ast_over_expr_method_call(tables, check.tables_own, set_value).args.len() == 0 {
+            moved_recv: ast_over_expr_method_call(tables, check.tables_own, set_value).receiver
+            val_mark = Val(CallMark{access: PlaceAccess.Take, span: ast_over_expr_span(tables, check.tables_own, moved_recv)})
             set_value = moved_recv
         } else {
-            val_is_place: if set_value == {
-                .Ident(_, _, _) | .Field(_, _, _, _) | .Index(_, _, _, _, _) -> true
-                .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
+            val_is_place: if ast_over_expr_kind(tables, check.tables_own, set_value) == {
+                .Ident | .Field | .Index -> true
+                .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
             }
             if val_is_place && !sema_ownership_type_is_copy(kp_val) {
-                val_mark = Val(CallMark{access: PlaceAccess.Take, span: expr_span(set_value)})
+                val_mark = Val(CallMark{access: PlaceAccess.Take, span: ast_over_expr_span(tables, check.tables_own, set_value)})
             }
         }
-        set_call: Expr.MethodCall{
-            receiver: index,
-            method: "set",
-            method_span: index_span,
-            owner_type_args: [Type]{},
-            type_args: [Type]{},
-            args: [CallArg]{
-                write_base_arg,
-                CallArg{convention: AccessConvention.Move, expr: set_value, span: expr_span(set_value), flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false, mark: val_mark},
-            },
-            id: AST_NODE_GENERATED,
+        set_args: [CallArg]{
+            write_base_arg,
+            CallArg{convention: AccessConvention.Move, expr: set_value, span: ast_over_expr_span(tables, check.tables_own, set_value), flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false, mark: val_mark},
         }
-        checked: sema_check_expression(set_call, Val(Type.Named{name: "Unit"}), program, environment, ^check) ?? return SemaKeyPathAssignResult{handled: true, stmt: None}
+        // copy: the assignment keeps its key path; the `set` call owns its receiver.
+        set_call: ast_add_expr_method_call(^check.tables_own, index.copy(), "set", index_span, [Type]{}, [Type]{}, set_args, AST_NODE_GENERATED)
+        checked: sema_check_expression(tables, set_call, Val(Type.Named{name: "Unit"}), program, environment, ^check) ?? return SemaKeyPathAssignResult{handled: true, stmt: None}
         return SemaKeyPathAssignResult{handled: true, stmt: Val(TStmt.ExprStmt{value: checked, span: full_span})}
     }
     SemaKeyPathAssignResult{handled: false, stmt: None}

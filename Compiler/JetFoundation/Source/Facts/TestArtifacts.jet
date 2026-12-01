@@ -55,8 +55,10 @@ TTestLawVisitor: struct {
     surfaces: [String],
 
     visit: fn(^self, tables: ASTTables, expression: ExprNode) -[Mem.Alloc, Mem.Rc, Time.Wait]> {
-        if ast_expr(tables, expression) == {
-            .Call(call, _) -> {
+        if ast_expr_kind(tables, expression) == {
+            .Call -> {
+                call_view: ast_expr_call(tables, expression)
+                call: call_view.call
                 if {
                     call.name == "assert" || call.name == "assert_eq" -> {
                         self.relation.push(checked_test_call_text(self.source, call.name_span.start, call.name_span.end))
@@ -66,9 +68,15 @@ TTestLawVisitor: struct {
                     }
                 }
             }
-            .MethodCall(receiver, method, method_span, _, _, _, _) -> {
+            .MethodCall -> {
+                method_call_view: ast_expr_method_call(tables, expression)
+                receiver: method_call_view.receiver
+                method: method_call_view.method
+                method_span: method_call_view.method_span
                 ^expected: false
-                if ast_expr(tables, receiver) == .Call(inner, _) {
+                if ast_expr_kind(tables, receiver) == .Call {
+                    call_view_2: ast_expr_call(tables, receiver)
+                    inner: call_view_2.call.move()
                     if inner.name == "expect" {
                         expected = true
                         self.relation.push(checked_test_call_text(self.source, inner.name_span.start, method_span.end))
@@ -77,7 +85,7 @@ TTestLawVisitor: struct {
                 surface: ".{method}"
                 if !expected && !self.surfaces.contains(surface) { self.surfaces.push(surface) }
             }
-            .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
+            .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
         }
     }
 }
@@ -112,7 +120,7 @@ checked_test_artifact_function_ref: fn(module_identity: ModuleID, module_text_va
 // only a literal argument is materialized here.
 checked_test_expected_fail: fn(tables: ASTTables, test: TestDef) -> Bool {
     if test.expected_fail_expr == .Val(expression) {
-        if ast_expr(tables, expression) == .Bool(value, _, _) { return value }
+        if ast_expr_kind(tables, expression) == .Bool { return ast_expr_bool(tables, expression).value }
     }
     test.expected_fail
 }
@@ -122,7 +130,9 @@ checked_test_expected_fail: fn(tables: ASTTables, test: TestDef) -> Bool {
 // root, so each checked element is an effect path.
 checked_test_faults: fn(tables: ASTTables, test: TestDef) -> [String] {
     if test.faults_expr == .Val(expression) {
-        if ast_expr(tables, expression) == .ListLit(elements, _, _) {
+        if ast_expr_kind(tables, expression) == .ListLit {
+            list_lit_view: ast_expr_list_lit(tables, expression)
+            elements: list_lit_view.elements.move()
             ^faults: [String]{}
             loop element in elements {
                 if checked_test_fault_path(tables, element) == .Val(path) { faults.push(path) }
@@ -134,13 +144,20 @@ checked_test_faults: fn(tables: ASTTables, test: TestDef) -> [String] {
 }
 
 checked_test_fault_path: fn(tables: ASTTables, expression: ExprNode) -> String? {
-    if ast_expr(tables, expression) == {
-        .Ident(name, _, _) -> Val(name)
-        .Field(base, member, _, _) -> {
+    if ast_expr_kind(tables, expression) == {
+        .Ident -> {
+            ident_view: ast_expr_ident(tables, expression)
+            name: ident_view.name
+            Val(name)
+        }
+        .Field -> {
+            field_view: ast_expr_field(tables, expression)
+            base: field_view.base
+            member: field_view.member
             path: checked_test_fault_path(tables, base) ?? return None
             Val("{path}.{member}")
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
     }
 }
 
@@ -205,7 +222,7 @@ checked_test_law: fn(tables: ASTTables, test: TestDef, source: String) -> TTestL
     loop parameter in test.params { partitions.push("{parameter.name}: {type_name(parameter.ty)}") }
     ^visitor: TTestLawVisitor{source: bytes, relation: [String]{}, surfaces: [String]{}}
     loop statement in test.body {
-        ast_visit_statement(tables, statement, fn(expression: ExprNode) { visitor.visit(tables, expression) }, false)
+        ast_visit_statement(tables, tables, statement, fn(expression: ExprNode) { visitor.visit(tables, expression) }, false)
     }
     visitor.surfaces.sort()
     TTestLawFact{precondition: precondition, partitions: partitions, relation: visitor.relation, surfaces: visitor.surfaces}

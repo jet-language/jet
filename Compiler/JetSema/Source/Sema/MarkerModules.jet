@@ -3,7 +3,7 @@
 // spelling of its import alias and module path (`use core.http.server as
 // server` gives `#Server.Get`); a lowercase library part is E0087.
 use {
-    jet_foundation.[AppliedRuleApplication, CORE_FORMAT_NAMES, CompilerThreads, Diagnostic, EFFECT_VOCABULARY_ROOTS, Func, Item, MARKER_ALLOW, MARKER_FX, MARKER_SOURCE, Marker, MarkerDecl, ModuleID, Program, RuleSite, Span, TAppliedRuleArgumentMenu, TagDef, TextEdit, ast_program, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, diagnostic_with_edit, diagnostic_with_source_path, foundation_core_argument_menus, module_is_core, module_none, owned_trait, registration_marker_rule, registration_marker_rules, sema_casing_marker_qualifier]
+    jet_foundation.[ASTTables, AppliedRuleApplication, CORE_FORMAT_NAMES, CompilerThreads, Diagnostic, EFFECT_VOCABULARY_ROOTS, Func, Item, MARKER_ALLOW, MARKER_FX, MARKER_SOURCE, Marker, MarkerDecl, ModuleID, Program, RuleSite, Span, TAppliedRuleArgumentMenu, TagDef, TextEdit, ast_expr_kind, ast_program, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, diagnostic_with_edit, diagnostic_with_source_path, foundation_core_argument_menus, module_is_core, module_none, owned_trait, registration_marker_rule, registration_marker_rules, sema_casing_marker_qualifier]
     jet_parser.[parse_generated_source]
 }
 
@@ -307,8 +307,16 @@ sema_marker_module_declarations: fn(items: [Item], prefix: String, exported_only
     declarations
 }
 
-sema_marker_module_visible_declarations: fn(graph: SemaRegistrationGraph, module_identity: ModuleID) -> [MarkerDecl] {
-    ^declarations: [MarkerDecl]{}
+// A marker declaration an import makes visible, with `module_index`, the
+// graph row of the module that declares it, whose AST tables its parameter
+// values index.
+SemaMarkerModuleVisibleDeclaration: struct {
+    module_index: Int,
+    declaration: MarkerDecl,
+}
+
+sema_marker_module_visible_declarations: fn(graph: SemaRegistrationGraph, module_identity: ModuleID) -> [SemaMarkerModuleVisibleDeclaration] {
+    ^declarations: [SemaMarkerModuleVisibleDeclaration]{}
     ^seen: [String]{}
     loop edge_index in 0..<graph.edges.len() {
         if graph.edges[edge_index].source_module_identity != module_identity { skip }
@@ -324,7 +332,7 @@ sema_marker_module_visible_declarations: fn(graph: SemaRegistrationGraph, module
             if seen.contains(row.name) { skip }
             seen.push(row.name)
             if sema_marker_module_resolve(graph, module_identity, row.name).status == "found" {
-                declarations.push(row)
+                declarations.push(SemaMarkerModuleVisibleDeclaration{module_index: target, declaration: row})
             }
         }
     }
@@ -875,8 +883,9 @@ sema_marker_package_check: fn(graph: SemaRegistrationGraph, applied: TAppliedRul
                 if marker.declaration_module == None { skip }
                 resolved: sema_marker_module_resolve_application(graph, entry_identity, marker)
                 ^declaration: resolved.declaration ?? skip
+                declaring_index: sema_registration_module_index(graph, resolved.declaring_module_identity) ?? skip
                 declaration.name = marker.name
-                ^_: sema_scope_members_registry_add_identity(^registry, declaration, marker.declaration_module, marker.declaration_span)
+                ^_: sema_scope_members_registry_add_identity(^registry, graph.modules[declaring_index].program.tables, declaration, marker.declaration_module, marker.declaration_span)
             }
             sema_marker_rules_validate_user_sites(registry, site, ^diagnostics)
             sema_marker_rules_validate_repeatability(registry, site, ^diagnostics)
@@ -968,20 +977,28 @@ sema_marker_module_check_builtin_sites: fn(catalog: SemaScopeMembersMarkerRegist
     }
 }
 
-// The marker declarations of the one marker vocabulary source.
-// SEMA_PRELUDE_MARKER_DECLS (PreludeRows.jet) is what this returns, written by
+// The parsed marker vocabulary source. SEMA_PRELUDE_MARKER_DECLS and
+// SEMA_PRELUDE_MARKER_TABLES (PreludeRows.jet) are its marker declarations
+// (sema_marker_module_prelude_rows) and the AST tables they index, written by
 // Compiler/Toolchain/PreludeRows, so neither a compile nor the compiler's build
 // parses the marker text; a text that does not parse is that tool's error.
-sema_marker_module_prelude_decls: fn() -> [MarkerDecl] SemaPreludeTextError! {
+sema_marker_module_prelude_program: fn() -> Program SemaPreludeTextError! {
     parsed: parse_generated_source(MARKER_SOURCE.bytes())
     if parsed.diagnostics.len() > 0 {
         return Err(sema_prelude_text_error("Prelude/Markers.jet", MARKER_SOURCE, parsed.diagnostics))
     }
+    Ok(parsed.program.move())
+}
+
+// The marker declarations among `items`, the marker vocabulary source's top
+// level (sema_marker_module_prelude_program).
+sema_marker_module_prelude_rows: fn(items: [Item]) -> [MarkerDecl] {
     ^declarations: [MarkerDecl]{}
-    loop item in parsed.program.items {
-        if item == .MarkerDecl(declaration) { declarations.push(declaration) }
+    loop item in items {
+        // copy: the rows are stored; `items` stays the parsed program's.
+        if item == .MarkerDecl(declaration) { declarations.push(declaration.copy()) }
     }
-    Ok(declarations)
+    declarations
 }
 
 // The value tags of the one marker vocabulary source (`Input`, `PII`,
@@ -1002,7 +1019,8 @@ sema_marker_module_prelude_tags: fn() -> [TagDef] SemaPreludeTextError! {
 }
 
 // The Prelude marker declared as `name` in the one marker vocabulary source,
-// for a typed `marker(T)` lookup the program's own markers do not answer.
+// for a typed `marker(T)` lookup the program's own markers do not answer. Its
+// parameter values index SEMA_PRELUDE_MARKER_TABLES.
 sema_marker_module_prelude_declaration: fn(name: String) -> MarkerDecl? {
     loop declaration in SEMA_PRELUDE_MARKER_DECLS {
         if declaration.name == name { return Val(declaration) }
@@ -1016,22 +1034,22 @@ sema_marker_module_prelude_declaration: fn(name: String) -> MarkerDecl? {
 // bare flag word (`published` for `published: true`) are read as written, so
 // the first argument of such a marker stages no compile-time value. A marker
 // no applied rule names keeps its first argument.
-sema_marker_module_first_argument_evaluates: fn(marker: Marker) -> Bool {
+sema_marker_module_first_argument_evaluates: fn(tables: ASTTables, marker: Marker) -> Bool {
     if marker.declaration_module != None { return true }
     rule: registration_marker_rule(marker.name) ?? return true
     argument: sema_marker_rules_marker_expression(marker, 0) ?? return true
-    bindings: sema_marker_rules_marker_signature_bindings(marker, rule.signature, None) ?? return true
+    bindings: sema_marker_rules_marker_signature_bindings(tables, tables, marker, rule.signature, None) ?? return true
     loop binding in bindings {
         if binding.source_index != 0 { skip }
         if binding.kind == {
             .Ident | .EffectRoots -> return false
             .Any -> return marker.name == "Default"
             .DurationOrString -> {
-                if argument == .UnitLit(_, _, _, _, _, _, _) { return false }
+                if ast_expr_kind(tables, argument) == .UnitLit { return false }
                 return true
             }
-            .StringOrMenu -> return !sema_marker_rules_names_menu_word(argument)
-            .Bool -> return !sema_marker_rules_bare_flag(argument, binding.parameter_index, rule.signature)
+            .StringOrMenu -> return !sema_marker_rules_names_menu_word(tables, tables, argument)
+            .Bool -> return !sema_marker_rules_bare_flag(tables, tables, argument, binding.parameter_index, rule.signature)
             .String | .Path | .Int | .DurationOrInstant -> return true
         }
     }

@@ -2,6 +2,7 @@
 // default source identity while lowering parser Func metadata into foundation
 // Type, rather than reconstructing it at call sites.
 use jet_foundation.[
+    ASTTables,
     AccessConvention,
     Call,
     CallContractRow,
@@ -9,7 +10,6 @@ use jet_foundation.[
     CallablePolicy,
     CallablePolicyChain,
     EffectRowEntry,
-    Expr,
     Func,
     FunctionCallMetadata,
     FunctionDefaultRef,
@@ -19,7 +19,6 @@ use jet_foundation.[
     ParamZone,
     StrPart,
     Type,
-    expr_span,
     failure_contract_effective_type,
     failure_contract_from_return_type,
     failure_contract_source,
@@ -27,6 +26,17 @@ use jet_foundation.[
     type_is_failure_inferred_mark,
     type_with_effective_parameter_fn_return,
     ViewProvenanceMap,
+    ExprNode,
+    ast_over_expr_bool,
+    ast_over_expr_call,
+    ast_over_expr_char,
+    ast_over_expr_field,
+    ast_over_expr_float,
+    ast_over_expr_ident,
+    ast_over_expr_int,
+    ast_over_expr_kind,
+    ast_over_expr_span,
+    ast_over_expr_str,
 ]
 
 sema_effective_return_type: fn(return_type: Type?) -> Type {
@@ -138,33 +148,43 @@ sema_callable_policy_string_text: fn(parts: [StrPart]) -> String {
     }
 }
 
-sema_callable_policy_call_text: fn(call: Call) -> String {
-    args: [loop argument_index in 0..<call.args.len() { sema_callable_policy_argument_text(call.args[argument_index].expr) }]
+sema_callable_policy_call_text: fn(tables: ASTTables, own: ASTTables, call: Call) -> String {
+    args: [loop argument_index in 0..<call.args.len() { sema_callable_policy_argument_text(tables, own, call.args[argument_index].expr) }]
     "{call.name}({args.join(", ")})"
 }
 
-sema_callable_policy_argument_text: fn(expr: Expr) -> String {
-    if expr == {
-        .Str(parts, _, _) -> sema_callable_policy_string_text(parts)
-        .Int(value, _, _, raw, _) -> raw ?? "{value}"
-        .Float(value, _, _, raw, _) -> raw ?? "{value}"
-        .Bool(value, _, _) -> "{value}"
-        .Char(value, _, _) -> "'{value}'"
-        .Ident(name, _, _) -> name
-        .Field(base, member, _, _) -> "{sema_callable_policy_argument_text(base)}.{member}"
-        .Call(call, _) -> sema_callable_policy_call_text(call)
-        .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Unit(_, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> "<expression>"
+sema_callable_policy_argument_text: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> String {
+    if ast_over_expr_kind(tables, own, expr) == {
+        .Str -> sema_callable_policy_string_text(ast_over_expr_str(tables, own, expr).parts)
+        .Int -> {
+            int_view: ast_over_expr_int(tables, own, expr)
+            int_view.raw ?? "{int_view.value}"
+        }
+        .Float -> {
+            float_view: ast_over_expr_float(tables, own, expr)
+            float_view.raw ?? "{float_view.value}"
+        }
+        .Bool -> "{ast_over_expr_bool(tables, own, expr).value}"
+        .Char -> "'{ast_over_expr_char(tables, own, expr).value}'"
+        .Ident -> ast_over_expr_ident(tables, own, expr).name
+        .Field -> {
+            field_view: ast_over_expr_field(tables, own, expr)
+            "{sema_callable_policy_argument_text(tables, own, field_view.base)}.{field_view.member}"
+        }
+        .Call -> sema_callable_policy_call_text(tables, own, ast_over_expr_call(tables, own, expr).call)
+        .StrMatchLit | .BinMatchLit | .Unit | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> "<expression>"
     }
 }
 
-sema_callable_policies: fn(func: Func) -> CallablePolicyChain {
+sema_callable_policies: fn(tables: ASTTables, own: ASTTables, func: Func) -> CallablePolicyChain {
     ^policies: [CallablePolicy]{}
     loop marker in func.markers {
         if marker.name == MARKER_POLICY {
             loop argument in marker.args {
                 if argument == .Expr(value) {
-                    if value == .Call(call, _) {
-                        arguments: [loop call_argument in call.args { sema_callable_policy_argument_text(call_argument.expr) }]
+                    if ast_over_expr_kind(tables, own, value) == .Call {
+                        call: ast_over_expr_call(tables, own, value).call
+                        arguments: [loop call_argument in call.args { sema_callable_policy_argument_text(tables, own, call_argument.expr) }]
                         policies.push(CallablePolicy{name: call.name, arguments: arguments})
                     }
                 }
@@ -205,7 +225,7 @@ sema_function_param_contract: fn(func: Func) -> [CallContractRow]? {
     if has_contract { Val(contract) } else { None }
 }
 
-sema_function_call_metadata: fn(func: Func, owner_key: String, fallback_source_file: String, fallback_source_origin: SemaSourceOrigin, source_segments: [SemaSourceSegment]) -> FunctionCallMetadata {
+sema_function_call_metadata: fn(tables: ASTTables, own: ASTTables, func: Func, owner_key: String, fallback_source_file: String, fallback_source_origin: SemaSourceOrigin, source_segments: [SemaSourceSegment]) -> FunctionCallMetadata {
     ^names: [String]{}
     ^defaults: [FunctionDefaultRef?]{}
     ^variadic: [Bool]{}
@@ -216,7 +236,7 @@ sema_function_call_metadata: fn(func: Func, owner_key: String, fallback_source_f
         conventions.push(parameter.convention)
         if parameter.default == {
             .Val(default_expr) -> {
-                span: expr_span(default_expr)
+                span: ast_over_expr_span(tables, own, default_expr)
                 source_file: sema_source_file_at(source_segments, fallback_source_file, fallback_source_origin, span)
                 defaults.push(Val(FunctionDefaultRef{source_file: source_file, owner_key: owner_key, parameter_index: index, span: span}))
             }
@@ -228,20 +248,21 @@ sema_function_call_metadata: fn(func: Func, owner_key: String, fallback_source_f
         defaults: defaults,
         variadic: variadic,
         conventions: conventions,
-        policies: sema_callable_policies(func),
+        policies: sema_callable_policies(tables, own, func),
     }
 }
 
 // An inline foreign (`#FFI`) function has no Jet body and no failure rail:
 // calls bind to its raw scalar ABI return, which codegen emits unwrapped.
-sema_function_symbol_type: fn(func: Func, raw_protocol_return: Bool, owner_key: String, fallback_source_file: String, fallback_source_origin: SemaSourceOrigin, source_segments: [SemaSourceSegment]) -> Type {
+// `tables` are the AST tables of the module that declares `func`.
+sema_function_symbol_type: fn(tables: ASTTables, own: ASTTables, func: Func, raw_protocol_return: Bool, owner_key: String, fallback_source_file: String, fallback_source_origin: SemaSourceOrigin, source_segments: [SemaSourceSegment]) -> Type {
     effect_bound: if func.is_pure { Val([EffectRowEntry]{}) } else { None }
     Type.Fn{
         params: sema_function_param_types(func),
         ret: Val(sema_checked_return_type(func.return_type, raw_protocol_return || func.inline_foreign != None)),
         effect_bound: effect_bound,
         param_contract: sema_function_param_contract(func),
-        call_metadata: Val(sema_function_call_metadata(func, owner_key, fallback_source_file, fallback_source_origin, source_segments)),
+        call_metadata: Val(sema_function_call_metadata(tables, own, func, owner_key, fallback_source_file, fallback_source_origin, source_segments)),
         return_view_provenance: sema_signature_view_provenance(func.return_view_provenance, func.declared_return_view_provenance, func.return_type),
     }
 }

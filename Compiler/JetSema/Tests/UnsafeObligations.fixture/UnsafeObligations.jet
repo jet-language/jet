@@ -1,6 +1,6 @@
 // Unsafe obligations over the compiler's own sources.
 use {
-    jet_foundation.[AST_NODE_GENERATED, Expr, GateSet, PolicyDeclaration, PolicyKey, PolicyScope, PolicyValue, Span, Type]
+    jet_foundation.[AST_NODE_GENERATED, GateSet, PolicyDeclaration, PolicyKey, PolicyScope, PolicyValue, Span, Type, ast_add_expr_ident, ast_add_expr_method_call, ast_add_expr_ptr_from_addr, ast_tables]
     jet_parser.[parse_source]
     jet_sema.[SemaGateModule, SemaUnsafeOperation, UnsafeInspection, sema_unsafe_expr_operations, sema_unsafe_inspect, sema_unsafe_unit_map]
 }
@@ -127,13 +127,18 @@ run: fn() Never! {
     refusal: sema_unsafe_inspect([SemaGateModule{source: "app.jet", program: parsed.program, declarations: [declaration]}], invocation)
     unsafe_test_require(refusal.diagnostics[0].diagnostic.code == "E3415", "invocation cannot widen refusal")
     span: Span{start: 10, end: 20}
-    pointer: Expr.Ident{name: "pointer", span: span, id: AST_NODE_GENERATED}
+    ^tables: ast_tables()
+    pointer: ast_add_expr_ident(^tables, "pointer", span, AST_NODE_GENERATED)
+    from_address: ast_add_expr_ptr_from_addr(^tables, "mem", span, Type.Int, pointer, span, AST_NODE_GENERATED)
     ^operations: [SemaUnsafeOperation]{}
-    sema_unsafe_expr_operations(Expr.PtrFromAddr{alias: "mem", alias_span: span, elem: Type.Int, addr: pointer, span: span, id: AST_NODE_GENERATED}, operations)
+    sema_unsafe_expr_operations(tables, from_address, ^operations)
     methods: [String]{"volatile_read", "volatile_write", "cast_ptr"}
     loop method in methods {
         // Each call owns its receiver, so each names the pointer anew.
-        sema_unsafe_expr_operations(Expr.MethodCall{receiver: Expr.Ident{name: "pointer", span: span, id: AST_NODE_GENERATED}, method: method, method_span: span, owner_type_args: [], type_args: [], args: [], id: AST_NODE_GENERATED}, operations)
+        receiver: ast_add_expr_ident(^tables, "pointer", span, AST_NODE_GENERATED)
+        // copy: `methods` keeps its names; each call owns its method name
+        call: ast_add_expr_method_call(^tables, receiver, method.copy(), span, [], [], [], AST_NODE_GENERATED)
+        sema_unsafe_expr_operations(tables, call, ^operations)
     }
     unsafe_test_require(operations.len() == 4, "pointer, volatile reads/writes, cast collection")
     unsafe_test_require(operations[0].kind == "pointer_from_address" && operations[3].kind == "pointer_cast", "pointer operation names")

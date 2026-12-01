@@ -60,7 +60,6 @@ use jet_foundation.[
     ViewProvenanceMap,
     ViewSourcePath,
     type_name,
-    expr_node_id,
     Effect,
     Exactness,
     Func,
@@ -95,6 +94,18 @@ use jet_foundation.[
     module_find,
     module_none,
     module_text,
+    ExprNode,
+    StmtNode,
+    ast_tables_over,
+    ast_over_expr_field,
+    ast_over_expr_id,
+    ast_over_expr_ident,
+    ast_over_expr_index,
+    ast_over_expr_kind,
+    ast_over_expr_method_call,
+    ast_over_expr_paren,
+    ast_over_expr_place,
+    ast_over_expr_slice,
 ]
 
 SemaKnowledgePlane: enum {
@@ -563,7 +574,7 @@ sema_statement_tail_store_init: fn() -> SemaStatementTailStore {
     SemaStatementTailStore{bodies: [SemaStatementTailBody]{}}
 }
 
-sema_statement_tail_store_add_body: fn(store: ^SemaStatementTailStore, statements: [Stmt]) -> Int {
+sema_statement_tail_store_add_body: fn(store: ^SemaStatementTailStore, statements: [StmtNode]) -> Int {
     body_id: store.bodies.len()
     // copy: the checker's statement lists are read parameters (the program
     // keeps them), and live-after queries outlive this frame's borrow of them.
@@ -835,8 +846,6 @@ SemaScopeEnvironment: struct {
     fixed_length_write_params: [SemaWindowParam]{[SemaWindowParam]{}},
     // The module's `debug(…)` call texts, from the parser.
     debug_sites: [DebugTraceSite]{[DebugTraceSite]{}},
-    // The module's AST tables, from the parser: its nodes' handles index them.
-    tables: ASTTables{ASTTables{}},
     // The enclosing named callable being checked; panic and propagation
     // locations name it.
     function_name: String{""},
@@ -1277,6 +1286,18 @@ SemaBodyCheck: struct {
     context: SemaCheckContext,
     diagnostics: [Diagnostic],
     scopes: SemaScopeTable,
+    // The check's AST destination over the tables of the module it checks
+    // (JetFoundation AST/Overlay.jet). Every node
+    // the check builds goes here: a fresh one (a literal it checks in place of
+    // a written one) and one around the module's own nodes (a desugaring
+    // that wraps the user's nodes in a call it then checks). A module's
+    // tables are read-only while bodies check, and several threads read one
+    // module's tables at once (BodyPasses.jet sema_check_body_stream_claim).
+    // A builder writes `^check.tables_own`, and a reader reads the pair
+    // (`tables`, `check.tables_own`) with the `ast_over_` readers. Its ids
+    // number from the module's frozen rows, so the module's nodes keep theirs
+    // and a built node's children are read from whichever side holds them.
+    tables_own: ASTTables,
 }
 
 // A changeable number name (`binding`, its name's span) takes `ty`, the type its use
@@ -1723,7 +1744,6 @@ sema_scope_environment_enter_module: fn(environment: ^SemaScopeEnvironment, prog
     environment.comptime_body_values = comptime_body_values.move()
     environment.else_arms = graph.modules[module_index].program.else_arms
     environment.debug_sites = graph.modules[module_index].program.debug_sites
-    environment.tables = graph.modules[module_index].program.tables
     environment.while_building = false
     environment.function_name = ""
 }
@@ -1749,7 +1769,6 @@ sema_scope_environment_enter_comptime_module: fn(environment: ^SemaScopeEnvironm
     environment.comptime_body_values = comptime_body_values.move()
     environment.else_arms = [ElseArmSpan]{}
     environment.debug_sites = graph.modules[module_index].program.debug_sites
-    environment.tables = graph.modules[module_index].program.tables
     environment.while_building = true
     environment.function_name = ""
     true
@@ -1770,16 +1789,6 @@ sema_scope_caller_index: fn(environment: SemaScopeEnvironment, graph: SemaRegist
         return Val(row)
     }
     sema_registration_module_index(graph, environment.module_identity)
-}
-
-// The AST tables of the module that declares a node: the environment's own
-// for its module, else that module's from the graph. None when no graph
-// registers the module.
-sema_scope_module_tables: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, module_identity: ModuleID) -> ASTTables? {
-    if module_identity == environment.module_identity { return Val(environment.tables) }
-    graph: program.registration_graph
-    module_index: sema_registration_module_index(graph, module_identity) ?? return None
-    Val(graph.modules[module_index].program.tables)
 }
 
 sema_scope_environment_boxed_edge: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, owner: SymbolID, edge: String) -> Bool {
@@ -1877,8 +1886,10 @@ sema_check_context_init: fn() -> SemaCheckContext {
     }
 }
 
-sema_body_check_init: fn() -> SemaBodyCheck {
-    SemaBodyCheck{state: sema_ownership_state_init(), tail_store: sema_statement_tail_store_init(), context: sema_check_context_init(), diagnostics: [Diagnostic]{}, scopes: sema_scope_init(module_none())}
+// A body check of a function in the file whose tables are `tables`: its
+// delta (`tables_own`) extends them.
+sema_body_check_init: fn(tables: ASTTables) -> SemaBodyCheck {
+    SemaBodyCheck{state: sema_ownership_state_init(), tail_store: sema_statement_tail_store_init(), context: sema_check_context_init(), diagnostics: [Diagnostic]{}, scopes: sema_scope_init(module_none()), tables_own: ast_tables_over(tables)}
 }
 
 // A check on another ownership state (a snapshot, a lambda's, a default's
@@ -2400,11 +2411,11 @@ sema_check_unsupported: fn(context: ^SemaCheckContext, reason: String) {
 // fresh function-local id when that id is generated or already filed (a
 // desugared copy checked again), so no two nodes of the flat body share an
 // id. A value a nested check filed (a grouping, a delegated form) keeps its id.
-sema_check_record_expr_id: fn(expr: Expr, value: ^TExpr, context: ^SemaCheckContext) {
+sema_check_record_expr_id: fn(tables: ASTTables, own: ASTTables, expr: ExprNode, value: ^TExpr, context: ^SemaCheckContext) {
     if value.id != AST_NODE_GENERATED {
         return
     }
-    ^id: expr_node_id(expr)
+    ^id: ast_over_expr_id(tables, own, expr)
     if id == AST_NODE_GENERATED || context.fresh_expr_ids || context.filed_expr_id_set.get(id) != None {
         id = context.next_expr_id
         context.next_expr_id -= 1
@@ -3527,8 +3538,8 @@ sema_scope_record_module_storage_write: fn(symbol: Symbol, name: String, span: S
     true
 }
 
-sema_scope_record_module_write: fn(place: Expr, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
-    name: sema_scope_place_root(place) ?? return
+sema_scope_record_module_write: fn(tables: ASTTables, place: ExprNode, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+    name: sema_scope_place_root(tables, check.tables_own, place) ?? return
     index: sema_scope_resolve_index(check.scopes, name) ?? return
     binding: check.scopes.bindings[index]
     kind: binding.symbol.kind
@@ -3551,8 +3562,8 @@ sema_scope_record_module_write: fn(place: Expr, span: Span, program: SemaProgram
 // A place lent to a `^` parameter: the callee's writes through it are not
 // recorded (sema_scope_record_module_write), so the caller records a module
 // root as its own write. A local or parameter it lends is its own to lend.
-sema_scope_record_lent_write: fn(place: Expr, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
-    name: sema_scope_place_root(place) ?? return
+sema_scope_record_lent_write: fn(tables: ASTTables, place: ExprNode, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+    name: sema_scope_place_root(tables, check.tables_own, place) ?? return
     index: sema_scope_resolve_index(check.scopes, name) ?? return
     binding: check.scopes.bindings[index]
     kind: binding.symbol.kind
@@ -3620,22 +3631,55 @@ sema_scope_record_module_constant_read: fn(environment: SemaScopeEnvironment, pr
 
 // An initializer that builds a new cell: `Shared{…}` (optionally in `Val`)
 // or `Cell.new(…)`.
-sema_scope_own_cell_init: fn(init: Expr) -> Bool {
-    if sema_shared_cycle_cell_init(init) { return true }
-    if init == .MethodCall(receiver, method, _, _, _, args, _) {
-        if receiver == .Ident(name, _, _) {
+sema_scope_own_cell_init: fn(tables: ASTTables, own: ASTTables, init: ExprNode) -> Bool {
+    if sema_shared_cycle_cell_init(tables, own, init) { return true }
+    if ast_over_expr_kind(tables, own, init) == .MethodCall {
+        method_call_view: ast_over_expr_method_call(tables, own, init)
+        receiver: method_call_view.receiver
+        method: method_call_view.method
+        args: method_call_view.args
+        if ast_over_expr_kind(tables, own, receiver) == .Ident {
+            ident_view: ast_over_expr_ident(tables, own, receiver)
+            name: ident_view.name.move()
             return name == "Cell" && method == "new" && args.len() == 1
         }
     }
     false
 }
 
-sema_scope_place_root: fn(place: Expr) -> String? {
-    if place == {
-        .Ident(name, _, _) -> return Val(name)
-        .Field(base, _, _, _) | .Index(base, _, _, _, _) | .Slice(base, _, _, _, _, _) -> return sema_scope_place_root(base)
-        .Paren(inner, _, _) | .Place(inner, _, _, _) -> return sema_scope_place_root(inner)
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> return None
+sema_scope_place_root: fn(tables: ASTTables, own: ASTTables, place: ExprNode) -> String? {
+    if ast_over_expr_kind(tables, own, place) == {
+        .Ident -> {
+            ident_view: ast_over_expr_ident(tables, own, place)
+            name: ident_view.name
+            Val(name)
+        }
+        .Field -> {
+            field_view: ast_over_expr_field(tables, own, place)
+            base: field_view.base
+            sema_scope_place_root(tables, own, base)
+        }
+        .Index -> {
+            index_view: ast_over_expr_index(tables, own, place)
+            base: index_view.base
+            sema_scope_place_root(tables, own, base)
+        }
+        .Slice -> {
+            slice_view: ast_over_expr_slice(tables, own, place)
+            base: slice_view.base
+            sema_scope_place_root(tables, own, base)
+        }
+        .Paren -> {
+            paren_view: ast_over_expr_paren(tables, own, place)
+            inner: paren_view.value
+            sema_scope_place_root(tables, own, inner)
+        }
+        .Place -> {
+            place_view: ast_over_expr_place(tables, own, place)
+            inner: place_view.value
+            sema_scope_place_root(tables, own, inner)
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> None
     }
 }
 
@@ -3687,7 +3731,7 @@ sema_scope_mark_map_slot: fn(table: ^SemaScopeTable, name: String) {
 
 // Keeps `init` on the `:` binding `name` just declared (see
 // SemaScopeBinding.fresh_cell).
-sema_scope_mark_fresh_cell: fn(table: ^SemaScopeTable, name: String, init: Expr) {
+sema_scope_mark_fresh_cell: fn(table: ^SemaScopeTable, name: String, init: ExprNode) {
     index: sema_scope_resolve_index(table, name) ?? return
     sema_scope_note_binding_edit(^table, index)
     table.bindings[index].fresh_cell = Val(init)
@@ -3725,8 +3769,10 @@ sema_scope_mark_lambda_binding: fn(table: ^SemaScopeTable, name: String, stateme
 // The effect facts of the lambda that `callee`, the name a call goes
 // through, runs, when it names a `:` local bound to a lambda written in this
 // body.
-sema_scope_local_lambda_effects: fn(table: SemaScopeTable, callee: Expr) -> TEffectFacts? {
-    if callee == .Ident(name, _, _) {
+sema_scope_local_lambda_effects: fn(tables: ASTTables, own: ASTTables, table: SemaScopeTable, callee: ExprNode) -> TEffectFacts? {
+    if ast_over_expr_kind(tables, own, callee) == .Ident {
+        ident_view: ast_over_expr_ident(tables, own, callee)
+        name: ident_view.name
         index: sema_scope_resolve_index(table, name) ?? return None
         binding: table.bindings[index]
         if binding.mutable { return None }
@@ -3738,7 +3784,7 @@ sema_scope_local_lambda_effects: fn(table: SemaScopeTable, callee: Expr) -> TEff
 
 // Keeps `literal` on the binding `name` just declared (see
 // SemaScopeBinding.number_literal).
-sema_scope_mark_number_literal: fn(table: ^SemaScopeTable, name: String, literal: ^^Expr?) {
+sema_scope_mark_number_literal: fn(table: ^SemaScopeTable, name: String, literal: ^^ExprNode?) {
     index: sema_scope_resolve_index(table, name) ?? return
     sema_scope_note_binding_edit(^table, index)
     table.bindings[index].number_literal = literal

@@ -49,13 +49,13 @@ jet_config_eval_diagnostic: fn(span: Span?, what: String) -> Diagnostic {
     diagnostic_from_registry("E0956", span, what, "config values are evaluated as typed Jet code at build time, and only literal data crosses into and out of that code", "write the value as literal data, or compute it with a pure function over literal data")
 }
 
-jet_config_eval_error: fn(expr: Expr, what: String) -> ComptimeEvalError {
-    ComptimeEvalError{diagnostic: jet_config_eval_diagnostic(Val(expr_span(expr)), what)}
+jet_config_eval_error: fn(tables: ASTTables, expr: ExprNode, what: String) -> ComptimeEvalError {
+    ComptimeEvalError{diagnostic: jet_config_eval_diagnostic(Val(ast_expr_span(tables, expr)), what)}
 }
 
 // A spanless refusal from the evaluator, placed on the config expression.
-jet_config_eval_placed: fn(expr: Expr, diagnostic: Diagnostic) -> ComptimeEvalError {
-    ComptimeEvalError{diagnostic: diagnostic_from_registry(diagnostic.code, Val(expr_span(expr)), diagnostic.what, diagnostic.why, diagnostic.fix)}
+jet_config_eval_placed: fn(tables: ASTTables, expr: ExprNode, diagnostic: Diagnostic) -> ComptimeEvalError {
+    ComptimeEvalError{diagnostic: diagnostic_from_registry(diagnostic.code, Val(ast_expr_span(tables, expr)), diagnostic.what, diagnostic.why, diagnostic.fix)}
 }
 
 // The value of one config-value program, or the spanless diagnostic that
@@ -83,19 +83,23 @@ jet_module_values_refused: fn(diagnostic: Diagnostic) -> JetModuleValuesOutcome 
 
 // A string with no interpolation, a whole number, or a truth value: the
 // literal is its own value, so no program is checked for it.
-jet_config_plain_literal: fn(expr: Expr) -> CtValue? {
-    if expr == {
-        .Paren(inner, _, _) -> jet_config_plain_literal(inner)
-        .Bool(flag, _, _) -> Val(CtValue.Bool{value: flag})
-        .Int(number, _, width, _, _) -> if width == None { Val(CtValue.Int{value: number}) } else { None }
-        .Str(parts, _, _) -> {
+jet_config_plain_literal: fn(tables: ASTTables, expr: ExprNode) -> CtValue? {
+    if ast_expr_kind(tables, expr) == {
+        .Paren -> jet_config_plain_literal(tables, ast_expr_paren(tables, expr).value)
+        .Bool -> Val(CtValue.Bool{value: ast_expr_bool(tables, expr).value})
+        .Int -> {
+            int_view: ast_expr_int(tables, expr)
+            if int_view.width == None { Val(CtValue.Int{value: int_view.value}) } else { None }
+        }
+        .Str -> {
+            parts: ast_expr_str(tables, expr).parts
             ^text: [String]{}
             loop part in parts {
                 if part == .Lit(piece) { text.push(piece.copy()) } else { return None }
             }
             Val(CtValue.Str{value: text.join("")})
         }
-        .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Float(_, _, _, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
+        .StrMatchLit | .BinMatchLit | .Float | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> None
     }
 }
 

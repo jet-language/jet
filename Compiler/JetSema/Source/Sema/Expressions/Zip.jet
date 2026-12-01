@@ -4,7 +4,6 @@ use jet_foundation.[
     Call,
     CallArg,
     Diagnostic,
-    Expr,
     Span,
     SymbolKind,
     TBuiltinOp,
@@ -12,8 +11,12 @@ use jet_foundation.[
     TZipMode,
     Type,
     TypeTupleField,
-    expr_span,
     type_name,
+    ExprNode,
+    ASTTables,
+    ast_over_expr_ident,
+    ast_over_expr_kind,
+    ast_over_expr_span,
 ]
 
 sema_expression_zip_family_name: fn(name: String) -> Bool {
@@ -217,11 +220,11 @@ sema_expression_zip_family: fn(method: String, inputs: [TExpr], fields: [String]
     return sema_expr_expected_owned(value, expected, environment, program, ^check.diagnostics)
 }
 
-sema_expression_zip_infer_arg: fn(argument: CallArg, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    sema_check_expression(argument.expr, None, program, environment, ^check)
+sema_expression_zip_infer_arg: fn(tables: ASTTables, argument: CallArg, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    sema_check_expression(tables, argument.expr, None, program, environment, ^check)
 }
 
-sema_expression_zip_free_call: fn(call: Call, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_expression_zip_free_call: fn(tables: ASTTables, call: Call, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     if !sema_expression_zip_family_name(call.name) || sema_scope_resolve_index(check.scopes, call.name) != None {
         return None
     }
@@ -235,7 +238,7 @@ sema_expression_zip_free_call: fn(call: Call, expected: Type?, program: SemaProg
             .None -> None
         }
         if is_pad && (label == (Val("fill")) || label == (Val("fills"))) { skip }
-        checked: sema_expression_zip_infer_arg(call.args[arg_index], program, environment, ^check) ?? return None
+        checked: sema_expression_zip_infer_arg(tables, call.args[arg_index], program, environment, ^check) ?? return None
         fields.push(sema_expression_zip_field_name(inputs.len(), label))
         inputs.push(checked)
     }
@@ -250,12 +253,12 @@ sema_expression_zip_free_call: fn(call: Call, expected: Type?, program: SemaProg
         }
         if {
             is_pad && label == (Val("fill")) -> {
-                checked: sema_expression_zip_infer_arg(call.args[arg_index], program, environment, ^check) ?? return None
+                checked: sema_expression_zip_infer_arg(tables, call.args[arg_index], program, environment, ^check) ?? return None
                 common_fill_index = fill_args.len()
                 fill_args.push(checked)
             }
             is_pad && label == (Val("fills")) -> {
-                checked: sema_expression_zip_infer_arg(call.args[arg_index], program, environment, ^check) ?? return None
+                checked: sema_expression_zip_infer_arg(tables, call.args[arg_index], program, environment, ^check) ?? return None
                 column_fills_index = fill_args.len()
                 fill_args.push(checked)
             }
@@ -264,25 +267,28 @@ sema_expression_zip_free_call: fn(call: Call, expected: Type?, program: SemaProg
     sema_expression_zip_family(method, inputs, fields, common_fill_index, column_fills_index, fill_args.move(), call.name_span, expected, program, environment, ^check)
 }
 
-sema_expression_zip_consume_receiver: fn(receiver: Expr, receiver_type: Type, method: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
-    if receiver == {
-        .Ident(name, receiver_span, _) -> {
+sema_expression_zip_consume_receiver: fn(tables: ASTTables, receiver: ExprNode, receiver_type: Type, method: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+    if ast_over_expr_kind(tables, check.tables_own, receiver) == {
+        .Ident -> {
+            ident_view: ast_over_expr_ident(tables, check.tables_own, receiver)
+            name: ident_view.name
+            receiver_span: ident_view.span
             index: sema_scope_resolve_index(check.scopes, name) ?? return true
             binding: check.scopes.bindings[index]
             if binding.symbol.kind == SymbolKind.Parameter && !sema_ownership_type_is_copy(receiver_type) && (binding.access == AccessConvention.Read || binding.access == AccessConvention.Write) {
                 check.diagnostics.push(sema_error("E0120", receiver_span, "`{name}` was not moved here, so `.{method}()` can't take it", "this function has read access only and does not own the value", "call it on a copy, or take ownership: `{name}: ^^{type_name(receiver_type)}`"))
                 return false
             }
-            return sema_ownership_check_method_receiver(program, environment, ^check, receiver, AccessConvention.Move, method, receiver_span)
+            return sema_ownership_check_method_receiver(tables, program, environment, ^check, receiver, AccessConvention.Move, method, receiver_span)
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
     }
     true
 }
 
-sema_expression_zip_method: fn(receiver: Expr, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_expression_zip_method: fn(tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     if method == "zip" && receiver_value.ty == .Option(_) {
-        return sema_expression_option_zip(receiver_value, args, span, expected, program, environment, ^check)
+        return sema_expression_option_zip(tables, receiver_value, args, span, expected, program, environment, ^check)
     }
     if !sema_expression_zip_family_name(method) || sema_expression_zip_sequence_elem(receiver_value.ty) == None {
         return SemaMethodSpecialCheck{handled: false, value: None}
@@ -300,24 +306,24 @@ sema_expression_zip_method: fn(receiver: Expr, receiver_value: TExpr, method: St
         }
         if {
             is_pad && label == (Val("fill")) -> {
-                checked: sema_expression_zip_infer_arg(arg, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+                checked: sema_expression_zip_infer_arg(tables, arg, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
                 common_fill_index = fill_args.len()
                 fill_args.push(checked)
             }
             is_pad && label == (Val("fills")) -> {
-                checked: sema_expression_zip_infer_arg(arg, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+                checked: sema_expression_zip_infer_arg(tables, arg, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
                 column_fills_index = fill_args.len()
                 fill_args.push(checked)
             }
             else -> {
-                checked: sema_expression_zip_infer_arg(arg, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+                checked: sema_expression_zip_infer_arg(tables, arg, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
                 fields.push(sema_expression_zip_field_name(inputs.len(), label))
                 inputs.push(checked)
             }
         }
     }
     if sema_expression_zip_is_iter(receiver_value.ty) {
-        if !sema_expression_zip_consume_receiver(receiver, receiver_value.ty, method, program, environment, ^check) {
+        if !sema_expression_zip_consume_receiver(tables, receiver, receiver_value.ty, method, program, environment, ^check) {
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
     }
@@ -327,21 +333,21 @@ sema_expression_zip_method: fn(receiver: Expr, receiver_value: TExpr, method: St
 
 // finish_option_zip: `a: T?`.zip(`b: U?`) is `{a: T, b: U}?`, present only when
 // both are.
-sema_expression_option_zip: fn(receiver_value: TExpr, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_expression_option_zip: fn(tables: ASTTables, receiver_value: TExpr, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     failed: SemaMethodSpecialCheck{handled: true, value: None}
     if args.len() != 1 {
         check.diagnostics.push(sema_error("E0104", span, "`.zip()` takes one optional argument, got {args.len()}", "`.zip(other)` pairs this optional with another: present only when both are", "call `a.zip(b)` with exactly one `T?` argument"))
-        loop argument in args { ^_: sema_expression_zip_infer_arg(argument, program, environment, ^check) }
+        loop argument in args { ^_: sema_expression_zip_infer_arg(tables, argument, program, environment, ^check) }
         return failed
     }
-    other: sema_expression_zip_infer_arg(args[0], program, environment, ^check) ?? return failed
+    other: sema_expression_zip_infer_arg(tables, args[0], program, environment, ^check) ?? return failed
     ^fields: [TypeTupleField]{}
     if receiver_value.ty == .Option(left) && other.ty == .Option(right) {
         // copy: `left` and `right` are payloads of the operands' types, which the operands keep
         fields = [TypeTupleField]{TypeTupleField{name: "a", ty: left.copy()}, TypeTupleField{name: "b", ty: right}}
     }
     if fields.len() == 0 {
-        check.diagnostics.push(sema_error("E0108", expr_span(args[0].expr), "`.zip()` needs an optional argument, got {sema_type_show(other.ty)}", "`.zip(other)` combines two optionals into one paired optional", "pass a `T?` value"))
+        check.diagnostics.push(sema_error("E0108", ast_over_expr_span(tables, check.tables_own, args[0].expr), "`.zip()` needs an optional argument, got {sema_type_show(other.ty)}", "`.zip(other)` combines two optionals into one paired optional", "pass a `T?` value"))
         return failed
     }
     pair: Type.Tuple{fields: fields}

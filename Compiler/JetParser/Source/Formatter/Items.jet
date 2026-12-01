@@ -73,10 +73,16 @@ use {
         codable_skips,
         codable_tag_field,
         codable_untagged,
-        expr_span,
         foundation_byte_text,
         owned_trait_requested,
         type_written_head,
+        ASTTables,
+        ExprNode,
+        ast_over_expr_span,
+        ast_over_pattern_kind,
+        ast_over_pattern_variant,
+        ast_over_stmt_expr,
+        ast_over_stmt_kind,
     ]
     jet_lexer.[hex_value]
 }
@@ -174,14 +180,14 @@ jfmt_push_marker_members: fn(members: ^[JetFmtMember], markers: [Marker]) {
 }
 
 // One `#X: value` line of a body with the comments before it.
-jfmt_fmt_marker_line: fn(f: ^JetFmt, marker: Marker) {
+jfmt_fmt_marker_line: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, marker: Marker) {
     jfmt_emit_leading(^f, marker.span.start)
-    jfmt_fmt_inbody_marker(^f, marker)
+    jfmt_fmt_inbody_marker(tables, own, ^f, marker)
 }
 
 // The markers written above a declaration, each set on its own line.
-jfmt_fmt_above_markers: fn(f: ^JetFmt, markers: [Marker]) {
-    jfmt_fmt_marker_group(^f, jfmt_above_markers(markers), "#", true)
+jfmt_fmt_above_markers: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, markers: [Marker]) {
+    jfmt_fmt_marker_group(tables, own, ^f, jfmt_above_markers(markers), "#", true)
 }
 
 // A stable sort on the authored offset.
@@ -612,9 +618,9 @@ jfmt_fmt_decode_type: fn(f: ^JetFmt, ty: Type, span: Span, derives_decode: Bool)
     jfmt_fmt_type_at(^f, ty, Val(span))
 }
 
-jfmt_fmt_meta_attr: fn(f: ^JetFmt, meta: MetaAttr) {
+jfmt_fmt_meta_attr: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, meta: MetaAttr) {
     jfmt_write(^f, "#")
-    jfmt_fmt_meta_rule(^f, meta)
+    jfmt_fmt_meta_rule(tables, own, ^f, meta)
 }
 
 jfmt_meta_field_span: fn(field: MetaField) -> Span {
@@ -626,7 +632,7 @@ jfmt_meta_field_span: fn(field: MetaField) -> Span {
     }
 }
 
-jfmt_fmt_meta_rule: fn(f: ^JetFmt, meta: MetaAttr) {
+jfmt_fmt_meta_rule: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, meta: MetaAttr) {
     jfmt_write(^f, "Meta(")
     source: jfmt_source_list_span_after(f, meta.span.start, JFMT_DELIM_PAREN)
     multiline: jfmt_comma_begin(^f, meta.fields.len(), source)
@@ -638,19 +644,19 @@ jfmt_fmt_meta_rule: fn(f: ^JetFmt, meta: MetaAttr) {
             .Category(value, _) -> {
                 jfmt_write(^f, "category")
                 jfmt_write(^f, ": ")
-                jfmt_fmt_expr(^f, value, JFMT_PREC_OR_FALLBACK)
+                jfmt_fmt_expr(tables, own, ^f, value, JFMT_PREC_OR_FALLBACK)
             }
             .Tunable(_) -> { jfmt_write(^f, "tunable") }
             .Maturity(value, _) -> {
                 jfmt_write(^f, "maturity")
                 jfmt_write(^f, ": ")
-                jfmt_fmt_expr(^f, value, JFMT_PREC_OR_FALLBACK)
+                jfmt_fmt_expr(tables, own, ^f, value, JFMT_PREC_OR_FALLBACK)
             }
             .Unknown(name, value, _) -> {
                 jfmt_write(^f, name)
                 if value == .Val(expression) {
                     jfmt_write(^f, ": ")
-                    jfmt_fmt_expr(^f, expression, JFMT_PREC_OR_FALLBACK)
+                    jfmt_fmt_expr(tables, own, ^f, expression, JFMT_PREC_OR_FALLBACK)
                 }
             }
         }
@@ -670,23 +676,23 @@ jfmt_write_verbatim: fn(f: ^JetFmt, start: Int, end: Int, newline: Bool) {
 
 // A verbatim item whose body holds `#X: value` lines: the text between
 // them is copied, and each line prints as the formatter prints marker lines.
-jfmt_write_verbatim_marker_lines: fn(f: ^JetFmt, start: Int, end: Int, markers: [Marker]) {
+jfmt_write_verbatim_marker_lines: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, start: Int, end: Int, markers: [Marker]) {
     ^cursor: start
     loop marker in jfmt_inside_markers(markers) {
         if marker.span.start < cursor || marker.span.end > end { skip }
         text: jfmt_src_text(f, cursor, marker.span.start)
         jfmt_write(^f, text)
-        jfmt_fmt_inbody_marker(^f, marker)
+        jfmt_fmt_inbody_marker(tables, own, ^f, marker)
         cursor = marker.span.end
     }
     jfmt_write_verbatim(^f, cursor, end, false)
 }
 
-jfmt_fmt_item: fn(f: ^JetFmt, item: Item) {
+jfmt_fmt_item: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, item: Item) {
     if item == {
-        .Func(value) -> { jfmt_fmt_func(^f, value, value.name == "run" && value.external_type == None) }
-        .Struct(value) -> { jfmt_fmt_struct(^f, value) }
-        .Enum(value) -> { jfmt_fmt_enum(^f, value) }
+        .Func(value) -> { jfmt_fmt_func(tables, own, ^f, value, value.name == "run" && value.external_type == None) }
+        .Struct(value) -> { jfmt_fmt_struct(tables, own, ^f, value) }
+        .Enum(value) -> { jfmt_fmt_enum(tables, own, ^f, value) }
         .Impl(i) -> {
             // External-method sugar (`Type.method: fn(…) -[]>`) is normalized
             // to an ImplDef by the parser. Its AST deliberately no longer
@@ -703,13 +709,13 @@ jfmt_fmt_item: fn(f: ^JetFmt, item: Item) {
                     jfmt_newline(^f)
                     jfmt_skip_verbatim_comments(^f, i.span.end)
                 }
-                else -> { jfmt_fmt_impl(^f, i) }
+                else -> { jfmt_fmt_impl(tables, own, ^f, i) }
             }
         }
-        .Const(value) -> { jfmt_fmt_const(^f, value) }
-        .Test(value) -> { jfmt_fmt_test(^f, value) }
-        .ExternRust(value) -> { jfmt_fmt_extern_rust(^f, value) }
-        .Trait(value) -> { jfmt_fmt_trait(^f, value) }
+        .Const(value) -> { jfmt_fmt_const(tables, own, ^f, value) }
+        .Test(value) -> { jfmt_fmt_test(tables, own, ^f, value) }
+        .ExternRust(value) -> { jfmt_fmt_extern_rust(tables, own, ^f, value) }
+        .Trait(value) -> { jfmt_fmt_trait(tables, own, ^f, value) }
         // Tag declarations are emitted verbatim (non-destructive).
         .Tag(t) -> { jfmt_write_verbatim(^f, t.span.start, t.span.end, true) }
         // A marker or an effect name prints inside the struct or enum that
@@ -717,33 +723,33 @@ jfmt_fmt_item: fn(f: ^JetFmt, item: Item) {
         // is its own `impl Trait.Derive` block (jfmt_fmt_derive_impl).
         .EffectDecl(_) -> {}
         .MarkerDecl(declaration) -> {
-            if declaration.is_derive { jfmt_fmt_derive_impl(^f, declaration) }
+            if declaration.is_derive { jfmt_fmt_derive_impl(tables, own, ^f, declaration) }
         }
         // A fact plane prints as its field-less struct (jfmt_fmt_fact_decl).
-        .FactDecl(declaration) -> { jfmt_fmt_fact_decl(^f, declaration) }
+        .FactDecl(declaration) -> { jfmt_fmt_fact_decl(tables, own, ^f, declaration) }
         // Namespace contribution modules keep their source-level contribution
         // shape; inline code modules use the typed formatter.
         .Module(m) -> {
-            jfmt_fmt_above_markers(^f, m.markers)
-            if !jfmt_fmt_perf_module(^f, m) {
-                jfmt_write_verbatim_marker_lines(^f, m.span.start, m.span.end, m.markers)
+            jfmt_fmt_above_markers(tables, own, ^f, m.markers)
+            if !jfmt_fmt_perf_module(tables, own, ^f, m) {
+                jfmt_write_verbatim_marker_lines(tables, own, ^f, m.span.start, m.span.end, m.markers)
             }
         }
         // S59: C FFI modules contain typed foreign declarations. Format their
         // Jet signatures while leaving the foreign symbol strings untouched.
-        .CModule(cm) -> { jfmt_fmt_c_module(^f, cm) }
+        .CModule(cm) -> { jfmt_fmt_c_module(tables, own, ^f, cm) }
         // Inline code-module bodies are ordinary typed items and must
         // receive the same expression rewrites as file-level items.
-        .CodeModule(cm) -> { jfmt_fmt_code_module(^f, cm) }
-        .Distinct(d) -> { jfmt_fmt_distinct(^f, d) }
+        .CodeModule(cm) -> { jfmt_fmt_code_module(tables, own, ^f, cm) }
+        .Distinct(d) -> { jfmt_fmt_distinct(tables, own, ^f, d) }
         // Aliases use the binding sigil.
-        .TypeAlias(a) -> { jfmt_fmt_type_alias(^f, a) }
+        .TypeAlias(a) -> { jfmt_fmt_type_alias(tables, own, ^f, a) }
         // Unit-family declarations are emitted verbatim.
         .UnitFamily(uf) -> { jfmt_write_verbatim(^f, uf.span.start, uf.span.end, false) }
         // Error conversion declarations are emitted verbatim.
         .ErrorConv(ec) -> {
             text: jfmt_src_text(f, ec.body_span.start, ec.body_span.end)
-            jfmt_fmt_above_markers(^f, ec.markers)
+            jfmt_fmt_above_markers(tables, own, ^f, ec.markers)
             jfmt_write(^f, "impl ")
             jfmt_write(^f, ec.from_ty)
             jfmt_write(^f, " ")
@@ -766,10 +772,10 @@ jfmt_fmt_item: fn(f: ^JetFmt, item: Item) {
         .ProtocolDecl(p) -> { jfmt_fmt_protocol_decl(^f, p) }
         // Root declaration loops use the same typed body
         // formatter as marker templates.
-        .TemplateLoop(loop_item) -> { jfmt_fmt_item_template_loop(^f, loop_item) }
+        .TemplateLoop(loop_item) -> { jfmt_fmt_item_template_loop(tables, own, ^f, loop_item) }
         // Generic module templates are typed item
         // templates, not opaque source strings.
-        .GenericModule(gm) -> { jfmt_fmt_generic_module(^f, gm) }
+        .GenericModule(gm) -> { jfmt_fmt_generic_module(tables, own, ^f, gm) }
         // Module alias declarations emitted verbatim
         // apart from the `priv`/`priv(package)` module privacy.
         .ModuleAlias(ma) -> {
@@ -797,7 +803,7 @@ jfmt_impl_sugar_text: fn(f: JetFmt, i: ImplDef) -> [U8]? {
 
 // A fact plane: its field-less struct holding the `impl Fact` block, one
 // setting per line in the order written.
-jfmt_fmt_fact_decl: fn(f: ^JetFmt, declaration: FactDecl) {
+jfmt_fmt_fact_decl: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, declaration: FactDecl) {
     jfmt_write(^f, declaration.name)
     jfmt_write(^f, ": struct {{")
     jfmt_newline(^f)
@@ -812,7 +818,7 @@ jfmt_fmt_fact_decl: fn(f: ^JetFmt, declaration: FactDecl) {
             jfmt_emit_leading(^f, param.name_span.start)
             jfmt_write(^f, param.name)
             jfmt_write(^f, ": ")
-            jfmt_fmt_expr(^f, value, JFMT_PREC_OR_FALLBACK)
+            jfmt_fmt_expr(tables, own, ^f, value, JFMT_PREC_OR_FALLBACK)
             jfmt_write(^f, ",")
         }
         f.indent -= 1
@@ -872,15 +878,15 @@ jfmt_fmt_user_policy_decl: fn(f: ^JetFmt, declaration: UserPolicyDecl) {
     jfmt_write_verbatim(^f, declaration.span.start, declaration.span.end, true)
 }
 
-jfmt_fmt_item_template_loop: fn(f: ^JetFmt, loop_item: ItemTemplateLoop) {
+jfmt_fmt_item_template_loop: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, loop_item: ItemTemplateLoop) {
     jfmt_write(^f, "#loop ")
     jfmt_write(^f, loop_item.var)
     jfmt_write(^f, " in ")
-    jfmt_fmt_expr(^f, loop_item.source, JFMT_PREC_OR_FALLBACK)
+    jfmt_fmt_expr(tables, own, ^f, loop_item.source, JFMT_PREC_OR_FALLBACK)
     jfmt_write(^f, " {{")
     jfmt_newline(^f)
     f.indent += 1
-    jfmt_fmt_derive_body_items(^f, loop_item.body)
+    jfmt_fmt_derive_body_items(tables, own, ^f, loop_item.body)
     f.indent -= 1
     jfmt_emit_leading(^f, loop_item.span.end)
     jfmt_end_template_block(^f)
@@ -890,12 +896,12 @@ jfmt_fmt_item_template_loop: fn(f: ^JetFmt, loop_item: ItemTemplateLoop) {
 // These bodies share one representation, so one walk closes both. A blank
 // line written between two template lines stays, as it does between
 // statements.
-jfmt_fmt_derive_body_items: fn(f: ^JetFmt, body: [DeriveBodyItem]) {
+jfmt_fmt_derive_body_items: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, body: [DeriveBodyItem]) {
     ^previous_end: -1
     loop index in 0..<body.len() {
         body_item: body[index]
         if index > 0 && !f.at_line_start { jfmt_newline(^f) }
-        item_start: jfmt_derive_body_item_start(f, body_item)
+        item_start: jfmt_derive_body_item_start(tables, own, f, body_item)
         if {
             previous_end >= 0 -> {
                 gap_start: jfmt_statement_gap_start(f, previous_end, item_start)
@@ -904,25 +910,25 @@ jfmt_fmt_derive_body_items: fn(f: ^JetFmt, body: [DeriveBodyItem]) {
             else -> { jfmt_emit_leading(^f, item_start) }
         }
         if body_item == {
-            .Item(item) -> { jfmt_fmt_item(^f, item) }
-            .Stmt(stmt) -> { jfmt_fmt_stmt(^f, stmt) }
+            .Item(item) -> { jfmt_fmt_item(tables, own, ^f, item) }
+            .Stmt(stmt) -> { jfmt_fmt_stmt(tables, own, ^f, stmt) }
             .Loop(var, _, source, inner, _) -> {
                 jfmt_write(^f, "#loop ")
                 jfmt_write(^f, var)
                 jfmt_write(^f, " in ")
-                jfmt_fmt_expr(^f, source, JFMT_PREC_OR_FALLBACK)
+                jfmt_fmt_expr(tables, own, ^f, source, JFMT_PREC_OR_FALLBACK)
                 jfmt_write(^f, " {{")
                 jfmt_newline(^f)
                 f.indent += 1
-                jfmt_fmt_derive_body_items(^f, inner)
+                jfmt_fmt_derive_body_items(tables, own, ^f, inner)
                 f.indent -= 1
                 jfmt_end_template_block(^f)
             }
             .If(cond, _, then_body, else_body, _) -> {
-                jfmt_fmt_derive_body_if(^f, cond, then_body, else_body)
+                jfmt_fmt_derive_body_if(tables, own, ^f, cond, then_body, else_body)
             }
         }
-        item_end: jfmt_derive_body_item_end(f, body_item)
+        item_end: jfmt_derive_body_item_end(tables, own, f, body_item)
         jfmt_emit_trailing(^f, item_end)
         if !f.at_line_start { jfmt_newline(^f) }
         previous_end = item_end
@@ -931,25 +937,25 @@ jfmt_fmt_derive_body_items: fn(f: ^JetFmt, body: [DeriveBodyItem]) {
 
 // `#if cond { … } else { … }` in a template body; an `else` holding one more
 // template `if` prints as `else #if`.
-jfmt_fmt_derive_body_if: fn(f: ^JetFmt, cond: Expr, then_body: [DeriveBodyItem], else_body: [DeriveBodyItem]?) {
+jfmt_fmt_derive_body_if: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, cond: ExprNode, then_body: [DeriveBodyItem], else_body: [DeriveBodyItem]?) {
     jfmt_write(^f, "#if ")
-    jfmt_fmt_expr(^f, cond, JFMT_PREC_OR_FALLBACK)
+    jfmt_fmt_expr(tables, own, ^f, cond, JFMT_PREC_OR_FALLBACK)
     jfmt_write(^f, " {{")
     jfmt_newline(^f)
     f.indent += 1
-    jfmt_fmt_derive_body_items(^f, then_body)
+    jfmt_fmt_derive_body_items(tables, own, ^f, then_body)
     f.indent -= 1
     jfmt_end_template_block(^f)
     if else_body == .Val(branch) {
         if branch.len() == 1 && branch[0] == .If(inner_cond, _, inner_then, inner_else, _) {
             jfmt_write(^f, " else ")
-            jfmt_fmt_derive_body_if(^f, inner_cond, inner_then, inner_else)
+            jfmt_fmt_derive_body_if(tables, own, ^f, inner_cond, inner_then, inner_else)
             return
         }
         jfmt_write(^f, " else {{")
         jfmt_newline(^f)
         f.indent += 1
-        jfmt_fmt_derive_body_items(^f, branch)
+        jfmt_fmt_derive_body_items(tables, own, ^f, branch)
         f.indent -= 1
         jfmt_end_template_block(^f)
     }
@@ -960,18 +966,18 @@ jfmt_end_template_block: fn(f: ^JetFmt) {
     jfmt_write(^f, "}}")
 }
 
-jfmt_derive_body_item_start: fn(f: JetFmt, body_item: DeriveBodyItem) -> Int {
+jfmt_derive_body_item_start: fn(tables: ASTTables, own: ASTTables, f: JetFmt, body_item: DeriveBodyItem) -> Int {
     if body_item == {
         .Item(item) -> jfmt_item_span_start(f, item)
-        .Stmt(stmt) -> jfmt_stmt_span(stmt).start
+        .Stmt(stmt) -> jfmt_stmt_span(tables, own, stmt).start
         .Loop(_, _, _, _, span) | .If(_, _, _, _, span) -> span.start
     }
 }
 
-jfmt_derive_body_item_end: fn(f: JetFmt, body_item: DeriveBodyItem) -> Int {
+jfmt_derive_body_item_end: fn(tables: ASTTables, own: ASTTables, f: JetFmt, body_item: DeriveBodyItem) -> Int {
     if body_item == {
-        .Item(item) -> jfmt_item_span_end(item)
-        .Stmt(stmt) -> jfmt_statement_source_end(f, stmt)
+        .Item(item) -> jfmt_item_span_end(tables, own, item)
+        .Stmt(stmt) -> jfmt_statement_source_end(tables, own, f, stmt)
         .Loop(_, _, _, _, span) | .If(_, _, _, _, span) -> span.end
     }
 }
@@ -979,7 +985,7 @@ jfmt_derive_body_item_end: fn(f: JetFmt, body_item: DeriveBodyItem) -> Int {
 // Module imports and items live in separate AST vectors, so retain authored
 // order while formatting. Each run of imports with no item between them prints
 // as one group (jfmt_fmt_import_groups).
-jfmt_fmt_module_body: fn(f: ^JetFmt, imports: [ImportDecl], items: [Item], markers: [Marker], span_end: Int) {
+jfmt_fmt_module_body: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, imports: [ImportDecl], items: [Item], markers: [Marker], span_end: Int) {
     ^entries: [JetFmtMember]{}
     loop index in 0..<imports.len() {
         entries.push(JetFmtMember{kind: JFMT_MEMBER_IMPORT, index: index, start: imports[index].span.start})
@@ -1013,14 +1019,14 @@ jfmt_fmt_module_body: fn(f: ^JetFmt, imports: [ImportDecl], items: [Item], marke
                 jfmt_fmt_import_groups(^f, run)
             }
             entry.kind == JFMT_MEMBER_MARKER -> {
-                jfmt_fmt_marker_line(^f, markers[entry.index])
+                jfmt_fmt_marker_line(tables, own, ^f, markers[entry.index])
                 jfmt_emit_trailing(^f, markers[entry.index].span.end)
                 position += 1
             }
             else -> {
                 jfmt_emit_leading_declaration(^f, entry.start)
-                jfmt_fmt_item(^f, items[entry.index])
-                jfmt_emit_trailing(^f, jfmt_item_span_end(items[entry.index]))
+                jfmt_fmt_item(tables, own, ^f, items[entry.index])
+                jfmt_emit_trailing(^f, jfmt_item_span_end(tables, own, items[entry.index]))
                 position += 1
             }
         }
@@ -1038,14 +1044,14 @@ jfmt_end_module_block: fn(f: ^JetFmt) {
 
 // A module's markers print on its `name: module` line: a lone `#Policy(…)`
 // line above it would be the file's policy declaration.
-jfmt_fmt_code_module: fn(f: ^JetFmt, code_module: CodeModule) {
+jfmt_fmt_code_module: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, code_module: CodeModule) {
     above: jfmt_above_markers(code_module.markers)
     if above.len() > 0 {
         jfmt_write(^f, "#")
-        if above.len() == 1 { jfmt_fmt_marker(^f, above[0]) } else {
+        if above.len() == 1 { jfmt_fmt_marker(tables, own, ^f, above[0]) } else {
             jfmt_write(^f, "[")
             group_source: jfmt_source_marker_group_span(f, above[0].name_span.start)
-            jfmt_fmt_marker_list(^f, above, group_source)
+            jfmt_fmt_marker_list(tables, own, ^f, above, group_source)
             jfmt_write(^f, "]")
         }
         jfmt_write(^f, " ")
@@ -1067,7 +1073,7 @@ jfmt_fmt_code_module: fn(f: ^JetFmt, code_module: CodeModule) {
         jfmt_write(^f, " {{")
         jfmt_newline(^f)
         f.indent += 1
-        jfmt_fmt_module_body(^f, code_module.imports, items, code_module.markers, code_module.span.end)
+        jfmt_fmt_module_body(tables, own, ^f, code_module.imports, items, code_module.markers, code_module.span.end)
         f.indent -= 1
         jfmt_end_module_block(^f)
     }
@@ -1080,8 +1086,8 @@ jfmt_generic_module_param_span: fn(param: GenericModuleParam) -> Span {
     }
 }
 
-jfmt_fmt_generic_module: fn(f: ^JetFmt, generic: GenericModuleDef) {
-    jfmt_fmt_above_markers(^f, generic.markers)
+jfmt_fmt_generic_module: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, generic: GenericModuleDef) {
+    jfmt_fmt_above_markers(tables, own, ^f, generic.markers)
     jfmt_fmt_module_privacy(^f, generic.is_pub, generic.is_package_pub)
     jfmt_write(^f, generic.name)
     jfmt_write(^f, ": module")
@@ -1138,12 +1144,12 @@ jfmt_fmt_generic_module: fn(f: ^JetFmt, generic: GenericModuleDef) {
     jfmt_write(^f, " {{")
     jfmt_newline(^f)
     f.indent += 1
-    jfmt_fmt_module_body(^f, generic.imports, generic.body, [Marker]{}, generic.span.end)
+    jfmt_fmt_module_body(tables, own, ^f, generic.imports, generic.body, [Marker]{}, generic.span.end)
     f.indent -= 1
     jfmt_end_module_block(^f)
 }
 
-jfmt_fmt_c_module: fn(f: ^JetFmt, c_module: CModule) {
+jfmt_fmt_c_module: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, c_module: CModule) {
     jfmt_write(
         ^f,
         if c_module.kind == {
@@ -1160,7 +1166,7 @@ jfmt_fmt_c_module: fn(f: ^JetFmt, c_module: CModule) {
         function: c_module.functions[index]
         if index > 0 && !f.at_line_start { jfmt_newline(^f) }
         jfmt_emit_leading_declaration(^f, function.span.start)
-        jfmt_fmt_extern_fn(^f, function)
+        jfmt_fmt_extern_fn(tables, own, ^f, function)
         jfmt_emit_trailing(^f, function.span.end)
     }
     jfmt_emit_leading(^f, c_module.span.end)
@@ -1174,7 +1180,7 @@ jfmt_perf_lit: fn(value: ContribValue) -> PerfLit? {
     None
 }
 
-jfmt_fmt_perf_module: fn(f: ^JetFmt, declaration: ModuleDecl) -> Bool {
+jfmt_fmt_perf_module: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, declaration: ModuleDecl) -> Bool {
     if declaration.sources.len() > 0 || declaration.imports.len() > 0 || declaration.members.len() > 0 || declaration.contributions.len() != 1 {
         return false
     }
@@ -1199,9 +1205,9 @@ jfmt_fmt_perf_module: fn(f: ^JetFmt, declaration: ModuleDecl) -> Bool {
             jfmt_write(^f, if index == 0 { " " } else { ", " })
             jfmt_write(^f, workload.name)
             jfmt_write(^f, ": CompilerWorkload.Edit{{target: ")
-            jfmt_fmt_expr(^f, workload.target, JFMT_PREC_OR_FALLBACK)
+            jfmt_fmt_expr(tables, own, ^f, workload.target, JFMT_PREC_OR_FALLBACK)
             jfmt_write(^f, ", patch: ")
-            jfmt_fmt_expr(^f, workload.patch, JFMT_PREC_OR_FALLBACK)
+            jfmt_fmt_expr(tables, own, ^f, workload.patch, JFMT_PREC_OR_FALLBACK)
             jfmt_write(^f, "}}")
         }
         jfmt_write(^f, " }}")
@@ -1215,7 +1221,7 @@ jfmt_fmt_perf_module: fn(f: ^JetFmt, declaration: ModuleDecl) -> Bool {
                 if index > 0 { jfmt_write(^f, ", ") }
                 jfmt_write(^f, "{{")
                 budget_source: jfmt_source_list_span_after(f, budget.span.start, JFMT_DELIM_BRACE)
-                jfmt_fmt_perf_budget_fields(^f, budget.fields, budget_source)
+                jfmt_fmt_perf_budget_fields(tables, own, ^f, budget.fields, budget_source)
                 jfmt_write(^f, "}}")
             }
             jfmt_write(^f, "}}")
@@ -1227,7 +1233,7 @@ jfmt_fmt_perf_module: fn(f: ^JetFmt, declaration: ModuleDecl) -> Bool {
                 if index > 0 { jfmt_write(^f, ", ") }
                 jfmt_write(^f, "Budget{{")
                 budget_source: jfmt_source_list_span_after(f, budget.span.start, JFMT_DELIM_BRACE)
-                jfmt_fmt_perf_budget_fields(^f, budget.fields, budget_source)
+                jfmt_fmt_perf_budget_fields(tables, own, ^f, budget.fields, budget_source)
                 jfmt_write(^f, "}}")
             }
             jfmt_write(^f, "]")
@@ -1238,14 +1244,14 @@ jfmt_fmt_perf_module: fn(f: ^JetFmt, declaration: ModuleDecl) -> Bool {
     true
 }
 
-jfmt_fmt_perf_budget_fields: fn(f: ^JetFmt, fields: [BudgetField], source: JetFmtSourceList?) {
+jfmt_fmt_perf_budget_fields: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, fields: [BudgetField], source: JetFmtSourceList?) {
     multiline: jfmt_comma_begin(^f, fields.len(), source)
     loop index in 0..<fields.len() {
         field: fields[index]
         jfmt_comma_before(^f, index, multiline, field.span.start)
         jfmt_write(^f, field.name)
         jfmt_write(^f, ": ")
-        jfmt_fmt_expr(^f, field.value, JFMT_PREC_OR_FALLBACK)
+        jfmt_fmt_expr(tables, own, ^f, field.value, JFMT_PREC_OR_FALLBACK)
         jfmt_comma_after(^f, multiline, field.span.end)
     }
     jfmt_comma_end(^f, multiline, source)
@@ -1262,8 +1268,8 @@ jfmt_fmt_effect_row: fn(f: ^JetFmt, effects: [EffectRowEntry], source: JetFmtSou
     jfmt_comma_end(^f, multiline, source)
 }
 
-jfmt_fmt_trait: fn(f: ^JetFmt, t: TraitDef) {
-    jfmt_fmt_above_markers(^f, t.markers)
+jfmt_fmt_trait: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, t: TraitDef) {
+    jfmt_fmt_above_markers(tables, own, ^f, t.markers)
     jfmt_fmt_written_privacy(^f, t.is_pub, t.name_span.start)
     jfmt_write(^f, t.name)
     jfmt_write(^f, ": trait")
@@ -1304,7 +1310,7 @@ jfmt_fmt_trait: fn(f: ^JetFmt, t: TraitDef) {
     jfmt_push_marker_members(^members, t.markers)
     loop member in jfmt_sort_members(members) {
         if member.kind == JFMT_MEMBER_MARKER {
-            jfmt_fmt_marker_line(^f, t.markers[member.index])
+            jfmt_fmt_marker_line(tables, own, ^f, t.markers[member.index])
             jfmt_newline(^f)
             skip
         }
@@ -1317,7 +1323,7 @@ jfmt_fmt_trait: fn(f: ^JetFmt, t: TraitDef) {
         }
         if member.kind == JFMT_MEMBER_LAW {
             jfmt_emit_leading_declaration(^f, member.start)
-            jfmt_fmt_test(^f, t.laws[member.index])
+            jfmt_fmt_test(tables, own, ^f, t.laws[member.index])
             jfmt_newline(^f)
             skip
         }
@@ -1329,7 +1335,7 @@ jfmt_fmt_trait: fn(f: ^JetFmt, t: TraitDef) {
             jfmt_fmt_type(^f, constant.ty)
             if constant.default == .Val(expr) {
                 jfmt_write(^f, "{{")
-                jfmt_fmt_expr(^f, expr, jfmt_prec_add_rhs(JFMT_PREC_OR_FALLBACK))
+                jfmt_fmt_expr(tables, own, ^f, expr, jfmt_prec_add_rhs(JFMT_PREC_OR_FALLBACK))
                 jfmt_write(^f, "}}")
             }
             jfmt_write(^f, ",")
@@ -1339,15 +1345,15 @@ jfmt_fmt_trait: fn(f: ^JetFmt, t: TraitDef) {
         m: t.methods[member.index]
         // A comment above the signature leads it, as in an impl body.
         jfmt_emit_leading_declaration(^f, m.name_span.start)
-        jfmt_fmt_rules_before(^f, RuleSite.Method, m.name_span.start)
-        jfmt_fmt_callable_markers(^f, m.markers)
+        jfmt_fmt_rules_before(tables, own, ^f, RuleSite.Method, m.name_span.start)
+        jfmt_fmt_callable_markers(tables, own, ^f, m.markers)
         jfmt_write(^f, m.name)
         jfmt_write(^f, ": fn")
         type_source: jfmt_source_list_span_after(f, m.name_span.end, JFMT_DELIM_ANGLE)
         jfmt_fmt_type_params(^f, m.type_params, type_source)
         jfmt_write(^f, "(")
         param_source: jfmt_source_list_span_after(f, m.name_span.end, JFMT_DELIM_PAREN)
-        jfmt_fmt_param_list(^f, m.params, param_source)
+        jfmt_fmt_param_list(tables, own, ^f, m.params, param_source)
         jfmt_write(^f, ")")
         method_result: jfmt_callable_result(m.return_type)
         unit_fallible: if method_result == .Val(ret) { jfmt_is_unit_fallible_type(ret) } else { false }
@@ -1388,7 +1394,7 @@ jfmt_fmt_trait: fn(f: ^JetFmt, t: TraitDef) {
                 jfmt_newline(^f)
                 f.indent += 1
                 // Marker lines print where they were written.
-                jfmt_fmt_block_lines(^f, body, jfmt_inside_markers(m.markers))
+                jfmt_fmt_block_lines(tables, own, ^f, body, jfmt_inside_markers(m.markers))
                 f.indent -= 1
                 jfmt_end_block(^f)
             }
@@ -1400,7 +1406,7 @@ jfmt_fmt_trait: fn(f: ^JetFmt, t: TraitDef) {
     jfmt_write(^f, "}}")
 }
 
-jfmt_fmt_extern_rust: fn(f: ^JetFmt, block: ExternRustBlock) {
+jfmt_fmt_extern_rust: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, block: ExternRustBlock) {
     if block.span.start < f.src_bytes.len() && f.src_bytes[block.span.start] == 35 {
         jfmt_write_verbatim(^f, block.span.start, block.span.end, false)
         return
@@ -1414,12 +1420,12 @@ jfmt_fmt_extern_rust: fn(f: ^JetFmt, block: ExternRustBlock) {
     jfmt_write(^f, "{{")
     jfmt_newline(^f)
     f.indent += 1
-    loop ef in block.functions { jfmt_fmt_extern_fn(^f, ef) }
+    loop ef in block.functions { jfmt_fmt_extern_fn(tables, own, ^f, ef) }
     f.indent -= 1
     jfmt_end_block(^f)
 }
 
-jfmt_fmt_extern_fn: fn(f: ^JetFmt, ef: ExternFn) {
+jfmt_fmt_extern_fn: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, ef: ExternFn) {
     if ef.close == .Val(closer) { jfmt_write(^f, "#Close({closer.name}) ") }
     if ef.undo == .Val(inverse) { jfmt_write(^f, "#Undo({inverse.name}) ") }
     if ef.abi == .Val(abi) { jfmt_write(^f, "#ABI({abi.name}) ") }
@@ -1427,7 +1433,7 @@ jfmt_fmt_extern_fn: fn(f: ^JetFmt, ef: ExternFn) {
     jfmt_write(^f, ": fn")
     jfmt_write(^f, "(")
     param_source: jfmt_source_list_span_after(f, ef.name_span.end, JFMT_DELIM_PAREN)
-    jfmt_fmt_param_list(^f, ef.params, param_source)
+    jfmt_fmt_param_list(tables, own, ^f, ef.params, param_source)
     jfmt_write(^f, ")")
     if ef.return_type == .Val(ret) {
         if jfmt_is_unit_fallible_type(ret) { jfmt_fmt_unit_fallible_return(^f, ret) } else {
@@ -1442,13 +1448,13 @@ jfmt_fmt_extern_fn: fn(f: ^JetFmt, ef: ExternFn) {
     jfmt_newline(^f)
 }
 
-jfmt_fmt_test: fn(f: ^JetFmt, t: TestDef) {
+jfmt_fmt_test: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, t: TestDef) {
     // A property test's `#Pre(condition, message)` lines head it.
     loop clause in t.pre {
         jfmt_write(^f, "#Pre(")
-        jfmt_fmt_expr(^f, clause.cond, JFMT_PREC_OR_FALLBACK)
+        jfmt_fmt_expr(tables, own, ^f, clause.cond, JFMT_PREC_OR_FALLBACK)
         jfmt_write(^f, ", ")
-        jfmt_fmt_expr(^f, clause.message_expr, JFMT_PREC_OR_FALLBACK)
+        jfmt_fmt_expr(tables, own, ^f, clause.message_expr, JFMT_PREC_OR_FALLBACK)
         jfmt_write(^f, ")")
         jfmt_newline(^f)
     }
@@ -1463,7 +1469,7 @@ jfmt_fmt_test: fn(f: ^JetFmt, t: TestDef) {
             // sema_trait_law_empty) writes only the arguments it has.
             ^listed: true
             if {
-                t.name_expr == .Val(name) -> jfmt_fmt_expr(^f, name, JFMT_PREC_OR_FALLBACK)
+                t.name_expr == .Val(name) -> jfmt_fmt_expr(tables, own, ^f, name, JFMT_PREC_OR_FALLBACK)
                 t.name == .Val(name) -> {
                     jfmt_write(^f, "\"")
                     jfmt_write(^f, name.replace("\\", "\\\\").replace("\"", "\\\""))
@@ -1476,13 +1482,13 @@ jfmt_fmt_test: fn(f: ^JetFmt, t: TestDef) {
                 listed = true
                 jfmt_write(^f, "faults")
                 jfmt_write(^f, ": ")
-                jfmt_fmt_expr(^f, faults, JFMT_PREC_OR_FALLBACK)
+                jfmt_fmt_expr(tables, own, ^f, faults, JFMT_PREC_OR_FALLBACK)
             }
             if t.expected_fail_expr == .Val(expected_fail) {
                 if listed { jfmt_write(^f, ", ") }
                 jfmt_write(^f, "expected_fail")
                 jfmt_write(^f, ": ")
-                jfmt_fmt_expr(^f, expected_fail, JFMT_PREC_OR_FALLBACK)
+                jfmt_fmt_expr(tables, own, ^f, expected_fail, JFMT_PREC_OR_FALLBACK)
             }
             jfmt_write(^f, ")")
         }
@@ -1492,13 +1498,13 @@ jfmt_fmt_test: fn(f: ^JetFmt, t: TestDef) {
                 if t.faults_expr == .Val(faults) {
                     jfmt_write(^f, "faults")
                     jfmt_write(^f, ": ")
-                    jfmt_fmt_expr(^f, faults, JFMT_PREC_OR_FALLBACK)
+                    jfmt_fmt_expr(tables, own, ^f, faults, JFMT_PREC_OR_FALLBACK)
                 }
                 if t.expected_fail_expr == .Val(expected_fail) {
                     if t.faults_expr != None { jfmt_write(^f, ", ") }
                     jfmt_write(^f, "expected_fail")
                     jfmt_write(^f, ": ")
-                    jfmt_fmt_expr(^f, expected_fail, JFMT_PREC_OR_FALLBACK)
+                    jfmt_fmt_expr(tables, own, ^f, expected_fail, JFMT_PREC_OR_FALLBACK)
                 }
                 jfmt_write(^f, ")")
             }
@@ -1507,7 +1513,7 @@ jfmt_fmt_test: fn(f: ^JetFmt, t: TestDef) {
             jfmt_write(^f, ": fn")
             jfmt_write(^f, "(")
             param_source: jfmt_source_list_span_after(f, t.name_span.end, JFMT_DELIM_PAREN)
-            jfmt_fmt_param_list(^f, t.params, param_source)
+            jfmt_fmt_param_list(tables, own, ^f, t.params, param_source)
             jfmt_write(^f, ")")
         }
     }
@@ -1515,7 +1521,7 @@ jfmt_fmt_test: fn(f: ^JetFmt, t: TestDef) {
     jfmt_write(^f, "{{")
     jfmt_newline(^f)
     f.indent += 1
-    jfmt_fmt_block_stmts(^f, t.body)
+    jfmt_fmt_block_stmts(tables, own, ^f, t.body)
     f.indent -= 1
     jfmt_end_block(^f)
 }
@@ -1539,8 +1545,8 @@ jfmt_fmt_written_privacy: fn(f: ^JetFmt, is_pub: Bool, name_start_value: Int) {
     if privacy.len() > 0 { jfmt_write(^f, privacy) }
 }
 
-jfmt_fmt_distinct: fn(f: ^JetFmt, d: DistinctDef) {
-    jfmt_fmt_type_markers(^f, d.type_markers, true)
+jfmt_fmt_distinct: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, d: DistinctDef) {
+    jfmt_fmt_type_markers(tables, own, ^f, d.type_markers, true)
     jfmt_fmt_written_privacy(^f, d.is_pub, d.name_span.start)
     jfmt_write(^f, d.name)
     is_wrapper: jfmt_src_text(f, d.name_span.end, d.base_span.start).contains("Distinct<")
@@ -1556,7 +1562,7 @@ jfmt_fmt_distinct: fn(f: ^JetFmt, d: DistinctDef) {
     }
 }
 
-jfmt_fmt_type_alias: fn(f: ^JetFmt, a: TypeAliasDef) {
+jfmt_fmt_type_alias: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, a: TypeAliasDef) {
     jfmt_fmt_written_privacy(^f, a.is_pub, a.name_span.start)
     jfmt_write(^f, a.name)
     type_source: jfmt_source_list_span_after(f, a.name_span.end, JFMT_DELIM_ANGLE)
@@ -1571,7 +1577,7 @@ jfmt_fmt_type_alias: fn(f: ^JetFmt, a: TypeAliasDef) {
         if index > 0 { jfmt_write(^f, " else") }
         if choice.cond == .Val(cond) {
             jfmt_write(^f, " if ")
-            jfmt_fmt_expr(^f, cond, JFMT_PREC_OR_FALLBACK)
+            jfmt_fmt_expr(tables, own, ^f, cond, JFMT_PREC_OR_FALLBACK)
         }
         jfmt_write(^f, " {{ ")
         jfmt_fmt_type_at(^f, choice.target, Val(choice.target_span))
@@ -1624,24 +1630,24 @@ jfmt_fmt_type_params: fn(f: ^JetFmt, params: [TypeParam], source: JetFmtSourceLi
     jfmt_write(^f, ">")
 }
 
-jfmt_marker_call_arg_span: fn(argument: MarkerCallArg) -> Span {
+jfmt_marker_call_arg_span: fn(tables: ASTTables, own: ASTTables, argument: MarkerCallArg) -> Span {
     if argument == {
-        .Expr(value) -> expr_span(value)
+        .Expr(value) -> ast_over_expr_span(tables, own, value)
         .EffectRow(_, span) -> span
     }
 }
 
 // –8: render one applied rule.
-jfmt_fmt_marker: fn(f: ^JetFmt, m: Marker) {
+jfmt_fmt_marker: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, m: Marker) {
     if m.negated { jfmt_write(^f, "!") }
     jfmt_write(^f, m.name)
-    jfmt_fmt_marker_args(^f, m)
+    jfmt_fmt_marker_args(tables, own, ^f, m)
 }
 
 // A marker written as a line of a declaration's body: `#X: true` with no
 // arguments, `#X: false` when signed, `#X: v` for one unlabeled name
 // path, string or number, else `#X: (args)`.
-jfmt_fmt_inbody_marker: fn(f: ^JetFmt, m: Marker) {
+jfmt_fmt_inbody_marker: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, m: Marker) {
     jfmt_write(^f, "#")
     jfmt_write(^f, m.name)
     jfmt_write(^f, ": ")
@@ -1653,23 +1659,23 @@ jfmt_fmt_inbody_marker: fn(f: ^JetFmt, m: Marker) {
         jfmt_write(^f, "true")
         return
     }
-    if parser_marker_has_simple_value(m) {
-        jfmt_fmt_marker_call_arg(^f, m.args[0])
+    if parser_marker_has_simple_value(tables, own, m) {
+        jfmt_fmt_marker_call_arg(tables, own, ^f, m.args[0])
         return
     }
-    jfmt_fmt_marker_args(^f, m)
+    jfmt_fmt_marker_args(tables, own, ^f, m)
 }
 
 // The `(args)` of a marker, nothing when it has none. An in-body line's
 // arguments start after its `:`, which the source lookup skips.
-jfmt_fmt_marker_args: fn(f: ^JetFmt, m: Marker) {
+jfmt_fmt_marker_args: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, m: Marker) {
     if m.args.len() > 0 {
         jfmt_write(^f, "(")
         source: jfmt_source_list_span_after(f, m.name_span.end, JFMT_DELIM_PAREN)
         multiline: jfmt_comma_begin(^f, m.args.len(), source)
         loop index in 0..<m.args.len() {
             argument: m.args[index]
-            argument_span: jfmt_marker_call_arg_span(argument)
+            argument_span: jfmt_marker_call_arg_span(tables, own, argument)
             jfmt_comma_before(^f, index, multiline, argument_span.start)
             if index < m.arg_labels.len() {
                 if m.arg_labels[index] == .Val(label) {
@@ -1680,7 +1686,7 @@ jfmt_fmt_marker_args: fn(f: ^JetFmt, m: Marker) {
             // An argument whose answer is required while building keeps its `#run { … }`.
             required: [loop position in m.required if position == index { position }]
             if required.len() > 0 { jfmt_write(^f, "#run {{ ") }
-            jfmt_fmt_marker_call_arg(^f, argument)
+            jfmt_fmt_marker_call_arg(tables, own, ^f, argument)
             if required.len() > 0 { jfmt_write(^f, " }}") }
             jfmt_comma_after(^f, multiline, argument_span.end)
         }
@@ -1689,9 +1695,9 @@ jfmt_fmt_marker_args: fn(f: ^JetFmt, m: Marker) {
     }
 }
 
-jfmt_fmt_marker_call_arg: fn(f: ^JetFmt, argument: MarkerCallArg) {
+jfmt_fmt_marker_call_arg: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, argument: MarkerCallArg) {
     if argument == {
-        .Expr(value) -> { jfmt_fmt_expr(^f, value, JFMT_PREC_OR_FALLBACK) }
+        .Expr(value) -> { jfmt_fmt_expr(tables, own, ^f, value, JFMT_PREC_OR_FALLBACK) }
         .EffectRow(effects, span) -> {
             jfmt_write(^f, "-[")
             row_source: jfmt_source_list_span_after(f, span.start, JFMT_DELIM_BRACKET)
@@ -1703,55 +1709,55 @@ jfmt_fmt_marker_call_arg: fn(f: ^JetFmt, argument: MarkerCallArg) {
 
 // Render the declaration's one applied-rule group. A lone rule may
 // use `#A`; multiple rules use `#[A, B]`.
-jfmt_fmt_type_markers: fn(f: ^JetFmt, markers: [Marker], lone_hash_ok: Bool) {
+jfmt_fmt_type_markers: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, markers: [Marker], lone_hash_ok: Bool) {
     if markers.len() == 0 {
         return
     }
     if markers.len() == 1 && !lone_hash_ok {
         jfmt_write(^f, "#")
-        jfmt_fmt_marker(^f, markers[0])
+        jfmt_fmt_marker(tables, own, ^f, markers[0])
         jfmt_write(^f, " ")
         return
     }
-    jfmt_fmt_marker_group(^f, markers, "#", lone_hash_ok)
+    jfmt_fmt_marker_group(tables, own, ^f, markers, "#", lone_hash_ok)
 }
 
 // The inline `[A, B]` list of one marker group (without its sigil).
-jfmt_fmt_marker_list: fn(f: ^JetFmt, markers: [Marker], source: JetFmtSourceList?) {
+jfmt_fmt_marker_list: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, markers: [Marker], source: JetFmtSourceList?) {
     multiline: jfmt_comma_begin(^f, markers.len(), source)
     loop index in 0..<markers.len() {
         jfmt_comma_before(^f, index, multiline, markers[index].span.start)
-        jfmt_fmt_marker(^f, markers[index])
+        jfmt_fmt_marker(tables, own, ^f, markers[index])
         jfmt_comma_after(^f, multiline, markers[index].span.end)
     }
     jfmt_comma_end(^f, multiline, source)
 }
 
 // One marker-list group on a single plane. `sigil` is `"@"` or `"#"`.
-jfmt_fmt_marker_group: fn(f: ^JetFmt, markers: [Marker], sigil: String, lone_ok: Bool) {
+jfmt_fmt_marker_group: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, markers: [Marker], sigil: String, lone_ok: Bool) {
     if markers.len() == 0 {
         return
     }
     if markers.len() == 1 && lone_ok {
         jfmt_write(^f, sigil)
-        jfmt_fmt_marker(^f, markers[0])
+        jfmt_fmt_marker(tables, own, ^f, markers[0])
         jfmt_newline(^f)
         return
     }
     jfmt_write(^f, sigil)
     jfmt_write(^f, "[")
     group_source: jfmt_source_marker_group_span(f, markers[0].name_span.start)
-    jfmt_fmt_marker_list(^f, markers, group_source)
+    jfmt_fmt_marker_list(tables, own, ^f, markers, group_source)
     jfmt_write(^f, "]")
     jfmt_newline(^f)
 }
 
-jfmt_fmt_trait_impl_block: fn(f: ^JetFmt, block: TraitImplBlock) {
+jfmt_fmt_trait_impl_block: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, block: TraitImplBlock) {
     // The block is a body member like any other, so its own leading comments
     // belong before `impl`, not inside the braces where the first method's
     // `emit_leading` would otherwise flush them.
     jfmt_emit_leading(^f, block.trait_span.start)
-    jfmt_fmt_above_markers(^f, block.markers)
+    jfmt_fmt_above_markers(tables, own, ^f, block.markers)
     jfmt_write(^f, "impl ")
     jfmt_write(^f, block.trait_name)
     jfmt_fmt_operator_head(^f, block.operator_rhs, block.operator_marker, block.markers)
@@ -1766,7 +1772,7 @@ jfmt_fmt_trait_impl_block: fn(f: ^JetFmt, block: TraitImplBlock) {
     jfmt_write(^f, " {{")
     jfmt_newline(^f)
     f.indent += 1
-    jfmt_fmt_impl_body(^f, block.assoc_type_impls, block.constants, block.methods, block.markers)
+    jfmt_fmt_impl_body(tables, own, ^f, block.assoc_type_impls, block.constants, block.methods, block.markers)
     f.indent -= 1
     jfmt_end_block(^f)
 }
@@ -1793,7 +1799,7 @@ jfmt_fmt_operator_head: fn(f: ^JetFmt, rhs: Type?, marker: OperatorMarker?, mark
 // Emit an `impl` body in authored order. `Name: Concrete` rows, `name: value`
 // constants and methods arrive in three vectors, so printing one vector and
 // then another moves a row the author wrote after a method.
-jfmt_fmt_impl_body: fn(f: ^JetFmt, assoc_types: [NamedType], constants: [ImplConstValue], methods: [Func], markers: [Marker]) {
+jfmt_fmt_impl_body: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, assoc_types: [NamedType], constants: [ImplConstValue], methods: [Func], markers: [Marker]) {
     ^members: [JetFmtMember]{}
     loop index in 0..<assoc_types.len() {
         members.push(JetFmtMember{kind: JFMT_MEMBER_ASSOC_TYPE, index: index, start: assoc_types[index].span.start})
@@ -1823,19 +1829,19 @@ jfmt_fmt_impl_body: fn(f: ^JetFmt, assoc_types: [NamedType], constants: [ImplCon
                 jfmt_fmt_type(^f, row.ty)
                 jfmt_write(^f, ",")
             }
-            member.kind == JFMT_MEMBER_MARKER -> { jfmt_fmt_marker_line(^f, markers[member.index]) }
+            member.kind == JFMT_MEMBER_MARKER -> { jfmt_fmt_marker_line(tables, own, ^f, markers[member.index]) }
             member.kind == JFMT_MEMBER_CONSTANT -> {
                 constant: constants[member.index]
                 jfmt_emit_leading_declaration(^f, constant.span.start)
                 jfmt_write(^f, constant.name)
                 jfmt_write(^f, ": ")
-                jfmt_fmt_expr(^f, constant.value, JFMT_PREC_OR_FALLBACK)
+                jfmt_fmt_expr(tables, own, ^f, constant.value, JFMT_PREC_OR_FALLBACK)
                 jfmt_write(^f, ",")
             }
             else -> {
                 method: methods[member.index]
                 jfmt_emit_leading_declaration(^f, method.name_span.start)
-                jfmt_fmt_func(^f, method, false)
+                jfmt_fmt_func(tables, own, ^f, method, false)
             }
         }
     }
@@ -1844,11 +1850,11 @@ jfmt_fmt_impl_body: fn(f: ^JetFmt, assoc_types: [NamedType], constants: [ImplCon
 // The rows that keep the established readable layout on their own line above
 // `fn`, the web bridge `#Export(wasm)` among them (`#Export(c)` stays on the
 // `fn` line).
-jfmt_callable_marker_needs_line_break: fn(marker: Marker) -> Bool {
+jfmt_callable_marker_needs_line_break: fn(tables: ASTTables, own: ASTTables, marker: Marker) -> Bool {
     name: marker.name
     if name == "Export" {
         if marker.args.len() == 1 && marker.args[0] == .Expr(value) {
-            if value == .Ident(argument, _, _) { return argument == "wasm" }
+            if parser_ident_view(tables, own, value) == .Val(word) { return word.name == "wasm" }
         }
         return false
     }
@@ -1874,23 +1880,23 @@ jfmt_empty_body_inline: fn(f: JetFmt, span: Span) -> Bool {
 // The markers written above a function or a trait method signature: one
 // marker before `fn` on its line, unless it is one that keeps its own line,
 // and several as one list.
-jfmt_fmt_callable_markers: fn(f: ^JetFmt, markers: [Marker]) {
+jfmt_fmt_callable_markers: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, markers: [Marker]) {
     above: jfmt_above_markers(markers)
     if {
         above.len() == 1 -> {
             jfmt_write(^f, "#")
-            jfmt_fmt_marker(^f, above[0])
-            if jfmt_callable_marker_needs_line_break(above[0]) { jfmt_newline(^f) } else {
+            jfmt_fmt_marker(tables, own, ^f, above[0])
+            if jfmt_callable_marker_needs_line_break(tables, own, above[0]) { jfmt_newline(^f) } else {
                 jfmt_write(^f, " ")
             }
         }
-        above.len() > 1 -> { jfmt_fmt_marker_group(^f, above, "#", false) }
+        above.len() > 1 -> { jfmt_fmt_marker_group(tables, own, ^f, above, "#", false) }
     }
 }
 
 // `entry`: a top-level `run`, which may be the program entry.
-jfmt_fmt_func: fn(f: ^JetFmt, func: Func, entry: Bool) {
-    jfmt_fmt_callable_markers(^f, func.markers)
+jfmt_fmt_func: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, func: Func, entry: Bool) {
+    jfmt_fmt_callable_markers(tables, own, ^f, func.markers)
     // (card #2789), respelled by preserve
     // the build-time callable mark on capability constructors. It sits after
     // any markers, directly before `fn`, exactly where `method_in_type` reads it.
@@ -1911,7 +1917,11 @@ jfmt_fmt_func: fn(f: ^JetFmt, func: Func, entry: Bool) {
     jfmt_write(^f, "(")
     ^head_written: false
     if func.head_pattern == .Val(head) {
-        if head == .Variant(variant, bindings, _, pattern_span) {
+        if ast_over_pattern_kind(tables, own, head) == .Variant {
+            variant_view: ast_over_pattern_variant(tables, own, head)
+            variant: variant_view.variant
+            bindings: variant_view.bindings
+            pattern_span: variant_view.span
             head_written = true
             jfmt_write(^f, variant)
             if bindings.len() > 0 {
@@ -1921,7 +1931,7 @@ jfmt_fmt_func: fn(f: ^JetFmt, func: Func, entry: Bool) {
                 loop index in 0..<func.params.len() {
                     param: func.params[index]
                     jfmt_comma_before(^f, index, multiline, param.name_span.start)
-                    jfmt_fmt_param(^f, param)
+                    jfmt_fmt_param(tables, own, ^f, param)
                     jfmt_comma_after(^f, multiline, param.name_span.end)
                 }
                 jfmt_comma_end(^f, multiline, binding_source)
@@ -1931,7 +1941,7 @@ jfmt_fmt_func: fn(f: ^JetFmt, func: Func, entry: Bool) {
     }
     if !head_written {
         param_source: jfmt_source_list_span_after(f, func.name_span.end, JFMT_DELIM_PAREN)
-        jfmt_fmt_param_list(^f, func.params, param_source)
+        jfmt_fmt_param_list(tables, own, ^f, func.params, param_source)
     }
     jfmt_write(^f, ")")
     // The program entry's `run` that writes no contract keeps the `Err`
@@ -1982,7 +1992,7 @@ jfmt_fmt_func: fn(f: ^JetFmt, func: Func, entry: Bool) {
     // in the marker line and is written with no body at all.
     loop marker in func.markers {
         if marker.name == "Import" && !marker.negated {
-            if parser_marker_spells_service_import(marker) {
+            if parser_marker_spells_service_import(tables, own, marker) {
                 return
             }
             if marker.ct == .Val(fact) && fact == .Str(symbol) {
@@ -2017,7 +2027,7 @@ jfmt_fmt_func: fn(f: ^JetFmt, func: Func, entry: Bool) {
         // Marker lines keep the body expanded, each where it was written.
         jfmt_newline(^f)
         f.indent += 1
-        jfmt_fmt_block_lines(^f, func.body, inside)
+        jfmt_fmt_block_lines(tables, own, ^f, func.body, inside)
         f.indent -= 1
         jfmt_end_block(^f)
         f.expected_return_type = saved_return_type
@@ -2030,9 +2040,9 @@ jfmt_fmt_func: fn(f: ^JetFmt, func: Func, entry: Bool) {
     }
     // A one-line `fn` body the author wrote inline survives, and so does a
     // body written as fields.
-    if func.body.len() == 1 && func.body[0] == .Expr(value) && jfmt_is_record_body(f, value, parser_return_type_has_value(func.return_type)) {
-        jfmt_fmt_record_body(^f, value)
-    } else { jfmt_fmt_body(^f, func.body) }
+    if func.body.len() == 1 && ast_over_stmt_kind(tables, own, func.body[0]) == .Expr && jfmt_is_record_body(tables, own, f, ast_over_stmt_expr(tables, own, func.body[0]).expr, parser_return_type_has_value(func.return_type)) {
+        jfmt_fmt_record_body(tables, own, ^f, ast_over_stmt_expr(tables, own, func.body[0]).expr)
+    } else { jfmt_fmt_body(tables, own, ^f, func.body) }
     f.expected_return_type = saved_return_type
 }
 
@@ -2065,7 +2075,7 @@ JetFmtParamEntry: struct {
 // Reprint a parameter list with its zone separators. `/` goes
 // after the last positional-only parameter, `*` before the first label-only
 // one, so the printed form re-parses to the same zones.
-jfmt_fmt_param_list: fn(f: ^JetFmt, params: [Param], source: JetFmtSourceList?) {
+jfmt_fmt_param_list: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, params: [Param], source: JetFmtSourceList?) {
     ^entries: [JetFmtParamEntry]{}
     ^star_done: false
     loop index in 0..<params.len() {
@@ -2084,7 +2094,7 @@ jfmt_fmt_param_list: fn(f: ^JetFmt, params: [Param], source: JetFmtSourceList?) 
     loop index in 0..<entries.len() {
         entry: entries[index]
         jfmt_comma_before(^f, index, multiline, entry.span.start)
-        if entry.param >= 0 { jfmt_fmt_param(^f, params[entry.param]) } else {
+        if entry.param >= 0 { jfmt_fmt_param(tables, own, ^f, params[entry.param]) } else {
             jfmt_write(^f, entry.zone)
         }
         jfmt_comma_after(^f, multiline, entry.span.end)
@@ -2092,9 +2102,9 @@ jfmt_fmt_param_list: fn(f: ^JetFmt, params: [Param], source: JetFmtSourceList?) 
     jfmt_comma_end(^f, multiline, source)
 }
 
-jfmt_fmt_param: fn(f: ^JetFmt, p: Param) {
+jfmt_fmt_param: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, p: Param) {
     param_start: if p.public_label == .Val(label) { label.span.start } else { p.name_span.start }
-    jfmt_fmt_rules_before(^f, RuleSite.Parameter, param_start)
+    jfmt_fmt_rules_before(tables, own, ^f, RuleSite.Parameter, param_start)
     if p.root {
         jfmt_write(^f, "#")
         jfmt_write(^f, "Root")
@@ -2166,7 +2176,7 @@ jfmt_fmt_param: fn(f: ^JetFmt, p: Param) {
     if p.default == .Val(default) {
         jfmt_write(^f, "{{")
         if p.default_run { jfmt_write(^f, "#run ") }
-        jfmt_fmt_expr(^f, default, JFMT_PREC_OR_FALLBACK)
+        jfmt_fmt_expr(tables, own, ^f, default, JFMT_PREC_OR_FALLBACK)
         jfmt_write(^f, "}}")
     }
 }
@@ -2312,7 +2322,7 @@ jfmt_fmt_state_section: fn(f: ^JetFmt, state: StateDecl) {
 
 // Print one type-body member. `derives_decode` is the type-level `Decode`
 // fact a field's type spelling depends on.
-jfmt_fmt_type_body_member: fn(f: ^JetFmt, member: JetFmtMember, body: JetFmtTypeBody, derives_decode: Bool) {
+jfmt_fmt_type_body_member: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, member: JetFmtMember, body: JetFmtTypeBody, derives_decode: Bool) {
     if {
         member.kind == JFMT_MEMBER_STATE -> {
             state: body.state ?? return
@@ -2322,24 +2332,24 @@ jfmt_fmt_type_body_member: fn(f: ^JetFmt, member: JetFmtMember, body: JetFmtType
             field: body.fields[member.index]
             jfmt_emit_leading_declaration(^f, field.name_span.start)
             skipped: codable_skips(field.serde_markers) || codable_flattens(field.serde_markers)
-            jfmt_fmt_field(^f, field, derives_decode && !skipped)
+            jfmt_fmt_field(tables, own, ^f, field, derives_decode && !skipped)
             jfmt_write(^f, ",")
-            jfmt_emit_trailing(^f, jfmt_field_source_end(field))
+            jfmt_emit_trailing(^f, jfmt_field_source_end(tables, own, field))
         }
         member.kind == JFMT_MEMBER_CLI_BINDING -> {
             binding: body.cli_bindings[member.index]
             jfmt_emit_leading_declaration(^f, binding.name_span.start)
-            jfmt_fmt_cli_binding(^f, binding)
+            jfmt_fmt_cli_binding(tables, own, ^f, binding)
             jfmt_write(^f, ",")
-            jfmt_emit_trailing(^f, expr_span(binding.target).end)
+            jfmt_emit_trailing(^f, ast_over_expr_span(tables, own, binding.target).end)
         }
         member.kind == JFMT_MEMBER_TRAIT_IMPL -> {
-            jfmt_fmt_trait_impl_block(^f, body.trait_impls[member.index])
+            jfmt_fmt_trait_impl_block(tables, own, ^f, body.trait_impls[member.index])
         }
         member.kind == JFMT_MEMBER_METHOD -> {
             method: body.methods[member.index]
             jfmt_emit_leading_declaration(^f, method.name_span.start)
-            jfmt_fmt_func(^f, method, false)
+            jfmt_fmt_func(tables, own, ^f, method, false)
         }
         member.kind == JFMT_MEMBER_VALIDATE -> {
             jfmt_emit_leading(^f, member.start)
@@ -2349,17 +2359,17 @@ jfmt_fmt_type_body_member: fn(f: ^JetFmt, member: JetFmtMember, body: JetFmtType
                 // An authored `validate { }` is still a block the program
                 // contains; `fmt_body` would render it as a blank line between
                 // the braces.
-                jfmt_fmt_body(^f, body.validate_body)
+                jfmt_fmt_body(tables, own, ^f, body.validate_body)
             }
         }
-        member.kind == JFMT_MEMBER_MARKER -> { jfmt_fmt_marker_line(^f, body.markers[member.index]) }
+        member.kind == JFMT_MEMBER_MARKER -> { jfmt_fmt_marker_line(tables, own, ^f, body.markers[member.index]) }
         member.kind == JFMT_MEMBER_MARKER_IMPL -> {
             declaration: body.marker ?? return
-            jfmt_fmt_marker_impl(^f, declaration, body.trait_impls, body.methods, member.start, body.marker_expand_span)
+            jfmt_fmt_marker_impl(tables, own, ^f, declaration, body.trait_impls, body.methods, member.start, body.marker_expand_span)
         }
         member.kind == JFMT_MEMBER_EFFECT_IMPL -> {
             declared: body.effect_impl ?? return
-            jfmt_fmt_effect_impl(^f, declared)
+            jfmt_fmt_effect_impl(tables, own, ^f, declared)
         }
     }
 }
@@ -2370,7 +2380,7 @@ jfmt_fmt_type_body_member: fn(f: ^JetFmt, member: JetFmtMember, body: JetFmtType
 // declaration print here, without their sigil. A setting written twice keeps
 // both rows: sema reports the second (E0937), and the declaration holds only
 // the first, so the second comes from the block's generated `Marker` impl.
-jfmt_fmt_marker_impl: fn(f: ^JetFmt, declaration: MarkerDecl, impls: [TraitImplBlock], methods: [Func], start: Int, expand: Span?) {
+jfmt_fmt_marker_impl: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, declaration: MarkerDecl, impls: [TraitImplBlock], methods: [Func], start: Int, expand: Span?) {
     jfmt_emit_leading(^f, start)
     ^settings: [MarkerDeclParam]{}
     loop param in declaration.params {
@@ -2412,7 +2422,7 @@ jfmt_fmt_marker_impl: fn(f: ^JetFmt, declaration: MarkerDecl, impls: [TraitImplB
         jfmt_emit_leading(^f, setting.name_span.start)
         jfmt_write(^f, foundation_byte_text(setting.name.bytes(), 1, setting.name.bytes().len()))
         jfmt_write(^f, ": ")
-        jfmt_fmt_expr(^f, value, JFMT_PREC_OR_FALLBACK)
+        jfmt_fmt_expr(tables, own, ^f, value, JFMT_PREC_OR_FALLBACK)
         jfmt_write(^f, ",")
         rows += 1
     }
@@ -2421,7 +2431,7 @@ jfmt_fmt_marker_impl: fn(f: ^JetFmt, declaration: MarkerDecl, impls: [TraitImplB
         if members.len() > 0 { jfmt_emit_leading(^f, members[0].span.start) }
         jfmt_write(^f, "group: #[")
         group_source: if members.len() > 0 { jfmt_source_marker_group_span(f, members[0].name_span.start) } else { JetFmtSourceList?{None} }
-        jfmt_fmt_marker_list(^f, members, group_source)
+        jfmt_fmt_marker_list(tables, own, ^f, members, group_source)
         jfmt_write(^f, "],")
         rows += 1
     }
@@ -2430,7 +2440,7 @@ jfmt_fmt_marker_impl: fn(f: ^JetFmt, declaration: MarkerDecl, impls: [TraitImplB
             jfmt_newline(^f)
             jfmt_newline(^f)
         }
-        jfmt_fmt_marker_template(^f, declaration, expand)
+        jfmt_fmt_marker_template(tables, own, ^f, declaration, expand)
         rows += 1
     }
     if row == .Val(index) {
@@ -2439,7 +2449,7 @@ jfmt_fmt_marker_impl: fn(f: ^JetFmt, declaration: MarkerDecl, impls: [TraitImplB
             jfmt_newline(^f)
         }
         jfmt_emit_leading(^f, methods[index].span.start)
-        jfmt_fmt_func(^f, methods[index], false)
+        jfmt_fmt_func(tables, own, ^f, methods[index], false)
         rows += 1
     }
     if check == .Val(index) {
@@ -2447,7 +2457,7 @@ jfmt_fmt_marker_impl: fn(f: ^JetFmt, declaration: MarkerDecl, impls: [TraitImplB
             jfmt_newline(^f)
             jfmt_newline(^f)
         }
-        jfmt_fmt_marker_check(^f, methods[index])
+        jfmt_fmt_marker_check(tables, own, ^f, methods[index])
     }
     f.indent -= 1
     jfmt_end_block(^f)
@@ -2456,34 +2466,34 @@ jfmt_fmt_marker_impl: fn(f: ^JetFmt, declaration: MarkerDecl, impls: [TraitImplB
 // A marker's `check` rule as written: the struct method
 // parser_parse_marker_check made, without the result and the closing `None`
 // the parser gave it.
-jfmt_fmt_marker_check: fn(f: ^JetFmt, method: Func) {
+jfmt_fmt_marker_check: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, method: Func) {
     jfmt_emit_leading(^f, method.span.start)
     jfmt_write(^f, "check: fn(")
     param_source: jfmt_source_list_span_after(f, method.name_span.end, JFMT_DELIM_PAREN)
-    jfmt_fmt_param_list(^f, method.params, param_source)
+    jfmt_fmt_param_list(tables, own, ^f, method.params, param_source)
     jfmt_write(^f, ") {{")
     written: method.body.len() - 1
     if written <= 0 && jfmt_empty_body_inline(f, method.span) {
         jfmt_write(^f, "}}")
         return
     }
-    jfmt_fmt_body(^f, method.body[0..<written])
+    jfmt_fmt_body(tables, own, ^f, method.body[0..<written])
 }
 
 // `impl Trait.Derive { expand: fn(target: Target) { … } }`: the block holds
 // only the template.
-jfmt_fmt_derive_impl: fn(f: ^JetFmt, declaration: MarkerDecl) {
+jfmt_fmt_derive_impl: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, declaration: MarkerDecl) {
     jfmt_emit_leading(^f, declaration.span.start)
     jfmt_write(^f, "impl {declaration.name}.Derive {{")
     jfmt_newline(^f)
     f.indent += 1
-    jfmt_fmt_marker_template(^f, declaration, None)
+    jfmt_fmt_marker_template(tables, own, ^f, declaration, None)
     f.indent -= 1
     jfmt_end_block(^f)
 }
 
 // A marker's or a derive's `expand` template, its row and its body.
-jfmt_fmt_marker_template: fn(f: ^JetFmt, declaration: MarkerDecl, expand: Span?) {
+jfmt_fmt_marker_template: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, declaration: MarkerDecl, expand: Span?) {
     template: declaration.body ?? return
     if expand == .Val(span) { jfmt_emit_leading(^f, span.start) }
     signature: if declaration.is_derive { "expand: fn(target: Target) " } else { "expand: fn(self, target: Target) " }
@@ -2497,7 +2507,7 @@ jfmt_fmt_marker_template: fn(f: ^JetFmt, declaration: MarkerDecl, expand: Span?)
     jfmt_write(^f, "{{")
     jfmt_newline(^f)
     f.indent += 1
-    jfmt_fmt_derive_body_items(^f, template)
+    jfmt_fmt_derive_body_items(tables, own, ^f, template)
     f.indent -= 1
     if expand == .Val(span) { jfmt_emit_leading(^f, span.end) }
     jfmt_end_template_block(^f)
@@ -2506,7 +2516,7 @@ jfmt_fmt_marker_template: fn(f: ^JetFmt, declaration: MarkerDecl, expand: Span?)
 // `impl Effect { … }` in a struct or enum body: empty, or a package
 // effect's `parent: Name`, its one `irreversible: fn(self) -> Bool` method
 // and a toolchain effect's `expert` method on one line each.
-jfmt_fmt_effect_impl: fn(f: ^JetFmt, declared: EffectImpl) {
+jfmt_fmt_effect_impl: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, declared: EffectImpl) {
     jfmt_emit_leading(^f, declared.span.start)
     if declared.irreversible == None && declared.expert == None && declared.access == None && declared.parent == None {
         jfmt_write(^f, "impl Effect {{}}")
@@ -2523,21 +2533,21 @@ jfmt_fmt_effect_impl: fn(f: ^JetFmt, declared: EffectImpl) {
     if declared.irreversible == .Val(body) {
         if declared.method_span == .Val(span) { jfmt_emit_leading(^f, span.start) }
         jfmt_write(^f, "irreversible: fn(self) -> Bool {{ ")
-        jfmt_fmt_expr(^f, body, JFMT_PREC_OR_FALLBACK)
+        jfmt_fmt_expr(tables, own, ^f, body, JFMT_PREC_OR_FALLBACK)
         jfmt_write(^f, " }}")
         if declared.expert != None || declared.access != None { jfmt_newline(^f) }
     }
     if declared.expert == .Val(body) {
         if declared.expert_span == .Val(span) { jfmt_emit_leading(^f, span.start) }
         jfmt_write(^f, "expert: fn(self) -> Bool {{ ")
-        jfmt_fmt_expr(^f, body, JFMT_PREC_OR_FALLBACK)
+        jfmt_fmt_expr(tables, own, ^f, body, JFMT_PREC_OR_FALLBACK)
         jfmt_write(^f, " }}")
         if declared.access != None { jfmt_newline(^f) }
     }
     if declared.access == .Val(body) {
         if declared.access_span == .Val(span) { jfmt_emit_leading(^f, span.start) }
         jfmt_write(^f, "access: fn(self) -> EffectAccess {{ ")
-        jfmt_fmt_expr(^f, body, JFMT_PREC_OR_FALLBACK)
+        jfmt_fmt_expr(tables, own, ^f, body, JFMT_PREC_OR_FALLBACK)
         jfmt_write(^f, " }}")
     }
     f.indent -= 1
@@ -2554,7 +2564,7 @@ jfmt_item_prints_inside_type: fn(items: [Item], index: Int) -> Bool {
 // Emit a source-ordered type-body member list. `preceded` says whether the
 // body already printed something this list must be separated from (an enum's
 // variant list).
-jfmt_fmt_type_body_members: fn(f: ^JetFmt, members: [JetFmtMember], body: JetFmtTypeBody, derives_decode: Bool, preceded: Bool) {
+jfmt_fmt_type_body_members: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, members: [JetFmtMember], body: JetFmtTypeBody, derives_decode: Bool, preceded: Bool) {
     loop position in 0..<members.len() {
         member: members[position]
         if position > 0 || preceded {
@@ -2562,15 +2572,15 @@ jfmt_fmt_type_body_members: fn(f: ^JetFmt, members: [JetFmtMember], body: JetFmt
             compact_pair: position > 0 && jfmt_member_is_compact(members[position - 1]) && jfmt_member_is_compact(member)
             if !compact_pair { jfmt_newline(^f) }
         }
-        jfmt_fmt_type_body_member(^f, member, body, derives_decode)
+        jfmt_fmt_type_body_member(tables, own, ^f, member, body, derives_decode)
     }
 }
 
-jfmt_fmt_struct: fn(f: ^JetFmt, s: StructDef) {
+jfmt_fmt_struct: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, s: StructDef) {
     // The retained registry marker nodes are the sole
     // formatter input. Typed flags remain for sema/codegen only.
     lone_hash_ok: s.layout == None && !s.is_published_schema && !s.is_single_use && !s.is_must_use
-    jfmt_fmt_type_markers(^f, jfmt_above_markers(s.type_markers), lone_hash_ok)
+    jfmt_fmt_type_markers(tables, own, ^f, jfmt_above_markers(s.type_markers), lone_hash_ok)
     jfmt_fmt_written_privacy(^f, s.is_pub, s.name_span.start)
     jfmt_write(^f, s.name)
     jfmt_write(^f, ": struct")
@@ -2619,7 +2629,7 @@ jfmt_fmt_struct: fn(f: ^JetFmt, s: StructDef) {
             if position > 0 { jfmt_write(^f, ", ") }
             field: s.fields[member.index]
             skipped: codable_skips(field.serde_markers) || codable_flattens(field.serde_markers)
-            jfmt_fmt_field(^f, field, derives_decode && !skipped)
+            jfmt_fmt_field(tables, own, ^f, field, derives_decode && !skipped)
         }
         jfmt_write(^f, " }}")
         return
@@ -2628,7 +2638,7 @@ jfmt_fmt_struct: fn(f: ^JetFmt, s: StructDef) {
     jfmt_newline(^f)
     f.indent += 1
     body: JetFmtTypeBody{state: s.state, fields: s.fields, cli_bindings: s.cli_bindings, trait_impls: s.trait_impls, methods: s.methods, validate_body: s.validate_block, marker: s.marker, marker_expand_span: s.marker_expand_span, effect_impl: s.effect_impl, markers: s.type_markers}
-    jfmt_fmt_type_body_members(^f, jfmt_sort_members(members), body, derives_decode, false)
+    jfmt_fmt_type_body_members(tables, own, ^f, jfmt_sort_members(members), body, derives_decode, false)
     f.indent -= 1
     jfmt_end_block(^f)
 }
@@ -2664,11 +2674,11 @@ jfmt_source_body_is_one_line: fn(f: JetFmt, after: Int) -[]> Bool {
     !jfmt_source_span_multiline(f, body.span)
 }
 
-jfmt_fmt_enum: fn(f: ^JetFmt, e: EnumDef) {
+jfmt_fmt_enum: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, e: EnumDef) {
     // Type markers are retained nodes, not flag
     // reconstruction. The flags below remain semantic data only.
     lone_hash_ok: !e.is_single_use && !e.is_must_use
-    jfmt_fmt_type_markers(^f, jfmt_above_markers(e.type_markers), lone_hash_ok)
+    jfmt_fmt_type_markers(tables, own, ^f, jfmt_above_markers(e.type_markers), lone_hash_ok)
     jfmt_fmt_written_privacy(^f, e.is_pub, e.name_span.start)
     jfmt_write(^f, e.name)
     jfmt_write(^f, ": enum")
@@ -2687,7 +2697,7 @@ jfmt_fmt_enum: fn(f: ^JetFmt, e: EnumDef) {
     cases_only: e.fields.len() == 0 && !inside_marker && e.trait_impls.len() == 0 && e.methods.len() == 0 && e.effect_impl == None && !has_written_state
     if cases_only && jfmt_source_body_is_one_line(f, e.name_span.end) {
         jfmt_write(^f, " {{ ")
-        jfmt_fmt_enum_entries(^f, e, "", derives_decode, true)
+        jfmt_fmt_enum_entries(tables, own, ^f, e, "", derives_decode, true)
         jfmt_write(^f, " }}")
         return
     }
@@ -2701,9 +2711,9 @@ jfmt_fmt_enum: fn(f: ^JetFmt, e: EnumDef) {
             field: e.fields[index]
             jfmt_emit_leading_declaration(^f, field.name_span.start)
             skipped: codable_skips(field.serde_markers) || codable_flattens(field.serde_markers)
-            jfmt_fmt_field(^f, field, derives_decode && !skipped)
+            jfmt_fmt_field(tables, own, ^f, field, derives_decode && !skipped)
             jfmt_write(^f, ",")
-            jfmt_emit_trailing(^f, jfmt_field_source_end(field))
+            jfmt_emit_trailing(^f, jfmt_field_source_end(tables, own, field))
         }
         if e.variants.len() > 0 || e.groups.len() > 0 {
             jfmt_newline(^f)
@@ -2731,23 +2741,23 @@ jfmt_fmt_enum: fn(f: ^JetFmt, e: EnumDef) {
                         skip
                     }
                     jfmt_emit_leading_declaration(^f, marker.span.start)
-                    jfmt_fmt_marker_line(^f, marker)
+                    jfmt_fmt_marker_line(tables, own, ^f, marker)
                     jfmt_newline(^f)
                 }
                 previous = start
                 jfmt_emit_leading_declaration(^f, start)
-                jfmt_fmt_variant(^f, e.variants[index], derives_decode)
+                jfmt_fmt_variant(tables, own, ^f, e.variants[index], derives_decode)
                 jfmt_write(^f, ",")
-                jfmt_emit_trailing(^f, jfmt_variant_source_end(e.variants[index]))
+                jfmt_emit_trailing(^f, jfmt_variant_source_end(tables, own, e.variants[index]))
             }
         }
         else -> {
             loop marker in e.type_markers {
                 if !marker.inside || marker.span.start > first_variant { skip }
-                jfmt_fmt_marker_line(^f, marker)
+                jfmt_fmt_marker_line(tables, own, ^f, marker)
                 jfmt_newline(^f)
             }
-            jfmt_fmt_enum_entries(^f, e, "", derives_decode, false)
+            jfmt_fmt_enum_entries(tables, own, ^f, e, "", derives_decode, false)
         }
     }
     ^members: [JetFmtMember]{}
@@ -2769,7 +2779,7 @@ jfmt_fmt_enum: fn(f: ^JetFmt, e: EnumDef) {
         }
     }
     body: JetFmtTypeBody{state: e.state, fields: [Field]{}, cli_bindings: [CLICommandBinding]{}, trait_impls: e.trait_impls, methods: e.methods, validate_body: [Stmt]{}, effect_impl: e.effect_impl, markers: e.type_markers}
-    jfmt_fmt_type_body_members(^f, jfmt_sort_members(members), body, derives_decode, e.variants.len() > 0 || e.fields.len() > 0)
+    jfmt_fmt_type_body_members(tables, own, ^f, jfmt_sort_members(members), body, derives_decode, e.variants.len() > 0 || e.fields.len() > 0)
     f.indent -= 1
     jfmt_end_block(^f)
 }
@@ -2781,13 +2791,13 @@ jfmt_has_states_marker: fn(markers: [Marker]) -> Bool {
     false
 }
 
-jfmt_fmt_variant: fn(f: ^JetFmt, v: Variant, derives_decode: Bool) {
-    jfmt_fmt_variant_name_and_payload(^f, v, v.name, derives_decode)
+jfmt_fmt_variant: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, v: Variant, derives_decode: Bool) {
+    jfmt_fmt_variant_name_and_payload(tables, own, ^f, v, v.name, derives_decode)
 }
 
 // Where a case's own text ends in the source, before its comma.
-jfmt_variant_source_end: fn(v: Variant) -[]> Int {
-    if v.discriminant_expr == .Val(expr) { return expr_span(expr).end }
+jfmt_variant_source_end: fn(tables: ASTTables, own: ASTTables, v: Variant) -[]> Int {
+    if v.discriminant_expr == .Val(expr) { return ast_over_expr_span(tables, own, expr).end }
     if v.payload == {
         .Single(_, span) -> span.end
         .Named(fields) -> if fields.len() > 0 { fields[fields.len() - 1].ty_span.end } else { v.name_span.end }
@@ -2804,7 +2814,7 @@ JetFmtEnumEntry: struct {
 
 // The cases and case groups of `e` under `prefix`, each followed by `,` on
 // its own line, or separated by `, ` on one line.
-jfmt_fmt_enum_entries: fn(f: ^JetFmt, e: EnumDef, prefix: String, derives_decode: Bool, one_line: Bool) -[]> {
+jfmt_fmt_enum_entries: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, e: EnumDef, prefix: String, derives_decode: Bool, one_line: Bool) -[]> {
     loop (position, entry) in jfmt_enum_entries_at_prefix(e, prefix) {
         if position > 0 {
             if one_line { jfmt_write(^f, ", ") } else { jfmt_newline(^f) }
@@ -2813,7 +2823,7 @@ jfmt_fmt_enum_entries: fn(f: ^JetFmt, e: EnumDef, prefix: String, derives_decode
             entry.is_group -> {
                 g: e.groups[entry.index]
                 if !one_line { jfmt_emit_leading_declaration(^f, g.name_span.start) }
-                jfmt_fmt_enum_group(^f, e, g, derives_decode, one_line)
+                jfmt_fmt_enum_group(tables, own, ^f, e, g, derives_decode, one_line)
                 if !one_line {
                     jfmt_write(^f, ",")
                     jfmt_emit_trailing(^f, g.name_span.end)
@@ -2823,10 +2833,10 @@ jfmt_fmt_enum_entries: fn(f: ^JetFmt, e: EnumDef, prefix: String, derives_decode
                 v: e.variants[entry.index]
                 if !one_line { jfmt_emit_leading_declaration(^f, v.name_span.start) }
                 leaf: if prefix != "" && v.name.starts_with(prefix) { foundation_byte_text(v.name.bytes(), prefix.bytes().len(), v.name.bytes().len()) } else { v.name }
-                jfmt_fmt_variant_name_and_payload(^f, v, leaf, derives_decode)
+                jfmt_fmt_variant_name_and_payload(tables, own, ^f, v, leaf, derives_decode)
                 if !one_line {
                     jfmt_write(^f, ",")
-                    jfmt_emit_trailing(^f, jfmt_variant_source_end(v))
+                    jfmt_emit_trailing(^f, jfmt_variant_source_end(tables, own, v))
                 }
             }
         }
@@ -2835,35 +2845,35 @@ jfmt_fmt_enum_entries: fn(f: ^JetFmt, e: EnumDef, prefix: String, derives_decode
 
 // A case group stays on one line inside a one-line body, or when its own
 // source body is one line without comments.
-jfmt_fmt_enum_group: fn(f: ^JetFmt, e: EnumDef, g: EnumGroup, derives_decode: Bool, one_line: Bool) -[]> {
+jfmt_fmt_enum_group: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, e: EnumDef, g: EnumGroup, derives_decode: Bool, one_line: Bool) -[]> {
     jfmt_write(^f, jfmt_last_segment(g.path, "."))
     prefix: "{g.path}."
     if one_line || jfmt_source_body_is_one_line(f, g.name_span.end) {
         jfmt_write(^f, " {{ ")
-        jfmt_fmt_enum_entries(^f, e, prefix, derives_decode, true)
+        jfmt_fmt_enum_entries(tables, own, ^f, e, prefix, derives_decode, true)
         jfmt_write(^f, " }}")
         return
     }
     jfmt_write(^f, " {{")
     jfmt_newline(^f)
     f.indent += 1
-    jfmt_fmt_enum_entries(^f, e, prefix, derives_decode, false)
+    jfmt_fmt_enum_entries(tables, own, ^f, e, prefix, derives_decode, false)
     f.indent -= 1
     jfmt_end_block(^f)
 }
 
-jfmt_fmt_variant_name_and_payload: fn(f: ^JetFmt, v: Variant, name: String, derives_decode: Bool) {
+jfmt_fmt_variant_name_and_payload: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, v: Variant, name: String, derives_decode: Bool) {
     // Per-variant `#[Rename("x")]` markers sit inline before the name.
     if {
         v.serde_markers.len() == 1 -> {
             jfmt_write(^f, "#")
-            jfmt_fmt_marker(^f, v.serde_markers[0])
+            jfmt_fmt_marker(tables, own, ^f, v.serde_markers[0])
             jfmt_write(^f, " ")
         }
         v.serde_markers.len() > 1 -> {
             jfmt_write(^f, "#[")
             group_source: jfmt_source_marker_group_span(f, v.name_span.start)
-            jfmt_fmt_marker_list(^f, v.serde_markers, group_source)
+            jfmt_fmt_marker_list(tables, own, ^f, v.serde_markers, group_source)
             jfmt_write(^f, "] ")
         }
     }
@@ -2896,7 +2906,7 @@ jfmt_fmt_variant_name_and_payload: fn(f: ^JetFmt, v: Variant, name: String, deri
     if {
         v.discriminant_expr == .Val(expr) -> {
             jfmt_write(^f, " = ")
-            jfmt_fmt_expr(^f, expr, JFMT_PREC_OR_FALLBACK)
+            jfmt_fmt_expr(tables, own, ^f, expr, JFMT_PREC_OR_FALLBACK)
         }
         v.discriminant == .Val(value) -> { jfmt_write(^f, " = {value}") }
     }
@@ -2943,8 +2953,8 @@ jfmt_is_direct_child_path: fn(path: String, prefix: String) -> Bool {
     !rest.contains(".")
 }
 
-jfmt_fmt_impl: fn(f: ^JetFmt, i: ImplDef) {
-    jfmt_fmt_above_markers(^f, i.markers)
+jfmt_fmt_impl: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, i: ImplDef) {
+    jfmt_fmt_above_markers(tables, own, ^f, i.markers)
     jfmt_write(^f, "impl ")
     jfmt_write(^f, i.type_name)
     type_source: jfmt_source_list_span_after(f, i.type_span.end, JFMT_DELIM_ANGLE)
@@ -2970,18 +2980,18 @@ jfmt_fmt_impl: fn(f: ^JetFmt, i: ImplDef) {
     jfmt_write(^f, " {{")
     jfmt_newline(^f)
     f.indent += 1
-    jfmt_fmt_impl_body(^f, i.assoc_type_impls, i.constants, i.methods, i.markers)
+    jfmt_fmt_impl_body(tables, own, ^f, i.assoc_type_impls, i.constants, i.methods, i.markers)
     f.indent -= 1
     jfmt_end_block(^f)
 }
 
-jfmt_fmt_const: fn(f: ^JetFmt, c: ConstDef) {
+jfmt_fmt_const: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, c: ConstDef) {
     if c.meta == .Val(meta) {
-        jfmt_fmt_meta_attr(^f, meta)
+        jfmt_fmt_meta_attr(tables, own, ^f, meta)
         jfmt_newline(^f)
     }
     // `#Name $limit: 1`: a module binding's markers are its Declaration-site rows.
-    jfmt_fmt_rules_before(^f, RuleSite.Declaration, c.span.start)
+    jfmt_fmt_rules_before(tables, own, ^f, RuleSite.Declaration, c.span.start)
     // A binding in a module body has no rule rows; its markers print from
     // the binding itself (`#Meta(…) NAME: v`). `#Static` and `#Inline` print
     // from `attrs` below, and a `#Meta` row from `meta` above.
@@ -2991,7 +3001,7 @@ jfmt_fmt_const: fn(f: ^JetFmt, c: ConstDef) {
                 skip
             }
             jfmt_write(^f, "#")
-            jfmt_fmt_marker(^f, marker)
+            jfmt_fmt_marker(tables, own, ^f, marker)
             jfmt_write(^f, " ")
         }
     }
@@ -3000,8 +3010,8 @@ jfmt_fmt_const: fn(f: ^JetFmt, c: ConstDef) {
     if c.is_persist {
         jfmt_write(^f, "#Persist ")
         jfmt_fmt_const_name(^f, c)
-        if c.is_comptime { jfmt_fmt_prepared_value(^f, c.value) } else {
-            jfmt_fmt_expr(^f, c.value, JFMT_PREC_OR_FALLBACK)
+        if c.is_comptime { jfmt_fmt_prepared_value(tables, own, ^f, c.value) } else {
+            jfmt_fmt_expr(tables, own, ^f, c.value, JFMT_PREC_OR_FALLBACK)
         }
         return
     }
@@ -3019,7 +3029,7 @@ jfmt_fmt_const: fn(f: ^JetFmt, c: ConstDef) {
         jfmt_fmt_written_privacy(^f, c.is_pub, c.name_span.start)
         jfmt_write(^f, c.name)
         jfmt_write(^f, ": ")
-        jfmt_fmt_prepared_value(^f, c.value)
+        jfmt_fmt_prepared_value(tables, own, ^f, c.value)
         return
     }
     if c.ty == .Val(ty) {
@@ -3027,14 +3037,14 @@ jfmt_fmt_const: fn(f: ^JetFmt, c: ConstDef) {
             if name == "__OutputDefaults" {
                 jfmt_write(^f, "defaults")
                 jfmt_write(^f, ": ")
-                jfmt_fmt_expr(^f, c.value, JFMT_PREC_OR_FALLBACK)
+                jfmt_fmt_expr(tables, own, ^f, c.value, JFMT_PREC_OR_FALLBACK)
                 return
             }
         }
     }
     // Runtime module bindings retain their authored mutability.
     jfmt_fmt_const_name(^f, c)
-    jfmt_fmt_expr(^f, c.value, JFMT_PREC_OR_FALLBACK)
+    jfmt_fmt_expr(tables, own, ^f, c.value, JFMT_PREC_OR_FALLBACK)
 }
 
 // A module binding's privacy, name and sigil: `^name: ` when changeable.
@@ -3245,20 +3255,20 @@ jfmt_import_alias_written: fn(imp: ImportDecl, path_span: Span) -> Bool {
     imp.alias_span.start < path_span.start && imp.alias_span.end <= path_span.start
 }
 
-jfmt_fmt_field: fn(f: ^JetFmt, field: Field, derives_decode: Bool) {
+jfmt_fmt_field: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, field: Field, derives_decode: Bool) {
     // Field rules share one inline `#[…]` group. `Redact` stays in that group
     // where it was written; the parser also sets the field's `redact` bit.
     if field.serde_markers.len() > 0 {
         jfmt_write(^f, "#")
         count: field.serde_markers.len()
-        if count == 1 { jfmt_fmt_marker(^f, field.serde_markers[0]) } else {
+        if count == 1 { jfmt_fmt_marker(tables, own, ^f, field.serde_markers[0]) } else {
             jfmt_write(^f, "[")
             source: jfmt_source_marker_group_span(f, field.name_span.start)
             multiline: jfmt_comma_begin(^f, count, source)
             ^position: 0
             loop marker in field.serde_markers {
                 jfmt_comma_before(^f, position, multiline, marker.span.start)
-                jfmt_fmt_marker(^f, marker)
+                jfmt_fmt_marker(tables, own, ^f, marker)
                 jfmt_comma_after(^f, multiline, marker.span.end)
                 position += 1
             }
@@ -3276,37 +3286,37 @@ jfmt_fmt_field: fn(f: ^JetFmt, field: Field, derives_decode: Bool) {
         jfmt_write(^f, " ")
         jfmt_write(^f, "->")
         jfmt_write(^f, " ")
-        jfmt_fmt_expr(^f, expr, jfmt_prec_add_rhs(JFMT_PREC_OR_FALLBACK))
+        jfmt_fmt_expr(tables, own, ^f, expr, jfmt_prec_add_rhs(JFMT_PREC_OR_FALLBACK))
     }
     // `name: T{expr}` — absence / construction default.
     if field.default == .Val(expr) {
         jfmt_write(^f, "{{")
-        jfmt_fmt_expr(^f, expr, jfmt_prec_add_rhs(JFMT_PREC_OR_FALLBACK))
+        jfmt_fmt_expr(tables, own, ^f, expr, jfmt_prec_add_rhs(JFMT_PREC_OR_FALLBACK))
         jfmt_write(^f, "}}")
     }
 }
 
 // Where a field's own text ends in the source, before its comma.
-jfmt_field_source_end: fn(field: Field) -[]> Int {
-    if field.default == .Val(expr) { return expr_span(expr).end }
-    if field.computed == .Val(expr) { return expr_span(expr).end }
+jfmt_field_source_end: fn(tables: ASTTables, own: ASTTables, field: Field) -[]> Int {
+    if field.default == .Val(expr) { return ast_over_expr_span(tables, own, expr).end }
+    if field.computed == .Val(expr) { return ast_over_expr_span(tables, own, expr).end }
     field.ty_span.end
 }
 
 // Format a callable program-struct member without lowering
 // it into a field or a method.
-jfmt_fmt_cli_binding: fn(f: ^JetFmt, binding: CLICommandBinding) {
+jfmt_fmt_cli_binding: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, binding: CLICommandBinding) {
     if binding.markers.len() > 0 {
         jfmt_write(^f, "#")
-        if binding.markers.len() == 1 { jfmt_fmt_marker(^f, binding.markers[0]) } else {
+        if binding.markers.len() == 1 { jfmt_fmt_marker(tables, own, ^f, binding.markers[0]) } else {
             jfmt_write(^f, "[")
             group_source: jfmt_source_marker_group_span(f, binding.name_span.start)
-            jfmt_fmt_marker_list(^f, binding.markers, group_source)
+            jfmt_fmt_marker_list(tables, own, ^f, binding.markers, group_source)
             jfmt_write(^f, "]")
         }
         jfmt_write(^f, " ")
     }
     jfmt_write(^f, binding.name)
     jfmt_write(^f, " = ")
-    jfmt_fmt_expr(^f, binding.target, JFMT_PREC_OR_FALLBACK)
+    jfmt_fmt_expr(tables, own, ^f, binding.target, JFMT_PREC_OR_FALLBACK)
 }

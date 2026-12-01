@@ -3,6 +3,7 @@
 // and diagnostics.
 use {
     jet_foundation.[
+        ASTTables,
         AppliedRuleApplication,
         Diagnostic,
         DiagnosticFixApplicability,
@@ -167,6 +168,11 @@ JetParserState: struct {
     // (an interpolation, a pattern hole) borrows the row while it parses and
     // hands it back (`parser_lend_tables` / `parser_return_tables`).
     tables: [TokenTables]{[TokenTables]{}},
+    // The AST arena the parse writes its nodes into, as one row: a nested
+    // state (an interpolation, a pattern hole) borrows the parent's row in
+    // place of its own empty one while it parses and hands it back with the
+    // token tables, so a whole file's nodes land in one set of columns.
+    ast: [ASTTables]{[ASTTables]{ASTTables{}}},
     // AST NodeIds (`parser_node_id`): the current top-level unit's first
     // byte, shifted past the unit-local count, plus the next unit-local
     // number. A nested state numbers on from its parent's count.
@@ -383,12 +389,17 @@ parser_lend_tables: fn(state: ^JetParserState, nested: ^JetParserState) {
     nested.words = state.words
     tables: state.tables.pop() ?? return
     nested.tables.push(tables)
+    ast: state.ast.pop() ?? return
+    nested.ast.clear()
+    nested.ast.push(ast)
 }
 
 parser_return_tables: fn(state: ^JetParserState, nested: ^JetParserState) {
     state.next_node = nested.next_node
     tables: nested.tables.pop() ?? return
     state.tables.push(tables)
+    ast: nested.ast.pop() ?? return
+    state.ast.push(ast)
 }
 
 // The next AST NodeId of the current top-level unit.

@@ -7,7 +7,11 @@ use {
         Param,
         Span,
         TestDef,
-        expr_span,
+        ASTTables,
+        ExprNode,
+        ast_expr_kind,
+        ast_expr_span,
+        ast_expr_str,
     ]
     jet_lexer.[
         TOKEN_DOT,
@@ -22,21 +26,24 @@ parser_test_ahead: fn(state: ^JetParserState) -> Bool {
     parser_current_kind(^state) == TOKEN_HASH && parser_kind_at(^state, 1) == TOKEN_IDENT && parser_value_at(^state, 1) == "Test" && parser_kind_at(^state, 2) != TOKEN_DOT
 }
 
-parser_test_name: fn(value: Expr) -> {name: String?, span: Span} {
-    if value == {
-        .Str(parts, span, _) -> {
+parser_test_name: fn(tables: ASTTables, value: ExprNode) -> {name: String?, span: Span} {
+    if ast_expr_kind(tables, value) == {
+        .Str -> {
+            str_view: ast_expr_str(tables, value)
+            parts: str_view.parts
+            span: str_view.span
             if parts.len() == 1 {
                 if parts[0] == .Lit(text) { return {name: Val(text), span: span} }
             }
             {name: None, span: span}
         }
-        .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {name: None, span: expr_span(value)}
+        .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {name: None, span: ast_expr_span(tables, value)}
     }
 }
 
-parser_test_name_of: fn(value: Expr?, fallback: Span) -> {name: String?, span: Span} {
+parser_test_name_of: fn(tables: ASTTables, value: ExprNode?, fallback: Span) -> {name: String?, span: Span} {
     if value == {
-        .Val(expression) -> parser_test_name(expression)
+        .Val(expression) -> parser_test_name(tables, expression)
         .None -> {name: None, span: fallback}
     }
 }
@@ -69,7 +76,7 @@ parser_parse_test: fn(state: ^JetParserState, markers: [Marker]) -> Item {
     }
     first: values[0]
     if bound != None && first == None { parser_marker_shape_error(^state, marker) }
-    named: parser_test_name_of(first, marker.span)
+    named: parser_test_name_of(state.ast[0], first, marker.span)
     body: parser_parse_block(^state)
     Item.Test{value: TestDef{span: parser_cover(marker.span, body.span), name: named.name, name_expr: first, faults_expr: faults, faults: [String]{}, expected_fail_expr: expected_fail, expected_fail: false, marker_name_span: marker.span, name_prefix: None, name_span: named.span, params: [Param]{}, fn_keyword_span: None, body: body.statements}}
 }

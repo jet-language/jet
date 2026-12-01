@@ -21,12 +21,10 @@ use jet_foundation.[
     Diagnostic,
     EnumDef,
     EnumGroup,
-    Expr,
     Func,
     Item,
     Marker,
     MarkerCallArg,
-    expr_span,
     NamedSpan,
     NameTable,
     Span,
@@ -47,6 +45,12 @@ use jet_foundation.[
     name_column_set,
     name_column_table,
     compiler_threads_joined,
+    ASTTables,
+    ExprNode,
+    ast_over_expr_enum_lit,
+    ast_over_expr_kind,
+    ast_over_expr_paren,
+    ast_over_expr_span,
 ]
 
 // Rounds of the call-graph join before a still-growing row widens to the
@@ -137,18 +141,22 @@ sema_failure_union_add_member: fn(context: ^SemaCheckContext, ty: Type) {
     context.failure_union_members.push(ty.copy())
 }
 
-sema_failure_union_unparen: fn(value: Expr) -> Expr {
-    if value == {
-        .Paren(inner, _, _) -> sema_failure_union_unparen(inner)
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> value
+sema_failure_union_unparen: fn(tables: ASTTables, own: ASTTables, value: ExprNode) -> ExprNode {
+    if ast_over_expr_kind(tables, own, value) == {
+        .Paren -> {
+            paren_view: ast_over_expr_paren(tables, own, value)
+            inner: paren_view.value
+            sema_failure_union_unparen(tables, own, inner)
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> value
     }
 }
 
 // The type a value has on its own, probed on the live tables and rolled back
 // so the ordinary check that follows sees the body unchanged.
-sema_failure_union_probe_type: fn(value: Expr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Type? {
+sema_failure_union_probe_type: fn(tables: ASTTables, value: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Type? {
     ^probe_diagnostics: [Diagnostic]{}
-    checked: sema_probe_expression(value, None, program, environment, ^check, ^probe_diagnostics) ?? return None
+    checked: sema_probe_expression(tables, value, None, program, environment, ^check, ^probe_diagnostics) ?? return None
     Val(checked.ty)
 }
 
@@ -157,22 +165,27 @@ sema_failure_union_probe_type: fn(value: Expr, program: SemaProgramTables, envir
 // (`Err(.NotFound(n))`) becomes a case of the function's own error type with
 // the payload types of its arguments; any other value is a member, and a
 // message is the general `Err`.
-sema_failure_union_record_err: fn(call: Call, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+sema_failure_union_record_err: fn(tables: ASTTables, call: Call, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
     if call.args.len() != 1 || call.args[0].label != None {
         check.context.failure_union_general = true
         return
     }
-    value: sema_failure_union_unparen(call.args[0].expr)
-    if value == .EnumLit(owner, variant, _, args, _, span, _) {
+    value: sema_failure_union_unparen(tables, check.tables_own, call.args[0].expr)
+    if ast_over_expr_kind(tables, check.tables_own, value) == .EnumLit {
+        enum_lit_view: ast_over_expr_enum_lit(tables, check.tables_own, value)
+        owner: enum_lit_view.type_name.move()
+        variant: enum_lit_view.variant.move()
+        args: enum_lit_view.args.move()
+        span: enum_lit_view.span
         if owner == "" {
             ^payload: [SemaFailureCaseField]{}
             loop argument in args {
                 if argument == {
                     .Positional(inner) -> {
-                        payload.push(SemaFailureCaseField{label: None, ty: sema_failure_union_probe_type(inner, program, environment, ^check) ?? Type.Named{name: "_"}, span: expr_span(inner)})
+                        payload.push(SemaFailureCaseField{label: None, ty: sema_failure_union_probe_type(tables, inner, program, environment, ^check) ?? Type.Named{name: "_"}, span: ast_over_expr_span(tables, check.tables_own, inner)})
                     }
                     .Named(label, inner) -> {
-                        payload.push(SemaFailureCaseField{label: Val(label), ty: sema_failure_union_probe_type(inner, program, environment, ^check) ?? Type.Named{name: "_"}, span: expr_span(inner)})
+                        payload.push(SemaFailureCaseField{label: Val(label), ty: sema_failure_union_probe_type(tables, inner, program, environment, ^check) ?? Type.Named{name: "_"}, span: ast_over_expr_span(tables, check.tables_own, inner)})
                     }
                 }
             }
@@ -180,11 +193,11 @@ sema_failure_union_record_err: fn(call: Call, program: SemaProgramTables, enviro
             return
         }
     }
-    if value == .Str(_, _, _) {
+    if ast_over_expr_kind(tables, check.tables_own, value) == .Str {
         check.context.failure_union_general = true
         return
     }
-    ty: sema_failure_union_probe_type(value, program, environment, ^check) ?? {
+    ty: sema_failure_union_probe_type(tables, value, program, environment, ^check) ?? {
         check.context.failure_union_general = true
         return
     }
@@ -458,7 +471,7 @@ sema_failure_project_returns: fn(graph: ^SemaRegistrationGraph, projections: [Se
         ^updated: sema_registration_function_with_body(graph.modules[module_index], graph.modules[module_index].functions[projection.row])
         updated.return_type = Val(projection.return_type)
         updated.return_type_span = None
-        row: sema_registration_function(updated, graph.modules[module_index].functions[projection.row].raw_protocol_return, graph.modules[module_index].module_identity, module_text(graph.module_table, graph.modules[module_index].module_identity), None, ^graph.symbols, graph.modules[module_index].source_file, graph.modules[module_index].source_origin, graph.modules[module_index].source_segments, ^unused_diagnostics, false, graph.modules[module_index].functions[projection.row].item_index)
+        row: sema_registration_function(graph.modules[module_index].program.tables, updated, graph.modules[module_index].functions[projection.row].raw_protocol_return, graph.modules[module_index].module_identity, module_text(graph.module_table, graph.modules[module_index].module_identity), None, ^graph.symbols, graph.modules[module_index].source_file, graph.modules[module_index].source_origin, graph.modules[module_index].source_segments, ^unused_diagnostics, false, graph.modules[module_index].functions[projection.row].item_index)
         if declaring_slot[module_index] < 0 {
             declaring_slot[module_index] = declaring.len()
             declaring.push(module_index)
@@ -719,7 +732,7 @@ sema_failure_infallible_method_row: fn(method: SemaRegistrationFunction, module_
     ^updated: method.copy()
     updated.declaration.return_type = Val(Type.Result{ok: sema_failure_union_success(method.declaration), err: Type.Never})
     updated.declaration.return_type_span = None
-    signature: sema_registration_function_signature(updated.declaration, method.raw_protocol_return, symbol_table_key(symbols, method.symbol.id), module_row.source_file, module_row.source_origin, module_row.source_segments)
+    signature: sema_registration_function_signature(module_row.program.tables, updated.declaration, method.raw_protocol_return, symbol_table_key(symbols, method.symbol.id), module_row.source_file, module_row.source_origin, module_row.source_segments)
     updated.symbol.ty = Val(signature)
     updated.signature = signature
     updated

@@ -14,8 +14,18 @@ use {
         Span,
         ast_comptime_key_to_value,
         ast_comptime_value_show,
-        expr_span,
         type_name,
+        ASTTables,
+        ExprNode,
+        ast_expr_call,
+        ast_expr_enum_lit,
+        ast_expr_field,
+        ast_expr_ident,
+        ast_expr_kind,
+        ast_expr_list_lit,
+        ast_expr_map_lit,
+        ast_expr_method_call,
+        ast_expr_span,
     ]
     jetpack_foundation.[BUILTIN_FIND]
 }
@@ -24,67 +34,71 @@ use {
 // `imports`: names, paths and the lists, maps, records and enum cases around
 // values are EnvModel syntax, and a secret input that is not a named
 // reference is never computed.
-envmodel_plan_integration_imports: fn(plan: ^EnvValueProgram, imports: [Expr], globals: [String:CtValue]) EnvModelEvalError! {
+envmodel_plan_integration_imports: fn(tables: ASTTables, plan: ^EnvValueProgram, imports: [ExprNode], globals: [String:CtValue]) EnvModelEvalError! {
     ^leaves: [Expr]{}
-    loop import in imports { envmodel_collect_import_leaves(import, ^leaves) }
+    loop import in imports { envmodel_collect_import_leaves(tables, import, ^leaves) }
     loop import in leaves {
-        name: envmodel_qualified_call_name(import) ?? skip
+        name: envmodel_qualified_call_name(tables, import) ?? skip
         kind: IntegrationKind.from_call(name) ?? skip
-        call: envmodel_integration_call_parts(import) ?? skip
+        call: envmodel_integration_call_parts(tables, import) ?? skip
         loop arg in call.args {
-            if envmodel_integration_takes_secrets(kind) && envmodel_integration_reference_names(arg.expr) == None {
+            if envmodel_integration_takes_secrets(kind) && envmodel_integration_reference_names(tables, arg.expr) == None {
                 skip
             }
-            envmodel_plan_integration_arg(^plan, arg.expr, globals)!
+            envmodel_plan_integration_arg(tables, ^plan, arg.expr, globals)!
         }
     }
 }
 
-envmodel_plan_integration_arg: fn(plan: ^EnvValueProgram, expr: Expr, globals: [String:CtValue]) EnvModelEvalError! {
-    if envmodel_record_literal(expr) == .Val(record) {
-        envmodel_plan_integration_arg(^plan, record, globals)!
+envmodel_plan_integration_arg: fn(tables: ASTTables, plan: ^EnvValueProgram, expr: ExprNode, globals: [String:CtValue]) EnvModelEvalError! {
+    if envmodel_record_literal(tables, expr) == .Val(record) {
+        loop field in record.fields { envmodel_plan_integration_arg(tables, ^plan, field.value, globals)! }
         return
     }
-    if expr == {
-        .Ident(_, _, _) | .Field(_, _, _, _) -> {}
-        .ListLit(values, _, _) -> {
-            loop value in values { envmodel_plan_integration_arg(^plan, value, globals)! }
+    if ast_expr_kind(tables, expr) == {
+        .Ident | .Field -> {}
+        .ListLit -> {
+            list_lit_view: ast_expr_list_lit(tables, expr)
+            values: list_lit_view.elements
+            loop value in values { envmodel_plan_integration_arg(tables, ^plan, value, globals)! }
         }
-        .MapLit(pairs, _, _) -> {
+        .MapLit -> {
+            map_lit_view: ast_expr_map_lit(tables, expr)
+            pairs: map_lit_view.entries
             loop pair in pairs {
-                envmodel_plan_integration_arg(^plan, pair.key, globals)!
-                envmodel_plan_integration_arg(^plan, pair.value, globals)!
+                envmodel_plan_integration_arg(tables, ^plan, pair.key, globals)!
+                envmodel_plan_integration_arg(tables, ^plan, pair.value, globals)!
             }
         }
-        .StructLit(_, _, _, _, fields, _, _, _) -> {
-            loop field in fields { envmodel_plan_integration_arg(^plan, field.value, globals)! }
-        }
-        .EnumLit(_, _, _, args, _, _, _) -> {
+        .EnumLit -> {
+            enum_lit_view: ast_expr_enum_lit(tables, expr)
+            args: enum_lit_view.args
             loop arg in args {
                 if arg == {
-                    .Positional(value) -> { envmodel_plan_integration_arg(^plan, value, globals)! }
-                    .Named(_, value) -> envmodel_plan_integration_arg(^plan, value, globals)!
+                    .Positional(value) -> { envmodel_plan_integration_arg(tables, ^plan, value, globals)! }
+                    .Named(_, value) -> envmodel_plan_integration_arg(tables, ^plan, value, globals)!
                 }
             }
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {
-            current: envmodel_unparen(expr)
-            extent: envmodel_value_extent(plan, current)
-            envmodel_value_leaf(^plan, current, "", "", extent, [String:String]{}, globals)!
+        // A record literal (`.StructLit`, a headed `.TypedLit`) was read above.
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .MemberSpread | .Spread | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {
+            current: envmodel_unparen(tables, expr)
+            extent: envmodel_value_extent(tables, plan, current)
+            envmodel_value_leaf(tables, ^plan, current, "", "", extent, [String:String]{}, globals)!
         }
     }
 }
 
-envmodel_evaluate_integration_imports: fn(imports: [Expr], scope: ModuleEvalScope) -> [EnvironmentIntegration] EnvModelEvalError! {
+envmodel_evaluate_integration_imports: fn(tables: ASTTables, imports: [ExprNode], scope: ModuleEvalScope) -> [EnvironmentIntegration] EnvModelEvalError! {
     ^leaves: [Expr]{}
-    loop import in imports { envmodel_collect_import_leaves(import, ^leaves) }
+    loop import in imports { envmodel_collect_import_leaves(tables, import, ^leaves) }
     ^integrations: [EnvironmentIntegration]{}
     loop import in leaves {
-        name: envmodel_qualified_call_name(import) ?? skip
+        name: envmodel_qualified_call_name(tables, import) ?? skip
         if name == BUILTIN_FIND { skip }
-        kind: IntegrationKind.from_call(name) ?? return Err(envmodel_bad_import_directive(expr_span(import)))
-        call: envmodel_integration_call_parts(import) ?? skip
-        integration: envmodel_evaluate_integration_call(name, call.args, kind, scope)!
+        kind: IntegrationKind.from_call(name) ?? return Err(envmodel_bad_import_directive(ast_expr_span(tables, import)))
+        call: envmodel_integration_call_parts(tables, import) ?? skip
+        integration: envmodel_evaluate_integration_call(tables, name, call.args, kind, scope)!
         ^existing: EnvironmentIntegration?{None}
         loop item in integrations {
             if item.name == integration.name { existing = Val(item) }
@@ -103,21 +117,32 @@ envmodel_evaluate_integration_imports: fn(imports: [Expr], scope: ModuleEvalScop
 
 // The arguments and name span of an integration call leaf; None for a leaf
 // that is not a call.
-envmodel_integration_call_parts: fn(import: Expr) -> {args: [CallArg], name_span: Span}? {
-    if import == {
-        .Call(call, _) -> Val({args: call.args, name_span: call.name_span})
-        .MethodCall(_, _, method_span, _, _, args, _) -> Val({args: args, name_span: method_span})
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
+envmodel_integration_call_parts: fn(tables: ASTTables, import: ExprNode) -> {args: [CallArg], name_span: Span}? {
+    if ast_expr_kind(tables, import) == {
+        .Call -> {
+            call_view: ast_expr_call(tables, import)
+            call: call_view.call
+            Val({args: call.args, name_span: call.name_span})
+        }
+        .MethodCall -> {
+            method_call_view: ast_expr_method_call(tables, import)
+            method_span: method_call_view.method_span
+            args: method_call_view.args
+            Val({args: args, name_span: method_span})
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
     }
 }
 
 // `imports: [a, [b, c]]` flattens to its non-list leaves in source order.
-envmodel_collect_import_leaves: fn(expr: Expr, out: ^[Expr]) {
-    if expr == {
-        .ListLit(items, _, _) -> {
-            loop item in items { envmodel_collect_import_leaves(item, ^out) }
+envmodel_collect_import_leaves: fn(tables: ASTTables, expr: ExprNode, out: ^[ExprNode]) {
+    if ast_expr_kind(tables, expr) == {
+        .ListLit -> {
+            list_lit_view: ast_expr_list_lit(tables, expr)
+            items: list_lit_view.elements
+            loop item in items { envmodel_collect_import_leaves(tables, item, ^out) }
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {
             out.push(expr.copy())
         }
     }
@@ -131,7 +156,7 @@ envmodel_integration_takes_secrets: fn(kind: IntegrationKind) -> Bool {
     }
 }
 
-envmodel_evaluate_integration_call: fn(name: String, args: [CallArg], kind: IntegrationKind, scope: ModuleEvalScope) -> EnvironmentIntegration EnvModelEvalError! {
+envmodel_evaluate_integration_call: fn(tables: ASTTables, name: String, args: [CallArg], kind: IntegrationKind, scope: ModuleEvalScope) -> EnvironmentIntegration EnvModelEvalError! {
     ^integration: EnvironmentIntegration{kind: kind, name: name, preset: kind.as_str()}
     if kind == {
         .Android -> {
@@ -193,67 +218,82 @@ envmodel_evaluate_integration_call: fn(name: String, args: [CallArg], kind: Inte
         // Do not evaluate an invalid secret expression. Comptime values can
         // contain the caller's plaintext, while the only accepted secret
         // shape is a named reference already visible in the AST.
-        skip_value: envmodel_integration_takes_secrets(kind) && envmodel_integration_reference_names(arg.expr) == None
-        value: if skip_value { CtValue.Int{value: 0} } else { envmodel_integration_arg_value(arg.expr, scope)! }
-        envmodel_lower_integration_arg(^integration, key, arg.expr, value)
+        skip_value: envmodel_integration_takes_secrets(kind) && envmodel_integration_reference_names(tables, arg.expr) == None
+        value: if skip_value { CtValue.Int{value: 0} } else { envmodel_integration_arg_value(tables, arg.expr, scope)! }
+        envmodel_lower_integration_arg(tables, ^integration, key, arg.expr, value)
     }
     Ok(integration)
 }
 
-envmodel_integration_arg_value: fn(expr: Expr, scope: ModuleEvalScope) -> CtValue EnvModelEvalError! {
-    if envmodel_record_literal(expr) == .Val(record) {
-        return Ok(envmodel_integration_arg_value(record, scope)!)
+envmodel_integration_arg_value: fn(tables: ASTTables, expr: ExprNode, scope: ModuleEvalScope) -> CtValue EnvModelEvalError! {
+    if envmodel_record_literal(tables, expr) == .Val(record) {
+        ^lowered: [NamedCtValue]{}
+        loop field in record.fields {
+            lowered.push(NamedCtValue{name: field.name, value: envmodel_integration_arg_value(tables, field.value, scope)!})
+        }
+        return Ok(CtValue.Struct{type_name: record.type_name, fields: lowered})
     }
-    if expr == {
-        .Ident(name, _, _) -> Ok(CtValue.Str{value: name})
-        .Field(base, member, _, _) -> Ok(CtValue.Str{value: "{envmodel_expression_name(base)}.{member}"})
-        .ListLit(values, _, _) -> {
+    if ast_expr_kind(tables, expr) == {
+        .Ident -> {
+            ident_view: ast_expr_ident(tables, expr)
+            name: ident_view.name
+            Ok(CtValue.Str{value: name})
+        }
+        .Field -> {
+            field_view: ast_expr_field(tables, expr)
+            base: field_view.base
+            member: field_view.member
+            Ok(CtValue.Str{value: "{envmodel_expression_name(tables, base)}.{member}"})
+        }
+        .ListLit -> {
+            list_lit_view: ast_expr_list_lit(tables, expr)
+            values: list_lit_view.elements
             ^items: [CtValue]{}
-            loop value in values { items.push(envmodel_integration_arg_value(value, scope)!) }
+            loop value in values { items.push(envmodel_integration_arg_value(tables, value, scope)!) }
             Ok(CtValue.List{values: items})
         }
-        .MapLit(pairs, _, _) -> {
+        .MapLit -> {
+            map_lit_view: ast_expr_map_lit(tables, expr)
+            pairs: map_lit_view.entries
             ^lowered: [CtMapEntry]{}
             loop pair in pairs {
-                key_value: envmodel_integration_arg_value(pair.key, scope)!
-                value: envmodel_integration_arg_value(pair.value, scope)!
-                key: envmodel_scalar_ct_key(key_value) ?? return Err(envmodel_error("E1335", "integration map keys must be deterministic scalar values", "host mappings and integration selections become named graph facts; arbitrary values cannot be used as stable keys", "use a string, integer, boolean, or character key", Val(expr_span(expr))))
+                key_value: envmodel_integration_arg_value(tables, pair.key, scope)!
+                value: envmodel_integration_arg_value(tables, pair.value, scope)!
+                key: envmodel_scalar_ct_key(key_value) ?? return Err(envmodel_error("E1335", "integration map keys must be deterministic scalar values", "host mappings and integration selections become named graph facts; arbitrary values cannot be used as stable keys", "use a string, integer, boolean, or character key", Val(ast_expr_span(tables, expr))))
                 if !envmodel_ct_map_insert(^lowered, key, value) {
-                    return Err(envmodel_error("E1335", "integration map contains a duplicate key", "one integration fact graph cannot silently choose between two values for the same host or secret name", "remove the duplicate key or merge its values", Val(expr_span(expr))))
+                    return Err(envmodel_error("E1335", "integration map contains a duplicate key", "one integration fact graph cannot silently choose between two values for the same host or secret name", "remove the duplicate key or merge its values", Val(ast_expr_span(tables, expr))))
                 }
             }
             Ok(CtValue.Map{entries: lowered})
         }
-        .StructLit(type_name, _, _, _, fields, _, _, _) -> {
-            ^lowered: [NamedCtValue]{}
-            loop field in fields {
-                lowered.push(NamedCtValue{name: field.name, value: envmodel_integration_arg_value(field.value, scope)!})
-            }
-            Ok(CtValue.Struct{type_name: type_name, fields: lowered})
-        }
-        .EnumLit(type_name, variant, _, args, _, _, _) -> {
+        .EnumLit -> {
+            enum_lit_view: ast_expr_enum_lit(tables, expr)
+            type_name: enum_lit_view.type_name
+            variant: enum_lit_view.variant
+            args: enum_lit_view.args
             ^lowered: [CtEnumArg]{}
             loop arg in args {
                 if arg == {
                     .Positional(value) -> {
-                        lowered.push(CtEnumArg{label: None, value: envmodel_integration_arg_value(value, scope)!})
+                        lowered.push(CtEnumArg{label: None, value: envmodel_integration_arg_value(tables, value, scope)!})
                     }
                     .Named(label, value) -> {
-                        lowered.push(CtEnumArg{label: Val(label), value: envmodel_integration_arg_value(value, scope)!})
+                        lowered.push(CtEnumArg{label: Val(label), value: envmodel_integration_arg_value(tables, value, scope)!})
                     }
                 }
             }
             Ok(CtValue.Enum{type_name: type_name, variant: variant, args: lowered})
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> envmodel_value_of(expr, scope)
+        // A record literal (`.StructLit`, a headed `.TypedLit`) was read above.
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .MemberSpread | .Spread | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> envmodel_value_of(tables, expr, scope)
     }
 }
 
-envmodel_lower_integration_arg: fn(integration: ^EnvironmentIntegration, key: String, expr: Expr, value: CtValue) {
+envmodel_lower_integration_arg: fn(tables: ASTTables, integration: ^EnvironmentIntegration, key: String, expr: ExprNode, value: CtValue) {
     display: envmodel_integration_value_text(value)
     if integration.kind == {
         .Certificates | .CloudCredentials | .Vault -> {
-            names: envmodel_integration_reference_names(expr) ?? [String]{}
+            names: envmodel_integration_reference_names(tables, expr) ?? [String]{}
             if names.len() == 0 {
                 integration.losses.push("{key}: secret input must be a named reference; value was redacted")
             } else {
@@ -286,35 +326,48 @@ envmodel_lower_integration_arg: fn(integration: ^EnvironmentIntegration, key: St
 
 // The named references a secret input spells (a name, a field path, or a
 // list of them), or None when any element is not a reference.
-envmodel_integration_reference_names: fn(expr: Expr) -> [String]? {
-    unwrapped: envmodel_unparen(expr)
-    if unwrapped == {
-        .Ident(name, _, _) -> Val([String]{name})
-        .Field(_, _, _, _) -> {
-            path: envmodel_integration_reference_path(unwrapped) ?? return None
+envmodel_integration_reference_names: fn(tables: ASTTables, expr: ExprNode) -> [String]? {
+    unwrapped: envmodel_unparen(tables, expr)
+    if ast_expr_kind(tables, unwrapped) == {
+        .Ident -> {
+            ident_view: ast_expr_ident(tables, unwrapped)
+            name: ident_view.name.move()
+            Val([String]{name})
+        }
+        .Field -> {
+            path: envmodel_integration_reference_path(tables, unwrapped) ?? return None
             Val([String]{path})
         }
-        .ListLit(values, _, _) -> {
+        .ListLit -> {
+            list_lit_view: ast_expr_list_lit(tables, unwrapped)
+            values: list_lit_view.elements.move()
             ^names: [String]{}
             loop value in values {
-                found: envmodel_integration_reference_names(value) ?? return None
+                found: envmodel_integration_reference_names(tables, value) ?? return None
                 loop name in found { names.push(name) }
             }
             Val(names)
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
     }
 }
 
-envmodel_integration_reference_path: fn(expr: Expr) -> String? {
-    unwrapped: envmodel_unparen(expr)
-    if unwrapped == {
-        .Ident(name, _, _) -> Val(name)
-        .Field(base, member, _, _) -> {
-            prefix: envmodel_integration_reference_path(base) ?? return None
+envmodel_integration_reference_path: fn(tables: ASTTables, expr: ExprNode) -> String? {
+    unwrapped: envmodel_unparen(tables, expr)
+    if ast_expr_kind(tables, unwrapped) == {
+        .Ident -> {
+            ident_view: ast_expr_ident(tables, unwrapped)
+            name: ident_view.name.move()
+            Val(name)
+        }
+        .Field -> {
+            field_view: ast_expr_field(tables, unwrapped)
+            base: field_view.base.move()
+            member: field_view.member.move()
+            prefix: envmodel_integration_reference_path(tables, base) ?? return None
             Val("{prefix}.{member}")
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
     }
 }
 

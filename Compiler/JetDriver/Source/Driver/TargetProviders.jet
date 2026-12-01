@@ -6,7 +6,7 @@
 // runtime hooks directly to the selected provider at link time with zero
 // per-call table dispatch.
 use {
-    jet_foundation.[Expr, ExprField, Item, Program, StructDef]
+    jet_foundation.[ASTTables, ExprField, ExprNode, Item, Program, StructDef, ast_expr_kind, ast_expr_str, ast_expr_struct_lit, ast_expr_typed_lit]
     jet_parser.[parse_generated_source]
     jet_pkg_model.[PackageParseError, pkg_parse_target_profiles, pkg_record_body, pkg_retired_record_head_spans]
 }
@@ -64,24 +64,25 @@ jet_driver_machine_profile: fn(packages: [JetDriverPackageInfo], root_index: Int
 
 // Every valid provider-type string field declared on `profile`'s
 // `impl Machine { facts: MachineFacts{ ... } }`.
-jet_driver_profile_providers: fn(items: [Item], profile: String) -> [JetDriverTargetProviderSelection] {
+jet_driver_profile_providers: fn(tables: ASTTables, items: [Item], profile: String) -> [JetDriverTargetProviderSelection] {
     if profile == "" { return [JetDriverTargetProviderSelection]{} }
     loop item in items {
         if item == .Struct(definition) {
-            if definition.name == profile { return jet_driver_struct_machine_providers(definition) }
+            if definition.name == profile { return jet_driver_struct_machine_providers(tables, definition) }
         }
     }
     [JetDriverTargetProviderSelection]{}
 }
 
-jet_driver_struct_machine_providers: fn(definition: StructDef) -> [JetDriverTargetProviderSelection] {
+jet_driver_struct_machine_providers: fn(tables: ASTTables, definition: StructDef) -> [JetDriverTargetProviderSelection] {
     ^selections: [JetDriverTargetProviderSelection]{}
     loop block in definition.trait_impls {
         if block.trait_name != "Machine" && !block.trait_name.ends_with(".Machine") { skip }
         loop constant in block.constants {
             if constant.name != "facts" { skip }
-            loop field in jet_driver_record_fields(constant.value) {
-                if field.value == .Str(parts, _, _) {
+            loop field in jet_driver_record_fields(tables, constant.value) {
+                if ast_expr_kind(tables, field.value) == .Str {
+                    parts: ast_expr_str(tables, field.value).parts
                     if parts.len() == 1 && parts[0] == .Lit(text) && jet_driver_provider_type_name(text) {
                         selections.push(JetDriverTargetProviderSelection{field: field.name, provider: text})
                     }
@@ -95,10 +96,10 @@ jet_driver_struct_machine_providers: fn(definition: StructDef) -> [JetDriverTarg
 
 // The fields a record literal writes: `MachineFacts{…}` parses as a typed
 // literal with a field body; a struct literal carries its fields itself.
-jet_driver_record_fields: fn(value: Expr) -> [ExprField] {
-    if value == .StructLit(_, _, _, _, fields, _, _, _) { return fields }
-    if value == .TypedLit(_, body, _, _) {
-        if body == .Fields(fields) { return fields }
+jet_driver_record_fields: fn(tables: ASTTables, value: ExprNode) -> [ExprField] {
+    if ast_expr_kind(tables, value) == .StructLit { return ast_expr_struct_lit(tables, value).fields }
+    if ast_expr_kind(tables, value) == .TypedLit {
+        if ast_expr_typed_lit(tables, value).body == .Fields(fields) { return fields }
     }
     [ExprField]{}
 }
@@ -144,7 +145,7 @@ jet_driver_target_provider_hooks_source: fn(field: String, provider: String) -> 
 // selected by its package's machine profile. Returns the bound field names.
 jet_driver_bind_target_providers: fn(program: ^Program, profile: String) -> [String] {
     ^bound: [String]{}
-    selections: jet_driver_profile_providers(program.items, profile)
+    selections: jet_driver_profile_providers(program.tables, program.items, profile)
     loop selection in selections {
         if jet_driver_target_provider_binding(selection.field) == None { skip }
         source: jet_driver_target_provider_hooks_source(selection.field, selection.provider)

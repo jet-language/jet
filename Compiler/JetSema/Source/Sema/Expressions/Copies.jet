@@ -21,7 +21,6 @@ use jet_foundation.[
     PipeStep,
     Span,
     StrPart,
-    Stmt,
     Type,
     TupleField,
     AST_EMPTY_CALL_ARG_FLAGS,
@@ -34,19 +33,65 @@ use jet_foundation.[
     LambdaBody,
     LambdaParam,
     NamedSpan,
-    Pattern,
     ast_empty_lambda_meta,
+    ASTTables,
+    ExprNode,
+    StmtNode,
+    ast_add_expr_call,
+    ast_add_expr_call_value,
+    ast_add_expr_copy,
+    ast_add_expr_enum_lit,
+    ast_add_expr_err,
+    ast_add_expr_field,
+    ast_add_expr_ident,
+    ast_add_expr_if,
+    ast_add_expr_index,
+    ast_add_expr_int,
+    ast_add_expr_lambda,
+    ast_add_expr_list_lit,
+    ast_add_expr_method_call,
+    ast_add_expr_no_else,
+    ast_add_expr_ok,
+    ast_add_expr_paren,
+    ast_add_expr_pattern_test,
+    ast_add_expr_pipe,
+    ast_add_expr_str,
+    ast_add_expr_struct_lit,
+    ast_add_expr_tuple_lit,
+    ast_add_pattern_err,
+    ast_add_pattern_ok,
+    ast_add_pattern_variant,
+    ast_add_stmt_assign,
+    ast_add_stmt_expr,
+    ast_add_stmt_for,
+    ast_add_stmt_switch,
+    ast_add_stmt_val,
+    ast_over_expr_field,
+    ast_over_expr_ident,
+    ast_over_expr_index,
+    ast_over_expr_kind,
+    ast_over_expr_paren,
 ]
 
-sema_expr_copy_string_view: fn(value: Expr, scopes: ^SemaScopeTable) -> Bool {
-    if value == {
-        .Ident(name, _, _) -> {
-            index: sema_scope_resolve_index(scopes, name) ?? return false
-            return scopes.bindings[index].string_view
+sema_expr_copy_string_view: fn(tables: ASTTables, own: ASTTables, value: ExprNode, scopes: ^SemaScopeTable) -> Bool {
+    if ast_over_expr_kind(tables, own, value) == {
+        .Ident -> {
+            ident_view: ast_over_expr_ident(tables, own, value)
+            sema_expr_copy_name_string_view(ident_view.name, scopes)
         }
-        .Paren(inner, _, _) -> return sema_expr_copy_string_view(inner, ^scopes)
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
+        .Paren -> {
+            paren_view: ast_over_expr_paren(tables, own, value)
+            inner: paren_view.value
+            sema_expr_copy_string_view(tables, own, inner, ^scopes)
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
     }
+}
+
+// Whether the binding `name` names is a string view.
+sema_expr_copy_name_string_view: fn(name: String, scopes: SemaScopeTable) -> Bool {
+    index: sema_scope_resolve_index(scopes, name) ?? return false
+    scopes.bindings[index].string_view
 }
 
 // `share`: a share site (sema_expr_check_shared_identifier),
@@ -81,7 +126,7 @@ sema_expr_check_copy_typed: fn(checked: TExpr, span: Span, expected: Type?, envi
     sema_expr_expected_owned(sema_tree_node(facts.target, result_kind.move(), span), expected, environment, program, ^diagnostics)
 }
 
-sema_expr_check_copy: fn(value: Expr, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_expr_check_copy: fn(tables: ASTTables, value: ExprNode, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     user_code: !module_is_core(environment.module_identity)
     previous_borrow: check.context.borrow_ctx
     previous_string_view_read: check.context.allow_string_view_read
@@ -90,23 +135,23 @@ sema_expr_check_copy: fn(value: Expr, span: Span, expected: Type?, program: Sema
     // copies, so each Clock it holds forks and every other part copies as it
     // always does. A value that is not a place is probed for its type, so a
     // rebuild reads it once, inside the rebuild.
-    if user_code && !sema_expr_copy_fork_place(value) {
+    if user_code && !sema_expr_copy_fork_place(tables, check.tables_own, value) {
         check.context.borrow_ctx = true
         check.context.allow_string_view_read = true
         ^probe_diagnostics: [Diagnostic]{}
-        probed: sema_probe_expression(value, None, program, environment, ^check, ^probe_diagnostics)
+        probed: sema_probe_expression(tables, value, None, program, environment, ^check, ^probe_diagnostics)
         check.context.borrow_ctx = previous_borrow
         check.context.allow_string_view_read = previous_string_view_read
         if probed == .Val(found) {
             if !sema_has_error_since(probe_diagnostics, 0) && sema_expr_copy_forks_holder(found.ty, program, environment, check) {
                 sema_expr_copy_record_clock(found.ty, span, program, environment, ^check)
-                return sema_expr_copy_fork(value, found.ty, span, expected, program, environment, ^check)
+                return sema_expr_copy_fork(tables, value, found.ty, span, expected, program, environment, ^check)
             }
         }
     }
     check.context.borrow_ctx = true
     check.context.allow_string_view_read = true
-    checked_value: sema_check_expression(value, None, program, environment, ^check)
+    checked_value: sema_check_expression(tables, value, None, program, environment, ^check)
     check.context.borrow_ctx = previous_borrow
     check.context.allow_string_view_read = previous_string_view_read
     checked: checked_value ?? return None
@@ -115,20 +160,22 @@ sema_expr_check_copy: fn(value: Expr, span: Span, expected: Type?, program: Sema
     // (Clock.__fork) that ticks on its own, never a second handle on the
     // shared state. Core's Clock declares the fork itself.
     if sema_call_is_clock_type(checked.ty) && user_code {
-        fork: Expr.MethodCall{receiver: value.copy(), method: "__fork", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{}, id: AST_NODE_GENERATED}
-        return sema_check_expression(fork, expected, program, environment, ^check)
+        // copy: `ast_add_expr_method_call` stores its own `value`; the caller keeps `value`.
+        fork: ast_add_expr_method_call(^check.tables_own, value.copy(), "__fork", span, [Type]{}, [Type]{}, [CallArg]{}, AST_NODE_GENERATED)
+        return sema_check_expression(tables, fork, expected, program, environment, ^check)
     }
     if user_code && sema_expr_copy_forks_holder(checked.ty, program, environment, check) {
-        return sema_expr_copy_fork(value, checked.ty, span, expected, program, environment, ^check)
+        return sema_expr_copy_fork(tables, value, checked.ty, span, expected, program, environment, ^check)
     }
     // A type's generated fork function is called only by a copy that forks,
     // so for any other type its body is never reached.
-    if sema_expr_copy_in_fork_function(value, check.context) {
-        return sema_check_expression(sema_expr_copy_fork_unreached(span), expected, program, environment, ^check)
+    if sema_expr_copy_in_fork_function(tables, check.tables_own, value, check.context) {
+        unreached: sema_expr_copy_fork_unreached(span, ^check)
+        return sema_check_expression(tables, unreached, expected, program, environment, ^check)
     }
     window_copy: sema_call_compute_window_copy(checked, span, expected, program, environment, ^check)
     if window_copy.handled { return window_copy.value }
-    sema_expr_check_copy_typed(checked, span, expected, environment, program, ^check.context, ^check.diagnostics, sema_expr_copy_string_view(value, ^check.scopes), false)
+    sema_expr_check_copy_typed(checked, span, expected, environment, program, ^check.context, ^check.diagnostics, sema_expr_copy_string_view(tables, check.tables_own, value, ^check.scopes), false)
 }
 
 // Copying a value that holds an observable Clock reads ambient time (E3403
@@ -150,18 +197,18 @@ sema_expr_in_fork_function: fn(context: SemaCheckContext) -> Bool {
 // The copy of `self` that is the whole body of a type's generated fork
 // function: it rebuilds the value in place rather than calling the function
 // again.
-sema_expr_copy_in_fork_function: fn(value: Expr, context: SemaCheckContext) -> Bool {
+sema_expr_copy_in_fork_function: fn(tables: ASTTables, own: ASTTables, value: ExprNode, context: SemaCheckContext) -> Bool {
     if !sema_expr_in_fork_function(context) || context.fork_copy_rebuilding.len() > 0 {
         return false
     }
-    if value == .Ident(name, _, _) { return name == "self" }
+    if ast_over_expr_kind(tables, own, value) == .Ident { return ast_over_expr_ident(tables, own, value).name == "self" }
     false
 }
 
-sema_expr_copy_fork_unreached: fn(span: Span) -> Expr {
-    message: Expr.Str{parts: [StrPart]{StrPart.Lit{text: "a fork function ran for a type whose copy does not fork"}}, span: span, id: AST_NODE_GENERATED}
+sema_expr_copy_fork_unreached: fn(span: Span, check: ^SemaBodyCheck) -> ExprNode {
+    message: ast_add_expr_str(^check.tables_own, [StrPart]{StrPart.Lit{text: "a fork function ran for a type whose copy does not fork"}}, span, AST_NODE_GENERATED)
     argument: CallArg{convention: AccessConvention.Read, expr: message, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
-    Expr.Call{call: Call{name: "panic", name_span: span, type_args: [Type]{}, args: [CallArg]{argument}}, id: AST_NODE_GENERATED}
+    ast_add_expr_call(^check.tables_own, Call{name: "panic", name_span: span, type_args: [Type]{}, args: [CallArg]{argument}}, AST_NODE_GENERATED)
 }
 
 // Whether a copy of `ty` is a rebuild: a holder, not a Clock itself, that
@@ -188,12 +235,13 @@ FORK_COPY_DEPTH: 32
 // A type the rebuild reaches inside itself is refused, and so is a rebuild
 // nested past FORK_COPY_DEPTH (a generic type that holds itself at a growing
 // type argument): neither has a fixed set of parts to rebuild.
-sema_expr_copy_fork: fn(value: Expr, ty: Type, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    place: sema_expr_copy_fork_place(value)
+sema_expr_copy_fork: fn(tables: ASTTables, value: ExprNode, ty: Type, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    place: sema_expr_copy_fork_place(tables, check.tables_own, value)
     row: sema_copy_fork_row(ty, program, environment, check)
-    if sema_expr_copy_fork_function(row, program) && !sema_expr_copy_in_fork_function(value, check.context) {
-        call: Expr.MethodCall{receiver: value.copy(), method: FORK_METHOD_NAME, method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{}, id: AST_NODE_GENERATED}
-        return sema_check_expression(call, expected, program, environment, ^check)
+    if sema_expr_copy_fork_function(row, program) && !sema_expr_copy_in_fork_function(tables, check.tables_own, value, check.context) {
+        // copy: `ast_add_expr_method_call` stores its own `value`; the caller keeps `value`.
+        call: ast_add_expr_method_call(^check.tables_own, value.copy(), FORK_METHOD_NAME, span, [Type]{}, [Type]{}, [CallArg]{}, AST_NODE_GENERATED)
+        return sema_check_expression(tables, call, expected, program, environment, ^check)
     }
     ^key: type_name(ty)
     if row == .Val(found) {
@@ -205,13 +253,22 @@ sema_expr_copy_fork: fn(value: Expr, ty: Type, span: Span, expected: Type?, prog
         return None
     }
     hidden: pipe_value_name(span.start)
-    body: (if place { sema_expr_copy_fork_body(value, ty, row, check.context.fork_copy_rebuilding.len(), span, program) } else { sema_expr_copy_fork_body(Expr.Ident{name: hidden.copy(), span: span, id: AST_NODE_GENERATED}, ty, row, check.context.fork_copy_rebuilding.len(), span, program) }) ?? {
+    depth: check.context.fork_copy_rebuilding.len()
+    forked: if {
+        place -> sema_expr_copy_fork_body(value, ty, row, depth, span, program, ^check)
+        else -> {
+            hidden_read: sema_expr_copy_fork_name(hidden, span, ^check)
+            sema_expr_copy_fork_body(hidden_read, ty, row, depth, span, program, ^check)
+        }
+    }
+    body: forked ?? {
         check.diagnostics.push(sema_expr_copy_fork_refused(ty, span, "a copy forks every Clock the value holds, and Jet rebuilds only a list, fixed list, option, map value, result, tuple, union, struct or enum part by part"))
         return None
     }
-    whole: if place { body } else { Expr.Pipe{head: value.copy(), steps: [PipeStep]{PipeStep{name: hidden, value: body, reads: 1, span: span}}, span: span, id: AST_NODE_GENERATED} }
+    // copy: `ast_add_expr_pipe` stores its own `value`; the caller keeps `value`.
+    whole: if place { body } else { ast_add_expr_pipe(^check.tables_own, value.copy(), [PipeStep]{PipeStep{name: hidden, value: body, reads: 1, span: span}}, span, AST_NODE_GENERATED) }
     check.context.fork_copy_rebuilding.push(key)
-    rebuilt: sema_check_expression(whole, Val(ty), program, environment, ^check)
+    rebuilt: sema_check_expression(tables, whole, Val(ty), program, environment, ^check)
     ^_: check.context.fork_copy_rebuilding.pop()
     result: rebuilt ?? return None
     sema_expr_expected_owned(result, expected, environment, program, ^check.diagnostics)
@@ -235,55 +292,80 @@ sema_expr_copy_fork_refused: fn(ty: Type, span: Span, why: String) -> Diagnostic
 
 // A name, or a field or index path over names and integer literals, reads
 // the same storage each time the rebuild names it.
-sema_expr_copy_fork_place: fn(value: Expr) -> Bool {
-    if value == .Ident(_, _, _) { return true }
-    if value == .Field(base, _, _, _) { return sema_expr_copy_fork_place(base) }
-    if value == .Index(base, index, _, _, _) {
-        return sema_expr_copy_fork_place(base) && (index == .Int(_, _, _, _, _) || sema_expr_copy_fork_place(index))
+sema_expr_copy_fork_place: fn(tables: ASTTables, own: ASTTables, value: ExprNode) -> Bool {
+    if ast_over_expr_kind(tables, own, value) == .Ident { return true }
+    if ast_over_expr_kind(tables, own, value) == .Field { return sema_expr_copy_fork_place(tables, own, ast_over_expr_field(tables, own, value).base) }
+    if ast_over_expr_kind(tables, own, value) == .Index {
+        index_view: ast_over_expr_index(tables, own, value)
+        base: index_view.base
+        index: index_view.index
+        return sema_expr_copy_fork_place(tables, own, base) && (ast_over_expr_kind(tables, own, index) == .Int || sema_expr_copy_fork_place(tables, own, index))
     }
-    if value == .Paren(inner, _, _) { return sema_expr_copy_fork_place(inner) }
+    if ast_over_expr_kind(tables, own, value) == .Paren { return sema_expr_copy_fork_place(tables, own, ast_over_expr_paren(tables, own, value).value) }
     false
 }
 
 // The rebuild of `subject`, a value of `ty`, from each part's semantic copy;
 // None for a holder that is not rebuilt part by part. `depth` keeps the
 // names a nested rebuild binds apart from the enclosing one's.
-sema_expr_copy_fork_body: fn(subject: Expr, ty: Type, row: SemaRegistrationRowRef?, depth: Int, span: Span, program: SemaProgramTables) -> Expr? {
+sema_expr_copy_fork_body: fn(subject: ExprNode, ty: Type, row: SemaRegistrationRowRef?, depth: Int, span: Span, program: SemaProgramTables, check: ^SemaBodyCheck) -> ExprNode? {
     if ty == {
         .List(_) | .Option(_) -> {
             item: "__fork_item{depth}"
-            body_expr: sema_expr_copy_fork_part(sema_expr_copy_fork_name(item, span), span)
+            item_read: sema_expr_copy_fork_name(item, span, ^check)
+            body_expr: sema_expr_copy_fork_part(item_read, span, ^check)
             each: Lambda{take_names: [NamedSpan]{}, params: [LambdaParam]{LambdaParam{name: item, name_span: span, ty: None, ty_span: None, convention: AccessConvention.Read}}, effects: None, body: LambdaBody.Expr{value: body_expr}, span: span, meta: ast_empty_lambda_meta()}
-            argument: CallArg{convention: AccessConvention.Read, expr: Expr.Lambda{lambda: each, id: AST_NODE_GENERATED}, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
-            Val(Expr.MethodCall{receiver: subject, method: "map", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{argument}, id: AST_NODE_GENERATED})
+            each_expr: ast_add_expr_lambda(^check.tables_own, each, AST_NODE_GENERATED)
+            argument: CallArg{convention: AccessConvention.Read, expr: each_expr, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
+            // copy: `subject` is a read parameter the caller keeps; the `map` call owns this read
+            Val(ast_add_expr_method_call(^check.tables_own, subject.copy(), "map", span, [Type]{}, [Type]{}, [CallArg]{argument}, AST_NODE_GENERATED))
         }
-        .Map(_, _, _) -> Val(sema_expr_copy_fork_map(subject, depth, span))
+        .Map(_, _, _) -> Val(sema_expr_copy_fork_map(subject, depth, span, ^check))
         .Result(_, _) -> {
             success: "__fork_ok{depth}"
             failure: "__fork_err{depth}"
-            success_value: sema_expr_copy_fork_part(sema_expr_copy_fork_name(success, span), span)
-            failure_value: sema_expr_copy_fork_part(sema_expr_copy_fork_name(failure, span), span)
-            success_test: Expr.PatternTest{subject: subject.copy(), pattern: Pattern.Ok{binding: success, binding_span: span, inner: None, span: span}, span: span, id: AST_NODE_GENERATED}
-            failure_test: Expr.PatternTest{subject: subject, pattern: Pattern.Err{binding: failure, binding_span: span, inner: None, span: span}, span: span, id: AST_NODE_GENERATED}
-            failure_arm: Expr.If{cond: failure_test, then_body: [Stmt]{}, then_value: Expr.Err{value: failure_value, span: span, id: AST_NODE_GENERATED}, else_body: [Stmt]{}, else_value: Expr.NoElse{span: span, id: AST_NODE_GENERATED}, span: span, id: AST_NODE_GENERATED}
-            Val(Expr.If{cond: success_test, then_body: [Stmt]{}, then_value: Expr.Ok{value: success_value, span: span, id: AST_NODE_GENERATED}, else_body: [Stmt]{}, else_value: failure_arm, span: span, id: AST_NODE_GENERATED})
+            success_read: sema_expr_copy_fork_name(success, span, ^check)
+            success_value: sema_expr_copy_fork_part(success_read, span, ^check)
+            failure_read: sema_expr_copy_fork_name(failure, span, ^check)
+            failure_value: sema_expr_copy_fork_part(failure_read, span, ^check)
+            success_pattern: ast_add_pattern_ok(^check.tables_own, success, span, None, span)
+            // copy: `subject` is a read parameter the caller keeps; each test owns its own read
+            success_test: ast_add_expr_pattern_test(^check.tables_own, subject.copy(), success_pattern, span, AST_NODE_GENERATED)
+            failure_pattern: ast_add_pattern_err(^check.tables_own, failure, span, None, span)
+            // copy: `subject` is a read parameter the caller keeps; each test owns its own read
+            failure_test: ast_add_expr_pattern_test(^check.tables_own, subject.copy(), failure_pattern, span, AST_NODE_GENERATED)
+            failure_err: ast_add_expr_err(^check.tables_own, failure_value, span, AST_NODE_GENERATED)
+            failure_end: ast_add_expr_no_else(^check.tables_own, span, AST_NODE_GENERATED)
+            failure_arm: ast_add_expr_if(^check.tables_own, failure_test, [StmtNode]{}, failure_err, [StmtNode]{}, failure_end, span, AST_NODE_GENERATED)
+            success_ok: ast_add_expr_ok(^check.tables_own, success_value, span, AST_NODE_GENERATED)
+            Val(ast_add_expr_if(^check.tables_own, success_test, [StmtNode]{}, success_ok, [StmtNode]{}, failure_arm, span, AST_NODE_GENERATED))
         }
         .Tuple(fields) -> {
-            parts: [loop field in fields { TupleField{name: field.name.copy(), value: sema_expr_copy_fork_part(Expr.Field{base: subject.copy(), member: field.name.copy(), span: span, id: AST_NODE_GENERATED}, span)} }]
-            Val(Expr.TupleLit{fields: parts, span: span, ty: None, id: AST_NODE_GENERATED})
+            parts: [loop field in fields {
+                // copy: `subject` is a read parameter the caller keeps; each field read owns its own
+                read: ast_add_expr_field(^check.tables_own, subject.copy(), field.name.copy(), span, AST_NODE_GENERATED)
+                // copy: the literal holds its own `field.name`; `field` is a loop's read view of its list.
+                TupleField{name: field.name.copy(), value: sema_expr_copy_fork_part(read, span, ^check)}
+            }]
+            Val(ast_add_expr_tuple_lit(^check.tables_own, parts, span, None, AST_NODE_GENERATED))
         }
         // A fixed list is the literal of its elements' copies, each read at
         // a literal index.
         .FixedList(_, len) -> {
             count: measure_literal_value(len) ?? return None
-            elements: [loop position in 0..<count { sema_expr_copy_fork_part(Expr.Index{base: subject.copy(), index: Expr.Int{value: position, span: span, width: None, raw: None, id: AST_NODE_GENERATED}, span: span, kind: IndexKind.Unknown, id: AST_NODE_GENERATED}, span) }]
-            Val(Expr.ListLit{elements: elements, span: span, id: AST_NODE_GENERATED})
+            elements: [loop position in 0..<count {
+                position_index: ast_add_expr_int(^check.tables_own, position, span, None, None, AST_NODE_GENERATED)
+                // copy: `subject` is a read parameter the caller keeps; each element read owns its own
+                read: ast_add_expr_index(^check.tables_own, subject.copy(), position_index, span, IndexKind.Unknown, AST_NODE_GENERATED)
+                sema_expr_copy_fork_part(read, span, ^check)
+            }]
+            Val(ast_add_expr_list_lit(^check.tables_own, elements, span, AST_NODE_GENERATED))
         }
-        .Union(members) -> Val(sema_expr_copy_fork_union(subject, members, depth, span))
+        .Union(members) -> Val(sema_expr_copy_fork_union(subject, members, depth, span, ^check))
         .Named(_) | .Never | .Apply(_, _) -> {
             found: row ?? return None
             graph: program.registration_graph
-            return Val(sema_expr_copy_fork_nominal(subject, graph.modules[found.module_index].nominals[found.row], depth, span))
+            return Val(sema_expr_copy_fork_nominal(subject, graph.modules[found.module_index].nominals[found.row], depth, span, ^check))
         }
         .Int | .Float | .Bool | .String | .Char | .Shared(_) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
     }
@@ -294,57 +376,75 @@ sema_expr_copy_fork_body: fn(subject: Expr, ty: Type, row: SemaRegistrationRowRe
 // `(() -> { ^made: m; loop key in made.keys() { made[key] = made[key].copy() }; made })()`.
 // A key never holds a Clock (E0502 admits only scalar, payload-free enum and
 // tuple or struct keys of those), so keeping the keys forks nothing away.
-sema_expr_copy_fork_map: fn(subject: Expr, depth: Int, span: Span) -> Expr {
+sema_expr_copy_fork_map: fn(subject: ExprNode, depth: Int, span: Span, check: ^SemaBodyCheck) -> ExprNode {
     made: "__fork_map{depth}"
     key: "__fork_key{depth}"
-    read: Expr.Index{base: sema_expr_copy_fork_name(made, span), index: sema_expr_copy_fork_name(key, span), span: span, kind: IndexKind.Unknown, id: AST_NODE_GENERATED}
-    write: Stmt.Assign{target: LValue.Index{base: sema_expr_copy_fork_name(made, span), index: sema_expr_copy_fork_name(key, span), span: span, kind: IndexKind.Unknown}, op: None, op_span: span, value: sema_expr_copy_fork_part(read, span)}
-    keys: Expr.MethodCall{receiver: sema_expr_copy_fork_name(made, span), method: "keys", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{}, id: AST_NODE_GENERATED}
-    each: Stmt.For{var: key.move(), var_span: span, var2: None, kind: ForKind.In{collection: keys, step: None, failure_mark: None}, body: [Stmt]{write}, span: span, arrow_body: true, label: None, auto_vectorization: None}
-    sema_expr_copy_fork_over_share(made, subject, each, span)
+    read_base: sema_expr_copy_fork_name(made, span, ^check)
+    read_index: sema_expr_copy_fork_name(key, span, ^check)
+    read: ast_add_expr_index(^check.tables_own, read_base, read_index, span, IndexKind.Unknown, AST_NODE_GENERATED)
+    write_base: sema_expr_copy_fork_name(made, span, ^check)
+    write_index: sema_expr_copy_fork_name(key, span, ^check)
+    write_value: sema_expr_copy_fork_part(read, span, ^check)
+    write: ast_add_stmt_assign(^check.tables_own, LValue.Index{base: write_base, index: write_index, span: span, kind: IndexKind.Unknown}, None, span, write_value)
+    keys_receiver: sema_expr_copy_fork_name(made, span, ^check)
+    keys: ast_add_expr_method_call(^check.tables_own, keys_receiver, "keys", span, [Type]{}, [Type]{}, [CallArg]{}, AST_NODE_GENERATED)
+    each: ast_add_stmt_for(^check.tables_own, key.move(), span, None, ForKind.In{collection: keys, step: None, failure_mark: None}, [StmtNode]{write}, span, true, None, None)
+    sema_expr_copy_fork_over_share(made, subject, each, span, ^check)
 }
 
 // A union takes its member's own copy, written over a share of the value so
 // each arm's copy widens to the union as it is stored; a named case wraps
 // its payload's copy back in the case:
 // `(() -> { ^made: u; if u == { .A(member) -> made = member.copy() … } made })()`.
-sema_expr_copy_fork_union: fn(subject: Expr, members: [Type], depth: Int, span: Span) -> Expr {
+sema_expr_copy_fork_union: fn(subject: ExprNode, members: [Type], depth: Int, span: Span, check: ^SemaBodyCheck) -> ExprNode {
     made: "__fork_union{depth}"
     member: "__fork_member{depth}"
     arms: [loop member_type in members {
-        test: Expr.PatternTest{subject: subject.copy(), pattern: Pattern.Variant{variant: type_union_member_tag_in(members, member_type), bindings: [PatSlot]{PatSlot.Bind{name: member.copy(), span: span}}, leading_dot: true, span: span}, span: span, id: AST_NODE_GENERATED}
-        copied: sema_expr_copy_fork_part(sema_expr_copy_fork_name(member, span), span)
-        value: if member_type == .Case(case_name, _) { Expr.EnumLit{type_name: "", variant: case_name.copy(), variant_span: None, args: [EnumLitArg]{EnumLitArg.Positional{value: copied}}, leading_dot: true, span: span, id: AST_NODE_GENERATED} } else { copied }
-        write: Stmt.Assign{target: LValue.Local{name: made.copy(), name_span: span}, op: None, op_span: span, value: value}
-        SwitchArm{cond: test, body: [Stmt]{write}, span: span}
+        // copy: the literal holds its own `member`; `member` is used again below.
+        pattern: ast_add_pattern_variant(^check.tables_own, type_union_member_tag_in(members, member_type), [PatSlot]{PatSlot.Bind{name: member.copy(), span: span}}, true, span)
+        // copy: `ast_add_expr_pattern_test` stores its own `subject`; the caller keeps `subject`.
+        test: ast_add_expr_pattern_test(^check.tables_own, subject.copy(), pattern, span, AST_NODE_GENERATED)
+        member_read: sema_expr_copy_fork_name(member, span, ^check)
+        copied: sema_expr_copy_fork_part(member_read, span, ^check)
+        // copy: `ast_add_expr_enum_lit` stores its own `case_name`; `case_name` is bound from a borrowed value.
+        value: if member_type == .Case(case_name, _) { ast_add_expr_enum_lit(^check.tables_own, "", case_name.copy(), None, [EnumLitArg]{EnumLitArg.Positional{value: copied}}, true, span, AST_NODE_GENERATED) } else { copied }
+        // copy: the literal holds its own `made`; `made` is used again below.
+        write: ast_add_stmt_assign(^check.tables_own, LValue.Local{name: made.copy(), name_span: span}, None, span, value)
+        SwitchArm{cond: test, body: [StmtNode]{write}, span: span}
     }]
-    each: Stmt.Switch{subject: subject.copy(), arms: arms, else_body: None, span: span}
-    sema_expr_copy_fork_over_share(made, subject, each, span)
+    // copy: `ast_add_stmt_switch` stores its own `subject`; the caller keeps `subject`.
+    each: ast_add_stmt_switch(^check.tables_own, subject.copy(), arms, None, span)
+    sema_expr_copy_fork_over_share(made, subject, each, span, ^check)
 }
 
 // `(() -> { ^made: subject; step; made })()`: `step` replaces the parts of
 // the share `made` that hold a Clock with their copies.
-sema_expr_copy_fork_over_share: fn(made: ^^String, subject: Expr, step: Stmt, span: Span) -> Expr {
-    tail: Stmt.Expr{expr: sema_expr_copy_fork_name(made, span)}
-    start: Stmt.Val{binding: Binding{mutable: true, markers: [Marker]{}, reactive_upgrade: false, meta: None, name: made, name_span: span, sigil_span: None, pattern: None, ty: None, ty_span: None, init: subject, is_comptime: false, ct: None, uninit: false, arena_view: false, string_view: false}}
-    body: [Stmt]{start, step, tail}
+sema_expr_copy_fork_over_share: fn(made: ^^String, subject: ExprNode, step: StmtNode, span: Span, check: ^SemaBodyCheck) -> ExprNode {
+    made_read: sema_expr_copy_fork_name(made, span, ^check)
+    tail: ast_add_stmt_expr(^check.tables_own, made_read)
+    start: ast_add_stmt_val(^check.tables_own, Binding{mutable: true, markers: [Marker]{}, reactive_upgrade: false, meta: None, name: made, name_span: span, sigil_span: None, pattern: None, ty: None, ty_span: None, init: subject, is_comptime: false, ct: None, uninit: false, arena_view: false, string_view: false})
+    body: [StmtNode]{start, step, tail}
     rebuild: Lambda{take_names: [NamedSpan]{}, params: [LambdaParam]{}, effects: None, body: LambdaBody.Block{body: body}, span: span, meta: ast_empty_lambda_meta()}
-    Expr.CallValue{callee: Expr.Paren{value: Expr.Lambda{lambda: rebuild, id: AST_NODE_GENERATED}, span: span, id: AST_NODE_GENERATED}, args: [CallArg]{}, span: span, id: AST_NODE_GENERATED}
+    rebuild_expr: ast_add_expr_lambda(^check.tables_own, rebuild, AST_NODE_GENERATED)
+    callee: ast_add_expr_paren(^check.tables_own, rebuild_expr, span, AST_NODE_GENERATED)
+    ast_add_expr_call_value(^check.tables_own, callee, [CallArg]{}, span, AST_NODE_GENERATED)
 }
 
 // A struct is a literal of its stored fields' copies; an enum is a table
 // with one arm per variant, which rebuilds that variant from its payload's
 // copies.
-sema_expr_copy_fork_nominal: fn(subject: Expr, nominal: SemaRegistrationNominal, depth: Int, span: Span) -> Expr {
+sema_expr_copy_fork_nominal: fn(subject: ExprNode, nominal: SemaRegistrationNominal, depth: Int, span: Span, check: ^SemaBodyCheck) -> ExprNode {
     if nominal.kind == SemaRegistrationNominalKind.Struct {
         fields: [loop field in nominal.fields {
             if field.computed { skip }
-            read: Expr.Field{base: subject.copy(), member: field.symbol.name.copy(), span: span, id: AST_NODE_GENERATED}
-            ExprField{name: field.symbol.name.copy(), name_span: span, value: sema_expr_copy_fork_part(read, span)}
+            // copy: `subject` is a read parameter the caller keeps; each field read owns its own
+            read: ast_add_expr_field(^check.tables_own, subject.copy(), field.symbol.name.copy(), span, AST_NODE_GENERATED)
+            // copy: the literal holds its own `field.symbol.name`; `field` is used again below.
+            ExprField{name: field.symbol.name.copy(), name_span: span, value: sema_expr_copy_fork_part(read, span, ^check)}
         }]
-        return Expr.StructLit{type_name: "", type_args: [Type]{}, import_ns: None, as_trait: None, fields: fields, inferred: true, span: span, id: AST_NODE_GENERATED}
+        return ast_add_expr_struct_lit(^check.tables_own, "", [Type]{}, None, None, fields, true, span, AST_NODE_GENERATED)
     }
-    ^table: Expr.NoElse{span: span, id: AST_NODE_GENERATED}
+    ^table: ast_add_expr_no_else(^check.tables_own, span, AST_NODE_GENERATED)
     ^index: nominal.variants.len() - 1
     loop index >= 0 {
         variant: nominal.variants[index]
@@ -354,46 +454,54 @@ sema_expr_copy_fork_nominal: fn(subject: Expr, nominal: SemaRegistrationNominal,
             .Unit -> {}
             .Single(_, _) -> {
                 name: "__fork_{depth}_0"
-                args.push(EnumLitArg.Positional{value: sema_expr_copy_fork_part(sema_expr_copy_fork_name(name, span), span)})
+                name_read: sema_expr_copy_fork_name(name, span, ^check)
+                args.push(EnumLitArg.Positional{value: sema_expr_copy_fork_part(name_read, span, ^check)})
                 bindings.push(PatSlot.Bind{name: name, span: span})
             }
             .Named(payload) -> {
                 loop (position, field) in payload {
                     name: "__fork_{depth}_{position}"
-                    args.push(EnumLitArg.Named{label: field.name.copy(), expr: sema_expr_copy_fork_part(sema_expr_copy_fork_name(name, span), span)})
+                    name_read: sema_expr_copy_fork_name(name, span, ^check)
+                    // copy: the literal holds its own `field.name`; `field` is a loop's read view of its list.
+                    args.push(EnumLitArg.Named{label: field.name.copy(), expr: sema_expr_copy_fork_part(name_read, span, ^check)})
                     bindings.push(PatSlot.Bind{name: name, span: span})
                 }
             }
         }
-        test: Expr.PatternTest{subject: subject.copy(), pattern: Pattern.Variant{variant: variant.symbol.name.copy(), bindings: bindings, leading_dot: true, span: span}, span: span, id: AST_NODE_GENERATED}
-        rebuilt: Expr.EnumLit{type_name: "", variant: variant.symbol.name.copy(), variant_span: Val(span), args: args, leading_dot: true, span: span, id: AST_NODE_GENERATED}
-        table = Expr.If{cond: test, then_body: [Stmt]{}, then_value: rebuilt, else_body: [Stmt]{}, else_value: table.move(), span: span, id: AST_NODE_GENERATED}
+        // copy: `ast_add_pattern_variant` stores its own `variant.symbol.name`; `variant` is used again below.
+        pattern: ast_add_pattern_variant(^check.tables_own, variant.symbol.name.copy(), bindings, true, span)
+        // copy: `subject` is a read parameter the caller keeps; each variant test owns its own read
+        test: ast_add_expr_pattern_test(^check.tables_own, subject.copy(), pattern, span, AST_NODE_GENERATED)
+        // copy: `ast_add_expr_enum_lit` stores its own `variant.symbol.name`; `variant` belongs to the registration graph.
+        rebuilt: ast_add_expr_enum_lit(^check.tables_own, "", variant.symbol.name.copy(), Val(span), args, true, span, AST_NODE_GENERATED)
+        table = ast_add_expr_if(^check.tables_own, test, [StmtNode]{}, rebuilt, [StmtNode]{}, table.move(), span, AST_NODE_GENERATED)
         index -= 1
     }
     table
 }
 
-sema_expr_copy_fork_name: fn(name: String, span: Span) -> Expr {
-    Expr.Ident{name: name.copy(), span: span, id: AST_NODE_GENERATED}
+sema_expr_copy_fork_name: fn(name: String, span: Span, check: ^SemaBodyCheck) -> ExprNode {
+    // copy: `ast_add_expr_ident` stores its own `name`; the caller keeps `name`.
+    ast_add_expr_ident(^check.tables_own, name.copy(), span, AST_NODE_GENERATED)
 }
 
 // A part's own semantic copy: a Clock part forks, a holder part rebuilds,
 // and any other part copies.
-sema_expr_copy_fork_part: fn(part: Expr, span: Span) -> Expr {
-    Expr.Copy{value: part, span: span, id: AST_NODE_GENERATED}
+sema_expr_copy_fork_part: fn(part: ^^ExprNode, span: Span, check: ^SemaBodyCheck) -> ExprNode {
+    ast_add_expr_copy(^check.tables_own, part, span, AST_NODE_GENERATED)
 }
 
 // An unmarked move site that a later use reached is a
 // share. It checks like the authored copy `name.copy()`; IR records it as a Share
 // copy, the clone the checked-tree read paths can elide like any sema-inserted copy.
-sema_expr_check_shared_identifier: fn(name: String, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_expr_check_shared_identifier: fn(tables: ASTTables, name: String, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     previous_borrow: check.context.borrow_ctx
     previous_string_view_read: check.context.allow_string_view_read
     check.context.borrow_ctx = true
     check.context.allow_string_view_read = true
-    checked_value: sema_expr_check_identifier(name, span, None, program, environment, ^check)
+    checked_value: sema_expr_check_identifier(tables, name, span, None, program, environment, ^check)
     check.context.borrow_ctx = previous_borrow
     check.context.allow_string_view_read = previous_string_view_read
     checked: checked_value ?? return None
-    sema_expr_check_copy_typed(checked, span, expected, environment, program, ^check.context, ^check.diagnostics, sema_expr_copy_string_view(Expr.Ident{name: name, span: span, id: AST_NODE_GENERATED}, ^check.scopes), true)
+    sema_expr_check_copy_typed(checked, span, expected, environment, program, ^check.context, ^check.diagnostics, sema_expr_copy_name_string_view(name, check.scopes), true)
 }

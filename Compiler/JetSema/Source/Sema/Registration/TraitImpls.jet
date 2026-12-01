@@ -9,7 +9,7 @@
 // trait another module declares gains its default bodies before any module is
 // prepared (sema_trait_impls_foreign).
 use {
-    jet_foundation.[AST_EMPTY_CALL_ARG_FLAGS, AST_NODE_GENERATED, CallArg, Expr, Func, Item, ModuleTable, NameTable, Span, Stmt, TraitImplBlock, TraitMethodSig, Type, ast_func, import_walk_bindings, module_index, module_is_core, module_text, name_count, name_find, name_index, name_intern, name_pair_find_slot, name_pair_slot, name_table, name_table_sized, owned_trait, type_name]
+    jet_foundation.[AST_EMPTY_CALL_ARG_FLAGS, AST_NODE_GENERATED, CallArg, Expr, Func, Item, ModuleTable, NameTable, Span, Stmt, TraitImplBlock, TraitMethodSig, Type, ast_func, import_walk_bindings, module_index, module_is_core, module_text, name_count, name_find, name_index, name_intern, name_pair_find_slot, name_pair_slot, name_table, name_table_sized, owned_trait, type_name, ASTTables, StmtNode, ast_add_expr_field, ast_add_expr_ident, ast_add_expr_method_call, ast_add_stmt_expr]
     jet_parser.[parse_generated_source]
 }
 
@@ -56,9 +56,10 @@ sema_trait_impl_declared: fn(known: SemaTraitImplNames, trait_name: String) -> I
     known.traits.get(name_index(id))
 }
 
-// Fills every impl of `items` with the methods it gains. An owned trait
-// whose defaults do not parse is a row of `unread`, once.
-sema_trait_impls_synthesize: fn(items: ^[Item], unread: ^[SemaTraitDefaultsUnread]) {
+// Fills every impl of `items` with the methods it gains, built in `tables`,
+// the module's. An owned trait whose defaults do not parse is a row of
+// `unread`, once.
+sema_trait_impls_synthesize: fn(tables: ^ASTTables, items: ^[Item], unread: ^[SemaTraitDefaultsUnread]) {
     ^known: SemaTraitImplNames{}
     loop (index, item) in items {
         if item == {
@@ -97,14 +98,14 @@ sema_trait_impls_synthesize: fn(items: ^[Item], unread: ^[SemaTraitDefaultsUnrea
         if item == {
             .Impl(definition) -> {
                 trait_name: definition.trait_name ?? skip
-                gained: sema_trait_impl_filled_methods(items, definition.type_name, trait_name, definition.trait_span ?? definition.type_span, definition.methods, definition.delegation_field, known, ^unread) ?? skip
+                gained: sema_trait_impl_filled_methods(^tables, items, definition.type_name, trait_name, definition.trait_span ?? definition.type_span, definition.methods, definition.delegation_field, known, ^unread) ?? skip
                 gains.push(SemaTraitImplGain{item: index, block: -1, methods: gained.methods, replace: gained.replace})
             }
             .Struct(definition) -> {
-                sema_trait_impl_filled_blocks(items, index, definition.name, definition.trait_impls, known, ^gains, ^unread)
+                sema_trait_impl_filled_blocks(^tables, items, index, definition.name, definition.trait_impls, known, ^gains, ^unread)
             }
             .Enum(definition) -> {
-                sema_trait_impl_filled_blocks(items, index, definition.name, definition.trait_impls, known, ^gains, ^unread)
+                sema_trait_impl_filled_blocks(^tables, items, index, definition.name, definition.trait_impls, known, ^gains, ^unread)
             }
             .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
@@ -113,16 +114,16 @@ sema_trait_impls_synthesize: fn(items: ^[Item], unread: ^[SemaTraitDefaultsUnrea
 }
 
 // The gains of the `impl Trait` blocks in the body of `type_name`, item `item`.
-sema_trait_impl_filled_blocks: fn(items: [Item], item: Int, type_name_value: String, blocks: [TraitImplBlock], known: SemaTraitImplNames, gains: ^[SemaTraitImplGain], unread: ^[SemaTraitDefaultsUnread]) {
+sema_trait_impl_filled_blocks: fn(tables: ^ASTTables, items: [Item], item: Int, type_name_value: String, blocks: [TraitImplBlock], known: SemaTraitImplNames, gains: ^[SemaTraitImplGain], unread: ^[SemaTraitDefaultsUnread]) {
     loop (block, written) in blocks {
-        gained: sema_trait_impl_filled_methods(items, type_name_value, written.trait_name, written.trait_span, written.methods, written.delegation_field, known, ^unread) ?? skip
+        gained: sema_trait_impl_filled_methods(^tables, items, type_name_value, written.trait_name, written.trait_span, written.methods, written.delegation_field, known, ^unread) ?? skip
         gains.push(SemaTraitImplGain{item: item, block: block, methods: gained.methods, replace: gained.replace})
     }
 }
 
 // The synthesized methods of `type_name`'s impl of `trait_name`, written at
-// `at`, None when it gains none.
-sema_trait_impl_filled_methods: fn(items: [Item], type_name_value: String, trait_name: String, at: Span, methods: [Func], delegation: String?, known: SemaTraitImplNames, unread: ^[SemaTraitDefaultsUnread]) -> {methods: [Func], replace: Bool}? {
+// `at`, None when it gains none; a delegation's bodies are built in `tables`.
+sema_trait_impl_filled_methods: fn(tables: ^ASTTables, items: [Item], type_name_value: String, trait_name: String, at: Span, methods: [Func], delegation: String?, known: SemaTraitImplNames, unread: ^[SemaTraitDefaultsUnread]) -> {methods: [Func], replace: Bool}? {
     declared: sema_trait_impl_declared(known, trait_name) ?? {
         extras: sema_trait_impl_owned_defaults(trait_name, at, methods, delegation, ^unread) ?? return None
         return Val({methods: extras, replace: false})
@@ -134,7 +135,7 @@ sema_trait_impl_filled_methods: fn(items: [Item], type_name_value: String, trait
             field_type: known.fields.get(field_slot) ?? return None
             impl_slot: name_pair_find_slot(known.names, field_type, trait_name) ?? return None
             if !(known.pairs.get(impl_slot) ?? false) { return None }
-            return Val({methods: [loop sig in sigs { sema_trait_impl_forward(sig, field_name) }], replace: true})
+            return Val({methods: [loop sig in sigs { sema_trait_impl_forward(^tables, sig, field_name) }], replace: true})
         }
         extras: sema_trait_impl_defaults(sigs, methods, "")
         if extras.len() == 0 { return None }
@@ -531,11 +532,11 @@ sema_trait_impl_method: fn(sig: TraitMethodSig) -> Func {
 }
 
 // The delegation method: `self.<field>.<m>(args…)` as the body's tail, each
-// argument passed with its parameter's convention. Ownership facts are keyed
-// by exact span, so every built node takes its own span from the trait
-// signature: `self` and each argument their parameter names, the field read
-// `m(self`.
-sema_trait_impl_forward: fn(sig: TraitMethodSig, field_name: String) -> Func {
+// argument passed with its parameter's convention, built in `tables`.
+// Ownership facts are keyed by exact span, so every built node takes its own
+// span from the trait signature: `self` and each argument their parameter
+// names, the field read `m(self`.
+sema_trait_impl_forward: fn(tables: ^ASTTables, sig: TraitMethodSig, field_name: String) -> Func {
     span: sig.name_span
     ^self_span: span
     args: [loop param in sig.params {
@@ -543,11 +544,16 @@ sema_trait_impl_forward: fn(sig: TraitMethodSig, field_name: String) -> Func {
             self_span = param.name_span
             skip
         }
-        CallArg{convention: param.convention, expr: Expr.Ident{name: param.name.copy(), span: param.name_span, id: AST_NODE_GENERATED}, span: param.name_span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
+        // copy: `ast_add_expr_ident` stores its own `param.name`; `param` is used again below.
+        argument: ast_add_expr_ident(^tables, param.name.copy(), param.name_span, AST_NODE_GENERATED)
+        CallArg{convention: param.convention, expr: argument, span: param.name_span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
     }]
-    receiver: Expr.Field{base: Expr.Ident{name: "self", span: self_span, id: AST_NODE_GENERATED}, member: field_name.copy(), span: Span{start: span.start, end: self_span.end}, id: AST_NODE_GENERATED}
-    call: Expr.MethodCall{receiver: receiver, method: sig.name.copy(), method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: args, id: AST_NODE_GENERATED}
+    receiver_self: ast_add_expr_ident(^tables, "self", self_span, AST_NODE_GENERATED)
+    // copy: `ast_add_expr_field` stores its own `field_name`; the caller keeps `field_name`.
+    receiver: ast_add_expr_field(^tables, receiver_self, field_name.copy(), Span{start: span.start, end: self_span.end}, AST_NODE_GENERATED)
+    // copy: `ast_add_expr_method_call` stores its own `sig.name`; the caller keeps `sig`.
+    call: ast_add_expr_method_call(^tables, receiver, sig.name.copy(), span, [Type]{}, [Type]{}, args, AST_NODE_GENERATED)
     ^function: sema_trait_impl_method(sig)
-    function.body = [Stmt]{Stmt.Expr{expr: call}}
+    function.body = [StmtNode]{ast_add_stmt_expr(^tables, call)}
     function
 }

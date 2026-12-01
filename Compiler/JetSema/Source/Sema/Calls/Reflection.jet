@@ -7,7 +7,6 @@ use jet_foundation.[
     CallArg,
     Diagnostic,
     EffectRowEntry,
-    Expr,
     InternalTag,
     IR_PRELUDE_MARKER_RECORD,
     IR_RUNTIME_HANDLES,
@@ -29,6 +28,11 @@ use jet_foundation.[
     type_carrier_identity,
     type_name,
     type_written_head,
+    ASTTables,
+    ExprNode,
+    ast_over_expr_field,
+    ast_over_expr_ident,
+    ast_over_expr_kind,
 ]
 
 sema_call_reflection_leaf_name: fn(name: String) -> String { symbol_key_leaf(name) }
@@ -789,10 +793,14 @@ sema_call_reflection_metadata_method: fn(owner: String, method: String) -> Bool 
 }
 
 // The marker struct a `marker(T)` argument names: `T` or a dotted path to it.
-sema_call_reflection_marker_name: fn(expression: Expr) -> String? {
-    if expression == .Ident(name, _, _) { return Val(name.copy()) }
-    if expression == .Field(base, member, _, _) {
-        owner: sema_call_reflection_marker_name(base) ?? return None
+sema_call_reflection_marker_name: fn(tables: ASTTables, own: ASTTables, expression: ExprNode) -> String? {
+    // copy: the result owns its `name`; the view it is read from is a borrowed node's.
+    if ast_over_expr_kind(tables, own, expression) == .Ident { return Val(ast_over_expr_ident(tables, own, expression).name.copy()) }
+    if ast_over_expr_kind(tables, own, expression) == .Field {
+        field_view: ast_over_expr_field(tables, own, expression)
+        base: field_view.base
+        member: field_view.member
+        owner: sema_call_reflection_marker_name(tables, own, base) ?? return None
         return Val("{owner}.{member}")
     }
     None
@@ -806,9 +814,9 @@ sema_call_reflection_marker_name: fn(expression: Expr) -> String? {
 // The host call carries the marker's name, then each parameter with a
 // declared default as its name and default value, which fill the arguments
 // the use site left out (jet_eval_reflection_marker_value).
-sema_call_reflection_marker_lookup: fn(
+sema_call_reflection_marker_lookup: fn(tables: ASTTables, 
     owner: String,
-    receiver: Expr,
+    receiver: ExprNode,
     receiver_value: TExpr,
     args: [CallArg],
     span: Span,
@@ -817,22 +825,27 @@ sema_call_reflection_marker_lookup: fn(
     environment: SemaScopeEnvironment,
     check: ^SemaBodyCheck,
 ) -> SemaMethodSpecialCheck {
-    if !sema_ownership_check_call_receiver(program, environment, ^check, receiver, AccessConvention.Read, span) {
+    if !sema_ownership_check_call_receiver(tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     if args.len() != 1 || args[0].label != None {
         check.diagnostics.push(sema_error("E0104", span, "`{owner}.marker` expects one marker type, got {args.len()} arguments", "`marker(T)` reads the one marker `T` written on the reflected item", "call `.marker(T)` with the marker struct's name"))
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    written: sema_call_reflection_marker_name(args[0].expr) ?? ""
+    written: sema_call_reflection_marker_name(tables, check.tables_own, args[0].expr) ?? ""
     ^declaration: MarkerDecl?{None}
+    // The graph row of the module that declares the marker: its parameter
+    // defaults index that module's AST tables.
+    ^declaring_index: Int?{None}
     graph: program.registration_graph
     if written != "" {
-        declaration = sema_marker_module_resolve(graph, environment.module_identity, written).declaration
+        resolved: sema_marker_module_resolve(graph, environment.module_identity, written)
+        declaration = resolved.declaration
+        declaring_index = sema_registration_module_index(graph, resolved.declaring_module_identity)
     }
     // A Prelude marker is no type in the program: its record is a compiler
     // value the evaluator holds, and keeps only the defaults that check where
-    // the lookup is written.
+    // the lookup is written. Its defaults index SEMA_PRELUDE_MARKER_TABLES.
     ^prelude: false
     if declaration == None && written != "" && !written.contains(".") {
         declaration = sema_marker_module_prelude_declaration(written)
@@ -853,7 +866,7 @@ sema_call_reflection_marker_lookup: fn(
         if prelude {
             ^refusals: [Diagnostic]{}
             sema_body_check_swap_diagnostics(^check, ^refusals)
-            refused_checked: sema_check_expression(default, None, program, environment, ^check)
+            refused_checked: sema_check_expression(SEMA_PRELUDE_MARKER_TABLES, default, None, program, environment, ^check)
             sema_body_check_swap_diagnostics(^check, ^refusals)
             checked: refused_checked ?? skip
             if refusals.len() > 0 { skip }
@@ -861,7 +874,8 @@ sema_call_reflection_marker_lookup: fn(
             host_args.push(checked)
             skip
         }
-        checked: sema_check_expression(default, None, program, environment, ^check) ?? skip
+        declaring: declaring_index ?? skip
+        checked: sema_check_expression(graph.modules[declaring].program.tables, default, None, program, environment, ^check) ?? skip
         host_args.push(sema_call_reflection_text(param.name, span))
         host_args.push(checked)
     }
@@ -870,8 +884,8 @@ sema_call_reflection_marker_lookup: fn(
     SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, environment, program, ^check.diagnostics)}
 }
 
-sema_call_try_reflection_metadata_method: fn(
-    receiver: Expr,
+sema_call_try_reflection_metadata_method: fn(tables: ASTTables, 
+    receiver: ExprNode,
     receiver_value: TExpr,
     method: String,
     args: [CallArg],
@@ -886,11 +900,11 @@ sema_call_try_reflection_metadata_method: fn(
         return SemaMethodSpecialCheck{handled: false, value: None}
     }
     if method == "marker" {
-        return sema_call_reflection_marker_lookup(owner, receiver, receiver_value, args, span, expected, program, environment, ^check)
+        return sema_call_reflection_marker_lookup(tables, owner, receiver, receiver_value, args, span, expected, program, environment, ^check)
     }
     if args.len() != 1 {
-        loop argument in args { ^_: sema_check_expression(argument.expr, None, program, environment, ^check) }
-        if !sema_ownership_check_call_receiver(program, environment, ^check, receiver, AccessConvention.Read, span) {
+        loop argument in args { ^_: sema_check_expression(tables, argument.expr, None, program, environment, ^check) }
+        if !sema_ownership_check_call_receiver(tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
         check.diagnostics.push(sema_error("E0104", span, "`{owner}.{method}` expects one String argument, got {args.len()}", "metadata predicates inspect one trait or method name", "call `.{method}(name)` with one String"))
@@ -898,12 +912,12 @@ sema_call_try_reflection_metadata_method: fn(
     }
     params: [SemaCallParam]{SemaCallParam{label: "name", name: "name", zone: ParamZone.PositionalOnly, default: None, default_ref: None, convention: AccessConvention.Read, ty: Val(Type.String), variadic: false}}
     ^checked_args: args
-    binding: sema_call_bind_args("{owner}.{method}", params, ^checked_args, span, ^check.diagnostics) ?? {
-        loop argument in checked_args { ^_: sema_check_expression(argument.expr, None, program, environment, ^check) }
+    binding: sema_call_bind_args(tables, check.tables_own, "{owner}.{method}", params, ^checked_args, span, ^check.diagnostics) ?? {
+        loop argument in checked_args { ^_: sema_check_expression(tables, argument.expr, None, program, environment, ^check) }
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    typed: sema_call_typecheck_bound_arguments("{owner}.{method}", params, None, false, binding, ^checked_args, program, environment, ^check, span, true) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    ownership: sema_ownership_check_method_call(program, environment, ^check, "{owner}.{method}", receiver, AccessConvention.Read, params, ^checked_args, span)
+    typed: sema_call_typecheck_bound_arguments(tables, "{owner}.{method}", params, None, false, binding, ^checked_args, program, environment, ^check, span, true) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    ownership: sema_ownership_check_method_call(tables, program, environment, ^check, "{owner}.{method}", receiver, AccessConvention.Read, params, ^checked_args, span)
     if !ownership.accepted || !ownership.complete {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
@@ -935,8 +949,8 @@ sema_call_reflection_handle_operation: fn(owner: String, method: String) -> Body
     None
 }
 
-sema_call_try_reflection_handle_method: fn(
-    receiver: Expr,
+sema_call_try_reflection_handle_method: fn(tables: ASTTables, 
+    receiver: ExprNode,
     receiver_value: TExpr,
     method: String,
     args: [CallArg],
@@ -946,7 +960,7 @@ sema_call_try_reflection_handle_method: fn(
     environment: SemaScopeEnvironment,
     check: ^SemaBodyCheck,
 ) -> SemaMethodSpecialCheck {
-    metadata: sema_call_try_reflection_metadata_method(receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+    metadata: sema_call_try_reflection_metadata_method(tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
     if metadata.handled { return metadata }
     owner: if receiver_value.ty == {
         .Never -> "Never"
@@ -955,11 +969,11 @@ sema_call_try_reflection_handle_method: fn(
     }
     operation: sema_call_reflection_handle_operation(owner, method)
     if operation == None { return SemaMethodSpecialCheck{handled: false, value: None} }
-    if !sema_ownership_check_call_receiver(program, environment, ^check, receiver, AccessConvention.Read, span) {
+    if !sema_ownership_check_call_receiver(tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     if args.len() != 0 {
-        loop argument in args { ^_: sema_check_expression(argument.expr, None, program, environment, ^check) }
+        loop argument in args { ^_: sema_check_expression(tables, argument.expr, None, program, environment, ^check) }
         check.diagnostics.push(sema_error("E0104", span, "`{owner}.{method}` takes no arguments, got {args.len()}", "reflection handle accessors only inspect their existing value", "call `.{method}()` with no arguments"))
         return SemaMethodSpecialCheck{handled: true, value: None}
     }

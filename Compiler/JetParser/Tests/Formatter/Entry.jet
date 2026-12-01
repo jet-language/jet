@@ -2,7 +2,7 @@
 use {
     jet_parser.[jet_format_library_source, jet_format_redundant_grouping, jet_format_source, jfmt_format_program_with_tokens, parse_source]
     jet_lexer.[Token, lex]
-    jet_foundation.[AST_NODE_GENERATED, Expr, Item, Stmt, TryConvert, expr_span]
+    jet_foundation.[AST_NODE_GENERATED, Item, TryConvert, ast_add_expr_try, ast_add_stmt_expr, ast_expr_span, ast_stmt_expr, ast_stmt_kind]
 }
 
 fmt_core_ok: fn(source: String) -> String { parser_test_format(source) }
@@ -130,9 +130,11 @@ run: fn() {
     ^program: parse_source(source.bytes()).program
     if program.items[0] == .Func(function) {
         ^updated: function
-        if updated.body[0] == .Expr(inner) {
-            updated.body[0] = Stmt.Expr{expr: Expr.Try{value: inner, span: expr_span(inner), conversion: TryConvert.NoConversion, context: None, is_option: true, id: AST_NODE_GENERATED}}
-        } else { panic("expected expression body") }
+        if ast_stmt_kind(program.tables, updated.body[0]) != .Expr { panic("expected expression body") }
+        inner: ast_stmt_expr(program.tables, updated.body[0]).expr
+        span: ast_expr_span(program.tables, inner)
+        tried: ast_add_expr_try(^program.tables, inner.move(), span, TryConvert.NoConversion, None, true, AST_NODE_GENERATED)
+        updated.body[0] = ast_add_stmt_expr(^program.tables, tried.move())
         program.items[0] = Item.Func{value: updated}
     } else { panic("expected load function") }
     rendered: jfmt_format_program_with_tokens(program, source, [Token]{}, false)

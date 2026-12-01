@@ -2,6 +2,7 @@
 // demand, generated and replaced files, and Core and prelude sources.
 use {
     jet_foundation.[
+        ASTTables,
         DIAGNOSTIC_LINT,
         CompilerThreads,
         Diagnostic,
@@ -89,7 +90,7 @@ jet_driver_parse_user_unit_threads: fn(text: String, retain_demand: Bool, thread
     ^parsed: parse_lexed_with_source_threads(scanned.lexed.move(), source, lexed.line_starts, lexed.runs, threads)!
     // A typed `run: fn(args: T)` or typed Output entry gets its generated argv entry.
     if !jet_driver_has_errors(parsed.diagnostics) { sema_cli_entry_expand(^parsed.program) }
-    words: jet_driver_unit_words(spellings.move(), [Item]{}, [JetDriverReachDeclaration]{}, [Span]{}, false, [String]{}, jet_driver_core_routes(""))
+    words: jet_driver_unit_words(parsed.program.tables, spellings.move(), [Item]{}, [JetDriverReachDeclaration]{}, [Span]{}, false, [String]{}, jet_driver_core_routes(""))
     JetDriverParsedUnit{parsed: parsed.move(), demand: demand.move(), lines: lines, tokens: tokens, line_starts: lexed.line_starts.move(), words: Val(words.move())}
 }
 
@@ -369,7 +370,7 @@ jet_driver_parse_core_text: fn(text: String, text_bytes: ^^[U8], module_name: St
     // whole (CoreReach.jet).
     ^words: rows.words.move()
     if !lazy {
-        words = jet_driver_unit_words(spellings.move(), kept, held.declarations, quiet, !entry, part_members, routes)
+        words = jet_driver_unit_words(parsed.program.tables, spellings.move(), kept, held.declarations, quiet, !entry, part_members, routes)
     } else if !jet_driver_core_interface_same_held(words.held, held.declarations) {
         return jet_driver_parse_core_source(text, module_name, owned_members, runtime, entry, None, threads, shared, ^own)!
     }
@@ -413,14 +414,15 @@ jet_driver_parse_core_text: fn(text: String, text_bytes: ^^[U8], module_name: St
 //   sema_prelude_error_conversion), so X must be one and the target `Err`.
 jet_driver_parse_prelude_source: fn(text: String, threads: CompilerThreads, shared: NameTable, own: ^NameTable) -> JetDriverParsedUnit Err! {
     ^unit: jet_driver_parse_core_source(text, "", [String]{}, true, true, None, threads, shared, ^own)!
-    unit.parsed.program.items = jet_driver_prelude_checked_items(compiler_take_rows<Item>(^unit.parsed.program.items), "", text, ^unit.parsed.diagnostics)
+    unit.parsed.program.items = jet_driver_prelude_checked_items(unit.parsed.program.tables, compiler_take_rows<Item>(^unit.parsed.program.items), "", text, ^unit.parsed.diagnostics)
     unit
 }
 
 // The items of one Prelude module body that are not embedded rows, with an
 // error for each marker declaration that builds no rule. `prefix` qualifies
-// a nested module's trait names (`Literal.Int`).
-jet_driver_prelude_checked_items: fn(items: ^^[Item], prefix: String, text: String, diagnostics: ^[Diagnostic]) -> [Item] {
+// a nested module's trait names (`Literal.Int`); `tables` are the unit's AST
+// tables.
+jet_driver_prelude_checked_items: fn(tables: ASTTables, items: ^^[Item], prefix: String, text: String, diagnostics: ^[Diagnostic]) -> [Item] {
     ^kept: [Item]{}
     ^pending: items.move()
     pending.reverse()
@@ -428,7 +430,7 @@ jet_driver_prelude_checked_items: fn(items: ^^[Item], prefix: String, text: Stri
         item: pending.pop() ?? break
         if item == {
             .MarkerDecl(declaration) -> {
-                if sema_marker_rules_applied_row(declaration, text) == .Val(_) { skip }
+                if sema_marker_rules_applied_row(tables, declaration, text) == .Val(_) { skip }
                 diagnostics.push(jet_driver_diagnostic("E0003", declaration.name_span, "marker `#{declaration.name}` builds no marker rule", "the compiler embeds each Prelude marker declaration as a marker rule row and drops one whose `impl Marker` settings it cannot read", "write the declaration's sites, scopes and settings in the spelling the other Prelude markers use"))
                 skip
             }
@@ -456,7 +458,7 @@ jet_driver_prelude_checked_items: fn(items: ^^[Item], prefix: String, text: Stri
                 if code_module.body != None {
                     ^rebuilt: code_module.copy()
                     body: rebuilt.body.move() ?? skip
-                    nested: jet_driver_prelude_checked_items(body, "{prefix}{rebuilt.name}.", text, ^diagnostics)
+                    nested: jet_driver_prelude_checked_items(tables, body, "{prefix}{rebuilt.name}.", text, ^diagnostics)
                     if nested.len() == 0 { skip }
                     rebuilt.body = Val(nested)
                     kept.push(Item.CodeModule{value: rebuilt.move()})

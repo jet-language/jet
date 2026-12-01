@@ -24,7 +24,6 @@ use jet_foundation.[
     name_table_sized,
     Program,
     Span,
-    Stmt,
     SymbolID,
     SymbolKeys,
     TTypeDef,
@@ -49,6 +48,10 @@ use jet_foundation.[
     type_kind,
     type_syntax,
     compiler_threads_heaviest_first,
+    StmtNode,
+    ASTTables,
+    ast_stmt_kind,
+    ast_stmt_live,
 ]
 
 // One finalize body pass: its checked modules, and the pass graph moved back
@@ -1448,8 +1451,8 @@ sema_finalize_side_checks: fn(graph: ^^SemaRegistrationGraph, modules: [SemaGrap
         loop module_index in 0..<owned.modules.len() {
             context: sema_core_module_context(owned, owned.modules[module_index], modules[module_index].call_facts)
             ^collected: sema_core_collected_empty()
-            sema_core_collect_item_range(owned.modules[module_index].program.items, 0, owned.modules[module_index].program.items.len(), context, ^collected)
-            cores.push(sema_core_module_usage_assemble(owned.modules[module_index], context, modules[module_index].exact_int_reachable, collected))
+            sema_core_collect_item_range(owned.modules[module_index].program.tables, owned.modules[module_index].program.items, 0, owned.modules[module_index].program.items.len(), context, ^collected)
+            cores.push(sema_core_module_usage_assemble(owned.modules[module_index].program.tables, owned.modules[module_index], context, modules[module_index].exact_int_reachable, collected))
         }
         out_type_caps = type_caps.move()
         return owned
@@ -1495,7 +1498,7 @@ sema_finalize_side_checks: fn(graph: ^^SemaRegistrationGraph, modules: [SemaGrap
         }
         if whole.move() == .Val(usage) { cores.push(usage) } else {
             module_context: context.move() ?? sema_core_module_context(owned, owned.modules[module_index_value], modules[module_index_value].call_facts)
-            cores.push(sema_core_module_usage_assemble(owned.modules[module_index_value], module_context, modules[module_index_value].exact_int_reachable, collected))
+            cores.push(sema_core_module_usage_assemble(owned.modules[module_index_value].program.tables, owned.modules[module_index_value], module_context, modules[module_index_value].exact_int_reachable, collected))
         }
     }
     owned
@@ -1546,9 +1549,9 @@ sema_finalize_core_job: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModu
     module_index_value: jobs[job].module_index
     context: sema_core_module_context(graph, graph.modules[module_index_value], modules[module_index_value].call_facts)
     ^collected: sema_core_collected_empty()
-    sema_core_collect_item_range(graph.modules[module_index_value].program.items, jobs[job].first, jobs[job].last, context, ^collected)
+    sema_core_collect_item_range(graph.modules[module_index_value].program.tables, graph.modules[module_index_value].program.items, jobs[job].first, jobs[job].last, context, ^collected)
     if jobs[job].first == 0 && jobs[job].last == graph.modules[module_index_value].program.items.len() {
-        return SemaFinalizeCoreCollected{job: job, collected: sema_core_collected_empty(), assembled: Val(sema_core_module_usage_assemble(graph.modules[module_index_value], context, modules[module_index_value].exact_int_reachable, collected)), context: None}
+        return SemaFinalizeCoreCollected{job: job, collected: sema_core_collected_empty(), assembled: Val(sema_core_module_usage_assemble(graph.modules[module_index_value].program.tables, graph.modules[module_index_value], context, modules[module_index_value].exact_int_reachable, collected)), context: None}
     }
     ^handed: SemaCoreModuleContext?{None}
     if jobs[job].first == 0 { handed = Val(context.move()) }
@@ -1630,13 +1633,13 @@ sema_finalize_side_claimed: fn(graph: SemaRegistrationGraph, modules: [SemaGraph
 // A terminal block is impure (IO), so each one in a `-[]>` function is E3401,
 // reported like an impure call. Nested `#Unsafe` gates are skipped as
 // sema_unsafe_nested_bodies does.
-sema_check_pure_live_blocks: fn(name: String, body: [Stmt], diagnostics: ^[Diagnostic]) {
+sema_check_pure_live_blocks: fn(tables: ASTTables, name: String, body: [StmtNode], diagnostics: ^[Diagnostic]) {
     loop statement in body {
-        if statement == .Live(_, span) {
-            diagnostics.push(sema_pure_root_diagnostic(name, "#Live {{ … }}", [String]{}, span))
+        if ast_stmt_kind(tables, statement) == .Live {
+            diagnostics.push(sema_pure_root_diagnostic(name, "#Live {{ … }}", [String]{}, ast_stmt_live(tables, statement).span))
         }
-        loop nested in sema_unsafe_nested_bodies(statement) {
-            sema_check_pure_live_blocks(name, nested, ^diagnostics)
+        loop nested in sema_unsafe_nested_bodies(tables, statement) {
+            sema_check_pure_live_blocks(tables, name, nested, ^diagnostics)
         }
     }
 }

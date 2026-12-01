@@ -3,7 +3,7 @@
 // bytes of the FmtProject case's runtime.jet. Any failed assertion
 // exits through panic.
 use {
-    jet_foundation.[BinOp, CModuleKind, Expr, MARKER_SOURCE, ParseResult, RuleSite, RustConstKind, Span, TextEdit]
+    jet_foundation.[BinOp, CModuleKind, ExprNode, MARKER_SOURCE, ParseResult, RuleSite, RustConstKind, Span, TextEdit, ast_expr_binary, ast_expr_enum_lit, ast_expr_ident, ast_expr_int, ast_expr_kind, ast_expr_pattern_test, ast_expr_struct_lit, ast_expr_typed_lit, ast_pattern_kind, ast_pattern_struct, ast_stmt_kind, ast_stmt_val]
     jet_lexer.[TOKEN_EOF, TOKEN_GT, TOKEN_SHR, TokenTables, lex]
     jet_parser.[JetParserState, jet_format_source, jfmt_apply_source_edits, parse_source, parser_current, parser_current_kind, parser_line_starts, parser_prepare_tokens, parser_take_type_close]
 }
@@ -48,7 +48,7 @@ pc_binding_names: fn(parsed: ParseResult) -> [String] {
     loop item in parsed.program.items {
         if item == .Func(func) {
             loop statement in func.body {
-                if statement == .Val(binding) { names.push(binding.name) }
+                if ast_stmt_kind(parsed.program.tables, statement) == .Val { names.push(ast_stmt_val(parsed.program.tables, statement).binding.name) }
             }
         }
     }
@@ -60,8 +60,9 @@ pc_binding_values: fn(parsed: ParseResult) -> [Int] {
     loop item in parsed.program.items {
         if item == .Func(func) {
             loop statement in func.body {
-                if statement == .Val(binding) && binding.init == .Int(value, _, _, _, _) {
-                    values.push(value)
+                if ast_stmt_kind(parsed.program.tables, statement) == .Val {
+                    init: ast_stmt_val(parsed.program.tables, statement).binding.init
+                    if ast_expr_kind(parsed.program.tables, init) == .Int { values.push(ast_expr_int(parsed.program.tables, init).value) }
                 }
             }
         }
@@ -201,12 +202,14 @@ pc_output_provider: fn() {
             pc_require(value.is_pub && !value.is_package_pub && !value.is_comptime && !value.mutable && !value.is_persist, "{kind} stays a default-public immutable runtime declaration")
             pc_require(value.rust_kind == RustConstKind.Const && value.attrs.len() == 0 && value.meta == None && value.ct == None && value.persist_span == None && value.resolved_output == None, "{kind} preserves ordinary Const tags")
             pc_require(if value.ty == .Val(annotation) && annotation == .Named(type_name) { type_name == "Output" } else { false }, "{kind} carries the canonical Output type")
-            if value.value == .EnumLit(type_name, variant_name, variant_site, args, leading_dot, span, _) {
-                pc_require(type_name == "Output" && variant_name == kind && !leading_dot, "{kind} keeps its qualified closed-sum constructor")
-                pc_require(span == Span{start: 5, end: source.len() - 1} && variant_site == (Val(Span{start: 12, end: 12 + kind.len()})), "{kind} keeps constructor and variant byte spans")
+            if ast_expr_kind(parsed.program.tables, value.value) == .EnumLit {
+                enum_view: ast_expr_enum_lit(parsed.program.tables, value.value)
+                args: enum_view.args
+                pc_require(enum_view.type_name == "Output" && enum_view.variant == kind && !enum_view.leading_dot, "{kind} keeps its qualified closed-sum constructor")
+                pc_require(enum_view.span == Span{start: 5, end: source.len() - 1} && enum_view.variant_span == (Val(Span{start: 12, end: 12 + kind.len()})), "{kind} keeps constructor and variant byte spans")
                 pc_require(args.len() == 2, "{kind} retains both named fields")
                 pc_require(if args[0] == .Named(label, _) { label == "name" } else { false }, "{kind} retains first field label")
-                pc_require(if args[1] == .Named(label, argument) && argument == .Ident(name, _, _) { label == "entry" && name == "run" } else { false }, "{kind} retains the bare callable address")
+                pc_require(if args[1] == .Named(label, argument) && ast_expr_kind(parsed.program.tables, argument) == .Ident { label == "entry" && ast_expr_ident(parsed.program.tables, argument).name == "run" } else { false }, "{kind} retains the bare callable address")
             } else { panic("Output provider lost the {kind} constructor") }
         } else { panic("Output provider lost the {kind} Const item") }
     }
@@ -217,15 +220,17 @@ pc_output_provider: fn() {
         pc_require(value.name == "defaults" && value.name_span == Span{start: 0, end: 8} && value.span == Span{start: 0, end: source.len() - 1}, "defaults preserves existing Source declaration spans")
         pc_require(if value.ty == .Val(annotation) && annotation == .Named(type_name) { type_name == "__OutputDefaults" } else { false }, "defaults retains the existing internal tag")
         pc_require(!value.is_pub && !value.is_package_pub && !value.is_comptime && !value.mutable && !value.is_persist && value.rust_kind == RustConstKind.Const && value.attrs.len() == 0 && value.meta == None && value.ct == None && value.resolved_output == None, "defaults keeps its default Const facts")
-        if value.value == .StructLit(type_name, type_args, import_ns, as_trait, fields, inferred, span, _) {
-            pc_require(type_name == "" && type_args.len() == 0 && import_ns == None && as_trait == None && inferred && span == Span{start: 10, end: source.len() - 1}, "defaults retains the anonymous named-field record")
+        if ast_expr_kind(parsed.program.tables, value.value) == .StructLit {
+            record: ast_expr_struct_lit(parsed.program.tables, value.value)
+            fields: record.fields
+            pc_require(record.type_name == "" && record.type_args.len() == 0 && record.import_ns == None && record.as_trait == None && record.inferred && record.span == Span{start: 10, end: source.len() - 1}, "defaults retains the anonymous named-field record")
             pc_require(fields.len() == 3, "defaults preserves all three addresses")
             labels: [String]{"run", "check", "enter"}
             addresses: [String]{"app", "checker", "env"}
             loop index in 0..<fields.len() {
                 field: fields[index]
                 pc_require(field.name == labels[index], "defaults preserves field order")
-                pc_require(if field.value == .Ident(name, _, _) { name == addresses[index] } else { false }, "defaults preserves bare Output addresses")
+                pc_require(if ast_expr_kind(parsed.program.tables, field.value) == .Ident { ast_expr_ident(parsed.program.tables, field.value).name == addresses[index] } else { false }, "defaults preserves bare Output addresses")
             }
         } else { panic("Output defaults provider lost its record") }
     } else { panic("Output defaults provider lost its Const item") }
@@ -311,12 +316,22 @@ pc_optional_comparison_rhs: fn(rhs: String, binds: Bool) {
     parsed: parse_source("run: fn() {{ result: checked.integer_bounds == {rhs} }}".bytes())
     pc_require(parsed.diagnostics.len() == 0, "optional comparison parses: {rhs}")
     function: if parsed.program.items[0] == .Func(value) { value } else { panic("comparison function") }
-    binding: if function.body[0] == .Val(value) { value } else { panic("comparison binding") }
+    if ast_stmt_kind(parsed.program.tables, function.body[0]) != .Val { panic("comparison binding") }
+    binding: ast_stmt_val(parsed.program.tables, function.body[0]).binding
     if binds {
-        pc_require(if binding.init == .PatternTest(_, _, _, _) { true } else { false }, "bare payload remains a binder: {rhs}")
+        pc_require(ast_expr_kind(parsed.program.tables, binding.init) == .PatternTest, "bare payload remains a binder: {rhs}")
     } else {
-        pc_require(if binding.init == .Binary(op, _, value, _, _) { op == BinOp.Eq && (if value == .EnumLit(_, variant, _, args, _, _, _) { variant == "Val" && args.len() == 1 } else { false }) } else { false }, "payload expression remains value equality: {rhs}")
+        pc_require(if ast_expr_kind(parsed.program.tables, binding.init) == .Binary { pc_payload_value_equality(parsed, binding.init) } else { false }, "payload expression remains value equality: {rhs}")
     }
+}
+
+// Whether `init` is `== Val(x)` with one payload argument.
+pc_payload_value_equality: fn(parsed: ParseResult, init: ExprNode) -> Bool {
+    tables: parsed.program.tables
+    binary: ast_expr_binary(tables, init)
+    if binary.op != BinOp.Eq || ast_expr_kind(tables, binary.right) != .EnumLit { return false }
+    payload: ast_expr_enum_lit(tables, binary.right)
+    payload.variant == "Val" && payload.args.len() == 1
 }
 
 pc_optional_comparisons: fn() {
@@ -329,8 +344,9 @@ pc_optional_comparisons: fn() {
     parsed: parse_source("run: fn() {{ result: optional != Val(value) }}".bytes())
     pc_require(parsed.diagnostics.len() == 0, "inequality remains value equality")
     function: if parsed.program.items[0] == .Func(value) { value } else { panic("inequality function") }
-    binding: if function.body[0] == .Val(value) { value } else { panic("inequality binding") }
-    pc_require(if binding.init == .Binary(op, _, _, _, _) { op == BinOp.Ne } else { false }, "inequality introduces no binder")
+    if ast_stmt_kind(parsed.program.tables, function.body[0]) != .Val { panic("inequality binding") }
+    binding: ast_stmt_val(parsed.program.tables, function.body[0]).binding
+    pc_require(if ast_expr_kind(parsed.program.tables, binding.init) == .Binary { ast_expr_binary(parsed.program.tables, binding.init).op == BinOp.Ne } else { false }, "inequality introduces no binder")
     bare: parse_source("run: fn() {{ if shape == {{ Circle(r) -> print(r) }} }}".bytes())
     pc_require(bare.diagnostics.len() == 1 && bare.diagnostics[0].code == "E0367", "bare variant dispatch still teaches the dot")
 }
@@ -352,8 +368,9 @@ pc_qualified_generic_literal: fn() {
     loop item in parsed.program.items {
         if item == .Func(func) {
             loop statement in func.body {
-                if statement == .Val(binding) {
-                    if binding.init == .TypedLit(head, _, _, _) && head == .Val(ty) && ty == .Apply(name, args) {
+                if ast_stmt_kind(parsed.program.tables, statement) == .Val {
+                    init: ast_stmt_val(parsed.program.tables, statement).binding.init
+                    if ast_expr_kind(parsed.program.tables, init) == .TypedLit && ast_expr_typed_lit(parsed.program.tables, init).head == .Val(ty) && ty == .Apply(name, args) {
                         pc_require(name == "testing.TypedHistoryCase", "qualified literal keeps its namespace-qualified name")
                         pc_require(args.len() == 1, "qualified literal generic arguments retained")
                         seen = true
@@ -383,31 +400,43 @@ pc_lexical_and_parser_diagnostics: fn() {
 // After `==`, `Name{` is a struct pattern only when its
 // brace body reads as pattern entries; typed literals and a constant before
 // an `if` body stay value equality.
-pc_named_struct_pattern_rhs_init: fn(source: String, label: String) -> Expr {
-    parsed: parse_source(source.bytes())
+pc_named_struct_pattern_rhs_init: fn(parsed: ParseResult, label: String) -> ExprNode {
     pc_require(parsed.diagnostics.len() == 0, "parses without diagnostics: {label}")
     function: if parsed.program.items[0] == .Func(value) { value } else { panic("comparison function: {label}") }
-    binding: if function.body[0] == .Val(value) { value } else { panic("comparison binding: {label}") }
+    if ast_stmt_kind(parsed.program.tables, function.body[0]) != .Val { panic("comparison binding: {label}") }
+    binding: ast_stmt_val(parsed.program.tables, function.body[0]).binding
     binding.init
+}
+
+// Whether `init` tests a struct pattern with `field_count` fields, named by a
+// type head exactly when `named`.
+pc_struct_pattern_test: fn(parsed: ParseResult, init: ExprNode, field_count: Int, named: Bool) -> Bool {
+    tables: parsed.program.tables
+    if ast_expr_kind(tables, init) != .PatternTest { return false }
+    pattern: ast_expr_pattern_test(tables, init).pattern
+    if ast_pattern_kind(tables, pattern) != .Struct { return false }
+    shape: ast_pattern_struct(tables, pattern)
+    shape.fields.len() == field_count && (shape.type_name != None) == named
 }
 
 pc_named_struct_pattern_rhs: fn() {
     loop rhs in ([String]{"I64{{0}}", "I64{{-4}}"}) {
-        init: pc_named_struct_pattern_rhs_init("run: fn() {{ result: errno == {rhs} }}", rhs)
-        pc_require(if init == .Binary(op, _, _, _, _) { op == BinOp.Eq } else { false }, "typed literal stays value equality: {rhs}")
+        typed: parse_source("run: fn() {{ result: errno == {rhs} }}".bytes())
+        init: pc_named_struct_pattern_rhs_init(typed, rhs)
+        pc_require(if ast_expr_kind(typed.program.tables, init) == .Binary { ast_expr_binary(typed.program.tables, init).op == BinOp.Eq } else { false }, "typed literal stays value equality: {rhs}")
     }
     constant: parse_source("run: fn() {{\n if kind == CONST {{ print(kind) }}\n if kind == Limit {{ print(kind) }}\n}}\n".bytes())
     pc_require(constant.diagnostics.len() == 0, "a name compared before an `if` body stays a value")
-    init: pc_named_struct_pattern_rhs_init("run: fn() {{ result: point == Point{{x, y: 0}} }}", "Point{{x, y: 0}}")
-    shaped: if init == .PatternTest(_, pattern, _, _) { (if pattern == .Struct(fields, _, _, head) { fields.len() == 2 && (if head == .Val(_) { true } else { false }) } else { false }) } else { false }
-    pc_require(shaped, "a named struct pattern still binds and compares fields")
+    point: parse_source("run: fn() {{ result: point == Point{{x, y: 0}} }}".bytes())
+    init: pc_named_struct_pattern_rhs_init(point, "Point{{x, y: 0}}")
+    pc_require(pc_struct_pattern_test(point, init, 2, true), "a named struct pattern still binds and compares fields")
     // #4785: record-shaped braces after `==` are an anonymous struct pattern in
     // an `if` condition and in a value alike.
     single_arm: parse_source("run: fn() {{\n if row == {{kind: x}} {{ print(x) }}\n}}\n".bytes())
     pc_require(single_arm.diagnostics.len() == 0, "single-arm `if row == {{kind: x}} -> …` parses as a pattern test")
-    record: pc_named_struct_pattern_rhs_init("run: fn() {{ result: row == {{kind: x}} }}", "{{kind: x}}")
-    anonymous: if record == .PatternTest(_, pattern, _, _) { (if pattern == .Struct(fields, _, _, head) { fields.len() == 1 && head == None } else { false }) } else { false }
-    pc_require(anonymous, "record-shaped braces after `==` are an anonymous struct pattern")
+    row: parse_source("run: fn() {{ result: row == {{kind: x}} }}".bytes())
+    record: pc_named_struct_pattern_rhs_init(row, "{{kind: x}}")
+    pc_require(pc_struct_pattern_test(row, record, 1, false), "record-shaped braces after `==` are an anonymous struct pattern")
 }
 
 pc_allow_and_fact_roots: fn() {

@@ -21,7 +21,6 @@ use {
         NodeKind,
         ParamZone,
         Span,
-        Stmt,
         SwitchArm,
         Symbol,
         SymbolID,
@@ -40,8 +39,6 @@ use {
         TaskForm,
         Type,
         TypeTupleField,
-        expr_source_span,
-        expr_span,
         symbol_key_text,
         symbol_none,
         checked_symbol_local,
@@ -50,6 +47,20 @@ use {
         type_name,
         task_form_of,
         task_form_spelling,
+        ASTTables,
+        ExprNode,
+        StmtNode,
+        ast_add_expr_ident,
+        ast_add_expr_lambda,
+        ast_add_expr_try,
+        ast_over_expr_ident,
+        ast_over_expr_kind,
+        ast_over_expr_lambda,
+        ast_over_expr_list_lit,
+        ast_over_expr_paren,
+        ast_over_expr_source_span,
+        ast_over_expr_span,
+        ast_over_expr_tuple_lit,
     ]
     jet_parser.[parser_select_after_field]
 }
@@ -287,27 +298,28 @@ sema_taskgroup_register_spawn: fn(context: ^SemaCheckContext, group_name: String
     )
 }
 
-sema_taskgroup_expression_moved: fn(check: SemaBodyCheck, expression: Expr) -> Bool {
-    places: sema_ownership_places_from_expr_in_state(expression, check.scopes, check.state)
+sema_taskgroup_expression_moved: fn(tables: ASTTables, check: SemaBodyCheck, expression: ExprNode) -> Bool {
+    places: sema_ownership_places_from_expr_in_state(tables, check.tables_own, expression, check.scopes, check.state)
     loop place in places {
         if sema_ownership_place_moved(check.state, place) != None { return true }
     }
     false
 }
 
-sema_taskgroup_move_spawn_binding: fn(name: String, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
-    expression: Expr.Ident{name: name, span: span, id: AST_NODE_GENERATED}
-    if sema_taskgroup_expression_moved(check, expression) {
+sema_taskgroup_move_spawn_binding: fn(tables: ASTTables, name: String, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+    // copy: `name` is a read parameter the caller keeps; the query node owns this one
+    expression: ast_add_expr_ident(^check.tables_own, name.copy(), span, AST_NODE_GENERATED)
+    if sema_taskgroup_expression_moved(tables, check, expression) {
         return
     }
-    places: sema_ownership_places_from_expr_in_state(expression, check.scopes, check.state)
+    places: sema_ownership_places_from_expr_in_state(tables, check.tables_own, expression, check.scopes, check.state)
     if places.len() == 0 {
         return
     }
-    ^_: sema_ownership_mark_move(program, environment, ^check.state, expression, check.scopes, "the task group", ^check.diagnostics)
+    ^_: sema_ownership_mark_move(tables, check.tables_own, program, environment, ^check.state, expression, check.scopes, "the task group", ^check.diagnostics)
 }
 
-sema_taskgroup_mark_spawns_owned: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, origin: SemaTaskGroupOrigin) {
+sema_taskgroup_mark_spawns_owned: fn(tables: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, origin: SemaTaskGroupOrigin) {
     ^frames: [SemaTaskGroupFrame]{}
     if {
         origin == SemaTaskGroupOrigin.Lexical -> {
@@ -324,7 +336,7 @@ sema_taskgroup_mark_spawns_owned: fn(program: SemaProgramTables, environment: Se
     loop frame in frames {
         loop spawn in frame.pending {
             if spawn.binding == .Val(name) {
-                sema_taskgroup_move_spawn_binding(name, spawn.span, program, environment, ^check)
+                sema_taskgroup_move_spawn_binding(tables, name, spawn.span, program, environment, ^check)
             }
         }
     }
@@ -340,10 +352,14 @@ sema_taskgroup_group_spawn: fn(checked: TExpr) -> Bool {
     false
 }
 
-sema_taskgroup_receiver_ok: fn(receiver: Expr, span: Span, check: ^SemaBodyCheck) -> Bool {
-    name: if receiver == {
-        .Ident(value, _, _) -> value
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> ""
+sema_taskgroup_receiver_ok: fn(tables: ASTTables, receiver: ExprNode, span: Span, check: ^SemaBodyCheck) -> Bool {
+    name: if ast_over_expr_kind(tables, check.tables_own, receiver) == {
+        .Ident -> {
+            ident_view: ast_over_expr_ident(tables, check.tables_own, receiver)
+            value: ident_view.name
+            value
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> ""
     }
     if name == "" {
         check.diagnostics.push(sema_error("E1110", span, "a task-group receiver must name an active `Group`", "a group is a scoped spawn authority, not a value that can be computed or copied", "use the active group name directly, or pass `group: Group` to this function"))
@@ -372,16 +388,16 @@ sema_taskgroup_receiver_ok: fn(receiver: Expr, span: Span, check: ^SemaBodyCheck
 // and fiber stack at 8 GiB (Thread.jet THREAD_STACK_MAXIMUM).
 SEMA_TASKGROUP_STACK_MAXIMUM: 8589934592
 
-sema_taskgroup_check_statement: fn(name: String, name_span: Span, args: TaskGroupArgs, body: [Stmt], span: Span, return_type: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, loop_depth: Int) -> TStmt? {
+sema_taskgroup_check_statement: fn(tables: ASTTables, name: String, name_span: Span, args: TaskGroupArgs, body: [StmtNode], span: Span, return_type: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, loop_depth: Int) -> TStmt? {
     ^checked_limit: TExpr?{None}
     ^checked_stack: TExpr?{None}
     ^valid: !sema_taskgroup_web_refused(name_span, program, environment, ^check)
     if args.limit == .Val(expression) {
-        checked: sema_check_expression(expression, None, program, environment, ^check)
+        checked: sema_check_expression(tables, expression, None, program, environment, ^check)
         if checked == {
             .Val(value) -> {
                 if !sema_expr_is_integer(value.ty) {
-                    check.diagnostics.push(sema_error("E0112", expr_span(expression), "a task-group limit must be an integer", "the limit bounds the number of concurrently running children", "use an Int or inline-range value"))
+                    check.diagnostics.push(sema_error("E0112", ast_over_expr_span(tables, check.tables_own, expression), "a task-group limit must be an integer", "the limit bounds the number of concurrently running children", "use an Int or inline-range value"))
                     valid = false
                 }
                 checked_limit = Val(value)
@@ -390,12 +406,12 @@ sema_taskgroup_check_statement: fn(name: String, name_span: Span, args: TaskGrou
         }
     }
     if args.stack == .Val(expression) {
-        if !sema_taskgroup_check_stack_literal(expression, ^check) { valid = false }
-        checked: sema_check_expression(expression, None, program, environment, ^check)
+        if !sema_taskgroup_check_stack_literal(tables, expression, ^check) { valid = false }
+        checked: sema_check_expression(tables, expression, None, program, environment, ^check)
         if checked == {
             .Val(value) -> {
                 if !sema_expr_is_integer(value.ty) {
-                    check.diagnostics.push(sema_error("E0112", expr_span(expression), "a task-group stack must be an integer", "the stack is the least number of bytes each task of the group runs on", "use an Int byte count, e.g. `stack: 256 * 1024 * 1024`"))
+                    check.diagnostics.push(sema_error("E0112", ast_over_expr_span(tables, check.tables_own, expression), "a task-group stack must be an integer", "the stack is the least number of bytes each task of the group runs on", "use an Int byte count, e.g. `stack: 256 * 1024 * 1024`"))
                     valid = false
                 }
                 checked_stack = Val(value)
@@ -417,13 +433,15 @@ sema_taskgroup_check_statement: fn(name: String, name_span: Span, args: TaskGrou
         }
         else -> {
             sema_ownership_declare_binding(^check.state, symbol, false)
-            group_ref: sema_check_expression(Expr.Ident{name: name, span: name_span, id: AST_NODE_GENERATED}, Val(Type.Named{name: "Group"}), program, environment, ^check)
+            // copy: the group frame below keeps `name`; the group reference owns this one
+            group_ident: ast_add_expr_ident(^check.tables_own, name.copy(), name_span, AST_NODE_GENERATED)
+            group_ref: sema_check_expression(tables, group_ident, Val(Type.Named{name: "Group"}), program, environment, ^check)
             if group_ref == None { valid = false }
         }
     }
     check.context.taskgroups.stack.push(sema_taskgroup_frame(name, SemaTaskGroupOrigin.Lexical, name_span))
-    nested: sema_check_statements(body, return_type, program, environment, ^check, loop_depth)
-    sema_taskgroup_mark_spawns_owned(program, environment, ^check, SemaTaskGroupOrigin.Lexical)
+    nested: sema_check_statements(tables, body, return_type, program, environment, ^check, loop_depth)
+    sema_taskgroup_mark_spawns_owned(tables, program, environment, ^check, SemaTaskGroupOrigin.Lexical)
     if check.context.taskgroups.stack.len() > 0 { ^_: check.context.taskgroups.stack.pop() }
     sema_taskgroup_publish_loans(check.context, ^check.state)
     sema_single_use_leave_scope(^check)
@@ -447,10 +465,10 @@ sema_taskgroup_web_refused: fn(span: Span, program: SemaProgramTables, environme
 // A `stack:` the target cannot supply is a build error: a native target
 // supplies 1 byte to 8 GiB (a web target refuses the whole group). A count
 // only known when the group opens is capped by the runtime instead.
-sema_taskgroup_check_stack_literal: fn(expression: Expr, check: ^SemaBodyCheck) -> Bool {
-    bytes: sema_expr_lint_int_constant(expression, check.scopes) ?? return true
+sema_taskgroup_check_stack_literal: fn(tables: ASTTables, expression: ExprNode, check: ^SemaBodyCheck) -> Bool {
+    bytes: sema_expr_lint_int_constant(tables, check.tables_own, expression, check.scopes) ?? return true
     if bytes >= 1 && bytes <= SEMA_TASKGROUP_STACK_MAXIMUM { return true }
-    check.diagnostics.push(sema_error("E0112", expr_span(expression), "a task-group stack of {bytes} bytes is outside what this target supplies", "a native task stack is 1 byte to 8 GiB (8589934592 bytes)", "ask for 1 to 8589934592 bytes, e.g. `stack: 256 * 1024 * 1024`"))
+    check.diagnostics.push(sema_error("E0112", ast_over_expr_span(tables, check.tables_own, expression), "a task-group stack of {bytes} bytes is outside what this target supplies", "a native task stack is 1 byte to 8 GiB (8589934592 bytes)", "ask for 1 to 8589934592 bytes, e.g. `stack: 256 * 1024 * 1024`"))
     false
 }
 
@@ -481,17 +499,17 @@ sema_taskgroup_task_element: fn(ty: Type) -> Type? {
     None
 }
 
-sema_taskgroup_check_discarded_arguments: fn(args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+sema_taskgroup_check_discarded_arguments: fn(tables: ASTTables, args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
     saved_binding: check.context.taskgroups.binding_name
     check.context.taskgroups.binding_name = None
-    loop argument in args { ^_: sema_check_expression(argument.expr, None, program, environment, ^check) }
+    loop argument in args { ^_: sema_check_expression(tables, argument.expr, None, program, environment, ^check) }
     check.context.taskgroups.binding_name = saved_binding
 }
 
-sema_taskgroup_check_arity: fn(args: [CallArg], expected: Int, label: String, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+sema_taskgroup_check_arity: fn(tables: ASTTables, args: [CallArg], expected: Int, label: String, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     if args.len() == expected { return true }
     check.diagnostics.push(sema_error("E0104", span, "`{label}` takes {expected} argument{if expected == 1 { "" } else { "s" }}, got {args.len()}", "the task surface has a fixed callable/result contract", "pass exactly {expected} argument{if expected == 1 { "" } else { "s" }}"))
-    sema_taskgroup_check_discarded_arguments(args, program, environment, ^check)
+    sema_taskgroup_check_discarded_arguments(tables, args, program, environment, ^check)
     false
 }
 
@@ -574,21 +592,23 @@ sema_taskgroup_call_body_result: fn(signature: Type) -> Type? {
     }
 }
 
-sema_taskgroup_task_group_expr: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, span: Span) -> TExpr? {
+sema_taskgroup_task_group_expr: fn(tables: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, span: Span) -> TExpr? {
     index: sema_taskgroup_spawn_group_index(check.context) ?? return None
     name: check.context.taskgroups.stack[index].name
     // The group reference is checked on a copy of the context; only its
     // expression-type rows come back.
     ^updated_context: check.context.copy()
     sema_body_check_swap_context(^check, ^updated_context)
-    group: sema_check_expression(Expr.Ident{name: name, span: span, id: AST_NODE_GENERATED}, Val(Type.Named{name: "Group"}), program, environment, ^check)
+    // copy: the group frame keeps its name; the group reference owns this one
+    group_ident: ast_add_expr_ident(^check.tables_own, name.copy(), span, AST_NODE_GENERATED)
+    group: sema_check_expression(tables, group_ident, Val(Type.Named{name: "Group"}), program, environment, ^check)
     sema_body_check_swap_context(^check, ^updated_context)
     sema_check_context_return_expr_ids(updated_context, ^check.context)
     sema_eval_walk_take_back(^check.context, ^updated_context)
     group
 }
 
-sema_taskgroup_check_lambda_captures: fn(lambda: ^TLambda, span: Span, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable, state: ^SemaOwnershipState, context: ^SemaCheckContext, diagnostics: ^[Diagnostic]) {
+sema_taskgroup_check_lambda_captures: fn(tables: ASTTables, own: ^ASTTables, lambda: ^TLambda, span: Span, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable, state: ^SemaOwnershipState, context: ^SemaCheckContext, diagnostics: ^[Diagnostic]) {
     ^lent: [Int]{}
     loop (index, capture) in lambda.captures {
         if capture.ty == (Type.Named{name: "Group"}) {
@@ -618,7 +638,7 @@ sema_taskgroup_check_lambda_captures: fn(lambda: ^TLambda, span: Span, environme
         // below. Any other task could outlive the cell, so it must take it.
         ^walked: [String]{}
         if !sema_taskgroup_contains_name(lambda.capture_facts.moved, capture.source) && sema_taskgroup_holds_atomic(capture.ty, environment, program, ^walked) {
-            admitted: sema_taskgroup_admit_cell_borrow(capture, span, scopes, ^state, ^context, ^diagnostics)
+            admitted: sema_taskgroup_admit_cell_borrow(tables, ^own, capture, span, scopes, ^state, ^context, ^diagnostics)
             if admitted == (Val(false)) { skip }
             if admitted == None {
                 diagnostics.push(sema_error("E1102", span, "`{capture.source}` cannot be shared into this task: it holds an Atomic cell that does not live long enough", "the task holds the cell by address, and a task outside a `task.group` can outlive the block that owns the cell", "spawn the task in a `task.group` the cell outlives, give the cell to the task with `task ^^{capture.source}`, or share it with `Shared{{…}}`"))
@@ -638,13 +658,13 @@ sema_taskgroup_check_lambda_captures: fn(lambda: ^TLambda, span: Span, environme
         // from, so a `task.group` child borrows that place; the scoped borrow is
         // admitted before any view materialization.
         if (!taken || window_element != None) && !frozen && !(left && writes) {
-            borrowed = sema_taskgroup_admit_capture_borrow(capture, lambda.capture_facts, left, span, scopes, ^state, ^context, ^diagnostics)
+            borrowed = sema_taskgroup_admit_capture_borrow(tables, ^own, capture, lambda.capture_facts, left, span, scopes, ^state, ^context, ^diagnostics)
         }
         if left && borrowed == None {
             if sema_expr_unwrap_tag(capture.ty) == .Shared(_) {
                 sema_expression_lambda_append_name(^lambda.capture_facts.cloned, capture.source)
             } else {
-                if !sema_taskgroup_take_capture(^lambda, capture, span, scopes, program, environment, ^state, ^diagnostics) {
+                if !sema_taskgroup_take_capture(tables, ^own, ^lambda, capture, span, scopes, program, environment, ^state, ^diagnostics) {
                     skip
                 }
                 taken = true
@@ -672,7 +692,7 @@ sema_taskgroup_check_lambda_captures: fn(lambda: ^TLambda, span: Span, environme
         // What the child has no copy of crosses as the value it would
         // otherwise take, borrowed or not.
         if left { taken = true }
-        problem: sema_ownership_crossing_problem_for_name(capture.source, capture.ty, SemaSendCrossing.TaskCapture, taken, environment, program, scopes, state, context)
+        problem: sema_ownership_crossing_problem_for_name(tables, ^own, capture.source, capture.ty, SemaSendCrossing.TaskCapture, taken, environment, program, scopes, state, context)
         if problem == .Val(value) {
             sema_taskgroup_note_detach_problem(^context, value.kind == SemaSendProblemKind.ViewBorrow)
             diagnostics.push(sema_ownership_crossing_diagnostic(capture.source, capture.ty, value, SemaSendCrossing.TaskCapture, span))
@@ -730,10 +750,11 @@ sema_taskgroup_view_element: fn(ty: Type) -> Type? {
 
 // `left`: the lambda check left this capture to the spawn (it has no copy
 // of it), so the child borrows the owner's place whatever binds it.
-sema_taskgroup_admit_capture_borrow: fn(capture: TCapture, facts: TCaptureFacts, left: Bool, span: Span, scopes: SemaScopeTable, state: ^SemaOwnershipState, context: ^SemaCheckContext, diagnostics: ^[Diagnostic]) -> Bool? {
+sema_taskgroup_admit_capture_borrow: fn(tables: ASTTables, own: ^ASTTables, capture: TCapture, facts: TCaptureFacts, left: Bool, span: Span, scopes: SemaScopeTable, state: ^SemaOwnershipState, context: ^SemaCheckContext, diagnostics: ^[Diagnostic]) -> Bool? {
     if !sema_taskgroup_scoped_spawn(context) { return None }
     name: capture.source
-    expression: Expr.Ident{name: name, span: span, id: AST_NODE_GENERATED}
+    // copy: `capture` is a read parameter the caller keeps; the query node owns this name
+    expression: ast_add_expr_ident(^own, name.copy(), span, AST_NODE_GENERATED)
     shared_handle: sema_expr_unwrap_tag(capture.ty) == .Shared(_)
     ^place: SemaOwnershipPlace?{None}
     ^window: false
@@ -747,7 +768,7 @@ sema_taskgroup_admit_capture_borrow: fn(capture: TCapture, facts: TCaptureFacts,
         }
     }
     loop view in state.views {
-        if view.active && !view.invalidated && sema_ownership_view_fact_matches_expr(view, expression, scopes) {
+        if view.active && !view.invalidated && sema_ownership_view_fact_matches_expr(tables, own, view, expression, scopes) {
             place = Val(sema_ownership_place_snapshot(view.source))
             access = view.access
             window = true
@@ -759,7 +780,7 @@ sema_taskgroup_admit_capture_borrow: fn(capture: TCapture, facts: TCaptureFacts,
         binding: scopes.bindings[binding_index]
         lent_parameter: binding.symbol.kind == SymbolKind.Parameter && (binding.access == AccessConvention.Read || binding.access == AccessConvention.Write)
         if left || lent_parameter {
-            places: sema_ownership_places_from_expr_in_state(expression, scopes, state)
+            places: sema_ownership_places_from_expr_in_state(tables, own, expression, scopes, state)
             if places.len() > 0 { place = Val(places[0]) }
             if binding.access == AccessConvention.Write { access = AccessConvention.Write }
             // A zero-refcount Shared cell borrow holds an uncounted pointer to
@@ -779,22 +800,26 @@ sema_taskgroup_admit_capture_borrow: fn(capture: TCapture, facts: TCaptureFacts,
 // A scoped child takes a capture it can neither copy nor borrow, as any task
 // does: the owner gives the value up, so a later use is E0121. A read or
 // write parameter has no value to give (E0120).
-sema_taskgroup_take_capture: fn(lambda: ^TLambda, capture: TCapture, span: Span, scopes: SemaScopeTable, program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, diagnostics: ^[Diagnostic]) -> Bool {
+sema_taskgroup_take_capture: fn(tables: ASTTables, own: ^ASTTables, lambda: ^TLambda, capture: TCapture, span: Span, scopes: SemaScopeTable, program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, diagnostics: ^[Diagnostic]) -> Bool {
     binding_index: sema_scope_resolve_index(scopes, capture.source) ?? return false
     if scopes.bindings[binding_index].symbol.kind == SymbolKind.Parameter && scopes.bindings[binding_index].access != AccessConvention.Move {
         diagnostics.push(sema_expression_lambda_capture_diagnostic(capture.source, capture.ty, true, span))
         return false
     }
     sema_expression_lambda_append_name(^lambda.capture_facts.moved, capture.source)
-    sema_ownership_mark_move(program, environment, ^state, Expr.Ident{name: capture.source, span: span, id: AST_NODE_GENERATED}, scopes, "a task that captures it", ^diagnostics)
+    // copy: `capture` is a read parameter the caller keeps; the query node owns this name
+    taken: ast_add_expr_ident(^own, capture.source.copy(), span, AST_NODE_GENERATED)
+    sema_ownership_mark_move(tables, own, program, environment, ^state, taken, scopes, "a task that captures it", ^diagnostics)
 }
 
 // A task's borrow of the local Atomic cell (or holder of one) `capture`
 // names: admitted as a `task.group` child's read loan, refused (false) for an
 // overlapping write loan, None outside a lexical group or for a cell declared
 // inside it.
-sema_taskgroup_admit_cell_borrow: fn(capture: TCapture, span: Span, scopes: SemaScopeTable, state: ^SemaOwnershipState, context: ^SemaCheckContext, diagnostics: ^[Diagnostic]) -> Bool? {
-    places: sema_ownership_places_from_expr_in_state(Expr.Ident{name: capture.source, span: span, id: AST_NODE_GENERATED}, scopes, state)
+sema_taskgroup_admit_cell_borrow: fn(tables: ASTTables, own: ^ASTTables, capture: TCapture, span: Span, scopes: SemaScopeTable, state: ^SemaOwnershipState, context: ^SemaCheckContext, diagnostics: ^[Diagnostic]) -> Bool? {
+    // copy: `capture` is a read parameter the caller keeps; the query node owns this name
+    cell: ast_add_expr_ident(^own, capture.source.copy(), span, AST_NODE_GENERATED)
+    places: sema_ownership_places_from_expr_in_state(tables, own, cell, scopes, state)
     if places.len() == 0 { return None }
     admitted: sema_taskgroup_admit_scoped_borrow(^context, capture.source, places[0], AccessConvention.Read, false, span, scopes, ^diagnostics)
     sema_taskgroup_publish_loans(context, ^state)
@@ -878,7 +903,7 @@ sema_taskgroup_admit_combinator_borrow: fn(context: SemaCheckContext, access: Ac
 // that place races the child's writes. Sequentially a read beside a live
 // write view is fine, which is why this rule belongs to task groups and not
 // to the general view model.
-sema_taskgroup_check_scoped_loan_read: fn(check: ^SemaBodyCheck, expression: Expr) {
+sema_taskgroup_check_scoped_loan_read: fn(tables: ASTTables, check: ^SemaBodyCheck, expression: ExprNode) {
     if check.context.taskgroups.scoped_loan_read_reported {
         return
     }
@@ -886,7 +911,10 @@ sema_taskgroup_check_scoped_loan_read: fn(check: ^SemaBodyCheck, expression: Exp
     if check.state.group_loans.len() == 0 {
         return
     }
-    if !check.context.taskgroups.in_spawn && expression == .Ident(ident_name, ident_span, _) {
+    if !check.context.taskgroups.in_spawn && ast_over_expr_kind(tables, check.tables_own, expression) == .Ident {
+        ident_view: ast_over_expr_ident(tables, check.tables_own, expression)
+        ident_name: ident_view.name
+        ident_span: ident_view.span
         if sema_scope_resolve_index(check.scopes, ident_name) == .Val(binding_index) {
             symbol: check.scopes.bindings[binding_index].symbol
             if symbol.kind == SymbolKind.Constant {
@@ -900,14 +928,14 @@ sema_taskgroup_check_scoped_loan_read: fn(check: ^SemaBodyCheck, expression: Exp
             }
         }
     }
-    is_place_read: if expression == {
-        .Index(_, _, _, _, _) | .Field(_, _, _, _) -> true
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
+    is_place_read: if ast_over_expr_kind(tables, check.tables_own, expression) == {
+        .Index | .Field -> true
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
     }
     if !is_place_read {
         return
     }
-    places: sema_ownership_places_from_expr_in_state(expression, check.scopes, check.state)
+    places: sema_ownership_places_from_expr_in_state(tables, check.tables_own, expression, check.scopes, check.state)
     if places.len() == 0 {
         return
     }
@@ -915,7 +943,7 @@ sema_taskgroup_check_scoped_loan_read: fn(check: ^SemaBodyCheck, expression: Exp
         if held.access == AccessConvention.Write && sema_ownership_places_overlap(held.place, places[0]) {
             check.context.taskgroups.scoped_loan_read_reported = true
             read_name: sema_ownership_place_name(places[0])
-            check.diagnostics.push(sema_error("E1101", expr_span(expression), "`{read_name}` cannot be read while `{held.name}` is lent to a task in `{held.group}`", "`{held.name}` is an exclusive write borrow held by a running child, so reading `{read_name}` here would race that task's writes", "read `{read_name}` after the `{held.group}` block ends, give it away with `task ^^{held.name}`, freeze it with `freeze`, or share it with `Shared{{…}}`"))
+            check.diagnostics.push(sema_error("E1101", ast_over_expr_span(tables, check.tables_own, expression), "`{read_name}` cannot be read while `{held.name}` is lent to a task in `{held.group}`", "`{held.name}` is an exclusive write borrow held by a running child, so reading `{read_name}` here would race that task's writes", "read `{read_name}` after the `{held.group}` block ends, give it away with `task ^^{held.name}`, freeze it with `freeze`, or share it with `Shared{{…}}`"))
             return
         }
     }
@@ -1051,51 +1079,63 @@ sema_taskgroup_check_para_global_accesses: fn(program: SemaProgramTables, enviro
     valid
 }
 
-sema_taskgroup_collect_branch_moves: fn(expression: Expr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
-    if expression == {
-        .Ident(_, _, _) -> { sema_taskgroup_mark_branch_move(expression, program, environment, ^check) }
-        .Paren(inner, _, _) -> { sema_taskgroup_collect_branch_moves(inner, program, environment, ^check) }
-        .ListLit(values, _, _) -> {
-            loop value in values { sema_taskgroup_collect_branch_moves(value, program, environment, ^check) }
+sema_taskgroup_collect_branch_moves: fn(tables: ASTTables, expression: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+    if ast_over_expr_kind(tables, check.tables_own, expression) == {
+        .Ident -> { sema_taskgroup_mark_branch_move(tables, expression, program, environment, ^check) }
+        .Paren -> {
+            paren_view: ast_over_expr_paren(tables, check.tables_own, expression)
+            inner: paren_view.value
+            sema_taskgroup_collect_branch_moves(tables, inner, program, environment, ^check)
         }
-        .TupleLit(fields, _, _, _) -> {
-            loop field in fields { sema_taskgroup_collect_branch_moves(field.value, program, environment, ^check) }
+        .ListLit -> {
+            list_lit_view: ast_over_expr_list_lit(tables, check.tables_own, expression)
+            values: list_lit_view.elements
+            loop value in values { sema_taskgroup_collect_branch_moves(tables, value, program, environment, ^check) }
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
+        .TupleLit -> {
+            tuple_lit_view: ast_over_expr_tuple_lit(tables, check.tables_own, expression)
+            fields: tuple_lit_view.fields
+            loop field in fields { sema_taskgroup_collect_branch_moves(tables, field.value, program, environment, ^check) }
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> {}
     }
 }
 
-sema_taskgroup_mark_branch_move: fn(expression: Expr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
-    if sema_taskgroup_expression_moved(check, expression) {
+sema_taskgroup_mark_branch_move: fn(tables: ASTTables, expression: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+    if sema_taskgroup_expression_moved(tables, check, expression) {
         return
     }
-    places: sema_ownership_places_from_expr_in_state(expression, check.scopes, check.state)
+    places: sema_ownership_places_from_expr_in_state(tables, check.tables_own, expression, check.scopes, check.state)
     if places.len() > 0 {
-        ^_: sema_ownership_mark_move(program, environment, ^check.state, expression, check.scopes, "the task group combinator", ^check.diagnostics)
+        ^_: sema_ownership_mark_move(tables, check.tables_own, program, environment, ^check.state, expression, check.scopes, "the task group combinator", ^check.diagnostics)
     }
 }
 
 // `task.all`, `task.race` or `task.any` over its branches: a list of tasks,
 // or for `task.all` a named tuple of them.
-sema_taskgroup_check_branches: fn(args: [CallArg], span: Span, form: TaskForm, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_taskgroup_check_branches: fn(tables: ASTTables, args: [CallArg], span: Span, form: TaskForm, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     method: task_form_spelling(form)
     all: form == .All
-    if !sema_taskgroup_check_arity(args, 1, method, span, program, environment, ^check) {
+    if !sema_taskgroup_check_arity(tables, args, 1, method, span, program, environment, ^check) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    empty: if args[0].expr == {
-        .ListLit(values, _, _) -> values.len() == 0
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
+    empty: if ast_over_expr_kind(tables, check.tables_own, args[0].expr) == {
+        .ListLit -> {
+            list_lit_view: ast_over_expr_list_lit(tables, check.tables_own, args[0].expr)
+            values: list_lit_view.elements
+            values.len() == 0
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
     }
     if empty {
-        check.diagnostics.push(sema_error("E1112", expr_span(args[0].expr), "`{method}` needs at least one task branch", "a task combinator must have a child to join or select", "write `{method}` {{ work() }} with one or more branches"))
+        check.diagnostics.push(sema_error("E1112", ast_over_expr_span(tables, check.tables_own, args[0].expr), "`{method}` needs at least one task branch", "a task combinator must have a child to join or select", "write `{method}` {{ work() }} with one or more branches"))
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     saved_binding: check.context.taskgroups.binding_name
     check.context.taskgroups.binding_name = None
     saved_branch: check.context.taskgroups.combinator_branch
     check.context.taskgroups.combinator_branch = true
-    branches: sema_check_expression(args[0].expr, None, program, environment, ^check)
+    branches: sema_check_expression(tables, args[0].expr, None, program, environment, ^check)
     check.context.taskgroups.combinator_branch = saved_branch
     check.context.taskgroups.binding_name = saved_binding
     values: branches ?? return SemaMethodSpecialCheck{handled: true, value: None}
@@ -1103,19 +1143,19 @@ sema_taskgroup_check_branches: fn(args: [CallArg], span: Span, form: TaskForm, e
     if values.ty == {
         .List(inner) -> {
             elem: sema_taskgroup_task_element(inner) ?? {
-                check.diagnostics.push(sema_error("E0112", expr_span(args[0].expr), "`{method}` needs task branches, not `{type_name(values.ty)}`", "each branch must produce one Task result", "write `{method}([task_a, task_b])` with Task values"))
+                check.diagnostics.push(sema_error("E0112", ast_over_expr_span(tables, check.tables_own, args[0].expr), "`{method}` needs task branches, not `{type_name(values.ty)}`", "each branch must produce one Task result", "write `{method}([task_a, task_b])` with Task values"))
                 return SemaMethodSpecialCheck{handled: true, value: None}
             }
             result_ty = Val(if all { Type.List{element: elem} } else { elem })
         }
         .Tuple(fields) -> {
             if !all {
-                check.diagnostics.push(sema_error("E0112", expr_span(args[0].expr), "`{method}` needs a list of task branches, not a named tuple", "race and any choose one completed task from a list", "write a list of Task values"))
+                check.diagnostics.push(sema_error("E0112", ast_over_expr_span(tables, check.tables_own, args[0].expr), "`{method}` needs a list of task branches, not a named tuple", "race and any choose one completed task from a list", "write a list of Task values"))
                 return SemaMethodSpecialCheck{handled: true, value: None}
             }
             result_fields: [loop field in fields {
                 result_elem: sema_taskgroup_task_element(field.ty) ?? {
-                    check.diagnostics.push(sema_error("E0112", expr_span(args[0].expr), "`{method}` field `{field.name}` is not a Task", "each named branch must produce one Task result", "give every named branch a Task value"))
+                    check.diagnostics.push(sema_error("E0112", ast_over_expr_span(tables, check.tables_own, args[0].expr), "`{method}` field `{field.name}` is not a Task", "each named branch must produce one Task result", "give every named branch a Task value"))
                     return SemaMethodSpecialCheck{handled: true, value: None}
                 }
                 TypeTupleField{name: field.name, ty: result_elem}
@@ -1123,11 +1163,11 @@ sema_taskgroup_check_branches: fn(args: [CallArg], span: Span, form: TaskForm, e
             result_ty = Val(Type.Tuple{fields: result_fields})
         }
         .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
-            check.diagnostics.push(sema_error("E0112", expr_span(args[0].expr), "`{method}` needs task branches, not `{type_name(values.ty)}`", "the combinator consumes a [Task<T>] or, for all, a named tuple of Tasks", "pass a list of Task values"))
+            check.diagnostics.push(sema_error("E0112", ast_over_expr_span(tables, check.tables_own, args[0].expr), "`{method}` needs task branches, not `{type_name(values.ty)}`", "the combinator consumes a [Task<T>] or, for all, a named tuple of Tasks", "pass a list of Task values"))
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
     }
-    sema_taskgroup_collect_branch_moves(args[0].expr, program, environment, ^check)
+    sema_taskgroup_collect_branch_moves(tables, args[0].expr, program, environment, ^check)
     sema_taskgroup_note_time_effect(^check.context, span)
     ok: result_ty ?? Type.Named{name: "Unit"}
     result_type: sema_taskgroup_failure_result(ok)
@@ -1140,8 +1180,8 @@ sema_taskgroup_check_branches: fn(args: [CallArg], span: Span, form: TaskForm, e
     return SemaMethodSpecialCheck{handled: true, value: checked}
 }
 
-sema_taskgroup_check_spawn: fn(args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    if !sema_taskgroup_check_arity(args, 1, "task", span, program, environment, ^check) {
+sema_taskgroup_check_spawn: fn(tables: ASTTables, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+    if !sema_taskgroup_check_arity(tables, args, 1, "task", span, program, environment, ^check) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     saved_in_spawn: check.context.taskgroups.in_spawn
@@ -1154,9 +1194,9 @@ sema_taskgroup_check_spawn: fn(args: [CallArg], span: Span, expected: Type?, pro
     check.context.taskgroups.spawn_group_floor = check.context.taskgroups.stack.len()
     check.context.taskgroups.spawn_binding = saved_binding_name
     check.context.taskgroups.binding_name = None
-    check.context.taskgroups.spawn_body = if args[0].expr == {
-        .Lambda(_, _) -> true
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
+    check.context.taskgroups.spawn_body = if ast_over_expr_kind(tables, check.tables_own, args[0].expr) == {
+        .Lambda -> true
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
     }
     // The task's own body is no combinator branch; this spawn's captures
     // (below) are judged as the spawn site's.
@@ -1184,18 +1224,24 @@ sema_taskgroup_check_spawn: fn(args: [CallArg], span: Span, expected: Type?, pro
     // still pass the failure up.
     // copy: `args` is a read parameter; the body check may take its own copy.
     ^body_expr: args[0].expr.copy()
-    if check.context.taskgroups.spawn_body && expected_body == None && args[0].expr == .Lambda(spawn_lambda, lambda_id) {
-        if spawn_lambda.params.len() == 0 && spawn_lambda.body == .Expr(spawned) && (spawned == .Call(_, _) || spawned == .MethodCall(_, _, _, _, _, _, _)) {
-            probed: sema_expr_probe_type(spawned, true, program, environment, ^check)
+    if check.context.taskgroups.spawn_body && expected_body == None && ast_over_expr_kind(tables, check.tables_own, args[0].expr) == .Lambda {
+        spawn_lambda_view: ast_over_expr_lambda(tables, check.tables_own, args[0].expr)
+        spawn_lambda: spawn_lambda_view.lambda
+        lambda_id: spawn_lambda_view.id
+        if spawn_lambda.params.len() == 0 && spawn_lambda.body == .Expr(spawned) && (ast_over_expr_kind(tables, check.tables_own, spawned) == .Call || ast_over_expr_kind(tables, check.tables_own, spawned) == .MethodCall) {
+            probed: sema_expr_probe_type(tables, spawned, true, program, environment, ^check)
             if probed == .Val(result) && result == .Result(_, err) && err != (Type.Never) && err != (Type.Named{name: "Err"}) {
                 expected_body = Val(Type.Fn{params: [Type]{}, ret: Val(result.copy()), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
                 ^carried: spawn_lambda.copy()
-                carried.body = LambdaBody.Expr{value: Expr.Try{value: spawned.copy(), span: expr_span(spawned), conversion: TryConvert.NoConversion, context: None, is_option: false, id: AST_NODE_GENERATED}}
-                body_expr = Expr.Lambda{lambda: carried, id: lambda_id}
+                spawned_span: ast_over_expr_span(tables, check.tables_own, spawned)
+                // copy: `ast_add_expr_try` stores its own `spawned`; `spawned` is used again below.
+                tried: ast_add_expr_try(^check.tables_own, spawned.copy(), spawned_span, TryConvert.NoConversion, None, false, AST_NODE_GENERATED)
+                carried.body = LambdaBody.Expr{value: tried}
+                body_expr = ast_add_expr_lambda(^check.tables_own, carried, lambda_id)
             }
         }
     }
-    checked_body: sema_check_expression_with_lambda_escapes(body_expr, expected_body, program, environment, ^check, Val(true))
+    checked_body: sema_check_expression_with_lambda_escapes(tables, body_expr, expected_body, program, environment, ^check, Val(true))
     check.context.taskgroups.combinator_branch = branch
     check.context.taskgroups.spawn_scoped = saved_spawn_scoped
     check.context.taskgroups.spawn_body = saved_spawn_body
@@ -1232,22 +1278,24 @@ sema_taskgroup_check_spawn: fn(args: [CallArg], span: Span, expected: Type?, pro
     // `task expr`, which the parser wraps in a zero-parameter expression lambda
     // (parser_task_spawn); a call's span is its name.
     ^capture_span: args[0].span
-    ^spawned_span: expr_span(args[0].expr)
-    if args[0].expr == .Lambda(spawn_lambda, _) {
+    ^spawned_span: ast_over_expr_span(tables, check.tables_own, args[0].expr)
+    if ast_over_expr_kind(tables, check.tables_own, args[0].expr) == .Lambda {
+        lambda_view: ast_over_expr_lambda(tables, check.tables_own, args[0].expr)
+        spawn_lambda: lambda_view.lambda
         if spawn_lambda.params.len() == 0 && spawn_lambda.body == .Expr(spawned) {
-            spawned_span = expr_span(spawned)
+            spawned_span = ast_over_expr_span(tables, check.tables_own, spawned)
             // Only a bare call body is spelled at its name; a braced body
             // `task { … }` and other expressions keep the whole span.
-            call: if spawned == {
-                .Call(_, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) -> true
-                .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
+            call: if ast_over_expr_kind(tables, check.tables_own, spawned) == {
+                .Call | .MethodCall | .OptMethodCall -> true
+                .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
             }
-            if call && expr_source_span(spawned).start == spawn_lambda.span.start {
+            if call && ast_over_expr_source_span(tables, check.tables_own, spawned).start == spawn_lambda.span.start {
                 capture_span = spawned_span
             }
         }
     }
-    sema_taskgroup_check_lambda_captures(^lambda, capture_span, environment, program, check.scopes, ^check.state, ^check.context, ^check.diagnostics)
+    sema_taskgroup_check_lambda_captures(tables, ^check.tables_own, ^lambda, capture_span, environment, program, check.scopes, ^check.state, ^check.context, ^check.diagnostics)
     sema_ownership_check_context_borrow_escape(lambda, capture_span, check.state, ^check.diagnostics)
     sema_taskgroup_check_global_accesses(program, environment, ^check, global_access_start, saved_in_spawn)
     task_result_ty: body_ty
@@ -1260,7 +1308,7 @@ sema_taskgroup_check_spawn: fn(args: [CallArg], span: Span, expected: Type?, pro
     }
     ^group: TExpr?{None}
     if sema_taskgroup_spawn_group_index(check.context) != None {
-        group = sema_taskgroup_task_group_expr(program, environment, ^check, span)
+        group = sema_taskgroup_task_group_expr(tables, program, environment, ^check, span)
         if group == None { return SemaMethodSpecialCheck{handled: true, value: None} }
     }
     task_type: Type.Apply{name: "Task", args: [Type]{task_result_ty}}
@@ -1276,21 +1324,21 @@ sema_taskgroup_check_spawn: fn(args: [CallArg], span: Span, expected: Type?, pro
 }
 
 // A task form (task_form_of), checked; not handled for any other call.
-sema_taskgroup_check_surface_method: fn(receiver: Expr, method: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_taskgroup_check_surface_method: fn(tables: ASTTables, receiver: ExprNode, method: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     form: task_form_of(receiver, method) ?? return SemaMethodSpecialCheck{handled: false, value: None}
     if form == {
-        .Spawn -> sema_taskgroup_check_spawn(args, span, expected, program, environment, ^check)
-        .Timeout -> sema_taskgroup_check_timeout(args, span, expected, program, environment, ^check)
-        .All | .Race | .Any -> sema_taskgroup_check_branches(args, span, form, expected, program, environment, ^check)
+        .Spawn -> sema_taskgroup_check_spawn(tables, args, span, expected, program, environment, ^check)
+        .Timeout -> sema_taskgroup_check_timeout(tables, args, span, expected, program, environment, ^check)
+        .All | .Race | .Any -> sema_taskgroup_check_branches(tables, args, span, form, expected, program, environment, ^check)
     }
 }
 
 // `task.timeout(duration)` installs the running task's deadline.
-sema_taskgroup_check_timeout: fn(args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    if !sema_taskgroup_check_arity(args, 1, task_form_spelling(TaskForm.Timeout), span, program, environment, ^check) {
+sema_taskgroup_check_timeout: fn(tables: ASTTables, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+    if !sema_taskgroup_check_arity(tables, args, 1, task_form_spelling(TaskForm.Timeout), span, program, environment, ^check) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    duration: sema_check_expression(args[0].expr, None, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    duration: sema_check_expression(tables, args[0].expr, None, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     if duration.ty != (Type.Named{name: SEMA_CORE_DURATION}) {
         check.diagnostics.push(sema_error("E0112", args[0].span, "`task.timeout` needs a Duration, not `{type_name(duration.ty)}`", "task timeouts use a canonical Time delta", "pass a Duration value"))
         return SemaMethodSpecialCheck{handled: true, value: None}
@@ -1315,16 +1363,16 @@ sema_taskgroup_check_timeout: fn(args: [CallArg], span: Span, expected: Type?, p
 // `g.cancel()` is a group's one method: it cancels every unfinished child
 // of the group, a helper's too, and the group still joins them at its close.
 // Any other method on a `Group` is E0102.
-sema_taskgroup_check_group_method: fn(receiver: Expr, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_taskgroup_check_group_method: fn(environment_tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     if receiver_value.ty != (Type.Named{name: "Group"}) {
         return SemaMethodSpecialCheck{handled: false, value: None}
     }
-    if !sema_taskgroup_receiver_ok(receiver, span, ^check) {
-        sema_taskgroup_check_discarded_arguments(args, program, environment, ^check)
+    if !sema_taskgroup_receiver_ok(environment_tables, receiver, span, ^check) {
+        sema_taskgroup_check_discarded_arguments(environment_tables, args, program, environment, ^check)
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     if method == "cancel" && args.len() == 0 {
-        if !sema_ownership_check_call_receiver(program, environment, ^check, receiver, AccessConvention.Read, span) {
+        if !sema_ownership_check_call_receiver(environment_tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
         unit: Type.Named{name: "Unit"}
@@ -1339,7 +1387,7 @@ sema_taskgroup_check_group_method: fn(receiver: Expr, receiver_value: TExpr, met
     why: if method == "select" { "readiness waits are subjectless `if` tables on plain endpoints" } else { "task groups use the `task` surface; Group values do not own readiness waits" }
     fix: if method == "select" { "write a subjectless readiness table" } else { "write `task work()`, `task.all(…)`, or a subjectless readiness table" }
     check.diagnostics.push(sema_error("E0102", span, message, why, fix))
-    sema_taskgroup_check_discarded_arguments(args, program, environment, ^check)
+    sema_taskgroup_check_discarded_arguments(environment_tables, args, program, environment, ^check)
     SemaMethodSpecialCheck{handled: true, value: None}
 }
 
@@ -1355,7 +1403,7 @@ sema_taskgroup_task_payload: fn(ty: Type) -> Type? {
 // join returns `T TaskFailure!` and blocks (`Time.Wait`). The element T is
 // retained even when it is itself an outcome; only the task's wait failure
 // occupies the outer rail. A detach returns nothing.
-sema_taskgroup_check_task_method: fn(receiver: Expr, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_taskgroup_check_task_method: fn(tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     if (method != "join" && method != "detach") || args.len() != 0 {
         return SemaMethodSpecialCheck{handled: false, value: None}
     }
@@ -1366,14 +1414,15 @@ sema_taskgroup_check_task_method: fn(receiver: Expr, receiver_value: TExpr, meth
     // A task whose spawn captured a view borrow may outlive it (E1106); one
     // with any other sendability failure is unsound to run unsupervised
     // (E1103).
-    if method == "detach" && receiver == .Ident(name, _, _) {
+    if method == "detach" && ast_over_expr_kind(tables, check.tables_own, receiver) == .Ident {
+        name: ast_over_expr_ident(tables, check.tables_own, receiver).name
         if check.context.taskgroups.detach_view_tasks.contains(name) {
             check.diagnostics.push(sema_error("E1106", span, "can't detach task `{name}` — it captured a `view` borrow that may not live long enough", "a detached task runs unsupervised and may outlive the caller; a captured `view` would dangle", "pass an owned `copy`, or a `Shared<T>` handle, to the task instead of a `view`"))
         } else if check.context.taskgroups.detach_unsound_tasks.contains(name) {
             check.diagnostics.push(sema_error("E1103", span, "can't detach task `{name}` — it captured a value that can't cross a thread boundary", "a detached task runs unsupervised; it must only hold values it owns cleanly", "fix the Jet.ValueNotSendable error at the spawn site first, then `.detach()` is safe"))
         }
     }
-    if !sema_ownership_check_method_receiver(program, environment, ^check, receiver, AccessConvention.Move, method, span) {
+    if !sema_ownership_check_method_receiver(tables, program, environment, ^check, receiver, AccessConvention.Move, method, span) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     join: method == "join"
@@ -1392,7 +1441,7 @@ sema_taskgroup_check_task_method: fn(receiver: Expr, receiver_value: TExpr, meth
 // takes an optional `mode: TaskPauseMode` (`.WaitPoints`, the default, or
 // `.CheckLoops`), and every hook reads the handle (it is not consumed) and
 // returns nothing.
-sema_taskgroup_check_task_control: fn(receiver: Expr, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_taskgroup_check_task_control: fn(tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     selected: if {
         method == "pause" && (args.len() == 0 || args.len() == 1) -> Val(BodyHandleOp.TaskPause)
         method == "resume" && args.len() == 0 -> Val(BodyHandleOp.TaskResume)
@@ -1407,8 +1456,8 @@ sema_taskgroup_check_task_control: fn(receiver: Expr, receiver_value: TExpr, met
     if args.len() == 1 {
         params.push(SemaCallParam{label: "mode", name: "mode", zone: ParamZone.Either, default: None, default_ref: None, convention: AccessConvention.Read, ty: Val(Type.Named{name: "TaskPauseMode"}), variadic: false})
     }
-    typed: sema_handle_checked_args("Task.{method}", params, args, None, None, AccessConvention.Read, -1, span, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    if !sema_ownership_check_call_receiver(program, environment, ^check, receiver, AccessConvention.Read, span) {
+    typed: sema_handle_checked_args(tables, "Task.{method}", params, args, None, None, AccessConvention.Read, -1, span, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    if !sema_ownership_check_call_receiver(tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     result_type: Type.Named{name: "Unit"}
@@ -1444,25 +1493,27 @@ SemaReadinessTable: struct {
     timers: Int,
 }
 
-sema_readiness_head: fn(cond: Expr) -> SemaReadinessHead? {
-    if cond == {
-        .TupleLit(fields, _, _, _) -> {
+sema_readiness_head: fn(tables: ASTTables, own: ASTTables, cond: ExprNode) -> SemaReadinessHead? {
+    if ast_over_expr_kind(tables, own, cond) == {
+        .TupleLit -> {
+            tuple_lit_view: ast_over_expr_tuple_lit(tables, own, cond)
+            fields: tuple_lit_view.fields
             if fields.len() != 1 { return None }
             if fields[0].name == parser_select_after_field() {
                 return Val(SemaReadinessHead.After{duration: fields[0].value})
             }
             Val(SemaReadinessHead.Receive{binding: fields[0].name, source: fields[0].value})
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
     }
 }
 
 // A subjectless table with any readiness arm is a readiness table, not a table
 // of Boolean guards.
-sema_readiness_is_table: fn(arms: [SwitchArm]) -> Bool {
+sema_readiness_is_table: fn(tables: ASTTables, own: ASTTables, arms: [SwitchArm]) -> Bool {
     ^index: 0
     loop index < arms.len() {
-        if sema_readiness_head(arms[index].cond) != None { return true }
+        if sema_readiness_head(tables, own, arms[index].cond) != None { return true }
         index += 1
     }
     false
@@ -1482,17 +1533,17 @@ sema_readiness_receiver_payload: fn(ty: Type) -> Type? {
 // One readiness arm head: a receive arm validates one plain `Receiver<T>` and
 // returns the payload binding its body declares; an `after` arm validates one
 // `Duration` and records the Time effect.
-sema_readiness_check_head: fn(cond: Expr, table: ^SemaReadinessTable, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaConditionBinding? {
-    cond_span: expr_span(cond)
-    head: sema_readiness_head(cond) ?? {
+sema_readiness_check_head: fn(tables: ASTTables, cond: ExprNode, table: ^SemaReadinessTable, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaConditionBinding? {
+    cond_span: ast_over_expr_span(tables, check.tables_own, cond)
+    head: sema_readiness_head(tables, check.tables_own, cond) ?? {
         check.diagnostics.push(sema_error("E0112", cond_span, "a readiness table cannot mix channel arms with Boolean guards", "every arm in one readiness table waits on a Receiver<T> or a Duration", "write `value, receiver -> ...` or move the Boolean guard to a separate `if`"))
         table.arms.push(None)
         return None
     }
     if head == {
         .Receive(binding, source) -> {
-            source_span: expr_span(source)
-            checked: sema_check_expression(source, None, program, environment, ^check)
+            source_span: ast_over_expr_span(tables, check.tables_own, source)
+            checked: sema_check_expression(tables, source, None, program, environment, ^check)
             ^payload: Type.Named{name: "Unit"}
             if checked == .Val(receiver) {
                 if sema_readiness_receiver_payload(receiver.ty) == .Val(element) {
@@ -1518,7 +1569,7 @@ sema_readiness_check_head: fn(cond: Expr, table: ^SemaReadinessTable, program: S
             return Val(SemaConditionBinding{symbol: symbol, key: key, window: false, sources: [Expr]{}})
         }
         .After(duration) -> {
-            checked: sema_check_expression(duration, None, program, environment, ^check)
+            checked: sema_check_expression(tables, duration, None, program, environment, ^check)
             ^shown: "this value"
             ^is_duration: false
             if checked == .Val(value) {
@@ -1526,7 +1577,7 @@ sema_readiness_check_head: fn(cond: Expr, table: ^SemaReadinessTable, program: S
                 shown = sema_type_show(value.ty)
             }
             if !is_duration {
-                check.diagnostics.push(sema_error("E0112", expr_span(duration), "`after` needs a Duration, not {shown}", "a readiness timeout is one canonical Duration delta", "write `after 100ms` or pass a Duration binding"))
+                check.diagnostics.push(sema_error("E0112", ast_over_expr_span(tables, check.tables_own, duration), "`after` needs a Duration, not {shown}", "a readiness timeout is one canonical Duration delta", "write `after 100ms` or pass a Duration binding"))
             }
             sema_taskgroup_note_time_effect(^check.context, cond_span)
             if checked == .Val(value) {

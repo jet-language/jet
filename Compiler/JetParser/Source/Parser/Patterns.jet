@@ -5,7 +5,6 @@ use {
         BinMatchPart,
         BinSpec,
         Diagnostic,
-        Expr,
         BindName,
         ListPatRest,
         MapPatEntry,
@@ -17,6 +16,17 @@ use {
         StructPatField,
         Type,
         type_name,
+        ast_add_expr_bin_match_lit,
+        ast_add_expr_field,
+        ast_add_expr_str_match_lit,
+        ast_add_expr_unit,
+        ast_add_pattern_bin_match,
+        ast_add_pattern_list,
+        ast_add_pattern_map,
+        ast_add_pattern_or,
+        ast_add_pattern_str_match,
+        ast_add_pattern_struct,
+        ast_add_pattern_variant,
     ]
     jet_lexer.[
         STRING_PART_BYTE,
@@ -362,30 +372,41 @@ parser_parse_take_pattern_literal: fn(state: ^JetParserState, depth: Int) -> Par
     if typed == .Val(body) {
         if body.binary {
             parts: parser_take_pattern_binary_parts(^state, body.parts, body.span)
-            return ParsedExpr{expr: Expr.BinMatchLit{parts: parts, span: body.span, id: parser_node_id(^state)}, span: body.span}
+            bin_match_lit_id: parser_node_id(^state)
+            return ParsedExpr{expr: ast_add_expr_bin_match_lit(^state.ast[0], parts, body.span, bin_match_lit_id), span: body.span}
         }
         loop part in body.parts {
             if part.kind != STRING_PART_INTERPOLATION || parser_pattern_hole_shape_ok(part) { skip }
             bad_span: if part.tokens.len() > 0 { part.tokens[0].span } else { body.span }
             parser_add_error(^state, bad_span, "a `take_pattern` hole must be a bare name, optionally typed", "each `{{hole}}` binds a name (`{{id}}`) or a typed, fallibly-parsed name (`{{id:Int}}`) — the same grammar an `if == {{}}` pattern hole uses", "write `{{name}}` or `{{name:Type}}`")
-            return ParsedExpr{expr: Expr.Unit{span: body.span, id: parser_node_id(^state)}, span: body.span}
+            unit_id: parser_node_id(^state)
+            return ParsedExpr{expr: ast_add_expr_unit(^state.ast[0], body.span, unit_id), span: body.span}
         }
         parts: parser_take_pattern_text_parts(^state, body.parts)
-        return ParsedExpr{expr: Expr.StrMatchLit{parts: parts, span: body.span, id: parser_node_id(^state)}, span: body.span}
+        str_match_lit_id: parser_node_id(^state)
+        return ParsedExpr{expr: ast_add_expr_str_match_lit(^state.ast[0], parts, body.span, str_match_lit_id), span: body.span}
     }
     token: parser_current(^state)
     if token.kind == TOKEN_STRING || token.kind == TOKEN_RAW_STRING {
         ^_: parser_take_text(^state, false)
         token_parts: parser_string_parts(state, token)
         parts: parser_take_pattern_text_parts(^state, token_parts)
-        return ParsedExpr{expr: Expr.StrMatchLit{parts: parts, span: token.span, id: parser_node_id(^state)}, span: token.span}
+        str_match_lit_id_2: parser_node_id(^state)
+        return ParsedExpr{expr: ast_add_expr_str_match_lit(^state.ast[0], parts, token.span, str_match_lit_id_2), span: token.span}
     }
     // A computed pattern is read whole and dropped, so the call's own `)`
     // still closes it and the one report names what was written.
     described: parser_describe_token(state, token)
-    computed: if token.kind == TOKEN_RPAREN { ParsedExpr{expr: Expr.Unit{span: token.span, id: parser_node_id(^state)}, span: token.span} } else { parser_parse_expression(^state, 0, depth + 1) }
+    computed: if {
+        token.kind == TOKEN_RPAREN -> {
+            computed_unit_id: parser_node_id(^state)
+            ParsedExpr{expr: ast_add_expr_unit(^state.ast[0], token.span, computed_unit_id), span: token.span}
+        }
+        else -> parser_parse_expression(^state, 0, depth + 1)
+    }
     parser_add_error_code(^state, "E0003", computed.span, "`take_pattern` takes a literal pattern string, not {described}", "the pattern is matched at compile time, so it must be written directly as a string literal", "write `take_pattern(\"literal-{{hole}}-pattern\")` or `take_pattern([U8]{{\"…\"}})` for bytes")
-    ParsedExpr{expr: Expr.Unit{span: computed.span, id: parser_node_id(^state)}, span: computed.span}
+    unit_id_2: parser_node_id(^state)
+    ParsedExpr{expr: ast_add_expr_unit(^state.ast[0], computed.span, unit_id_2), span: computed.span}
 }
 
 // S31 only equality against `Val(name)` introduces a binding.
@@ -544,7 +565,7 @@ parser_parse_pattern: fn(state: ^JetParserState, depth: Int, allow_named: Bool) 
     if depth > 128 {
         span: parser_current(^state).span
         parser_add_fatal_code(^state, "E1403", span, "this pattern is nested too deeply", "pattern recursion is bounded against adversarial nesting", "reduce the pattern nesting depth")
-        return ParsedPattern{pattern: Pattern.Variant{variant: "_", bindings: [PatSlot]{}, leading_dot: false, span: span}, span: span}
+        return ParsedPattern{pattern: ast_add_pattern_variant(^state.ast[0], "_", [PatSlot]{}, false, span), span: span}
     }
     first: parser_parse_pattern_atom(^state, depth + 1, allow_named)
     ^alternatives: [Pattern]{first.pattern}
@@ -567,21 +588,23 @@ parser_parse_pattern: fn(state: ^JetParserState, depth: Int, allow_named: Bool) 
     }
     if alternatives.len() == 1 { return first }
     span: parser_cover(first.span, end)
-    ParsedPattern{pattern: Pattern.Or{alternatives: alternatives, span: span}, span: span}
+    ParsedPattern{pattern: ast_add_pattern_or(^state.ast[0], alternatives, span), span: span}
 }
 
 parser_parse_pattern_atom: fn(state: ^JetParserState, depth: Int, allow_named: Bool) -> ParsedPattern {
     start: parser_current(^state)
     if parser_try_take_pattern_body(^state, depth + 1) == .Val(body) {
         if body.binary {
-            return ParsedPattern{pattern: Pattern.BinMatch{parts: parser_take_pattern_binary_parts(^state, body.parts, body.span), span: body.span}, span: body.span}
+            bin_match_parts: parser_take_pattern_binary_parts(^state, body.parts, body.span)
+            return ParsedPattern{pattern: ast_add_pattern_bin_match(^state.ast[0], bin_match_parts, body.span), span: body.span}
         }
-        return ParsedPattern{pattern: Pattern.StrMatch{parts: parser_take_pattern_text_parts(^state, body.parts), span: body.span}, span: body.span}
+        str_match_parts: parser_take_pattern_text_parts(^state, body.parts)
+        return ParsedPattern{pattern: ast_add_pattern_str_match(^state.ast[0], str_match_parts, body.span), span: body.span}
     }
     if start.kind == TOKEN_LBRACKET { return parser_parse_bracket_pattern(^state, depth + 1) }
     if start.kind == TOKEN_NULL {
         parser_bump(^state)
-        return ParsedPattern{pattern: Pattern.Variant{variant: "None", bindings: [PatSlot]{}, leading_dot: false, span: start.span}, span: start.span}
+        return ParsedPattern{pattern: ast_add_pattern_variant(^state.ast[0], "None", [PatSlot]{}, false, start.span), span: start.span}
     }
     if start.kind == TOKEN_LBRACE {
         return parser_parse_struct_pattern(^state, start.span, depth + 1, None)
@@ -614,7 +637,7 @@ parser_parse_pattern_atom: fn(state: ^JetParserState, depth: Int, allow_named: B
             if start.kind != TOKEN_EOF && start.kind != TOKEN_RBRACE && start.kind != TOKEN_COMMA {
                 parser_bump(^state)
             }
-            return ParsedPattern{pattern: Pattern.Variant{variant: "_", bindings: [PatSlot]{}, leading_dot: false, span: start.span}, span: start.span}
+            return ParsedPattern{pattern: ast_add_pattern_variant(^state.ast[0], "_", [PatSlot]{}, false, start.span), span: start.span}
         }
     }
     loop parser_current_kind(^state) == TOKEN_DOT {
@@ -641,7 +664,7 @@ parser_parse_pattern_atom: fn(state: ^JetParserState, depth: Int, allow_named: B
         if allow_named || parser_named_pattern_brace_ahead(^state) {
             named: parser_parse_named_pattern_slots(^state, path, depth + 1)
             span: parser_cover(start.span, named.end)
-            return ParsedPattern{pattern: Pattern.Variant{variant: path, bindings: named.slots, leading_dot: leading_dot, span: span}, span: span}
+            return ParsedPattern{pattern: ast_add_pattern_variant(^state.ast[0], path, named.slots.move(), leading_dot, span), span: span}
         }
     }
     ^bindings: [PatSlot]{}
@@ -661,7 +684,7 @@ parser_parse_pattern_atom: fn(state: ^JetParserState, depth: Int, allow_named: B
         end = close.span
     }
     span: parser_cover(start.span, end)
-    ParsedPattern{pattern: Pattern.Variant{variant: path, bindings: bindings, leading_dot: leading_dot, span: span}, span: span}
+    ParsedPattern{pattern: ast_add_pattern_variant(^state.ast[0], path, bindings, leading_dot, span), span: span}
 }
 
 parser_pascal_name: fn(name: String) -> Bool {
@@ -858,7 +881,8 @@ parser_parse_struct_pattern: fn(state: ^JetParserState, type_span: Span, depth: 
     }
     close: parser_expect(^state, TOKEN_RBRACE, "`}}` after struct pattern fields")
     span: parser_cover(type_span, close.span)
-    ParsedPattern{pattern: Pattern.Struct{fields: fields.move(), rest: rest.move(), span: span, type_name: type_name_value}, span: span}
+    // copy: `ast_add_pattern_struct` stores its own `type_name_value`; the caller keeps it.
+    ParsedPattern{pattern: ast_add_pattern_struct(^state.ast[0], fields, rest, span, type_name_value.copy()), span: span}
 }
 
 // A struct field holds a nested pattern rather than a compared value. A bare
@@ -903,7 +927,7 @@ parser_parse_string_pattern: fn(state: ^JetParserState) -> ParsedPattern {
     if parser_string_part_count(state, token) == 0 {
         parts.push(StrMatchPart.Lit{text: parser_value(state, token)})
     }
-    ParsedPattern{pattern: Pattern.StrMatch{parts: parts, span: token.span}, span: token.span}
+    ParsedPattern{pattern: ast_add_pattern_str_match(^state.ast[0], parts, token.span), span: token.span}
 }
 
 parser_bracket_pattern_ahead: fn(state: ^JetParserState) -> Bool {
@@ -975,7 +999,9 @@ parser_parse_map_pattern_key: fn(state: ^JetParserState, depth: Int) -> ParsedEx
     loop parser_current_kind(^state) == TOKEN_DOT && parser_kind_at(^state, 1) == TOKEN_IDENT {
         parser_bump(^state)
         member: parser_bump(^state)
-        key = ParsedExpr{expr: Expr.Field{base: key.expr, member: parser_value(state, member), span: member.span, id: parser_node_id(^state)}, span: parser_cover(key.span, member.span)}
+        field_member: parser_value(state, member)
+        field_id: parser_node_id(^state)
+        key = ParsedExpr{expr: ast_add_expr_field(^state.ast[0], key.expr.move(), field_member, member.span, field_id), span: parser_cover(key.span, member.span)}
     }
     key
 }
@@ -987,7 +1013,7 @@ parser_parse_bracket_pattern: fn(state: ^JetParserState, depth: Int) -> ParsedPa
         parser_bump(^state)
         close: parser_bump(^state)
         span: parser_cover(open.span, close.span)
-        return ParsedPattern{pattern: Pattern.Map{entries: [MapPatEntry]{}, rest: None, span: span}, span: span}
+        return ParsedPattern{pattern: ast_add_pattern_map(^state.ast[0], [MapPatEntry]{}, None, span), span: span}
     }
     is_map: parser_map_pattern_entry_ahead(^state)
     ^items: [PatSlot]{}
@@ -1034,6 +1060,6 @@ parser_parse_bracket_pattern: fn(state: ^JetParserState, depth: Int) -> ParsedPa
     }
     close: parser_expect(^state, TOKEN_RBRACKET, "`]` after a pattern")
     span: parser_cover(open.span, close.span)
-    pattern: if is_map { Pattern.Map{entries: entries, rest: map_rest, span: span} } else { Pattern.List{items: items, rest: list_rest, span: span} }
+    pattern: if is_map { ast_add_pattern_map(^state.ast[0], entries, map_rest, span) } else { ast_add_pattern_list(^state.ast[0], items, list_rest, span) }
     ParsedPattern{pattern: pattern, span: span}
 }

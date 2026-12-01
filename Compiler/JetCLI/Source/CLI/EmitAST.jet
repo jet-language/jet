@@ -41,11 +41,103 @@ use {
         TypeParam,
         UnOp,
         access_sigil,
-        ast_expr,
-        ast_pattern,
-        ast_stmt,
         pipe_value_is_name,
         type_name,
+        ast_expr_bin_match_lit,
+        ast_expr_binary,
+        ast_expr_bool,
+        ast_expr_call,
+        ast_expr_call_value,
+        ast_expr_char,
+        ast_expr_compare_chain,
+        ast_expr_comptime_name,
+        ast_expr_copy,
+        ast_expr_deref,
+        ast_expr_enum_lit,
+        ast_expr_err,
+        ast_expr_field,
+        ast_expr_float,
+        ast_expr_ident,
+        ast_expr_if,
+        ast_expr_index,
+        ast_expr_int,
+        ast_expr_kind,
+        ast_expr_lambda,
+        ast_expr_list_lit,
+        ast_expr_map_lit,
+        ast_expr_member_spread,
+        ast_expr_method_call,
+        ast_expr_ok,
+        ast_expr_opt_field,
+        ast_expr_opt_method_call,
+        ast_expr_or_fallback,
+        ast_expr_paren,
+        ast_expr_pattern_test,
+        ast_expr_pipe,
+        ast_expr_place,
+        ast_expr_present,
+        ast_expr_ptr_from_addr,
+        ast_expr_range,
+        ast_expr_raw_of,
+        ast_expr_slice,
+        ast_expr_spread,
+        ast_expr_str,
+        ast_expr_str_match_lit,
+        ast_expr_struct_lit,
+        ast_expr_tainted,
+        ast_expr_try,
+        ast_expr_tuple_lit,
+        ast_expr_type_value,
+        ast_expr_typed_lit,
+        ast_expr_unary,
+        ast_expr_unit_lit,
+        ast_pattern_bin_match,
+        ast_pattern_err,
+        ast_pattern_kind,
+        ast_pattern_list,
+        ast_pattern_map,
+        ast_pattern_ok,
+        ast_pattern_or,
+        ast_pattern_present,
+        ast_pattern_range,
+        ast_pattern_str_match,
+        ast_pattern_struct,
+        ast_pattern_variant,
+        ast_stmt_assign,
+        ast_stmt_assume_det,
+        ast_stmt_authority_scope,
+        ast_stmt_break_label,
+        ast_stmt_break_label_value,
+        ast_stmt_break_value,
+        ast_stmt_comptime_block,
+        ast_stmt_comptime_if,
+        ast_stmt_comptime_switch,
+        ast_stmt_context_block,
+        ast_stmt_continue_label,
+        ast_stmt_counted_loop,
+        ast_stmt_defer,
+        ast_stmt_defer_close,
+        ast_stmt_expr,
+        ast_stmt_for,
+        ast_stmt_impure,
+        ast_stmt_kind,
+        ast_stmt_layout,
+        ast_stmt_live,
+        ast_stmt_loop,
+        ast_stmt_policy,
+        ast_stmt_reactive,
+        ast_stmt_region,
+        ast_stmt_return,
+        ast_stmt_scope_member,
+        ast_stmt_shield,
+        ast_stmt_switch,
+        ast_stmt_switched,
+        ast_stmt_task_group,
+        ast_stmt_transact,
+        ast_stmt_unsafe,
+        ast_stmt_val,
+        ast_stmt_while,
+        ast_stmt_yield,
     ]
     jet_parser.[jfmt_bin_op_spell, jfmt_compound_spell]
 }
@@ -337,16 +429,44 @@ jet_cli_emit_ast_optional: fn(tables: ASTTables, kind: String, text: String, val
 }
 
 jet_cli_emit_ast_stmt: fn(tables: ASTTables, statement: StmtNode) -> JetCLIEmitNode {
-    if ast_stmt(tables, statement) == {
-        .Expr(value) -> jet_cli_emit_ast_expr(tables, value)
-        .Val(binding) -> jet_cli_emit_ast_binding(tables, binding)
-        .Assign(target, op, _, value) -> {
+    if ast_stmt_kind(tables, statement) == {
+        .Expr -> {
+            expr_view: ast_stmt_expr(tables, statement)
+            value: expr_view.expr
+            jet_cli_emit_ast_expr(tables, value)
+        }
+        .Val -> {
+            val_view: ast_stmt_val(tables, statement)
+            binding: val_view.binding
+            jet_cli_emit_ast_binding(tables, binding)
+        }
+        .Assign -> {
+            assign_view: ast_stmt_assign(tables, statement)
+            target: assign_view.target
+            op: assign_view.op
+            value: assign_view.value
             operator: if op == .Val(binary) { jfmt_compound_spell(binary) } else { "=" }
             jet_cli_emit_node("assign", "assign {operator}", [JetCLIEmitNode]{jet_cli_emit_ast_lvalue(tables, target), jet_cli_emit_ast_expr(tables, value)})
         }
-        .Return(value, _) -> jet_cli_emit_ast_optional(tables, "return", "return", value)
-        .While(cond, body, _, _, label) -> jet_cli_emit_node("while", "while{jet_cli_emit_ast_label(label)}", [JetCLIEmitNode]{jet_cli_emit_ast_expr(tables, cond), jet_cli_emit_ast_body(tables, "body", "do", body)})
-        .For(var, _, var2, kind, body, _, _, label, _) -> {
+        .Return -> {
+            return_view: ast_stmt_return(tables, statement)
+            value: return_view.value
+            jet_cli_emit_ast_optional(tables, "return", "return", value)
+        }
+        .While -> {
+            while_view: ast_stmt_while(tables, statement)
+            cond: while_view.cond
+            body: while_view.body
+            label: while_view.label
+            jet_cli_emit_node("while", "while{jet_cli_emit_ast_label(label)}", [JetCLIEmitNode]{jet_cli_emit_ast_expr(tables, cond), jet_cli_emit_ast_body(tables, "body", "do", body)})
+        }
+        .For -> {
+            for_view: ast_stmt_for(tables, statement)
+            var: for_view.var
+            var2: for_view.var2
+            kind: for_view.kind
+            body: for_view.body
+            label: for_view.label
             names: if var2 == .Val(second) { "{var}, {second.name}" } else { var }
             ^children: [JetCLIEmitNode]{}
             if kind == {
@@ -367,19 +487,51 @@ jet_cli_emit_ast_stmt: fn(tables: ASTTables, statement: StmtNode) -> JetCLIEmitN
             children.push(jet_cli_emit_ast_body(tables, "body", "do", body))
             jet_cli_emit_node("for", "for{jet_cli_emit_ast_label(label)} {names} in", children)
         }
-        .Switch(subject, arms, else_body, _) -> {
+        .Switch -> {
+            switch_view: ast_stmt_switch(tables, statement)
+            subject: switch_view.subject
+            arms: switch_view.arms
+            else_body: switch_view.else_body
             ^children: [JetCLIEmitNode]{jet_cli_emit_ast_expr(tables, subject)}
             jet_cli_emit_ast_arms(tables, arms, else_body, ^children)
             jet_cli_emit_node("switch", "switch", children)
         }
-        .Break(_) -> jet_cli_emit_leaf("break", "break")
-        .BreakValue(value, _) -> jet_cli_emit_node("break", "break", [JetCLIEmitNode]{jet_cli_emit_ast_expr(tables, value)})
-        .Continue(_) -> jet_cli_emit_leaf("continue", "skip")
-        .BreakLabel(name, _) -> jet_cli_emit_leaf("break", "break {name}")
-        .BreakLabelValue(name, _, value, _) -> jet_cli_emit_node("break", "break {name}", [JetCLIEmitNode]{jet_cli_emit_ast_expr(tables, value)})
-        .ContinueLabel(name, _) -> jet_cli_emit_leaf("continue", "skip {name}")
-        .Loop(body, _, _, label) -> jet_cli_emit_ast_body(tables, "loop", "loop{jet_cli_emit_ast_label(label)}", body)
-        .CountedLoop(init, cond, step, body, _, _, label) -> {
+        .Break -> jet_cli_emit_leaf("break", "break")
+        .BreakValue -> {
+            break_value_view: ast_stmt_break_value(tables, statement)
+            value: break_value_view.value
+            jet_cli_emit_node("break", "break", [JetCLIEmitNode]{jet_cli_emit_ast_expr(tables, value)})
+        }
+        .Continue -> jet_cli_emit_leaf("continue", "skip")
+        .BreakLabel -> {
+            break_label_view: ast_stmt_break_label(tables, statement)
+            name: break_label_view.name
+            jet_cli_emit_leaf("break", "break {name}")
+        }
+        .BreakLabelValue -> {
+            break_label_value_view: ast_stmt_break_label_value(tables, statement)
+            name: break_label_value_view.name
+            value: break_label_value_view.value
+            jet_cli_emit_node("break", "break {name}", [JetCLIEmitNode]{jet_cli_emit_ast_expr(tables, value)})
+        }
+        .ContinueLabel -> {
+            continue_label_view: ast_stmt_continue_label(tables, statement)
+            name: continue_label_view.name
+            jet_cli_emit_leaf("continue", "skip {name}")
+        }
+        .Loop -> {
+            loop_view: ast_stmt_loop(tables, statement)
+            body: loop_view.body
+            label: loop_view.label
+            jet_cli_emit_ast_body(tables, "loop", "loop{jet_cli_emit_ast_label(label)}", body)
+        }
+        .CountedLoop -> {
+            counted_loop_view: ast_stmt_counted_loop(tables, statement)
+            init: counted_loop_view.init
+            cond: counted_loop_view.cond
+            step: counted_loop_view.step
+            body: counted_loop_view.body
+            label: counted_loop_view.label
             ^children: [JetCLIEmitNode]{jet_cli_emit_ast_binding(tables, init), jet_cli_emit_ast_expr(tables, cond)}
             if step == .Val(value) {
                 children.push(jet_cli_emit_node("step", "step", [JetCLIEmitNode]{jet_cli_emit_ast_stmt(tables, value)}))
@@ -387,14 +539,51 @@ jet_cli_emit_ast_stmt: fn(tables: ASTTables, statement: StmtNode) -> JetCLIEmitN
             children.push(jet_cli_emit_ast_body(tables, "body", "do", body))
             jet_cli_emit_node("loop", "loop{jet_cli_emit_ast_label(label)} counted", children)
         }
-        .Unsafe(audit, _, body, _) -> jet_cli_emit_ast_body(tables, "unsafe", "unsafe {jet_cli_debug_quote(audit ?? "")}", body)
-        .Impure(reason, _, body, _) -> jet_cli_emit_ast_body(tables, "impure", "impure {jet_cli_debug_quote(reason ?? "")}", body)
-        .Reactive(body, _) -> jet_cli_emit_ast_body(tables, "reactive", "reactive", body)
-        .Shield(body, _) -> jet_cli_emit_ast_body(tables, "shield", "shield", body)
-        .Switched(marker, body, _) -> jet_cli_emit_ast_body(tables, "switched", "switched #{marker.name}", body)
-        .Region(name, _, body, _) -> jet_cli_emit_ast_body(tables, "region", "region {name}", body)
-        .Policy(declarations, body, _) -> jet_cli_emit_ast_body(tables, "policy", "policy ({declarations.len()} declarations)", body)
-        .TaskGroup(name, _, args, body, _) -> {
+        .Unsafe -> {
+            unsafe_view: ast_stmt_unsafe(tables, statement)
+            audit: unsafe_view.audit
+            body: unsafe_view.body
+            jet_cli_emit_ast_body(tables, "unsafe", "unsafe {jet_cli_debug_quote(audit ?? "")}", body)
+        }
+        .Impure -> {
+            impure_view: ast_stmt_impure(tables, statement)
+            reason: impure_view.reason
+            body: impure_view.body
+            jet_cli_emit_ast_body(tables, "impure", "impure {jet_cli_debug_quote(reason ?? "")}", body)
+        }
+        .Reactive -> {
+            reactive_view: ast_stmt_reactive(tables, statement)
+            body: reactive_view.body
+            jet_cli_emit_ast_body(tables, "reactive", "reactive", body)
+        }
+        .Shield -> {
+            shield_view: ast_stmt_shield(tables, statement)
+            body: shield_view.body
+            jet_cli_emit_ast_body(tables, "shield", "shield", body)
+        }
+        .Switched -> {
+            switched_view: ast_stmt_switched(tables, statement)
+            marker: switched_view.marker
+            body: switched_view.body
+            jet_cli_emit_ast_body(tables, "switched", "switched #{marker.name}", body)
+        }
+        .Region -> {
+            region_view: ast_stmt_region(tables, statement)
+            name: region_view.name
+            body: region_view.body
+            jet_cli_emit_ast_body(tables, "region", "region {name}", body)
+        }
+        .Policy -> {
+            policy_view: ast_stmt_policy(tables, statement)
+            declarations: policy_view.declarations
+            body: policy_view.body
+            jet_cli_emit_ast_body(tables, "policy", "policy ({declarations.len()} declarations)", body)
+        }
+        .TaskGroup -> {
+            task_group_view: ast_stmt_task_group(tables, statement)
+            name: task_group_view.name
+            args: task_group_view.args
+            body: task_group_view.body
             ^children: [JetCLIEmitNode]{}
             if args.limit == .Val(value) {
                 children.push(jet_cli_emit_node("limit", "limit", [JetCLIEmitNode]{jet_cli_emit_ast_expr(tables, value)}))
@@ -405,26 +594,50 @@ jet_cli_emit_ast_stmt: fn(tables: ASTTables, statement: StmtNode) -> JetCLIEmitN
             loop inner in body { children.push(jet_cli_emit_ast_stmt(tables, inner)) }
             jet_cli_emit_node("task-group", "task group {name}", children)
         }
-        .Layout(name, _, body, _) -> jet_cli_emit_ast_body(tables, "layout", "layout {name}", body)
-        .AuthorityScope(caps, _, binding, body, _) -> {
+        .Layout -> {
+            layout_view: ast_stmt_layout(tables, statement)
+            name: layout_view.name
+            body: layout_view.body
+            jet_cli_emit_ast_body(tables, "layout", "layout {name}", body)
+        }
+        .AuthorityScope -> {
+            authority_scope_view: ast_stmt_authority_scope(tables, statement)
+            caps: authority_scope_view.caps
+            binding: authority_scope_view.binding
+            body: authority_scope_view.body
             names: [loop cap in caps { cap.name }]
             bound: if binding == .Val(named) { " as {named.name}" } else { "" }
             jet_cli_emit_ast_body(tables, "authority", "authority [{names.join(", ")}]{bound}", body)
         }
-        .ComptimeIf(cond, _, then_body, else_body, _, _) -> {
+        .ComptimeIf -> {
+            comptime_if_view: ast_stmt_comptime_if(tables, statement)
+            cond: comptime_if_view.cond
+            then_body: comptime_if_view.then_body
+            else_body: comptime_if_view.else_body
             ^children: [JetCLIEmitNode]{jet_cli_emit_ast_expr(tables, cond), jet_cli_emit_ast_body(tables, "body", "then", then_body)}
             if else_body == .Val(body) {
                 children.push(jet_cli_emit_ast_body(tables, "else", "else", body))
             }
             jet_cli_emit_node("comptime-if", "#if", children)
         }
-        .ComptimeSwitch(subject, arms, else_body, _) -> {
+        .ComptimeSwitch -> {
+            comptime_switch_view: ast_stmt_comptime_switch(tables, statement)
+            subject: comptime_switch_view.subject
+            arms: comptime_switch_view.arms
+            else_body: comptime_switch_view.else_body
             ^children: [JetCLIEmitNode]{jet_cli_emit_ast_expr(tables, subject)}
             jet_cli_emit_ast_arms(tables, arms, else_body, ^children)
             jet_cli_emit_node("comptime-switch", "#if match", children)
         }
-        .ComptimeBlock(body, _, _) -> jet_cli_emit_ast_body(tables, "comptime-block", "#run", body)
-        .ContextBlock(fields, body, _) -> {
+        .ComptimeBlock -> {
+            comptime_block_view: ast_stmt_comptime_block(tables, statement)
+            body: comptime_block_view.body
+            jet_cli_emit_ast_body(tables, "comptime-block", "#run", body)
+        }
+        .ContextBlock -> {
+            context_block_view: ast_stmt_context_block(tables, statement)
+            fields: context_block_view.fields
+            body: context_block_view.body
             ^children: [JetCLIEmitNode]{}
             loop field in fields {
                 children.push(jet_cli_emit_node("context-field", "{field.name}:", [JetCLIEmitNode]{jet_cli_emit_ast_expr(tables, field.value)}))
@@ -432,18 +645,48 @@ jet_cli_emit_ast_stmt: fn(tables: ASTTables, statement: StmtNode) -> JetCLIEmitN
             loop inner in body { children.push(jet_cli_emit_ast_stmt(tables, inner)) }
             jet_cli_emit_node("context", "context", children)
         }
-        .Live(body, _) -> jet_cli_emit_ast_body(tables, "live", "live", body)
-        .AssumeDet(reason, _, body, _) -> jet_cli_emit_ast_body(tables, "assume-deterministic", "assume deterministic {jet_cli_debug_quote(reason)}", body)
-        .Transact(name, _, body, _, _) -> jet_cli_emit_ast_body(tables, "transact", "transact{jet_cli_emit_ast_suffix(" ", name)}", body)
-        .Yield(value, _) -> jet_cli_emit_node("yield", "yield", [JetCLIEmitNode]{jet_cli_emit_ast_expr(tables, value)})
-        .ScopeMember(name, _, args, _, body, _, _, _) -> {
+        .Live -> {
+            live_view: ast_stmt_live(tables, statement)
+            body: live_view.body
+            jet_cli_emit_ast_body(tables, "live", "live", body)
+        }
+        .AssumeDet -> {
+            assume_det_view: ast_stmt_assume_det(tables, statement)
+            reason: assume_det_view.reason
+            body: assume_det_view.body
+            jet_cli_emit_ast_body(tables, "assume-deterministic", "assume deterministic {jet_cli_debug_quote(reason)}", body)
+        }
+        .Transact -> {
+            transact_view: ast_stmt_transact(tables, statement)
+            name: transact_view.name
+            body: transact_view.body
+            jet_cli_emit_ast_body(tables, "transact", "transact{jet_cli_emit_ast_suffix(" ", name)}", body)
+        }
+        .Yield -> {
+            yield_view: ast_stmt_yield(tables, statement)
+            value: yield_view.value
+            jet_cli_emit_node("yield", "yield", [JetCLIEmitNode]{jet_cli_emit_ast_expr(tables, value)})
+        }
+        .ScopeMember -> {
+            scope_member_view: ast_stmt_scope_member(tables, statement)
+            name: scope_member_view.name
+            args: scope_member_view.args
+            body: scope_member_view.body
             children: [loop arg in args { jet_cli_emit_ast_expr(tables, arg) }]
             ^node: jet_cli_emit_node("scope-member", ".{name}", children)
             loop inner in body { node.children.push(jet_cli_emit_ast_stmt(tables, inner)) }
             node
         }
-        .DeferClose(close, _) -> jet_cli_emit_node("defer-close", "defer close", [JetCLIEmitNode]{jet_cli_emit_ast_expr(tables, close)})
-        .Defer(body, _) -> jet_cli_emit_ast_body(tables, "defer", "defer", body)
+        .DeferClose -> {
+            defer_close_view: ast_stmt_defer_close(tables, statement)
+            close: defer_close_view.close
+            jet_cli_emit_node("defer-close", "defer close", [JetCLIEmitNode]{jet_cli_emit_ast_expr(tables, close)})
+        }
+        .Defer -> {
+            defer_view: ast_stmt_defer(tables, statement)
+            body: defer_view.body
+            jet_cli_emit_ast_body(tables, "defer", "defer", body)
+        }
     }
 }
 
@@ -509,71 +752,197 @@ jet_cli_emit_ast_unary: fn(tables: ASTTables, kind: String, text: String, value:
 }
 
 jet_cli_emit_ast_expr: fn(tables: ASTTables, expression: ExprNode) -> JetCLIEmitNode {
-    if ast_expr(tables, expression) == {
-        .Str(parts, _, _) -> {
+    if ast_expr_kind(tables, expression) == {
+        .Str -> {
+            str_view: ast_expr_str(tables, expression)
+            parts: str_view.parts
             children: [loop part in parts { jet_cli_emit_ast_str_part(tables, part) }]
             jet_cli_emit_node("Str", "string", children)
         }
-        .StrMatchLit(parts, _, _) -> jet_cli_emit_leaf("StrMatchLit", "string pattern ({parts.len()} parts)")
-        .BinMatchLit(parts, _, _) -> jet_cli_emit_leaf("BinMatchLit", "bytes pattern ({parts.len()} parts)")
-        .Int(value, _, _, raw, _) -> jet_cli_emit_leaf("Int", "int {jet_cli_emit_ast_spelling(raw, "{value}")}")
-        .Float(value, _, _, raw, _) -> jet_cli_emit_leaf("Float", "float {jet_cli_emit_ast_spelling(raw, "{value}")}")
-        .Bool(value, _, _) -> jet_cli_emit_leaf("Bool", if value { "bool true" } else { "bool false" })
-        .Unit(_, _) -> jet_cli_emit_leaf("Unit", "unit")
-        .Char(value, _, _) -> jet_cli_emit_leaf("Char", "char {jet_cli_debug_quote(value)}")
-        .ListLit(elements, _, _) -> jet_cli_emit_ast_exprs(tables, "ListLit", "list", elements)
-        .MemberSpread(base, members, _, _) -> {
+        .StrMatchLit -> {
+            str_match_lit_view: ast_expr_str_match_lit(tables, expression)
+            parts: str_match_lit_view.parts
+            jet_cli_emit_leaf("StrMatchLit", "string pattern ({parts.len()} parts)")
+        }
+        .BinMatchLit -> {
+            bin_match_lit_view: ast_expr_bin_match_lit(tables, expression)
+            parts: bin_match_lit_view.parts
+            jet_cli_emit_leaf("BinMatchLit", "bytes pattern ({parts.len()} parts)")
+        }
+        .Int -> {
+            int_view: ast_expr_int(tables, expression)
+            value: int_view.value
+            raw: int_view.raw
+            jet_cli_emit_leaf("Int", "int {jet_cli_emit_ast_spelling(raw, "{value}")}")
+        }
+        .Float -> {
+            float_view: ast_expr_float(tables, expression)
+            value: float_view.value
+            raw: float_view.raw
+            jet_cli_emit_leaf("Float", "float {jet_cli_emit_ast_spelling(raw, "{value}")}")
+        }
+        .Bool -> {
+            bool_view: ast_expr_bool(tables, expression)
+            value: bool_view.value
+            jet_cli_emit_leaf("Bool", if value { "bool true" } else { "bool false" })
+        }
+        .Unit -> jet_cli_emit_leaf("Unit", "unit")
+        .Char -> {
+            char_view: ast_expr_char(tables, expression)
+            value: char_view.value
+            jet_cli_emit_leaf("Char", "char {jet_cli_debug_quote(value)}")
+        }
+        .ListLit -> {
+            list_lit_view: ast_expr_list_lit(tables, expression)
+            elements: list_lit_view.elements
+            jet_cli_emit_ast_exprs(tables, "ListLit", "list", elements)
+        }
+        .MemberSpread -> {
+            member_spread_view: ast_expr_member_spread(tables, expression)
+            base: member_spread_view.base
+            members: member_spread_view.members
             names: [loop member in members { member.name }]
             jet_cli_emit_ast_unary(tables, "MemberSpread", "members .[{names.join(", ")}]", base)
         }
-        .Spread(value, _, _) -> jet_cli_emit_ast_unary(tables, "Spread", "spread", value)
-        .MapLit(entries, _, _) -> {
+        .Spread -> {
+            spread_view: ast_expr_spread(tables, expression)
+            value: spread_view.value
+            jet_cli_emit_ast_unary(tables, "Spread", "spread", value)
+        }
+        .MapLit -> {
+            map_lit_view: ast_expr_map_lit(tables, expression)
+            entries: map_lit_view.entries
             ^children: [JetCLIEmitNode]{}
             jet_cli_emit_ast_pairs(tables, entries, ^children)
             jet_cli_emit_node("MapLit", "map", children)
         }
-        .Index(base, index, _, _, _) -> jet_cli_emit_node("Index", "index", [JetCLIEmitNode]{jet_cli_emit_ast_expr(tables, base), jet_cli_emit_ast_expr(tables, index)})
-        .Slice(base, start, end, range, _, _) -> {
+        .Index -> {
+            index_view: ast_expr_index(tables, expression)
+            base: index_view.base
+            index: index_view.index
+            jet_cli_emit_node("Index", "index", [JetCLIEmitNode]{jet_cli_emit_ast_expr(tables, base), jet_cli_emit_ast_expr(tables, index)})
+        }
+        .Slice -> {
+            slice_view: ast_expr_slice(tables, expression)
+            base: slice_view.base
+            start: slice_view.start
+            end: slice_view.end
+            range: slice_view.range
             ^children: [JetCLIEmitNode]{jet_cli_emit_ast_expr(tables, base), jet_cli_emit_ast_expr(tables, start), jet_cli_emit_ast_expr(tables, end)}
             if range == .Val(value) { children.push(jet_cli_emit_ast_expr(tables, value)) }
             jet_cli_emit_node("Slice", "slice", children)
         }
-        .Range(start, end, exclusive, _, _) -> jet_cli_emit_node("Range", if exclusive { "range ..<" } else { "range .." }, [JetCLIEmitNode]{jet_cli_emit_ast_expr(tables, start), jet_cli_emit_ast_expr(tables, end)})
-        .Ident(name, _, _) -> if pipe_value_is_name(name) { jet_cli_emit_leaf("PipeValue", "pipe value <>") } else { jet_cli_emit_leaf("Ident", "ident {name}") }
-        .Call(call, _) -> {
+        .Range -> {
+            range_view: ast_expr_range(tables, expression)
+            start: range_view.start
+            end: range_view.end
+            exclusive: range_view.exclusive
+            jet_cli_emit_node("Range", if exclusive { "range ..<" } else { "range .." }, [JetCLIEmitNode]{jet_cli_emit_ast_expr(tables, start), jet_cli_emit_ast_expr(tables, end)})
+        }
+        .Ident -> {
+            ident_view: ast_expr_ident(tables, expression)
+            name: ident_view.name
+            if pipe_value_is_name(name) { jet_cli_emit_leaf("PipeValue", "pipe value <>") } else { jet_cli_emit_leaf("Ident", "ident {name}") }
+        }
+        .Call -> {
+            call_view: ast_expr_call(tables, expression)
+            call: call_view.call
             ^children: [JetCLIEmitNode]{}
             jet_cli_emit_ast_args(tables, call.args, ^children)
             jet_cli_emit_node("Call", "call {call.name}{jet_cli_emit_ast_type_args(call.type_args)}", children)
         }
-        .Unary(op, operand, _, _) -> jet_cli_emit_ast_unary(tables, "Unary", jet_cli_emit_ast_unary_op(op), operand)
-        .Binary(op, left, right, _, _) -> jet_cli_emit_node("Binary", "binary {jfmt_bin_op_spell(op)}", [JetCLIEmitNode]{jet_cli_emit_ast_expr(tables, left), jet_cli_emit_ast_expr(tables, right)})
-        .CompareChain(operands, ops, _, _, _) -> {
+        .Unary -> {
+            unary_view: ast_expr_unary(tables, expression)
+            op: unary_view.op
+            operand: unary_view.operand
+            jet_cli_emit_ast_unary(tables, "Unary", jet_cli_emit_ast_unary_op(op), operand)
+        }
+        .Binary -> {
+            binary_view: ast_expr_binary(tables, expression)
+            op: binary_view.op
+            left: binary_view.left
+            right: binary_view.right
+            jet_cli_emit_node("Binary", "binary {jfmt_bin_op_spell(op)}", [JetCLIEmitNode]{jet_cli_emit_ast_expr(tables, left), jet_cli_emit_ast_expr(tables, right)})
+        }
+        .CompareChain -> {
+            compare_chain_view: ast_expr_compare_chain(tables, expression)
+            operands: compare_chain_view.operands
+            ops: compare_chain_view.ops
             spelled: [loop op in ops { jfmt_bin_op_spell(op) }]
             jet_cli_emit_ast_exprs(tables, "CompareChain", "compare {spelled.join(" ")}", operands)
         }
-        .UnitLit(raw, _, _, suffix, _, _, _) -> jet_cli_emit_leaf("UnitLit", "unit literal {raw} {suffix}")
-        .Deref(value, _, _) -> jet_cli_emit_ast_unary(tables, "Deref", "deref", value)
-        .RawOf(value, _, _) -> jet_cli_emit_ast_unary(tables, "RawOf", "raw", value)
-        .Copy(value, _, _) -> jet_cli_emit_ast_unary(tables, "Copy", "copy", value)
-        .Place(value, access, _, _) -> jet_cli_emit_ast_unary(tables, "Place", jet_cli_emit_ast_place_access(access), value)
-        .Field(base, member, _, _) -> jet_cli_emit_ast_unary(tables, "Field", "field .{member}", base)
-        .OptField(base, member, _, _, _, _) -> jet_cli_emit_ast_unary(tables, "OptField", "field ?.{member}", base)
-        .MethodCall(receiver, method, _, _, type_args, args, _) -> {
+        .UnitLit -> {
+            unit_lit_view: ast_expr_unit_lit(tables, expression)
+            raw: unit_lit_view.raw
+            suffix: unit_lit_view.suffix
+            jet_cli_emit_leaf("UnitLit", "unit literal {raw} {suffix}")
+        }
+        .Deref -> {
+            deref_view: ast_expr_deref(tables, expression)
+            value: deref_view.value
+            jet_cli_emit_ast_unary(tables, "Deref", "deref", value)
+        }
+        .RawOf -> {
+            raw_of_view: ast_expr_raw_of(tables, expression)
+            value: raw_of_view.value
+            jet_cli_emit_ast_unary(tables, "RawOf", "raw", value)
+        }
+        .Copy -> {
+            copy_view: ast_expr_copy(tables, expression)
+            value: copy_view.value
+            jet_cli_emit_ast_unary(tables, "Copy", "copy", value)
+        }
+        .Place -> {
+            place_view: ast_expr_place(tables, expression)
+            value: place_view.value
+            access: place_view.access
+            jet_cli_emit_ast_unary(tables, "Place", jet_cli_emit_ast_place_access(access), value)
+        }
+        .Field -> {
+            field_view: ast_expr_field(tables, expression)
+            base: field_view.base
+            member: field_view.member
+            jet_cli_emit_ast_unary(tables, "Field", "field .{member}", base)
+        }
+        .OptField -> {
+            opt_field_view: ast_expr_opt_field(tables, expression)
+            base: opt_field_view.base
+            member: opt_field_view.member
+            jet_cli_emit_ast_unary(tables, "OptField", "field ?.{member}", base)
+        }
+        .MethodCall -> {
+            method_call_view: ast_expr_method_call(tables, expression)
+            receiver: method_call_view.receiver
+            method: method_call_view.method
+            type_args: method_call_view.type_args
+            args: method_call_view.args
             ^children: [JetCLIEmitNode]{jet_cli_emit_ast_expr(tables, receiver)}
             jet_cli_emit_ast_args(tables, args, ^children)
             jet_cli_emit_node("MethodCall", "method .{method}{jet_cli_emit_ast_type_args(type_args)}", children)
         }
-        .OptMethodCall(receiver, method, _, type_args, args, _, _) -> {
+        .OptMethodCall -> {
+            opt_method_call_view: ast_expr_opt_method_call(tables, expression)
+            receiver: opt_method_call_view.receiver
+            method: opt_method_call_view.method
+            type_args: opt_method_call_view.type_args
+            args: opt_method_call_view.args
             ^children: [JetCLIEmitNode]{jet_cli_emit_ast_expr(tables, receiver)}
             jet_cli_emit_ast_args(tables, args, ^children)
             jet_cli_emit_node("OptMethodCall", "method ?.{method}{jet_cli_emit_ast_type_args(type_args)}", children)
         }
-        .StructLit(owner, type_args, _, _, fields, _, _, _) -> {
+        .StructLit -> {
+            struct_lit_view: ast_expr_struct_lit(tables, expression)
+            owner: struct_lit_view.type_name
+            type_args: struct_lit_view.type_args
+            fields: struct_lit_view.fields
             ^children: [JetCLIEmitNode]{}
             jet_cli_emit_ast_fields(tables, fields, ^children)
             jet_cli_emit_node("StructLit", "struct {owner}{jet_cli_emit_ast_type_args(type_args)}", children)
         }
-        .TypedLit(head, body, _, _) -> {
+        .TypedLit -> {
+            typed_lit_view: ast_expr_typed_lit(tables, expression)
+            head: typed_lit_view.head
+            body: typed_lit_view.body
             written: if head == .Val(ty) { " {type_name(ty)}" } else { "" }
             ^children: [JetCLIEmitNode]{}
             if body == {
@@ -592,7 +961,11 @@ jet_cli_emit_ast_expr: fn(tables: ASTTables, expression: ExprNode) -> JetCLIEmit
             }
             jet_cli_emit_node("TypedLit", "literal{written}", children)
         }
-        .EnumLit(owner, variant, _, args, _, _, _) -> {
+        .EnumLit -> {
+            enum_lit_view: ast_expr_enum_lit(tables, expression)
+            owner: enum_lit_view.type_name
+            variant: enum_lit_view.variant
+            args: enum_lit_view.args
             ^children: [JetCLIEmitNode]{}
             loop arg in args {
                 if arg == {
@@ -604,47 +977,111 @@ jet_cli_emit_ast_expr: fn(tables: ASTTables, expression: ExprNode) -> JetCLIEmit
             }
             jet_cli_emit_node("EnumLit", "variant {owner}.{variant}", children)
         }
-        .Tainted(value, marked, _, _) -> jet_cli_emit_ast_unary(tables, "Tainted", "tainted{jet_cli_emit_ast_suffix(" #", marked)}", value)
-        .Present(value, _, _) -> jet_cli_emit_ast_unary(tables, "Present", "present", value)
-        .Absent(_, _) -> jet_cli_emit_leaf("Absent", "absent")
-        .Todo(_, _, _) -> jet_cli_emit_leaf("Todo", "todo")
-        .NoElse(_, _) -> jet_cli_emit_leaf("NoElse", "no else")
-        .PatternTest(subject, pattern, _, _) -> jet_cli_emit_node("PatternTest", "matches", [JetCLIEmitNode]{jet_cli_emit_ast_expr(tables, subject), jet_cli_emit_ast_pattern(tables, pattern)})
-        .Ok(value, _, _) -> jet_cli_emit_ast_unary(tables, "Ok", "ok", value)
-        .Err(value, _, _) -> jet_cli_emit_ast_unary(tables, "Err", "err", value)
-        .Try(value, _, _, context, _, _) -> {
+        .Tainted -> {
+            tainted_view: ast_expr_tainted(tables, expression)
+            value: tainted_view.value
+            marked: tainted_view.tag
+            jet_cli_emit_ast_unary(tables, "Tainted", "tainted{jet_cli_emit_ast_suffix(" #", marked)}", value)
+        }
+        .Present -> {
+            present_view: ast_expr_present(tables, expression)
+            value: present_view.value
+            jet_cli_emit_ast_unary(tables, "Present", "present", value)
+        }
+        .Absent -> jet_cli_emit_leaf("Absent", "absent")
+        .Todo -> jet_cli_emit_leaf("Todo", "todo")
+        .NoElse -> jet_cli_emit_leaf("NoElse", "no else")
+        .PatternTest -> {
+            pattern_test_view: ast_expr_pattern_test(tables, expression)
+            subject: pattern_test_view.subject
+            pattern: pattern_test_view.pattern
+            jet_cli_emit_node("PatternTest", "matches", [JetCLIEmitNode]{jet_cli_emit_ast_expr(tables, subject), jet_cli_emit_ast_pattern(tables, pattern)})
+        }
+        .Ok -> {
+            ok_view: ast_expr_ok(tables, expression)
+            value: ok_view.value
+            jet_cli_emit_ast_unary(tables, "Ok", "ok", value)
+        }
+        .Err -> {
+            err_view: ast_expr_err(tables, expression)
+            value: err_view.value
+            jet_cli_emit_ast_unary(tables, "Err", "err", value)
+        }
+        .Try -> {
+            try_view: ast_expr_try(tables, expression)
+            value: try_view.value
+            context: try_view.context
             ^children: [JetCLIEmitNode]{jet_cli_emit_ast_expr(tables, value)}
             if context == .Val(note) {
                 children.push(jet_cli_emit_node("context", "context", [JetCLIEmitNode]{jet_cli_emit_ast_expr(tables, note)}))
             }
             jet_cli_emit_node("Try", "try", children)
         }
-        .OrFallback(value, fallback, _, _, _) -> jet_cli_emit_node("OrFallback", "or else", [JetCLIEmitNode]{jet_cli_emit_ast_expr(tables, value), jet_cli_emit_ast_fallback(tables, fallback)})
-        .If(cond, then_body, then_value, else_body, else_value, _, _) -> {
+        .OrFallback -> {
+            or_fallback_view: ast_expr_or_fallback(tables, expression)
+            value: or_fallback_view.value
+            fallback: or_fallback_view.fallback
+            jet_cli_emit_node("OrFallback", "or else", [JetCLIEmitNode]{jet_cli_emit_ast_expr(tables, value), jet_cli_emit_ast_fallback(tables, fallback)})
+        }
+        .If -> {
+            if_view: ast_expr_if(tables, expression)
+            cond: if_view.cond
+            then_body: if_view.then_body
+            then_value: if_view.then_value
+            else_body: if_view.else_body
+            else_value: if_view.else_value
             ^then_node: jet_cli_emit_ast_body(tables, "then", "then", then_body)
             then_node.children.push(jet_cli_emit_ast_expr(tables, then_value))
             ^else_node: jet_cli_emit_ast_body(tables, "else", "else", else_body)
             else_node.children.push(jet_cli_emit_ast_expr(tables, else_value))
             jet_cli_emit_node("If", "if", [JetCLIEmitNode]{jet_cli_emit_ast_expr(tables, cond), then_node, else_node})
         }
-        .TupleLit(fields, _, _, _) -> {
+        .TupleLit -> {
+            tuple_lit_view: ast_expr_tuple_lit(tables, expression)
+            fields: tuple_lit_view.fields
             children: [loop field in fields { jet_cli_emit_ast_tuple_field(tables, field) }]
             jet_cli_emit_node("TupleLit", "tuple", children)
         }
-        .Lambda(lambda, _) -> {
+        .Lambda -> {
+            lambda_view: ast_expr_lambda(tables, expression)
+            lambda: lambda_view.lambda
             params: [loop param in lambda.params { jet_cli_emit_ast_lambda_param(param) }]
             jet_cli_emit_node("Lambda", "lambda ({params.join(", ")})", jet_cli_emit_ast_lambda_body(tables, lambda.body))
         }
-        .CallValue(callee, args, _, _) -> {
+        .CallValue -> {
+            call_value_view: ast_expr_call_value(tables, expression)
+            callee: call_value_view.callee
+            args: call_value_view.args
             ^children: [JetCLIEmitNode]{jet_cli_emit_ast_expr(tables, callee)}
             jet_cli_emit_ast_args(tables, args, ^children)
             jet_cli_emit_node("CallValue", "call value", children)
         }
-        .PtrFromAddr(alias, _, elem, address, _, _) -> jet_cli_emit_ast_unary(tables, "PtrFromAddr", "pointer {alias}: {type_name(elem)}", address)
-        .ComptimeName(name, _, _, _) -> jet_cli_emit_leaf("ComptimeName", "comptime name {name}")
-        .TypeValue(ty, _, _) -> jet_cli_emit_leaf("TypeValue", "type {type_name(ty)}")
-        .Paren(value, _, _) -> jet_cli_emit_ast_unary(tables, "Paren", "paren", value)
-        .Pipe(head, steps, _, _) -> {
+        .PtrFromAddr -> {
+            ptr_from_addr_view: ast_expr_ptr_from_addr(tables, expression)
+            alias: ptr_from_addr_view.alias
+            elem: ptr_from_addr_view.elem
+            address: ptr_from_addr_view.addr
+            jet_cli_emit_ast_unary(tables, "PtrFromAddr", "pointer {alias}: {type_name(elem)}", address)
+        }
+        .ComptimeName -> {
+            comptime_name_view: ast_expr_comptime_name(tables, expression)
+            name: comptime_name_view.name
+            jet_cli_emit_leaf("ComptimeName", "comptime name {name}")
+        }
+        .TypeValue -> {
+            type_value_view: ast_expr_type_value(tables, expression)
+            ty: type_value_view.ty
+            jet_cli_emit_leaf("TypeValue", "type {type_name(ty)}")
+        }
+        .Paren -> {
+            paren_view: ast_expr_paren(tables, expression)
+            value: paren_view.value
+            jet_cli_emit_ast_unary(tables, "Paren", "paren", value)
+        }
+        .Pipe -> {
+            pipe_view: ast_expr_pipe(tables, expression)
+            head: pipe_view.head
+            steps: pipe_view.steps
             ^children: [JetCLIEmitNode]{jet_cli_emit_ast_expr(tables, head)}
             loop step in steps {
                 children.push(jet_cli_emit_node("step", "step", [JetCLIEmitNode]{jet_cli_emit_ast_expr(tables, step.value)}))
@@ -730,37 +1167,80 @@ jet_cli_emit_ast_binder: fn(tables: ASTTables, inner: PatternNode?) -> [JetCLIEm
 }
 
 jet_cli_emit_ast_pattern: fn(tables: ASTTables, pattern: PatternNode) -> JetCLIEmitNode {
-    if ast_pattern(tables, pattern) == {
-        .Variant(variant, bindings, _, _) -> {
+    if ast_pattern_kind(tables, pattern) == {
+        .Variant -> {
+            variant_view: ast_pattern_variant(tables, pattern)
+            variant: variant_view.variant
+            bindings: variant_view.bindings
             children: [loop slot in bindings { jet_cli_emit_ast_slot(tables, slot) }]
             jet_cli_emit_node("pattern", "pattern .{variant}", children)
         }
-        .Present(binding, _, inner, _) -> jet_cli_emit_node("pattern", "pattern .Val({binding})", jet_cli_emit_ast_binder(tables, inner))
-        .Absent(_) -> jet_cli_emit_leaf("pattern", "pattern None")
-        .Ok(binding, _, inner, _) -> jet_cli_emit_node("pattern", "pattern .Ok({binding})", jet_cli_emit_ast_binder(tables, inner))
-        .Err(binding, _, inner, _) -> jet_cli_emit_node("pattern", "pattern .Err({binding})", jet_cli_emit_ast_binder(tables, inner))
-        .Range(lo, hi, _) -> jet_cli_emit_leaf("pattern", "pattern {lo}..{hi}")
-        .Or(alternatives, _) -> {
+        .Present -> {
+            present_view: ast_pattern_present(tables, pattern)
+            binding: present_view.binding
+            inner: present_view.inner
+            jet_cli_emit_node("pattern", "pattern .Val({binding})", jet_cli_emit_ast_binder(tables, inner))
+        }
+        .Absent -> jet_cli_emit_leaf("pattern", "pattern None")
+        .Ok -> {
+            ok_view: ast_pattern_ok(tables, pattern)
+            binding: ok_view.binding
+            inner: ok_view.inner
+            jet_cli_emit_node("pattern", "pattern .Ok({binding})", jet_cli_emit_ast_binder(tables, inner))
+        }
+        .Err -> {
+            err_view: ast_pattern_err(tables, pattern)
+            binding: err_view.binding
+            inner: err_view.inner
+            jet_cli_emit_node("pattern", "pattern .Err({binding})", jet_cli_emit_ast_binder(tables, inner))
+        }
+        .Range -> {
+            range_view: ast_pattern_range(tables, pattern)
+            lo: range_view.lo
+            hi: range_view.hi
+            jet_cli_emit_leaf("pattern", "pattern {lo}..{hi}")
+        }
+        .Or -> {
+            or_view: ast_pattern_or(tables, pattern)
+            alternatives: or_view.alternatives
             children: [loop alternative in alternatives { jet_cli_emit_ast_pattern(tables, alternative) }]
             jet_cli_emit_node("pattern", "pattern or", children)
         }
-        .Struct(fields, rest, _, owner) -> {
+        .Struct -> {
+            struct_view: ast_pattern_struct(tables, pattern)
+            fields: struct_view.fields
+            rest: struct_view.rest
+            owner: struct_view.type_name
             children: [loop field in fields { jet_cli_emit_ast_struct_pattern_field(tables, field) }]
             head: if owner == .Val(written) { " {written.name}" } else { "" }
             tail: if rest != None { " .." } else { "" }
             jet_cli_emit_node("pattern", "pattern struct{head}{tail}", children)
         }
-        .List(items, rest, _) -> {
+        .List -> {
+            list_view: ast_pattern_list(tables, pattern)
+            items: list_view.items
+            rest: list_view.rest
             children: [loop slot in items { jet_cli_emit_ast_slot(tables, slot) }]
             jet_cli_emit_node("pattern", "pattern list{jet_cli_emit_ast_list_rest(rest)}", children)
         }
-        .Map(entries, rest, _) -> {
+        .Map -> {
+            map_view: ast_pattern_map(tables, pattern)
+            entries: map_view.entries
+            rest: map_view.rest
             children: [loop entry in entries { jet_cli_emit_ast_map_pattern_entry(tables, entry) }]
             tail: if rest != None { " .." } else { "" }
             jet_cli_emit_node("pattern", "pattern map{tail}", children)
         }
-        .StrMatch(parts, _) -> jet_cli_emit_leaf("pattern", "pattern string ({parts.len()} parts)")
-        .BinMatch(parts, _) -> jet_cli_emit_leaf("pattern", "pattern bytes ({parts.len()} parts)")
+        .StrMatch -> {
+            str_match_view: ast_pattern_str_match(tables, pattern)
+            parts: str_match_view.parts
+            jet_cli_emit_leaf("pattern", "pattern string ({parts.len()} parts)")
+        }
+        .BinMatch -> {
+            bin_match_view: ast_pattern_bin_match(tables, pattern)
+            parts: bin_match_view.parts
+            jet_cli_emit_leaf("pattern", "pattern bytes ({parts.len()} parts)")
+        }
     }
 }
 

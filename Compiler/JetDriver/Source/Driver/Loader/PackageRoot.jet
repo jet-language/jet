@@ -2,6 +2,7 @@
 // markers, and package and profile settings.
 use {
     jet_foundation.[
+        ASTTables,
         Type,
         Diagnostic,
         AllocatorPolicy,
@@ -187,7 +188,7 @@ jet_driver_parse_package_root: fn(snapshot: JetDriverAuthorizedSourceSnapshot, r
             .Err(error) -> diagnostics.push(pkg_manifest_parse_diagnostic(manifest_path, error))
         }
     }
-    markers: jet_driver_package_markers(source, header, ^diagnostics)
+    header_markers: jet_driver_package_markers(source, header, ^diagnostics)
     lexed: lex_config(pkg_package_markers_masked(source, header).bytes())
     loop diagnostic in lexed.diagnostics { diagnostics.push(diagnostic) }
     tokens: lexed.tokens
@@ -657,25 +658,34 @@ jet_driver_parse_package_root: fn(snapshot: JetDriverAuthorizedSourceSnapshot, r
     identity: jet_driver_package_identity(name, version ?? "")
     manifest_directory: jet_driver_dependency_path(root.canonical_path, "{root.files[manifest].relative_path}/..")
     read_scope: jet_driver_package_read_scope(authority_allow, if manifest_directory.valid { manifest_directory.path } else { root.canonical_path })
-    JetDriverPackageInfo{root_index: root_index, root_path: root.canonical_path, identity: identity, name: name, version: version, edition: edition, runtime_ceiling: runtime_ceiling, allocator_policy: allocator_policy, log_filter: log_filter, authority_allow: authority_allow, authority_deny: authority_deny, authority_needs: authority_needs, authority_grants: authority_grants.move(), authority_read_scope: read_scope, entry: entry, manifest_path: Val(manifest_path), policy_declarations: policy_declarations.move(), policy_unsafe_paths: policy_unsafe_paths.move(), policy_memory_kernel: policy_memory_kernel.move(), policy_expert: policy_expert, policy_lints_deny: policy_lints_deny.move(), policy_harden: policy_harden, inline_package: inline_carrier != None, configs: configs.move(), dependencies: dependencies, outputs: outputs, settings: settings.move(), profile_settings: profile_settings.move(), boundaries: boundaries.move(), layers: layers.move(), purposes: purposes.move(), machine_profile: machine_profile, markers: markers.move()}
+    JetDriverPackageInfo{root_index: root_index, root_path: root.canonical_path, identity: identity, name: name, version: version, edition: edition, runtime_ceiling: runtime_ceiling, allocator_policy: allocator_policy, log_filter: log_filter, authority_allow: authority_allow, authority_deny: authority_deny, authority_needs: authority_needs, authority_grants: authority_grants.move(), authority_read_scope: read_scope, entry: entry, manifest_path: Val(manifest_path), policy_declarations: policy_declarations.move(), policy_unsafe_paths: policy_unsafe_paths.move(), policy_memory_kernel: policy_memory_kernel.move(), policy_expert: policy_expert, policy_lints_deny: policy_lints_deny.move(), policy_harden: policy_harden, inline_package: inline_carrier != None, configs: configs.move(), dependencies: dependencies, outputs: outputs, settings: settings.move(), profile_settings: profile_settings.move(), boundaries: boundaries.move(), layers: layers.move(), purposes: purposes.move(), machine_profile: machine_profile, markers: header_markers.markers.move(), marker_tables: header_markers.tables.move()}
+}
+
+// The header markers of `package.jet` and, by position, the AST tables of
+// each marker's own parse, which its argument nodes index.
+JetDriverPackageMarkers: struct {
+    markers: [Marker],
+    tables: [ASTTables],
 }
 
 // The header markers of `package.jet` as the Jet parser reads them, each
 // alone at its own offsets (pkg_package_marker_source), so every span is a
 // `package.jet` span and a parse error is the manifest's.
-jet_driver_package_markers: fn(source: String, header: [PackageMarker], diagnostics: ^[Diagnostic]) -> [Marker] {
+jet_driver_package_markers: fn(source: String, header: [PackageMarker], diagnostics: ^[Diagnostic]) -> JetDriverPackageMarkers {
     ^markers: [Marker]{}
+    ^tables: [ASTTables]{}
     loop written in header {
         parsed: parse_source(pkg_package_marker_source(source, written).bytes())
         loop diagnostic in parsed.diagnostics { diagnostics.push(diagnostic) }
         if parsed.program.rule_facts.len() == 1 {
             // copy: the parse result is dropped here; the marker joins the package record.
             markers.push(parsed.program.rule_facts[0].marker.copy())
+            tables.push(parsed.program.tables.move())
         } else if parsed.diagnostics.len() == 0 {
             diagnostics.push(jet_driver_diagnostic("E0003", Span{start: written.start, end: written.end}, "`#{written.name}` is not one marker", "a line of the package record's header is one `#Name` or `#Name(…)` marker", "write each marker on its own line above the first field"))
         }
     }
-    markers
+    JetDriverPackageMarkers{markers: markers, tables: tables}
 }
 
 // The source text of tokens `start..<end` (comments dropped), and a lone

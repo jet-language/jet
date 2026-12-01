@@ -11,7 +11,7 @@
 // test` ends as an internal compiler error (exit 101).
 use {
     core.collections.[Row, Rows]
-    jet_foundation.[Func, Item, MARKER_WAIVE, Marker, NameTable, OWNED_TRAITS, Span, TestDef, TraitImplBlock, Type, checked_test_artifact_key, foundation_byte_text, module_is_core, module_text, name_find, name_index, name_intern, name_table, owned_trait, symbol_intern, type_name]
+    jet_foundation.[ASTTables, Func, Item, MARKER_WAIVE, Marker, NameTable, OWNED_TRAITS, Span, TestDef, TraitImplBlock, Type, ast_expr_ident, ast_expr_kind, ast_expr_str, checked_test_artifact_key, foundation_byte_text, module_is_core, module_text, name_find, name_index, name_intern, name_table, owned_trait, symbol_intern, type_name]
     jet_parser.[parse_generated_source]
 }
 
@@ -183,7 +183,7 @@ sema_trait_law_blocks: fn(type_name_value: String, blocks: [TraitImplBlock], fou
 sema_trait_law_test: fn(graph: SemaRegistrationGraph, module_index: Int, written: SemaTraitLawImpl, law: SemaTraitLaw, offset: Int, faults: ^[String?]) -> TestDef {
     trait_name: sema_trait_law_leaf(written.trait_name)
     name: "{trait_name}.{law.name} for {written.type_name}"
-    if sema_trait_law_waiver(written.markers, law.name) == .Val(reason) {
+    if sema_trait_law_waiver(graph.modules[module_index].program.tables, written.markers, law.name) == .Val(reason) {
         return sema_trait_law_skipped(offset, "{name}, waived: {reason}", ^faults)
     }
     if written.rhs == .Val(rhs) {
@@ -207,18 +207,18 @@ sema_trait_law_test: fn(graph: SemaRegistrationGraph, module_index: Int, written
 }
 
 // The reason `#Waive(law, "reason")` among `markers` gives for `law`.
-sema_trait_law_waiver: fn(markers: [Marker], law: String) -> String? {
+sema_trait_law_waiver: fn(tables: ASTTables, markers: [Marker], law: String) -> String? {
     loop marker in markers {
         if marker.name != MARKER_WAIVE || marker.negated || marker.args.len() < 2 { skip }
         ^waived: false
         if marker.args[0] == .Expr(named) {
-            if named == .Ident(name, _, _) { waived = name == law }
+            if ast_expr_kind(tables, named) == .Ident { waived = ast_expr_ident(tables, named).name == law }
         }
         if !waived { skip }
         ^reason: ""
         if marker.args[1] == .Expr(text) {
-            if text == .Str(parts, _, _) {
-                loop part in parts {
+            if ast_expr_kind(tables, text) == .Str {
+                loop part in ast_expr_str(tables, text).parts {
                     if part == .Lit(literal) { reason = "{reason}{literal}" }
                 }
             }

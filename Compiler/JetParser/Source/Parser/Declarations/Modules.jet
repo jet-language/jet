@@ -38,7 +38,11 @@ use {
         TraitImplBlock,
         Type,
         UnOp,
-        expr_span,
+        ASTTables,
+        ast_expr_span,
+        ast_expr_kind,
+        ast_expr_unary,
+        ast_add_expr_unit,
     ]
     jet_lexer.[
         TOKEN_AT,
@@ -209,13 +213,13 @@ parser_parse_module_contribution: fn(state: ^JetParserState) -> Contribution {
         }
         .Env | .Profile -> ContribValue.Expr{value: parser_parse_expression(^state, 1, 0).expr}
     }
-    end: parser_module_contribution_end(value)
+    end: parser_module_contribution_end(state.ast[0], value)
     Contribution{namespace: namespace ?? Namespace.Env, path: path.name, path_span: path.span, value: value, span: parser_cover(namespace_token.span, end)}
 }
 
-parser_module_contribution_end: fn(value: ContribValue) -> Span {
+parser_module_contribution_end: fn(tables: ASTTables, value: ContribValue) -> Span {
     if value == {
-        .Expr(expr) -> expr_span(expr)
+        .Expr(expr) -> ast_expr_span(tables, expr)
         .Env(lit) -> lit.span
         .Image(lit) -> lit.span
         .Profile(lit) -> lit.span
@@ -280,7 +284,7 @@ parser_parse_code_module_after_name: fn(state: ^JetParserState, modifiers: Parse
     state.module_depth -= 1
     close: parser_expect(^state, TOKEN_RBRACE, "`}}` after module declarations")
     markers: parser_merge_inbody_markers(^state, modifiers.markers, inside, modifiers.start_span.start, close.span.start, "module `{name_head.name}`")
-    members: parser_reexport_declarations(body, ^imports)
+    members: parser_reexport_declarations(state.ast[0], body, ^imports)
     CodeModule{name: name_head.name, name_span: name_head.span, is_pub: modifiers.is_pub, is_package_pub: modifiers.is_package_pub, body: Val(parser_module_body_visibility(members, modifiers.is_pub, modifiers.is_package_pub)), imports: imports, web_target: None, instance_identity: None, span: parser_cover(start, close.span), markers: markers}
 }
 
@@ -326,13 +330,13 @@ parser_module_fx_cap: fn(state: ^JetParserState, marker: Marker, owner: String) 
             }
         }
         ^prefix: ""
-        name: if expr == .Unary(op, operand, _, _) && op == UnOp.Not {
+        name: if ast_expr_kind(state.ast[0], expr) == .Unary && ast_expr_unary(state.ast[0], expr).op == UnOp.Not {
             prefix = "!"
-            parser_authority_effect_entry(^state, marker, operand, prefix) ?? return None
+            parser_authority_effect_entry(^state, marker, ast_expr_unary(state.ast[0], expr).operand, prefix) ?? return None
         } else {
             parser_authority_effect_entry(^state, marker, expr, prefix) ?? return None
         }
-        entries.push(EffectRowEntry{name: "{prefix}{name}", span: expr_span(expr)})
+        entries.push(EffectRowEntry{name: "{prefix}{name}", span: ast_expr_span(state.ast[0], expr)})
     }
     Val(ModuleCap{owner: owner, entries: entries, span: marker.span})
 }
@@ -639,7 +643,7 @@ parser_parse_generic_module_after_name: fn(state: ^JetParserState, modifiers: Pa
     }
     state.module_depth -= 1
     close: parser_expect(^state, TOKEN_RBRACE, "`}}` after the generic module body")
-    members: parser_reexport_declarations(body, ^imports)
+    members: parser_reexport_declarations(state.ast[0], body, ^imports)
     // An `#FX(…)` above the template caps every function of each instance,
     // as it does a code module's.
     ^generic: GenericModuleDef{name: name_head.name, name_span: name_head.span, is_pub: modifiers.is_pub, is_package_pub: modifiers.is_package_pub, params: params, imports: imports, body: parser_module_body_visibility(members, modifiers.is_pub, modifiers.is_package_pub), span: parser_cover(start, close.span), markers: modifiers.markers}
@@ -937,8 +941,21 @@ parser_module_perf_workload_entry: fn(state: ^JetParserState, name: Token) -> Co
     if parser_value(state, head) != "CompilerWorkload" || parser_value(state, variant) != "Edit" {
         parser_module_error(^state, "E2903", parser_cover(head.span, variant.span), "unknown compiler workload variant", "performance probes currently use CompilerWorkload.Edit", "write `CompilerWorkload.Edit{{ target: ..., patch: ... }}`")
     }
-    target_value: target ?? Expr.Unit{span: name.span, id: parser_node_id(^state)}
-    patch_value: patch ?? Expr.Unit{span: name.span, id: parser_node_id(^state)}
+    // A missing field reads as unit; its node is built only when missing.
+    target_value: if target == {
+        .Val(given_target) -> given_target
+        .None -> {
+            target_unit_id: parser_node_id(^state)
+            ast_add_expr_unit(^state.ast[0], name.span, target_unit_id)
+        }
+    }
+    patch_value: if patch == {
+        .Val(given_patch) -> given_patch
+        .None -> {
+            patch_unit_id: parser_node_id(^state)
+            ast_add_expr_unit(^state.ast[0], name.span, patch_unit_id)
+        }
+    }
     if target == None {
         parser_module_error(^state, "E2903", name.span, "a compile workload is missing `target`", "each edit workload names the measured target", "add `target: \"cli\"`")
     }
@@ -1047,7 +1064,7 @@ parser_module_image_field: fn(state: ^JetParserState) -> ImageField {
     end: if value == {
         .From(_, span) -> span
         .Platform(_, _, span) -> span
-        .Other(expr) -> expr_span(expr)
+        .Other(expr) -> ast_expr_span(state.ast[0], expr)
     }
     ImageField{name: parser_value(state, name), name_span: name.span, value: value, span: parser_cover(name.span, end)}
 }

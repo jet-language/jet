@@ -19,6 +19,11 @@ use jet_foundation.[
     AST_EMPTY_CALL_ARG_FLAGS,
     type_identity_equal,
     type_name,
+    ExprNode,
+    ASTTables,
+    ast_add_expr_call,
+    ast_add_expr_ident,
+    ast_add_expr_method_call,
 ]
 
 // One accepting `#Root` function: the import alias that reaches it (None for
@@ -110,28 +115,28 @@ sema_root_call_imported: fn(method: String, receiver: Type?, program: SemaProgra
 // method of its registered nominal or of a Core source impl, found as an
 // ordinary method call finds it. A receiver with no registered owner declares
 // none.
-sema_root_call_owner_declares: fn(receiver_type: Type, method: String, method_span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+sema_root_call_owner_declares: fn(tables: ASTTables, receiver_type: Type, method: String, method_span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     graph: program.registration_graph
     receiver_name: sema_expr_type_base_name(sema_expr_unwrap_tag(receiver_type)) ?? return false
     if sema_registration_source_impl_owners(graph, receiver_name) == None && sema_registration_nominal_rows_named(graph, sema_expr_operator_row_name(receiver_name)).len() == 0 {
         return false
     }
     ^probe: [Diagnostic]{}
-    sema_expr_registration_method_candidates(graph, environment.module_identity, receiver_type, method, [Type]{}, [Type]{}, method_span, environment, program, ^probe).len() > 0
+    sema_expr_registration_method_candidates(tables, check.tables_own, graph, environment.module_identity, receiver_type, method, [Type]{}, [Type]{}, method_span, environment, program, ^probe).len() > 0
 }
 
 // The receiver-first call `receiver.method(args)` when `method` names a
 // `#Root` function that accepts the receiver; unhandled otherwise.
-sema_root_call_try: fn(receiver: Expr, method: String, method_span: Span, type_args: [Type], args: [CallArg], expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_root_call_try: fn(tables: ASTTables, receiver: ExprNode, method: String, method_span: Span, type_args: [Type], args: [CallArg], expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     unhandled: SemaMethodSpecialCheck{handled: false, value: None}
     if !sema_root_call_named(method, program, environment, check) { return unhandled }
     ^probe_diagnostics: [Diagnostic]{}
-    probed: sema_probe_expression(receiver, None, program, environment, ^check, ^probe_diagnostics) ?? return unhandled
+    probed: sema_probe_expression(tables, receiver, None, program, environment, ^check, ^probe_diagnostics) ?? return unhandled
     receiver_type: sema_call_resolved_type(probed.ty, environment, program)
     ^candidates: [SemaRootCallTarget]{}
     local: sema_root_call_local(method, receiver_type, program, environment, check)
     if local { candidates.push(SemaRootCallTarget{alias: None, shown: method}) }
-    if method == "print" && !local && !sema_root_call_owner_declares(receiver_type, method, method_span, program, environment, check) && sema_call_gate_is_unshadowed(method, check.scopes) && sema_call_ambient_printable(receiver_type, environment, program) {
+    if method == "print" && !local && !sema_root_call_owner_declares(tables, receiver_type, method, method_span, program, environment, check) && sema_call_gate_is_unshadowed(method, check.scopes) && sema_call_ambient_printable(receiver_type, environment, program) {
         candidates.push(SemaRootCallTarget{alias: None, shown: "core.term.print"})
     }
     loop imported in sema_root_call_imported(method, Val(receiver_type), program, environment, check) {
@@ -139,20 +144,25 @@ sema_root_call_try: fn(receiver: Expr, method: String, method_span: Span, type_a
     }
     if candidates.len() == 0 { return unhandled }
     failed: SemaMethodSpecialCheck{handled: true, value: None}
-    if sema_root_call_owner_declares(receiver_type, method, method_span, program, environment, check) {
+    if sema_root_call_owner_declares(tables, receiver_type, method, method_span, program, environment, check) {
         check.diagnostics.push(sema_error("E0105", method_span, "dot call `.{method}()` conflicts with a method on `{type_name(receiver_type)}`", "a `#Root` function cannot silently compete with a real instance method", "rename the `#Root` function or call it as `{method}(value, …)`"))
-        loop argument in args { ^_: sema_check_expression(argument.expr, None, program, environment, ^check) }
+        loop argument in args { ^_: sema_check_expression(tables, argument.expr, None, program, environment, ^check) }
         return failed
     }
     if candidates.len() > 1 {
         names: [loop candidate in candidates { candidate.shown }]
         check.diagnostics.push(sema_error("E0105", method_span, "dot call `.{method}()` is ambiguous", "more than one imported `#Root` function accepts this receiver: {names.join(", ")}", "call one function explicitly: `{method}(value, …)`"))
-        loop argument in args { ^_: sema_check_expression(argument.expr, None, program, environment, ^check) }
+        loop argument in args { ^_: sema_check_expression(tables, argument.expr, None, program, environment, ^check) }
         return failed
     }
     ^call_args: [CallArg]{CallArg{convention: AccessConvention.Read, expr: receiver, span: method_span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}}
     loop argument in args { call_args.push(argument.copy()) }
-    call: Call{name: method, name_span: method_span, type_args: type_args, args: call_args}
-    rewritten: if candidates[0].alias == .Val(alias) { Expr.MethodCall{receiver: Expr.Ident{name: alias, span: method_span, id: AST_NODE_GENERATED}, method: method, method_span: method_span, owner_type_args: [Type]{}, type_args: type_args, args: call_args, id: AST_NODE_GENERATED} } else { Expr.Call{call: call, id: AST_NODE_GENERATED} }
-    SemaMethodSpecialCheck{handled: true, value: sema_check_expression(rewritten, expected, program, environment, ^check)}
+    rewritten: if {
+        candidates[0].alias == .Val(alias) -> {
+            method_call_receiver: ast_add_expr_ident(^check.tables_own, "{alias}", method_span, AST_NODE_GENERATED)
+            ast_add_expr_method_call(^check.tables_own, method_call_receiver, "{method}", method_span, [Type]{}, type_args.copy(), call_args, AST_NODE_GENERATED)  // copy: the written call keeps its type arguments
+        }
+        else -> ast_add_expr_call(^check.tables_own, Call{name: method, name_span: method_span, type_args: type_args, args: call_args}, AST_NODE_GENERATED)
+    }
+    SemaMethodSpecialCheck{handled: true, value: sema_check_expression(tables, rewritten, expected, program, environment, ^check)}
 }

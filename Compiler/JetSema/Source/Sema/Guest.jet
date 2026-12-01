@@ -4,6 +4,7 @@
 // checked, and every native symbol of the guest surface is unique.
 use {
     jet_foundation.[
+        ASTTables,
         AccessConvention,
         Diagnostic,
         Func,
@@ -39,8 +40,8 @@ use {
 }
 
 // The ratified `#Import(c)` spelling.
-sema_marker_is_guest_import: fn(marker: Marker) -> Bool {
-    !marker.negated && sema_marker_is_hook(marker, MarkerHook.Import) && sema_marker_c_argument(marker)
+sema_marker_is_guest_import: fn(tables: ASTTables, marker: Marker) -> Bool {
+    !marker.negated && sema_marker_is_hook(marker, MarkerHook.Import) && sema_marker_c_argument(tables, marker)
 }
 
 // A function carrying the per-callable `#Import(c)`, or a compiler or build
@@ -50,11 +51,11 @@ sema_marker_is_guest_import: fn(marker: Marker) -> Bool {
 // declares a service import (sema_guest_check_surfaces), and only Core, build
 // and compile-time code call one (Calls/Direct.jet
 // sema_call_service_out_of_phase).
-sema_function_is_guest_import: fn(function: Func) -> Bool {
+sema_function_is_guest_import: fn(tables: ASTTables, function: Func) -> Bool {
     loop marker in function.markers {
-        if sema_marker_is_guest_import(marker) { return true }
+        if sema_marker_is_guest_import(tables, marker) { return true }
     }
-    parser_service_import(function) != None
+    parser_service_import(tables, function) != None
 }
 
 // The ABI of a service import's foreign row: the host that runs build and
@@ -62,9 +63,9 @@ sema_function_is_guest_import: fn(function: Func) -> Bool {
 SEMA_GUEST_SERVICE_ABI: "jet-service"
 
 // A function carrying `#Export(c)`.
-sema_function_is_guest_export: fn(function: Func) -> Bool {
+sema_function_is_guest_export: fn(tables: ASTTables, function: Func) -> Bool {
     loop marker in function.markers {
-        if sema_marker_is_guest_export(marker) { return true }
+        if sema_marker_is_guest_export(tables, marker) { return true }
     }
     false
 }
@@ -170,8 +171,8 @@ sema_guest_import_bridge_value: fn(ty: Type) -> Bool {
     ty == Type.String || sema_checked_foreign_bridge_scalar_type(ty)
 }
 
-sema_guest_import_bridge_compatible: fn(function: Func) -> Bool {
-    if parser_guest_import_symbol(function) == None { return false }
+sema_guest_import_bridge_compatible: fn(tables: ASTTables, function: Func) -> Bool {
+    if parser_guest_import_symbol(tables, function) == None { return false }
     loop parameter_index in 0..<function.params.len() {
         if function.params[parameter_index].convention == {
             .Read | .Write -> {
@@ -316,8 +317,8 @@ SEMA_GUEST_RUNTIME_ABI: "jet-runtime"
 // an inline-module member of the runtime package naming a runtime export
 // (Compiler/JetRuntime/Source/Public), from which the interface is rendered.
 // A user module of any name, `jet.runtime.*` included, is neither.
-sema_guest_runtime_binding: fn(package_identity: String, function: Func) -> Bool {
-    symbol: parser_guest_import_symbol(function) ?? return false
+sema_guest_runtime_binding: fn(tables: ASTTables, package_identity: String, function: Func) -> Bool {
+    symbol: parser_guest_import_symbol(tables, function) ?? return false
     if package_identity.starts_with(SEMA_GUEST_RUNTIME_INTERFACE_PACKAGE) { return true }
     if !runtime_c_export(symbol) || sema_inline_member_module(function.name) == "" { return false }
     loop prefix in SEMA_GUEST_RUNTIME_PACKAGES {
@@ -329,9 +330,9 @@ sema_guest_runtime_binding: fn(package_identity: String, function: Func) -> Bool
 // What runtime binding `function` reads when its export is run-time only
 // (runtime_only_read), else None: a call of it is never computed while
 // compiling, whatever row the binding declares.
-sema_guest_runtime_only_read: fn(package_identity: String, function: Func) -> String? {
-    if !sema_guest_runtime_binding(package_identity, function) { return None }
-    runtime_only_read(parser_guest_import_symbol(function) ?? return None)
+sema_guest_runtime_only_read: fn(tables: ASTTables, package_identity: String, function: Func) -> String? {
+    if !sema_guest_runtime_binding(tables, package_identity, function) { return None }
+    runtime_only_read(parser_guest_import_symbol(tables, function) ?? return None)
 }
 
 // A value a runtime route carries: Int and the machine integers as a Word,
@@ -526,27 +527,27 @@ sema_guest_check_surfaces: fn(graph: ^SemaRegistrationGraph) {
         ^diagnostics: [Diagnostic]{}
         loop item in graph.modules[module_index].program.items {
             if item == .Func(function) {
-                if sema_guest_runtime_binding(graph.modules[module_index].package_identity, function) {
+                if sema_guest_runtime_binding(graph.modules[module_index].program.tables, graph.modules[module_index].package_identity, function) {
                     if !sema_guest_check_runtime_binding(function, ^diagnostics) { failed = true }
                     skip
                 }
-                if parser_guest_import_symbol(function) == .Val(symbol) {
+                if parser_guest_import_symbol(graph.modules[module_index].program.tables, function) == .Val(symbol) {
                     if runtime_c_export(symbol) && !function.is_unsafe {
                         diagnostics.push(sema_guest_runtime_import_error(function, symbol))
                         failed = true
                     }
                     if !sema_guest_check_c_signature(graph, module_index, function, ^diagnostics) {
                         failed = true
-                    } else if !sema_guest_import_bridge_compatible(function) {
+                    } else if !sema_guest_import_bridge_compatible(graph.modules[module_index].program.tables, function) {
                         diagnostics.push(sema_error("E1341", function.name_span, "guest import `{function.name}` cannot use the resident hidden C bridge", "per-callable imports have no direct C-module wrapper fallback", "use a read-only scalar or String bridge signature"))
                         failed = true
                     }
                 }
-                if parser_service_import(function) == .Val(service) && !module_is_core(graph.modules[module_index].module_identity) {
+                if parser_service_import(graph.modules[module_index].program.tables, function) == .Val(service) && !module_is_core(graph.modules[module_index].module_identity) {
                     diagnostics.push(sema_service_import_outside_core(function, service.provider))
                     failed = true
                 }
-                if module_index == entry_index && sema_function_is_guest_export(function) {
+                if module_index == entry_index && sema_function_is_guest_export(graph.modules[module_index].program.tables, function) {
                     if sema_guest_declared_carrier(function.return_type) == .Val(carrier) {
                         diagnostics.push(sema_guest_export_carrier_error(function, "declares the carrier `{carrier}`"))
                         failed = true
@@ -572,10 +573,10 @@ sema_guest_check_surfaces: fn(graph: ^SemaRegistrationGraph) {
                 .Func(function) -> {
                     // A runtime binding names the runtime's own export, not a
                     // second owner of its symbol.
-                    if parser_guest_import_symbol(function) == .Val(symbol) && !sema_guest_runtime_binding(graph.modules[module_index].package_identity, function) {
+                    if parser_guest_import_symbol(graph.modules[module_index].program.tables, function) == .Val(symbol) && !sema_guest_runtime_binding(graph.modules[module_index].program.tables, graph.modules[module_index].package_identity, function) {
                         sema_guest_record_symbol(^symbols, symbol, owner, "guest imports", function.name, Val(function.name_span), ^diagnostics)
                     }
-                    if module_index == entry_index && sema_function_is_guest_export(function) {
+                    if module_index == entry_index && sema_function_is_guest_export(graph.modules[module_index].program.tables, function) {
                         if sema_guest_scalar_shape(function.params, sema_guest_export_return_type(function.return_type)) == (Val(JetLibScalar.Text)) {
                             has_text_export = true
                         }
@@ -658,7 +659,7 @@ sema_guest_check_export_failures: fn(graph: SemaRegistrationGraph, modules: [Sem
     ^refused: false
     loop item in graph.modules[entry_index].program.items {
         if item == .Func(function) {
-            if !sema_function_is_guest_export(function) || sema_guest_declared_carrier(function.return_type) != None {
+            if !sema_function_is_guest_export(graph.modules[entry_index].program.tables, function) || sema_guest_declared_carrier(function.return_type) != None {
                 skip
             }
             loop body in modules[entry_index].functions {

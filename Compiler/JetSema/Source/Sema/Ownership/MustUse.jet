@@ -7,11 +7,16 @@
 use jet_foundation.[
     Call,
     Diagnostic,
-    Expr,
     MarkerHook,
     Span,
     Type,
     type_name,
+    ExprNode,
+    ASTTables,
+    ast_over_expr_call,
+    ast_over_expr_ident,
+    ast_over_expr_kind,
+    ast_over_expr_method_call,
 ]
 
 sema_must_use_core_type: fn(name: String) -> Bool {
@@ -49,13 +54,20 @@ sema_must_use_method: fn(type_name_value: String, method: String, program: SemaP
 
 // The name of the `#MustUse` function or method the statement calls. A method
 // counts only on a named receiver.
-sema_must_use_call_target: fn(expr: Expr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> String? {
-    if expr == {
-        .Call(call, _) -> {
+sema_must_use_call_target: fn(tables: ASTTables, expr: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> String? {
+    if ast_over_expr_kind(tables, check.tables_own, expr) == {
+        .Call -> {
+            call_view: ast_over_expr_call(tables, check.tables_own, expr)
+            call: call_view.call
             if sema_must_use_function(call, program, environment, check) { return Val(call.name) }
         }
-        .MethodCall(receiver, method, _, _, _, _, _) -> {
-            if receiver == .Ident(name, _, _) {
+        .MethodCall -> {
+            method_call_view: ast_over_expr_method_call(tables, check.tables_own, expr)
+            receiver: method_call_view.receiver
+            method: method_call_view.method
+            if ast_over_expr_kind(tables, check.tables_own, receiver) == .Ident {
+                ident_view: ast_over_expr_ident(tables, check.tables_own, receiver)
+                name: ident_view.name.move()
                 index: sema_scope_resolve_index(check.scopes, name) ?? return None
                 ty: sema_scope_binding_type(environment, check.scopes, index) ?? return None
                 // A resolved receiver type carries its canonical identity
@@ -65,17 +77,17 @@ sema_must_use_call_target: fn(expr: Expr, program: SemaProgramTables, environmen
                 if sema_must_use_method(owner, method, program, environment, check) { return Val("{owner}.{method}") }
             }
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
     }
     None
 }
 
 // An ignored must-use value, for a statement whose value is not fallible.
-sema_must_use_check_statement: fn(expr: Expr, ty: Type, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+sema_must_use_check_statement: fn(tables: ASTTables, expr: ExprNode, ty: Type, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
     if sema_copy_carrier_declares(ty, MarkerHook.SingleUse) {
         return
     }
-    ^target: sema_must_use_call_target(expr, program, environment, check)
+    ^target: sema_must_use_call_target(tables, expr, program, environment, check)
     if target == None {
         if ty == (Type.Named{name: "Unit"}) {
             return

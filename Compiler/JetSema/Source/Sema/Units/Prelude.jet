@@ -1,5 +1,5 @@
 use {
-    jet_foundation.[CompilerThreads, Item, ModuleID, NameTable, Span, UnitFamilyDef, UnitFamilyMember, compiler_threads_admit, compiler_threads_joined, compiler_threads_heaviest_first, name_column, name_column_get, name_column_set, name_column_table, name_intern, name_table]
+    jet_foundation.[ASTTables, CompilerThreads, Item, ModuleID, NameTable, Program, Span, UnitFamilyDef, UnitFamilyMember, compiler_threads_admit, compiler_threads_joined, compiler_threads_heaviest_first, name_column, name_column_get, name_column_set, name_column_table, name_intern, name_table]
     jet_parser.[parse_generated_source]
 }
 
@@ -7,21 +7,32 @@ use {
 // SEMA_PRELUDE_UNITS_SOURCE (Registration/PreludeUnits.jet). This stage changes
 // AST items only; it never adds a physical/loaded module. The catalog is
 // parsed (exact scales included) and its dimensions resolved here, and
-// SEMA_UNITS_CATALOG (PreludeRows.jet) is what this returns, written by
-// Compiler/Toolchain/PreludeRows, so neither a compile nor the compiler's
-// build parses or scans the catalog text; a text that does not parse is that
-// tool's error.
-sema_units_catalog_read: fn() -> [UnitFamilyDef] SemaPreludeTextError! {
+// SEMA_UNITS_CATALOG and SEMA_UNITS_CATALOG_TABLES (PreludeRows.jet) are what
+// the two readers below return, written by Compiler/Toolchain/PreludeRows, so
+// neither a compile nor the compiler's build parses or scans the catalog text;
+// a text that does not parse is that tool's error.
+sema_units_catalog_parse: fn() -> Program SemaPreludeTextError! {
     parsed: parse_generated_source(SEMA_PRELUDE_UNITS_SOURCE.bytes())
     if parsed.diagnostics.len() > 0 {
         return Err(sema_prelude_text_error("Prelude/Units.jet", SEMA_PRELUDE_UNITS_SOURCE, parsed.diagnostics))
     }
+    Ok(parsed.program)
+}
+
+sema_units_catalog_read: fn() -> [UnitFamilyDef] SemaPreludeTextError! {
+    program: sema_units_catalog_parse() !! return Err(err)
     ^families: [UnitFamilyDef]{}
-    loop item in parsed.program.items {
+    loop item in program.items {
         if item == .UnitFamily(family) { families.push(family) }
     }
-    sema_units_resolve_standard(^families)
+    sema_units_resolve_standard(program.tables, ^families)
     Ok(families)
+}
+
+// The AST tables the catalog families' derived dimension expressions index.
+sema_units_catalog_tables: fn() -> ASTTables SemaPreludeTextError! {
+    program: sema_units_catalog_parse() !! return Err(err)
+    Ok(program.tables)
 }
 
 // Integer scale of `suffix` inside catalog family `family_name`, or None when
@@ -280,8 +291,9 @@ sema_units_scan_claimed: fn(inputs: [SemaRegistrationModuleInput], names: SemaUn
 
 sema_units_scan_claim: fn(queue: SemaUnitsScanQueue) -> Int { queue.next.add(1) }
 
-// `mentions` is the input's sema_units_scan_mentions row.
-sema_units_inject: fn(input: ^SemaRegistrationModuleInput, catalog: [UnitFamilyDef], names: SemaUnitsCatalogNames, mentions: SemaUnitSourceMentions) {
+// `mentions` is the input's sema_units_scan_mentions row; `catalog_tables`
+// holds the catalog's derived dimension expressions.
+sema_units_inject: fn(input: ^SemaRegistrationModuleInput, catalog: [UnitFamilyDef], catalog_tables: ASTTables, names: SemaUnitsCatalogNames, mentions: SemaUnitSourceMentions) {
     if input.program.no_prelude {
         return
     }
@@ -315,7 +327,7 @@ sema_units_inject: fn(input: ^SemaRegistrationModuleInput, catalog: [UnitFamilyD
         if family.dimension == .Val(claim) {
             if claim == .Derived(expression) {
                 ^dependencies: [String]{}
-                sema_units_dimension_dependencies(expression, ^dependencies)
+                sema_units_dimension_dependencies(catalog_tables, expression, ^dependencies)
                 loop dependency in dependencies {
                     row: name_column_get(family_names, family_rows, dependency) ?? skip
                     if selected[row] { skip }

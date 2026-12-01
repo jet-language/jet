@@ -9,12 +9,15 @@
 use jet_foundation.[
     CallArg,
     Diagnostic,
-    Expr,
     Span,
     SymbolKind,
     Type,
     diagnostic_registry_row_of,
-    expr_span,
+    ASTTables,
+    ExprNode,
+    ast_over_expr_kind,
+    ast_over_expr_span,
+    ast_over_expr_str,
 ]
 
 SEMA_FIELD_ERROR_MEMBER: "field_error"
@@ -38,13 +41,13 @@ SemaFieldErrorPath: struct {
 // Whether `module_name.member` is `app.field_error` with an `at:` path that
 // names no field of an argument of the function being checked. The refusal
 // is reported (E2813), so the caller checks the call no further.
-sema_app_field_error_refused: fn(module_name: String, member: String, args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+sema_app_field_error_refused: fn(tables: ASTTables, module_name: String, member: String, args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     if module_name != SEMA_APP_MARKER_MODULE || member != SEMA_FIELD_ERROR_MEMBER { return false }
     graph: program.registration_graph
     at_index: sema_field_error_at(args) ?? return false
-    at_span: expr_span(args[at_index].expr)
+    at_span: ast_over_expr_span(tables, check.tables_own, args[at_index].expr)
     roots: sema_field_error_roots(graph, program, environment, check)
-    path: sema_field_error_path(args[at_index].expr) ?? {
+    path: sema_field_error_path(tables, check.tables_own, args[at_index].expr) ?? {
         check.diagnostics.push(sema_field_error_computed(graph, roots, at_span))
         return true
     }
@@ -100,8 +103,10 @@ sema_field_error_at: fn(args: [CallArg]) -> Int? {
 // The path the string literal `expression` writes, or None when it is
 // computed: anything but literal text, or an interpolation that is not the
 // whole of a `[…]` index.
-sema_field_error_path: fn(expression: Expr) -> SemaFieldErrorPath? {
-    if expression == .Str(parts, _, _) {
+sema_field_error_path: fn(tables: ASTTables, own: ASTTables, expression: ExprNode) -> SemaFieldErrorPath? {
+    if ast_over_expr_kind(tables, own, expression) == .Str {
+        str_view: ast_over_expr_str(tables, own, expression)
+        parts: str_view.parts
         ^shown: ""
         ^checked: ""
         loop (index, part) in parts {

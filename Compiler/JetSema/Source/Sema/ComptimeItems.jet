@@ -41,7 +41,9 @@ use jet_foundation.[
     compiler_threads_limit,
     compiler_threads_joined,
     compiler_threads_slot_taken,
-    expr_span,
+    ast_expr_int,
+    ast_expr_kind,
+    ast_expr_span,
     symbol_builtin,
     symbol_find,
     symbol_is_local,
@@ -58,6 +60,8 @@ use jet_foundation.[
     owned_trait_codec_marker,
     owned_trait_bounds_pure,
     ImportDecl,
+    ExprNode,
+    ASTTables,
 ]
 
 // The constants `references` name that have no compile-time value yet. A
@@ -310,7 +314,8 @@ sema_comptime_close_key_add: fn(graph: SemaRegistrationGraph, keys: ^[String], k
 // `module_identity`: the Encode and Decode implementations of each nominal
 // type `ty` holds, itself or as an element, member or argument. A generated
 // codec the body pass has not demanded yet is checked with the body its
-// demand would give it (sema_codec_pending_body).
+// demand would give it (sema_codec_generated_body), so it counts only when
+// that body can be made (sema_codec_generated_position).
 sema_comptime_codec_methods: fn(graph: SemaRegistrationGraph, ty: Type, module_identity: ModuleID, encode: Bool, decode: Bool) -> [{module_identity: ModuleID, key: String}] {
     ^found: [{module_identity: ModuleID, key: String}]{}
     sema_comptime_codec_methods_add(graph, ty, module_identity, encode, decode, ^found)
@@ -356,13 +361,12 @@ sema_comptime_codec_methods_add: fn(graph: SemaRegistrationGraph, ty: Type, modu
                 if sema_type_graph_impl_target_nominal(graph, implementation) != Val(nominal_id) {
                     skip
                 }
-                pending: sema_codec_impl_pending(implementation)
+                if sema_codec_impl_pending(implementation) && sema_codec_generated_position(graph, reference.module_index, reference.row) == None {
+                    skip
+                }
                 loop method in implementation.methods {
                     want_method: (want_encode && method.symbol.name == "encode") || (want_decode && (method.symbol.name == "decode" || method.symbol.name == "__read"))
                     if !want_method { skip }
-                    if pending && sema_codec_pending_body(graph, reference.module_index, reference.row, method.symbol.name) == None {
-                        skip
-                    }
                     found.push({module_identity: graph.modules[reference.module_index].module_identity, key: symbol_table_key(graph.symbols, method.symbol.id)})
                 }
             }
@@ -772,10 +776,10 @@ sema_comptime_call_facts_impurity_from: fn(graph: SemaRegistrationGraph, call_fa
                         if runtime_runs { return Val("it calls foreign code ({name})") }
                     }
                     .Function(declaring, index) -> {
-                        if sema_guest_runtime_only_read(graph.modules[declaring].package_identity, graph.modules[declaring].functions[index].declaration) == .Val(reads) {
+                        if sema_guest_runtime_only_read(graph.modules[declaring].program.tables, graph.modules[declaring].package_identity, graph.modules[declaring].functions[index].declaration) == .Val(reads) {
                             return Val("it calls {name}, which reads {reads}; only the running program has that")
                         }
-                        if runtime_runs && sema_guest_runtime_binding(graph.modules[declaring].package_identity, graph.modules[declaring].functions[index].declaration) {
+                        if runtime_runs && sema_guest_runtime_binding(graph.modules[declaring].program.tables, graph.modules[declaring].package_identity, graph.modules[declaring].functions[index].declaration) {
                             return Val("it calls {name}, which the runtime answers from the running program")
                         }
                     }
@@ -829,9 +833,9 @@ sema_comptime_trait_method_callee: fn(graph: SemaRegistrationGraph, callee: Symb
 // declaration in place.
 sema_comptime_callable_memoized: fn(graph: SemaRegistrationGraph, row: SemaRegistrationCallableRow) -> Bool {
     memo: if row == {
-        .Function(module_index, index) -> sema_function_header_memo_config(graph.modules[module_index].functions[index].declaration)
-        .NominalMethod(module_index, owner, index) -> sema_function_header_memo_config(graph.modules[module_index].nominals[owner].methods[index].declaration)
-        .ImplMethod(module_index, owner, index) -> sema_function_header_memo_config(graph.modules[module_index].impls[owner].methods[index].declaration)
+        .Function(module_index, index) -> sema_function_header_memo_config(graph.modules[module_index].program.tables, graph.modules[module_index].program.tables, graph.modules[module_index].functions[index].declaration)
+        .NominalMethod(module_index, owner, index) -> sema_function_header_memo_config(graph.modules[module_index].program.tables, graph.modules[module_index].program.tables, graph.modules[module_index].nominals[owner].methods[index].declaration)
+        .ImplMethod(module_index, owner, index) -> sema_function_header_memo_config(graph.modules[module_index].program.tables, graph.modules[module_index].program.tables, graph.modules[module_index].impls[owner].methods[index].declaration)
         .Foreign(_, _) -> SemaMemoConfig{bound: None, unbounded: false}
     }
     memo.bound != None || memo.unbounded
@@ -976,7 +980,7 @@ SemaComptimeSourceList: struct {
 }
 
 // `key` is the value's text key; the list dedupes by module and key.
-sema_comptime_add_source: fn(sources: ^SemaComptimeSourceList, graph: SemaRegistrationGraph, module_identity: ModuleID, key: String, destination_key: String, name: String, kind: SemaComptimeItemKind, expression: Expr, expected_type: Type?) {
+sema_comptime_add_source: fn(sources: ^SemaComptimeSourceList, graph: SemaRegistrationGraph, module_identity: ModuleID, key: String, destination_key: String, name: String, kind: SemaComptimeItemKind, expression: ExprNode, expected_type: Type?) {
     if sema_comptime_key_set_has(sources.keys, module_identity, key) {
         return
     }
@@ -991,7 +995,7 @@ sema_comptime_add_source: fn(sources: ^SemaComptimeSourceList, graph: SemaRegist
         kind: kind,
         expression: expression,
         expected_type: expected_type,
-        span: expr_span(expression),
+        span: ast_expr_span(source_module.program.tables, expression),
         dependencies: [String]{},
         dsl: None,
     }
@@ -1004,7 +1008,8 @@ sema_comptime_add_marker_source: fn(sources: ^SemaComptimeSourceList, graph: Sem
     if marker.ct != None || marker.args.len() == 0 || marker.name == MARKER_FX {
         return
     }
-    if !sema_marker_module_first_argument_evaluates(marker) {
+    module_index_value: sema_registration_module_index(graph, module_identity) ?? return
+    if !sema_marker_module_first_argument_evaluates(graph.modules[module_index_value].program.tables, marker) {
         return
     }
     if marker.args[0] == {
@@ -1090,8 +1095,7 @@ sema_comptime_add_module_item_sources: fn(sources: ^SemaComptimeSourceList, grap
                     // T{expr}` default opportunistically; construction lowers
                     // the default expression itself, so only a baked default
                     // must evaluate.
-                    if field.default != None && field.default_ct == None {
-                        expression: field.default ?? Expr.Unit{span: field.name_span, id: AST_NODE_GENERATED}
+                    if field.default_ct == None && field.default == .Val(expression) {
                         destination_key: symbol_table_key(graph.symbols, symbol.id)
                         key: "{destination_key}.default"
                         added: sources.items.len()
@@ -1131,7 +1135,7 @@ sema_comptime_add_module_item_sources: fn(sources: ^SemaComptimeSourceList, grap
                 sema_comptime_add_marker_source(^sources, graph, source_module.module_identity, nominal_key, marker, None)
             }
             loop variant in definition.variants {
-                if variant.discriminant_expr != None && variant.discriminant == None {
+                if variant.discriminant == None && variant.discriminant_expr == .Val(expression) {
                     ^registered_symbol: Symbol?{None}
                     loop registered in nominal.variants {
                         if registered.symbol.name == variant.name {
@@ -1140,7 +1144,6 @@ sema_comptime_add_module_item_sources: fn(sources: ^SemaComptimeSourceList, grap
                     }
                     if registered_symbol != None {
                         symbol: registered_symbol ?? return
-                        expression: variant.discriminant_expr ?? Expr.Unit{span: variant.name_span, id: AST_NODE_GENERATED}
                         destination_key: symbol_table_key(graph.symbols, symbol.id)
                         key: "{destination_key}.discriminant"
                         sema_comptime_add_source(^sources, graph, source_module.module_identity, key, destination_key, "{definition.name}.{variant.name}", SemaComptimeItemKind.TypeLevel, expression, Val(Type.Int))
@@ -1203,13 +1206,13 @@ sema_comptime_collect_module_sources: fn(graph: SemaRegistrationGraph, source_mo
         if constant.declaration.ct != None { skip }
         // Registration reports a `#Persist` binding whose value is not a
         // literal (E0622); it is never evaluated.
-        module_value: sema_checked_module_value_computed(constant.declaration)
-        if !module_value && !sema_checked_module_value_evaluates(constant.declaration) { skip }
+        module_value: sema_checked_module_value_computed(source_module.program.tables, constant.declaration)
+        if !module_value && !sema_checked_module_value_evaluates(source_module.program.tables, constant.declaration) { skip }
         expression: constant.declaration.value
         // A bare decimal literal binding is a Float constant, not the
         // expression default Decimal.
         ^expected: constant.declaration.ty
-        if expected == None && constant.declaration.value == .Float(_, _, _, _, _) {
+        if expected == None && ast_expr_kind(source_module.program.tables, constant.declaration.value) == .Float {
             expected = Val(Type.Float)
         }
         if expected == None { expected = constant.ty }
@@ -1219,10 +1222,10 @@ sema_comptime_collect_module_sources: fn(graph: SemaRegistrationGraph, source_mo
             last: sources.items.len() - 1
             if sources.items[last].key == constant_key {
                 if module_value { sources.items[last].module_value = true }
-                if module_value && !constant.declaration.mutable && !sema_context_key_declared(constant.declaration) && sema_casing_point_shaped(constant.declaration.value) {
+                if module_value && !constant.declaration.mutable && !sema_context_key_declared(constant.declaration) && sema_casing_point_shaped(source_module.program.tables, constant.declaration.value) {
                     sources.items[last].point_name = Val(constant.declaration.name_span)
                 }
-                sources.items[last].step_limit = sema_comptime_step_limit(constant.declaration.markers)
+                sources.items[last].step_limit = sema_comptime_step_limit(source_module.program.tables, constant.declaration.markers)
             }
         }
     }
@@ -1237,11 +1240,14 @@ sema_comptime_collect_module_sources: fn(graph: SemaRegistrationGraph, source_mo
 // The step limit a binding's `#StepLimit(n)` among `markers` sets, None when
 // it has none. The parser refuses a limit that is not a whole number above 0
 // (parser_check_step_limit).
-sema_comptime_step_limit: fn(markers: [Marker]) -> Int? {
+sema_comptime_step_limit: fn(tables: ASTTables, markers: [Marker]) -> Int? {
     loop marker in markers {
         if !sema_marker_is_hook(marker, MarkerHook.StepLimit) || marker.args.len() != 1 { skip }
-        if marker.args[0] == .Expr(written) && written == .Int(value, _, _, _, _) && value > 0 {
-            return Val(value)
+        if marker.args[0] == .Expr(written) {
+            if ast_expr_kind(tables, written) == .Int {
+                value: ast_expr_int(tables, written).value
+                if value > 0 { return Val(value) }
+            }
         }
     }
     None
@@ -1440,7 +1446,7 @@ sema_check_declaration_module: fn(environment: SemaScopeEnvironment, program: Se
     ^scopes: sema_scope_init(sema_check_registered_module_identity(environment, program, module_index_value))
     ^module_result: sema_check_registration_module_start(environment, program, module_index_value, values, ^scopes)
     ^items_scanned: 0
-    sema_check_registration_module_program(environment, program, module_index_value, ^module_result, true, ^items_scanned)
+    sema_check_registration_module_program(program.registration_graph.modules[module_index_value].program.tables, environment, program, module_index_value, ^module_result, true, ^items_scanned)
     if foreign {
         sema_check_registration_module_foreign(environment, program, module_index_value, ^module_result)
     }
@@ -1633,7 +1639,7 @@ sema_check_comptime_item: fn(environment: ^SemaScopeEnvironment, program: SemaPr
     if !entered {
         return SemaComptimeItemCheck{request: None, dependencies: source.dependencies, waiting_dependencies: source.dependencies, diagnostics: [Diagnostic]{}, complete: false}
     }
-    sema_check_comptime_item_in(environment, program, ^comptime_scopes, available, source)
+    sema_check_comptime_item_in(program.registration_graph.modules[environment.module_row].program.tables, environment, program, ^comptime_scopes, available, source)
 }
 
 // A body site's prepared locals read as their finished values in the staged
@@ -1674,7 +1680,7 @@ sema_comptime_item_owner: fn(owner_key: String) -> Bool { owner_key.ends_with("#
 // not (the driver reads it to decide whether an evaluation needs the staged
 // rows, jet_driver_comptime_batch_add `needs_rows`); `waiting` is the part
 // `available` lacks.
-sema_check_comptime_item_in: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, comptime_scopes: ^SemaComptimeScopes, available: SemaComptimeAvailableConstants, source: SemaComptimeItemSource) -> SemaComptimeItemCheck {
+sema_check_comptime_item_in: fn(tables: ASTTables, environment: SemaScopeEnvironment, program: SemaProgramTables, comptime_scopes: ^SemaComptimeScopes, available: SemaComptimeAvailableConstants, source: SemaComptimeItemSource) -> SemaComptimeItemCheck {
     resolved_graph: program.registration_graph
     sema_comptime_scopes_prepare(^comptime_scopes, environment, program, sema_comptime_available_version(available))
     at: comptime_scopes.current
@@ -1690,7 +1696,7 @@ sema_check_comptime_item_in: fn(environment: SemaScopeEnvironment, program: Sema
     // The build edge carries the implicit `Err!` rail of `run: fn()`
     // so a fallible call here propagates to the build.
     comptime_scopes.slots[at].table.failure_carrier = Val(sema_failure_carrier(None))
-    ^check: sema_body_check_init()
+    ^check: sema_body_check_init(tables)
     check.context.host_hooks = comptime_scopes.host_hooks
     check.context.compiler_records = sema_call_rule_batch_item(source)
     // The item reads the DSL runs landed so far (its environment's DSL view,
@@ -1714,7 +1720,7 @@ sema_check_comptime_item_in: fn(environment: SemaScopeEnvironment, program: Sema
     first_finding: diagnostics.len()
     sema_body_check_swap_diagnostics(^check, ^diagnostics)
     sema_body_check_swap_scopes(^check, ^comptime_scopes.slots[at].table)
-    checked: if source.kind == SemaComptimeItemKind.TypeLevel { sema_comptime_check_discriminant(source, program, environment, ^check) } else { sema_check_expression(source.expression, source.expected_type, program, environment, ^check) }
+    checked: if source.kind == SemaComptimeItemKind.TypeLevel { sema_comptime_check_discriminant(tables, source, program, environment, ^check) } else { sema_check_expression(tables, source.expression, source.expected_type, program, environment, ^check) }
     sema_body_check_swap_scopes(^check, ^comptime_scopes.slots[at].table)
     sema_body_check_swap_diagnostics(^check, ^diagnostics)
     // A rule batch's loop is parsed text (sema_call_rule_batch_expression),
@@ -1797,10 +1803,10 @@ sema_check_comptime_item_in: fn(environment: SemaScopeEnvironment, program: Sema
 // An enum case number (`First = expr`) is part of the type layout, so a
 // value the compiler can't compute or an operand that isn't `Int` is E0035 at
 // the number, in place of the expression's own diagnostics.
-sema_comptime_check_discriminant: fn(source: SemaComptimeItemSource, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_comptime_check_discriminant: fn(tables: ASTTables, source: SemaComptimeItemSource, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     ^attempt: [Diagnostic]{}
     sema_body_check_swap_diagnostics(^check, ^attempt)
-    checked: sema_check_expression(source.expression, None, program, environment, ^check)
+    checked: sema_check_expression(tables, source.expression, None, program, environment, ^check)
     sema_body_check_swap_diagnostics(^check, ^attempt)
     if sema_has_error_since(attempt, 0) {
         check.diagnostics.push(sema_error("E0035", source.span, "an enum discriminant must be computable at compile time", "the enum number is part of the type layout and must be known before code generation", "use an integer literal, a `NAME: #run value` constant, or another compile-time expression"))
@@ -1868,10 +1874,10 @@ sema_comptime_effect_sources: fn(graph: SemaRegistrationGraph, source_module: Se
 // aliases of `core.compute`).
 sema_comptime_effect_source: fn(graph: SemaRegistrationGraph, source_module: SemaRegistrationModule, function: SemaRegistrationFunction, compute_aliases: [String], top_level: Bool) -> SemaEffectFunctionSource {
     body: sema_registration_function_body(source_module, function)
-    ^facts: sema_effect_body_facts(body)
-    if top_level { facts.kernel = sema_kernel_pending(function.declaration, body, compute_aliases) }
-    ^source: sema_effect_source_from_header(function.declaration, symbol_table_key(graph.symbols, function.symbol.id), facts)
-    source.job_retry = sema_effect_app_job_retry_spec(graph, source_module.module_identity, function.declaration)
+    ^facts: sema_effect_body_facts(source_module.program.tables, body)
+    if top_level { facts.kernel = sema_kernel_pending(source_module.program.tables, function.declaration, body, compute_aliases) }
+    ^source: sema_effect_source_from_header(source_module.program.tables, function.declaration, symbol_table_key(graph.symbols, function.symbol.id), facts)
+    source.job_retry = sema_effect_app_job_retry_spec(source_module.program.tables, graph, source_module.module_identity, function.declaration)
     source
 }
 

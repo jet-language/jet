@@ -6,17 +6,24 @@ use jet_foundation.[
     NodeKind,
     CallArg,
     CtValue,
-    Expr,
     Span,
     StrPart,
     Type,
     ast_comptime_value_type,
     AST_EMPTY_CALL_ARG_FLAGS,
-    expr_span,
     type_name,
+    ExprNode,
+    ASTTables,
+    ast_add_expr_ident,
+    ast_add_expr_method_call,
+    ast_add_expr_str,
+    ast_over_expr_float,
+    ast_over_expr_int,
+    ast_over_expr_kind,
+    ast_over_expr_span,
 ]
 
-sema_expr_check_comptime_name: fn(name: String, span: Span, embedded: CtValue?, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_expr_check_comptime_name: fn(tables: ASTTables, name: String, span: Span, embedded: CtValue?, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     if embedded == .Val(value) {
         if value == .Int(number) {
             literal: sema_expr_int_literal_tree(number, Type.Int, None, span, environment, program) ?? return None
@@ -52,13 +59,13 @@ sema_expr_check_comptime_name: fn(name: String, span: Span, embedded: CtValue?, 
         }
         return None
     }
-    sema_expr_check_identifier(name, span, expected, program, environment, ^check)
+    sema_expr_check_identifier(tables, name, span, expected, program, environment, ^check)
 }
 
 // An expected nominal type that implements `Literal.Int` or `Literal.Float`
 // takes an unsuffixed literal through its compile-time `from_literal` hook:
 // the Int itself, or a Float's written digits as text so no rounding happens.
-sema_expr_contextual_literal: fn(expr: Expr, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Expr? {
+sema_expr_contextual_literal: fn(tables: ASTTables, expr: ExprNode, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> ExprNode? {
     target: expected ?? return None
     ^type_name_value: ""
     ^owner_type_args: [Type]{}
@@ -71,23 +78,29 @@ sema_expr_contextual_literal: fn(expr: Expr, expected: Type?, program: SemaProgr
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return None
     }
-    span: expr_span(expr)
+    span: ast_over_expr_span(tables, check.tables_own, expr)
     ^argument: expr
-    if expr == {
-        .Int(_, _, width, _, _) -> {
+    if ast_over_expr_kind(tables, check.tables_own, expr) == {
+        .Int -> {
+            int_view: ast_over_expr_int(tables, check.tables_own, expr)
+            width: int_view.width
             if width != None || !sema_expr_has_literal_hook(program, environment, check, target, "Literal.Int") {
                 return None
             }
         }
-        .Float(value, _, is_f32, raw, _) -> {
+        .Float -> {
+            float_view: ast_over_expr_float(tables, check.tables_own, expr)
+            value: float_view.value
+            is_f32: float_view.is_f32
+            raw: float_view.raw
             if is_f32 || !sema_expr_has_literal_hook(program, environment, check, target, "Literal.Float") { return None }
-            argument = Expr.Str{parts: [StrPart]{StrPart.Lit{text: raw ?? "{value}"}}, span: span, id: AST_NODE_GENERATED}
+            argument = ast_add_expr_str(^check.tables_own, [StrPart]{StrPart.Lit{text: raw ?? "{value}"}}, span, AST_NODE_GENERATED)
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> return None
+        .Str | .StrMatchLit | .BinMatchLit | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> return None
     }
-    receiver: Expr.Ident{name: type_name_value, span: span, id: AST_NODE_GENERATED}
+    receiver: ast_add_expr_ident(^check.tables_own, type_name_value, span, AST_NODE_GENERATED)
     call_args: [CallArg]{CallArg{convention: AccessConvention.Read, expr: argument, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}}
-    Val(Expr.MethodCall{receiver: receiver, method: "from_literal", method_span: span, owner_type_args: owner_type_args, type_args: [Type]{}, args: call_args, id: AST_NODE_GENERATED})
+    Val(ast_add_expr_method_call(^check.tables_own, receiver, "from_literal", span, owner_type_args, [Type]{}, call_args, AST_NODE_GENERATED))
 }
 
 // A literal hook runs while building, as a `#run` value does: in run-time
@@ -96,13 +109,13 @@ sema_expr_contextual_literal: fn(expr: Expr, expected: Type?, program: SemaProgr
 // stops, or reaches what compile-time code can't do, fails the build there
 // rather than running with the program. Code that already runs while
 // building calls the hook as it runs.
-sema_expr_check_literal_hook: fn(hooked: Expr, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_expr_check_literal_hook: fn(tables: ASTTables, hooked: ExprNode, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     owner_key: sema_expr_runtime_body_owner(program, environment, check) ?? {
-        return sema_check_expression(hooked, expected, program, environment, ^check)
+        return sema_check_expression(tables, hooked, expected, program, environment, ^check)
     }
     fact_start: check.context.call_facts.len()
     check.scopes.comptime_execution_depth += 1
-    checked: sema_check_expression(hooked, expected, program, environment, ^check)
+    checked: sema_check_expression(tables, hooked, expected, program, environment, ^check)
     check.scopes.comptime_execution_depth -= 1
     call: checked ?? return None
     if sema_stmt_comptime_site_refused(program, environment, ^check, fact_start) { return None }

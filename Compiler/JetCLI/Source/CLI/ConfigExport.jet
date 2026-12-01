@@ -18,6 +18,7 @@ use {
         jet_driver_report_problems,
     ]
     jet_foundation.[
+        ASTTables,
         CtEnumArg,
         CtKey,
         CtValue,
@@ -274,11 +275,11 @@ jet_cli_config_export_host: fn(file: String, source: String, base_dir: String, n
             skip
         }
         if schema {
-            schema_value: jet_config_export_schema_root(value.ty, parsed.program.items)
+            schema_value: jet_config_export_schema_root(parsed.program.tables, value.ty, parsed.program.items)
             return JetDriverVerbOutput{stdout: "{jet_config_export_pretty_json(schema_value, 0)}\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
         }
         converted: sema_user_template_ct_value(value.value) ?? return jet_config_export_failure("E2105", "config value in `{file}` has a shape that cannot be exported as data", jet_cli_why("E2105"), "export a value made of structs, enums, lists, maps, options, or primitives", color)
-        encoded: jet_config_export_ct_value(converted, value.ty, parsed.program.items, format) ?? return jet_config_export_failure("E2105", "config value in `{file}` has a shape that cannot be encoded as {format}", jet_cli_why("E2105"), "export a value made of structs, enums, lists, maps, options, or primitives", color)
+        encoded: jet_config_export_ct_value(parsed.program.tables, converted, value.ty, parsed.program.items, format) ?? return jet_config_export_failure("E2105", "config value in `{file}` has a shape that cannot be encoded as {format}", jet_cli_why("E2105"), "export a value made of structs, enums, lists, maps, options, or primitives", color)
         if format == "json" {
             return JetDriverVerbOutput{stdout: "{jet_config_export_pretty_json(encoded, 0)}\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
         }
@@ -295,7 +296,7 @@ jet_cli_config_export_host: fn(file: String, source: String, base_dir: String, n
 
 // Convert a checked compile-time value into its wire tree using the same
 // `#Codable` / `#Rename` metadata as `core.encoding` and `--schema`.
-jet_config_export_ct_value: fn(value: CtValue, ty: Type, items: [Item], format: String) -> JetCLIStatusValue? {
+jet_config_export_ct_value: fn(tables: ASTTables, value: CtValue, ty: Type, items: [Item], format: String) -> JetCLIStatusValue? {
     if value == {
         .Int(n) -> Val(jet_cli_status_int(n))
         .Float(f) -> {
@@ -322,7 +323,7 @@ jet_config_export_ct_value: fn(value: CtValue, ty: Type, items: [Item], format: 
             }
             ^arr: [JetCLIStatusValue]{}
             loop item in values {
-                encoded: jet_config_export_ct_value(item, elem_ty, items, format) ?? return None
+                encoded: jet_config_export_ct_value(tables, item, elem_ty, items, format) ?? return None
                 arr.push(encoded)
             }
             Val(jet_cli_status_array(arr))
@@ -332,7 +333,7 @@ jet_config_export_ct_value: fn(value: CtValue, ty: Type, items: [Item], format: 
             ^fields: [JetCLIStatusField]{}
             loop entry in entries {
                 key: jet_config_export_ct_key(entry.key) ?? return None
-                encoded: jet_config_export_ct_value(entry.value, val_ty, items, format) ?? return None
+                encoded: jet_config_export_ct_value(tables, entry.value, val_ty, items, format) ?? return None
                 fields.push(jet_cli_status_field(key, encoded))
             }
             Val(jet_cli_status_object(fields))
@@ -340,22 +341,22 @@ jet_config_export_ct_value: fn(value: CtValue, ty: Type, items: [Item], format: 
         .Struct(type_name, ct_fields) -> {
             ^out_fields: [JetCLIStatusField]{}
             if jet_config_export_find_struct(items, type_name) == .Val(definition) {
-                if !jet_config_export_ct_struct_fields(definition, ct_fields, items, format, ^out_fields) {
+                if !jet_config_export_ct_struct_fields(tables, definition, ct_fields, items, format, ^out_fields) {
                     return None
                 }
                 return Val(jet_cli_status_object(out_fields))
             }
             loop field in ct_fields {
                 if jet_config_value_absent(field.value) { skip }
-                encoded: jet_config_export_ct_value(field.value, Type.String, items, format) ?? return None
+                encoded: jet_config_export_ct_value(tables, field.value, Type.String, items, format) ?? return None
                 out_fields.push(jet_cli_status_field("{field.name}", encoded))
             }
             Val(jet_cli_status_object(out_fields))
         }
-        .Enum(type_name, variant_name, args) -> jet_config_export_ct_enum(type_name, variant_name, args, items, format)
+        .Enum(type_name, variant_name, args) -> jet_config_export_ct_enum(tables, type_name, variant_name, args, items, format)
         .Present(inner) -> {
             inner_ty: if ty == .Option(t) { t } else { ty }
-            jet_config_export_ct_value(inner, inner_ty, items, format)
+            jet_config_export_ct_value(tables, inner, inner_ty, items, format)
         }
         .Failed(report) -> if report == {
             .Clean(_) -> Val(JetCLIStatusValue.Null)
@@ -385,12 +386,12 @@ jet_config_export_find_ct_field: fn(ct_fields: [NamedCtValue], name: String) -> 
     None
 }
 
-jet_config_export_wire_name: fn(definition: StructDef, field_index: Int, format: String) -> String {
-    names: sema_checked_field_shape_names(definition, definition.fields[field_index])
+jet_config_export_wire_name: fn(tables: ASTTables, definition: StructDef, field_index: Int, format: String) -> String {
+    names: sema_checked_field_shape_names(tables, tables, definition, definition.fields[field_index])
     names.format_key(format) ?? names.text
 }
 
-jet_config_export_ct_struct_fields: fn(definition: StructDef, ct_fields: [NamedCtValue], items: [Item], format: String, out: ^[JetCLIStatusField]) -> Bool {
+jet_config_export_ct_struct_fields: fn(tables: ASTTables, definition: StructDef, ct_fields: [NamedCtValue], items: [Item], format: String, out: ^[JetCLIStatusField]) -> Bool {
     loop index in 0..<definition.fields.len() {
         field: definition.fields[index]
         if field.computed != None || codable_skips(field.serde_markers) { skip }
@@ -398,31 +399,31 @@ jet_config_export_ct_struct_fields: fn(definition: StructDef, ct_fields: [NamedC
         if jet_config_value_absent(raw) { skip }
         if codable_flattens(field.serde_markers) {
             if raw == .Struct(flat_name, flat_fields) && jet_config_export_find_struct(items, flat_name) == .Val(flat_def) {
-                if !jet_config_export_ct_struct_fields(flat_def, flat_fields, items, format, ^out) {
+                if !jet_config_export_ct_struct_fields(tables, flat_def, flat_fields, items, format, ^out) {
                     return false
                 }
                 skip
             }
         }
-        wire_name: jet_config_export_wire_name(definition, index, format)
-        encoded: jet_config_export_ct_value(raw, field.ty, items, format) ?? return false
+        wire_name: jet_config_export_wire_name(tables, definition, index, format)
+        encoded: jet_config_export_ct_value(tables, raw, field.ty, items, format) ?? return false
         out.push(jet_cli_status_field(wire_name, encoded))
     }
     true
 }
 
-jet_config_export_ct_enum: fn(type_name: String, variant_name: String, args: [CtEnumArg], items: [Item], format: String) -> JetCLIStatusValue? {
+jet_config_export_ct_enum: fn(tables: ASTTables, type_name: String, variant_name: String, args: [CtEnumArg], items: [Item], format: String) -> JetCLIStatusValue? {
     ^wire_name: "{variant_name}"
     ^tag_field: String?{None}
     ^untagged: false
     ^variant_def: Variant?{None}
     if jet_config_export_find_enum(items, type_name) == .Val(definition) {
-        style: sema_checked_rename_case(definition.serde_markers)
+        style: sema_checked_rename_case(tables, tables, definition.serde_markers)
         tag_field = codable_tag_field(definition.type_markers)
         untagged = codable_untagged(definition.type_markers)
         loop variant in definition.variants {
             if variant.name == variant_name {
-                wire_name = sema_checked_variant_wire_name(variant, style)
+                wire_name = sema_checked_variant_wire_name(tables, tables, variant, style)
                 variant_def = Val(variant)
                 break
             }
@@ -440,7 +441,7 @@ jet_config_export_ct_enum: fn(type_name: String, variant_name: String, args: [Ct
     }
     if args.len() == 1 && args[0].label == None {
         single_ty: if variant_def == .Val(v) && v.payload == .Single(t, _) { t } else { Type.String }
-        payload: jet_config_export_ct_value(args[0].value, single_ty, items, format) ?? return None
+        payload: jet_config_export_ct_value(tables, args[0].value, single_ty, items, format) ?? return None
         if untagged { return Val(payload) }
         if tag_field == .Val(tag_key) {
             return Val(jet_cli_status_object(
@@ -463,7 +464,7 @@ jet_config_export_ct_enum: fn(type_name: String, variant_name: String, args: [Ct
     loop arg in args {
         if jet_config_value_absent(arg.value) { skip }
         label: arg.label ?? return None
-        encoded: jet_config_export_ct_value(arg.value, Type.String, items, format) ?? return None
+        encoded: jet_config_export_ct_value(tables, arg.value, Type.String, items, format) ?? return None
         fields.push(jet_cli_status_field("{label}", encoded))
     }
     body: jet_cli_status_object(fields)
@@ -516,8 +517,8 @@ jet_config_export_find_alias: fn(items: [Item], name: String) -> TypeAliasDef? {
     None
 }
 
-jet_config_export_schema_root: fn(ty: Type, items: [Item]) -> JetCLIStatusValue {
-    inner: jet_config_export_schema_type(ty, items, [String]{})
+jet_config_export_schema_root: fn(tables: ASTTables, ty: Type, items: [Item]) -> JetCLIStatusValue {
+    inner: jet_config_export_schema_type(tables, ty, items, [String]{})
     ^fields: [JetCLIStatusField]{
         jet_cli_status_field("$schema", jet_cli_status_text(CONFIG_EXPORT_SCHEMA_URI)),
     }
@@ -528,7 +529,7 @@ jet_config_export_schema_root: fn(ty: Type, items: [Item]) -> JetCLIStatusValue 
     inner
 }
 
-jet_config_export_schema_type: fn(ty: Type, items: [Item], active: [String]) -> JetCLIStatusValue {
+jet_config_export_schema_type: fn(tables: ASTTables, ty: Type, items: [Item], active: [String]) -> JetCLIStatusValue {
     if ty == {
         .String | .Char -> jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("type", jet_cli_status_text("string"))})
         .Int | .IntN(_, _) -> jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("type", jet_cli_status_text("integer"))})
@@ -544,13 +545,13 @@ jet_config_export_schema_type: fn(ty: Type, items: [Item], active: [String]) -> 
         .List(element) | .FixedList(element, _) -> jet_cli_status_object(
             [JetCLIStatusField]{
                 jet_cli_status_field("type", jet_cli_status_text("array")),
-                jet_cli_status_field("items", jet_config_export_schema_type(element, items, active)),
+                jet_cli_status_field("items", jet_config_export_schema_type(tables, element, items, active)),
             },
         )
         .Map(_, _, value) -> jet_cli_status_object(
             [JetCLIStatusField]{
                 jet_cli_status_field("type", jet_cli_status_text("object")),
-                jet_cli_status_field("additionalProperties", jet_config_export_schema_type(value, items, active)),
+                jet_cli_status_field("additionalProperties", jet_config_export_schema_type(tables, value, items, active)),
             },
         )
         .Option(inner) -> jet_cli_status_object(
@@ -559,19 +560,19 @@ jet_config_export_schema_type: fn(ty: Type, items: [Item], active: [String]) -> 
                     "anyOf",
                     jet_cli_status_array(
                         [JetCLIStatusValue]{
-                            jet_config_export_schema_type(inner, items, active),
+                            jet_config_export_schema_type(tables, inner, items, active),
                             jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("type", jet_cli_status_text("null"))}),
                         },
                     ),
                 ),
             },
         )
-        .Shared(inner) | .Tagged(_, inner) | .Case(_, inner) | .Quantity(inner, _) | .Result(inner, _) -> jet_config_export_schema_type(inner, items, active)
+        .Shared(inner) | .Tagged(_, inner) | .Case(_, inner) | .Quantity(inner, _) | .Result(inner, _) -> jet_config_export_schema_type(tables, inner, items, active)
         .Tuple(tuple_fields) -> {
             ^props: [JetCLIStatusField]{}
             ^req: [String]{}
             loop field in tuple_fields {
-                props.push(jet_cli_status_field("{field.name}", jet_config_export_schema_type(field.ty, items, active)))
+                props.push(jet_cli_status_field("{field.name}", jet_config_export_schema_type(tables, field.ty, items, active)))
                 req.push("{field.name}")
             }
             ^fields: [JetCLIStatusField]{
@@ -584,16 +585,16 @@ jet_config_export_schema_type: fn(ty: Type, items: [Item], active: [String]) -> 
             jet_cli_status_object(fields)
         }
         .Union(members) -> {
-            variants: [loop member in members { jet_config_export_schema_type(member, items, active) }]
+            variants: [loop member in members { jet_config_export_schema_type(tables, member, items, active) }]
             jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("oneOf", jet_cli_status_array(variants))})
         }
-        .Never -> jet_config_export_schema_named("Never", items, active)
-        .Named(name) | .Apply(name, _) -> jet_config_export_schema_named(name, items, active)
+        .Never -> jet_config_export_schema_named(tables, "Never", items, active)
+        .Named(name) | .Apply(name, _) -> jet_config_export_schema_named(tables, name, items, active)
         .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Measure(_) -> jet_cli_status_object([JetCLIStatusField]{})
     }
 }
 
-jet_config_export_schema_named: fn(name: String, items: [Item], active: [String]) -> JetCLIStatusValue {
+jet_config_export_schema_named: fn(tables: ASTTables, name: String, items: [Item], active: [String]) -> JetCLIStatusValue {
     leaf: symbol_key_leaf(name)
     if leaf == {
         "String" | "Char" -> return jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("type", jet_cli_status_text("string"))})
@@ -609,13 +610,13 @@ jet_config_export_schema_named: fn(name: String, items: [Item], active: [String]
     loop seen in active { next_active.push("{seen}") }
     next_active.push("{leaf}")
     if jet_config_export_find_struct(items, name) == .Val(definition) {
-        return jet_config_export_schema_struct(definition, items, next_active)
+        return jet_config_export_schema_struct(tables, definition, items, next_active)
     }
     if jet_config_export_find_enum(items, name) == .Val(definition) {
-        return jet_config_export_schema_enum(definition, items, next_active)
+        return jet_config_export_schema_enum(tables, definition, items, next_active)
     }
     if jet_config_export_find_distinct(items, name) == .Val(definition) {
-        base_schema: jet_config_export_schema_type(definition.base, items, next_active)
+        base_schema: jet_config_export_schema_type(tables, definition.base, items, next_active)
         if definition.range == .Val(range) && base_schema == .Object(base_fields) {
             ^bounded: [JetCLIStatusField]{}
             loop field in base_fields { bounded.push(field) }
@@ -626,32 +627,32 @@ jet_config_export_schema_named: fn(name: String, items: [Item], active: [String]
         return base_schema
     }
     if jet_config_export_find_alias(items, name) == .Val(definition) {
-        return jet_config_export_schema_type(definition.target, items, next_active)
+        return jet_config_export_schema_type(tables, definition.target, items, next_active)
     }
     jet_cli_status_object([JetCLIStatusField]{})
 }
 
-jet_config_export_append_struct_fields: fn(definition: StructDef, items: [Item], active: [String], props: ^[JetCLIStatusField], required: ^[String]) {
+jet_config_export_append_struct_fields: fn(tables: ASTTables, definition: StructDef, items: [Item], active: [String], props: ^[JetCLIStatusField], required: ^[String]) {
     loop field in definition.fields {
         if field.computed != None || codable_skips(field.serde_markers) { skip }
         if codable_flattens(field.serde_markers) {
             if field.ty == .Named(flat_name) && jet_config_export_find_struct(items, flat_name) == .Val(flat_def) {
-                jet_config_export_append_struct_fields(flat_def, items, active, ^props, ^required)
+                jet_config_export_append_struct_fields(tables, flat_def, items, active, ^props, ^required)
                 skip
             }
         }
-        names: sema_checked_field_shape_names(definition, field)
+        names: sema_checked_field_shape_names(tables, tables, definition, field)
         wire_name: names.format_key("json") ?? names.text
-        field_schema: if field.ty == .Option(inner) { jet_config_export_schema_type(inner, items, active) } else { jet_config_export_schema_type(field.ty, items, active) }
+        field_schema: if field.ty == .Option(inner) { jet_config_export_schema_type(tables, inner, items, active) } else { jet_config_export_schema_type(tables, field.ty, items, active) }
         props.push(jet_cli_status_field("{wire_name}", field_schema))
         if !(field.ty == .Option(_)) && field.default == None { required.push("{wire_name}") }
     }
 }
 
-jet_config_export_schema_struct: fn(definition: StructDef, items: [Item], active: [String]) -> JetCLIStatusValue {
+jet_config_export_schema_struct: fn(tables: ASTTables, definition: StructDef, items: [Item], active: [String]) -> JetCLIStatusValue {
     ^props: [JetCLIStatusField]{}
     ^required: [String]{}
-    jet_config_export_append_struct_fields(definition, items, active, ^props, ^required)
+    jet_config_export_append_struct_fields(tables, definition, items, active, ^props, ^required)
     ^fields: [JetCLIStatusField]{
         jet_cli_status_field("title", jet_cli_status_text("{definition.name}")),
         jet_cli_status_field("type", jet_cli_status_text("object")),
@@ -666,14 +667,14 @@ jet_config_export_schema_struct: fn(definition: StructDef, items: [Item], active
     jet_cli_status_object(fields)
 }
 
-jet_config_export_schema_enum: fn(definition: EnumDef, items: [Item], active: [String]) -> JetCLIStatusValue {
-    style: sema_checked_rename_case(definition.serde_markers)
+jet_config_export_schema_enum: fn(tables: ASTTables, definition: EnumDef, items: [Item], active: [String]) -> JetCLIStatusValue {
+    style: sema_checked_rename_case(tables, tables, definition.serde_markers)
     ^all_unit: true
     loop variant in definition.variants {
         if !(variant.payload == .Unit) { all_unit = false }
     }
     if all_unit {
-        labels: [loop variant in definition.variants { sema_checked_variant_wire_name(variant, style) }]
+        labels: [loop variant in definition.variants { sema_checked_variant_wire_name(tables, tables, variant, style) }]
         return jet_cli_status_object(
             [JetCLIStatusField]{
                 jet_cli_status_field("title", jet_cli_status_text("{definition.name}")),
@@ -686,8 +687,8 @@ jet_config_export_schema_enum: fn(definition: EnumDef, items: [Item], active: [S
     untagged: codable_untagged(definition.type_markers)
     ^branches: [JetCLIStatusValue]{}
     loop variant in definition.variants {
-        wire_name: sema_checked_variant_wire_name(variant, style)
-        branches.push(jet_config_export_schema_variant(variant, wire_name, tag_field, untagged, items, active))
+        wire_name: sema_checked_variant_wire_name(tables, tables, variant, style)
+        branches.push(jet_config_export_schema_variant(tables, variant, wire_name, tag_field, untagged, items, active))
     }
     jet_cli_status_object(
         [JetCLIStatusField]{
@@ -697,7 +698,7 @@ jet_config_export_schema_enum: fn(definition: EnumDef, items: [Item], active: [S
     )
 }
 
-jet_config_export_schema_variant: fn(variant: Variant, wire_name: String, tag_field: String?, untagged: Bool, items: [Item], active: [String]) -> JetCLIStatusValue {
+jet_config_export_schema_variant: fn(tables: ASTTables, variant: Variant, wire_name: String, tag_field: String?, untagged: Bool, items: [Item], active: [String]) -> JetCLIStatusValue {
     if variant.payload == {
         .Unit -> {
             if tag_field == .Val(tag_key) {
@@ -723,7 +724,7 @@ jet_config_export_schema_variant: fn(variant: Variant, wire_name: String, tag_fi
             )
         }
         .Single(ty, _) -> {
-            payload_schema: jet_config_export_schema_type(ty, items, active)
+            payload_schema: jet_config_export_schema_type(tables, ty, items, active)
             if untagged { return payload_schema }
             if tag_field == .Val(tag_key) {
                 return jet_cli_status_object(
@@ -765,7 +766,7 @@ jet_config_export_schema_variant: fn(variant: Variant, wire_name: String, tag_fi
                 req.push("{tag_key}")
             }
             loop field in vfields {
-                field_schema: if field.ty == .Option(inner) { jet_config_export_schema_type(inner, items, active) } else { jet_config_export_schema_type(field.ty, items, active) }
+                field_schema: if field.ty == .Option(inner) { jet_config_export_schema_type(tables, inner, items, active) } else { jet_config_export_schema_type(tables, field.ty, items, active) }
                 props.push(jet_cli_status_field("{field.name}", field_schema))
                 if !(field.ty == .Option(_)) { req.push("{field.name}") }
             }

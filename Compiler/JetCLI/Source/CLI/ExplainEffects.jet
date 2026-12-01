@@ -22,7 +22,7 @@ use {
         jet_driver_display_path,
         jet_driver_doc_callee_key,
     ]
-    jet_foundation.[ASTTables, EffectRowEntry, ExprNode, Func, Item, ModuleCap, Span, StmtNode, ast_expr, ast_stmt, ast_visit_body, diagnostic_line_at]
+    jet_foundation.[ASTTables, EffectRowEntry, ExprNode, Func, Item, ModuleCap, Span, StmtNode, ast_visit_body, diagnostic_line_at, ast_expr_if, ast_expr_kind, ast_expr_lambda, ast_stmt_assume_det, ast_stmt_authority_scope, ast_stmt_comptime_block, ast_stmt_comptime_if, ast_stmt_comptime_switch, ast_stmt_context_block, ast_stmt_counted_loop, ast_stmt_defer, ast_stmt_for, ast_stmt_impure, ast_stmt_kind, ast_stmt_layout, ast_stmt_live, ast_stmt_loop, ast_stmt_policy, ast_stmt_reactive, ast_stmt_region, ast_stmt_scope_member, ast_stmt_shield, ast_stmt_switch, ast_stmt_switched, ast_stmt_task_group, ast_stmt_transact, ast_stmt_unsafe, ast_stmt_while]
     jet_sema.[sema_inline_decode_generated_suffix]
     jet_semindex.[SemSummary, SemWitnesses, semindex_module_alias, semindex_summaries, semindex_summary, semindex_witness, semindex_witnesses]
 }
@@ -244,42 +244,155 @@ jet_cli_effects_holds: fn(span: Span, offset: Int) -> Bool {
 // jet_cli_effects_note_expr.
 jet_cli_effects_body_scopes: fn(tables: ASTTables, statements: [StmtNode], offset: Int, scopes: ^[JetCLIEffectsScope]) {
     loop statement in statements {
-        if ast_stmt(tables, statement) == {
-            .AuthorityScope(caps, _, _, body, span) -> {
+        if ast_stmt_kind(tables, statement) == {
+            .AuthorityScope -> {
+                authority_scope_view: ast_stmt_authority_scope(tables, statement)
+                caps: authority_scope_view.caps.move()
+                body: authority_scope_view.body.move()
+                span: authority_scope_view.span
                 if jet_cli_effects_holds(span, offset) {
                     names: [loop cap in caps { cap.name }]
                     scopes.push(jet_cli_effects_scope_rung("block", "#FX({names.join(", ")})", span))
                 }
                 jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
             }
-            .ComptimeBlock(body, _, span) -> {
+            .ComptimeBlock -> {
+                comptime_block_view: ast_stmt_comptime_block(tables, statement)
+                body: comptime_block_view.body.move()
+                span: comptime_block_view.span
                 if jet_cli_effects_holds(span, offset) {
                     scopes.push(jet_cli_effects_scope_rung("comptime", "Mem only; other effects need `#Impure(\"reason\")`", span))
                 }
                 jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
             }
-            .Impure(reason, _, body, span) -> {
+            .Impure -> {
+                impure_view: ast_stmt_impure(tables, statement)
+                reason: impure_view.reason.move()
+                body: impure_view.body.move()
+                span: impure_view.span
                 if jet_cli_effects_holds(span, offset) {
                     scopes.push(jet_cli_effects_scope_rung("comptime", "`#Impure(\"{reason ?? "…"}\")` lifts the Mem-only rule", span))
                 }
                 jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
             }
-            .While(_, body, _, _, _) | .For(_, _, _, _, body, _, _, _, _) | .Loop(body, _, _, _) | .CountedLoop(_, _, _, body, _, _, _) | .Unsafe(_, _, body, _) | .Reactive(body, _) | .Shield(body, _) | .Defer(body, _) | .Switched(_, body, _) | .Region(_, _, body, _) | .Policy(_, body, _) | .TaskGroup(_, _, _, body, _) | .Layout(_, _, body, _) | .ContextBlock(_, body, _) | .Live(body, _) | .AssumeDet(_, _, body, _) | .Transact(_, _, body, _, _) | .ScopeMember(_, _, _, _, body, _, _, _) -> {
+            .While -> {
+                while_view: ast_stmt_while(tables, statement)
+                body: while_view.body.move()
                 jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
             }
-            .Switch(_, arms, else_body, _) | .ComptimeSwitch(_, arms, else_body, _) -> {
+            .For -> {
+                for_view: ast_stmt_for(tables, statement)
+                body: for_view.body.move()
+                jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
+            }
+            .Loop -> {
+                loop_view: ast_stmt_loop(tables, statement)
+                body: loop_view.body.move()
+                jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
+            }
+            .CountedLoop -> {
+                counted_loop_view: ast_stmt_counted_loop(tables, statement)
+                body: counted_loop_view.body.move()
+                jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
+            }
+            .Unsafe -> {
+                unsafe_view: ast_stmt_unsafe(tables, statement)
+                body: unsafe_view.body.move()
+                jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
+            }
+            .Reactive -> {
+                reactive_view: ast_stmt_reactive(tables, statement)
+                body: reactive_view.body.move()
+                jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
+            }
+            .Shield -> {
+                shield_view: ast_stmt_shield(tables, statement)
+                body: shield_view.body.move()
+                jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
+            }
+            .Defer -> {
+                defer_view: ast_stmt_defer(tables, statement)
+                body: defer_view.body.move()
+                jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
+            }
+            .Switched -> {
+                switched_view: ast_stmt_switched(tables, statement)
+                body: switched_view.body.move()
+                jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
+            }
+            .Region -> {
+                region_view: ast_stmt_region(tables, statement)
+                body: region_view.body.move()
+                jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
+            }
+            .Policy -> {
+                policy_view: ast_stmt_policy(tables, statement)
+                body: policy_view.body.move()
+                jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
+            }
+            .TaskGroup -> {
+                task_group_view: ast_stmt_task_group(tables, statement)
+                body: task_group_view.body.move()
+                jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
+            }
+            .Layout -> {
+                layout_view: ast_stmt_layout(tables, statement)
+                body: layout_view.body.move()
+                jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
+            }
+            .ContextBlock -> {
+                context_block_view: ast_stmt_context_block(tables, statement)
+                body: context_block_view.body.move()
+                jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
+            }
+            .Live -> {
+                live_view: ast_stmt_live(tables, statement)
+                body: live_view.body.move()
+                jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
+            }
+            .AssumeDet -> {
+                assume_det_view: ast_stmt_assume_det(tables, statement)
+                body: assume_det_view.body.move()
+                jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
+            }
+            .Transact -> {
+                transact_view: ast_stmt_transact(tables, statement)
+                body: transact_view.body.move()
+                jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
+            }
+            .ScopeMember -> {
+                scope_member_view: ast_stmt_scope_member(tables, statement)
+                body: scope_member_view.body.move()
+                jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
+            }
+            .Switch -> {
+                switch_view: ast_stmt_switch(tables, statement)
+                arms: switch_view.arms.move()
+                else_body: switch_view.else_body.move()
                 loop arm in arms { jet_cli_effects_body_scopes(tables, arm.body, offset, ^scopes) }
                 if else_body == .Val(body) {
                     jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
                 }
             }
-            .ComptimeIf(_, _, then_body, else_body, _, _) -> {
+            .ComptimeSwitch -> {
+                comptime_switch_view: ast_stmt_comptime_switch(tables, statement)
+                arms: comptime_switch_view.arms.move()
+                else_body: comptime_switch_view.else_body.move()
+                loop arm in arms { jet_cli_effects_body_scopes(tables, arm.body, offset, ^scopes) }
+                if else_body == .Val(body) {
+                    jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
+                }
+            }
+            .ComptimeIf -> {
+                comptime_if_view: ast_stmt_comptime_if(tables, statement)
+                then_body: comptime_if_view.then_body.move()
+                else_body: comptime_if_view.else_body.move()
                 jet_cli_effects_body_scopes(tables, then_body, offset, ^scopes)
                 if else_body == .Val(body) {
                     jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
                 }
             }
-            .Expr(_) | .Val(_) | .Assign(_, _, _, _) | .Return(_, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .Yield(_, _) | .DeferClose(_, _) -> {}
+            .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Yield | .DeferClose -> {}
         }
     }
 }
@@ -287,8 +400,10 @@ jet_cli_effects_body_scopes: fn(tables: ASTTables, statements: [StmtNode], offse
 // The expression bodies that hold statements: a lambda holding `offset` is
 // its own function rung, with the effect facts sema settled for it.
 jet_cli_effects_note_expr: fn(tables: ASTTables, scopes: ^[JetCLIEffectsScope], expression: ExprNode, offset: Int) {
-    if ast_expr(tables, expression) == {
-        .Lambda(lambda, _) -> {
+    if ast_expr_kind(tables, expression) == {
+        .Lambda -> {
+            lambda_view: ast_expr_lambda(tables, expression)
+            lambda: lambda_view.lambda
             if jet_cli_effects_holds(lambda.span, offset) {
                 row: jet_cli_effects_row_text(lambda.effects, false)
                 text: if row == "" { "lambda (none written)" } else { "lambda {row}" }
@@ -298,11 +413,14 @@ jet_cli_effects_note_expr: fn(tables: ASTTables, scopes: ^[JetCLIEffectsScope], 
                 jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
             }
         }
-        .If(_, then_body, _, else_body, _, _, _) -> {
+        .If -> {
+            if_view: ast_expr_if(tables, expression)
+            then_body: if_view.then_body
+            else_body: if_view.else_body
             jet_cli_effects_body_scopes(tables, then_body, offset, ^scopes)
             jet_cli_effects_body_scopes(tables, else_body, offset, ^scopes)
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .TupleLit(_, _, _, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .TupleLit | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
     }
 }
 
@@ -713,7 +831,7 @@ jet_cli_explain_effects_report: fn(result: JetDriverCompileResult, job: JetCLIIn
             ^scopes: [JetCLIEffectsScope]{}
             if offset >= 0 {
                 jet_cli_effects_body_scopes(doc_module.tables, function.body, offset, ^scopes)
-                ast_visit_body(doc_module.tables, function.body, fn(inner: ExprNode) { jet_cli_effects_note_expr(doc_module.tables, ^scopes, inner, offset) }, true)
+                ast_visit_body(doc_module.tables, doc_module.tables, function.body, fn(inner: ExprNode) { jet_cli_effects_note_expr(doc_module.tables, ^scopes, inner, offset) }, true)
             }
             ordered: jet_cli_effects_scopes_sorted(scopes)
             loop scope in ordered {

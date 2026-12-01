@@ -58,7 +58,9 @@ use {
     ]
     jet_foundation.[
         AST_NODE_GENERATED,
-        Expr,
+        ast_add_expr_bool,
+        ast_add_expr_int,
+        ast_tables,
         ModuleID,
         ModuleTable,
         Span,
@@ -169,7 +171,8 @@ body_index_source_identity: fn() {
     other_scopes: body_index_scopes("function.two")
     source: Span{start: 10, end: 20}
     site: Span{start: 3, end: 7}
-    expression: Expr.Int{value: 1, span: source, width: None, raw: None, id: AST_NODE_GENERATED}
+    ^tables: ast_tables()
+    expression: ast_add_expr_int(^tables, 1, source, None, None, AST_NODE_GENERATED)
     ^context: sema_check_context_init()
     ^_: sema_comptime_body_capture(^context, environment, program, scopes, "base", expression, Type.Int, source, site)
     environment.module_identity = body_index_module("mod.two")
@@ -195,9 +198,12 @@ body_index_identity_and_lifecycle: fn() {
     site: Span{start: 3, end: 7}
     ^context: sema_check_context_init()
     body_index_query(context, "mod.one", "function.one", source, site)
-    first: sema_comptime_body_capture(^context, environment, program, scopes, "original", Expr.Int{value: 7, span: source, width: None, raw: Val("7"), id: AST_NODE_GENERATED}, Type.Int, source, site)
+    ^tables: ast_tables()
+    original: ast_add_expr_int(^tables, 7, source, None, Val("7"), AST_NODE_GENERATED)
+    first: sema_comptime_body_capture(^context, environment, program, scopes, "original", original, Type.Int, source, site)
     environment.source_file = "replacement.jet"
-    duplicate: sema_comptime_body_capture(^context, environment, program, scopes, "different", Expr.Bool{value: true, span: source, id: AST_NODE_GENERATED}, Type.Bool, source, site)
+    different: ast_add_expr_bool(^tables, true, source, AST_NODE_GENERATED)
+    duplicate: sema_comptime_body_capture(^context, environment, program, scopes, "different", different, Type.Bool, source, site)
     body_index_require(duplicate == first && context.comptime_body_sources.len() == 1, "duplicate capture returns the entire first row, including file/name/expression/type")
     variants: [SemaComptimeBodyValue]{
         body_index_value("mod.one", "function.one", source, site, 1),
@@ -249,30 +255,36 @@ body_index_identity_and_lifecycle: fn() {
     body_index_require(sema_comptime_body_value_find(context, body_index_module("mod.one"), "function.one", source, site) == Val((repeated)), "an equal key with a different module is not a second match")
     mark: sema_check_context_mark(^context)
     sema_comptime_body_source_append(^context, first)
-    ^_: sema_comptime_body_capture(^context, environment, program, scopes, "temporary", Expr.Int{value: 8, span: source, width: None, raw: None, id: AST_NODE_GENERATED}, Type.Int, source, Span{start: 30, end: 31})
+    temporary: ast_add_expr_int(^tables, 8, source, None, None, AST_NODE_GENERATED)
+    ^_: sema_comptime_body_capture(^context, environment, program, scopes, "temporary", temporary, Type.Int, source, Span{start: 30, end: 31})
     sema_comptime_body_values_replace(^context, [SemaComptimeBodyValue]{repeated, wrong_module, repeated})
     body_index_require(sema_comptime_body_value_find(context, body_index_module("mod.one"), "function.one", source, site) == None, "a probe may append a second matching value")
     sema_check_context_rollback(^context, mark.move())
     body_index_require(context.comptime_body_sources.len() == 1, "rollback restores the canonical source prefix")
     body_index_require(sema_comptime_body_value_find(context, body_index_module("mod.one"), "function.one", source, site) == Val((repeated)), "rollback rebuilds value uniqueness from the retained rows")
-    retained: sema_comptime_body_capture(^context, environment, program, scopes, "after rollback", Expr.Bool{value: false, span: source, id: AST_NODE_GENERATED}, Type.Bool, source, site)
+    after_rollback: ast_add_expr_bool(^tables, false, source, AST_NODE_GENERATED)
+    retained: sema_comptime_body_capture(^context, environment, program, scopes, "after rollback", after_rollback, Type.Bool, source, site)
     body_index_require(retained == first && context.comptime_body_sources.len() == 1, "duplicate pop retains the first source index")
     ^child: sema_check_context_snapshot(context)
     start: child.comptime_body_sources.len()
-    added: sema_comptime_body_capture(^child, environment, program, scopes, "lambda", Expr.Int{value: 9, span: source, width: None, raw: None, id: AST_NODE_GENERATED}, Type.Int, source, Span{start: 40, end: 41})
+    lambda_value: ast_add_expr_int(^tables, 9, source, None, None, AST_NODE_GENERATED)
+    added: sema_comptime_body_capture(^child, environment, program, scopes, "lambda", lambda_value, Type.Int, source, Span{start: 40, end: 41})
     sema_expression_lambda_merge_context_facts(^child, ^context, 0, 0, 0, start, 0, 0, 0)
-    merged: sema_comptime_body_capture(^context, environment, program, scopes, "merged duplicate", Expr.Bool{value: false, span: source, id: AST_NODE_GENERATED}, Type.Bool, source, Span{start: 40, end: 41})
+    merged_value: ast_add_expr_bool(^tables, false, source, AST_NODE_GENERATED)
+    merged: sema_comptime_body_capture(^context, environment, program, scopes, "merged duplicate", merged_value, Type.Bool, source, Span{start: 40, end: 41})
     body_index_require(merged == added && context.comptime_body_sources.len() == 2 && child.comptime_body_sources.len() == 2, "real lambda merge indexes its appended rows without changing snapshot identity")
     ^replacement_parent: sema_check_context_init()
     sema_comptime_body_source_append(^replacement_parent, added)
     sema_comptime_body_source_append(^replacement_parent, first)
     child = sema_check_context_snapshot(replacement_parent)
     body_index_require(child.comptime_body_sources[0] == added && context.comptime_body_sources[0] == first, "same-length snapshot replacement preserves source order and parent independence")
-    reordered: sema_comptime_body_capture(^child, environment, program, scopes, "reordered", Expr.Bool{value: false, span: source, id: AST_NODE_GENERATED}, Type.Bool, source, site)
+    reordered_value: ast_add_expr_bool(^tables, false, source, AST_NODE_GENERATED)
+    reordered: sema_comptime_body_capture(^child, environment, program, scopes, "reordered", reordered_value, Type.Bool, source, site)
     body_index_require(reordered == first && child.comptime_body_sources.len() == 2, "snapshot source replacement rebuilds row positions at the same length")
     sema_comptime_body_sources_truncate(^child, 0)
     sema_comptime_body_values_replace(^child, [SemaComptimeBodyValue]{})
-    ^_: sema_comptime_body_capture(^child, environment, program, scopes, "fresh", Expr.Bool{value: false, span: source, id: AST_NODE_GENERATED}, Type.Bool, source, site)
+    fresh: ast_add_expr_bool(^tables, false, source, AST_NODE_GENERATED)
+    ^_: sema_comptime_body_capture(^child, environment, program, scopes, "fresh", fresh, Type.Bool, source, site)
     body_index_require(child.comptime_body_sources.len() == 1 && child.comptime_body_sources[0].name == "fresh" && context.comptime_body_sources.len() == 2, "reset and recapture do not use a stale row or alter the parent")
     body_index_query(child, "mod.one", "function.one", source, site)
     body_index_query(context, "mod.one", "function.one", source, site)
@@ -287,16 +299,19 @@ body_index_size: fn(size: Int) {
     scopes: body_index_scopes("scale.function")
     ^context: sema_check_context_init()
     ^values: [SemaComptimeBodyValue]{}
+    ^tables: ast_tables()
     loop index in 0..<size {
         source: Span{start: index * 4, end: index * 4 + 2}
         site: Span{start: index * 4 + 2, end: index * 4 + 3}
-        ^_: sema_comptime_body_capture(^context, environment, program, scopes, "row_{index}", Expr.Int{value: index, span: source, width: None, raw: None, id: AST_NODE_GENERATED}, Type.Int, source, site)
+        row: ast_add_expr_int(^tables, index, source, None, None, AST_NODE_GENERATED)
+        ^_: sema_comptime_body_capture(^context, environment, program, scopes, "row_{index}", row, Type.Int, source, site)
         values.push(body_index_value("scale.module", "scale.function", source, site, index))
     }
     loop index in 0..<size {
         source: Span{start: index * 4, end: index * 4 + 2}
         site: Span{start: index * 4 + 2, end: index * 4 + 3}
-        existing: sema_comptime_body_capture(^context, environment, program, scopes, "duplicate", Expr.Bool{value: true, span: source, id: AST_NODE_GENERATED}, Type.Bool, source, site)
+        duplicate_value: ast_add_expr_bool(^tables, true, source, AST_NODE_GENERATED)
+        existing: sema_comptime_body_capture(^context, environment, program, scopes, "duplicate", duplicate_value, Type.Bool, source, site)
         expected_name: "row_{index}"
         body_index_require(existing.name == expected_name && context.comptime_body_sources[index].name == existing.name, "scaled duplicate capture retains source order and the first payload")
     }
@@ -595,7 +610,7 @@ run: fn() -> Int {
             loop stmt in function.body {
                 if stmt == .Val(binding) {
                     expected: binding.name == "big" || binding.name == "lit" || binding.name == "wrapped"
-                    body_index_require(sema_comptime_local_value_expr_calls(binding.init) == expected, "expr call check for `{binding.name}`")
+                    body_index_require(sema_comptime_local_value_expr_calls(parsed.program.tables, binding.init) == expected, "expr call check for `{binding.name}`")
                     checked_exprs += 1
                 }
             }

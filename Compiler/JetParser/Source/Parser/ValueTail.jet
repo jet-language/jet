@@ -5,13 +5,22 @@
 // explicit `else` arm; a last-line `return value` is the bare value.
 use jet_foundation.[
     AST_NODE_GENERATED,
-    Expr,
     Span,
-    Stmt,
     TextEdit,
-    expr_node_id,
-    expr_source_span,
-    expr_source_start,
+    ExprNode,
+    StmtNode,
+    ast_expr_id,
+    ast_expr_if,
+    ast_expr_kind,
+    ast_stmt_kind,
+    ast_stmt_return,
+    ast_stmt_switch,
+    ASTTables,
+    ast_expr_tuple_lit,
+    ast_stmt_expr,
+    ast_stmt_unsafe,
+    ast_expr_source_span,
+    ast_expr_source_start,
 ]
 
 // One arm's `return value`: where `return` starts.
@@ -56,43 +65,48 @@ ParserTailReach: enum {
 // last-line table hands its arms the value and a last-line `#Unsafe` region
 // its body, at the end of each of those. `raw` is the block's source, read
 // only for `SpelledTables`.
-parser_value_tails: fn(statements: [Stmt], reach: ParserTailReach, raw: [U8], tails: ^[ParserValueTail]) -[]> {
-    parser_value_tails_at(statements, 0, reach, raw, ^tails)
+parser_value_tails: fn(tables: ASTTables, statements: [StmtNode], reach: ParserTailReach, raw: [U8], tails: ^[ParserValueTail]) -[]> {
+    parser_value_tails_at(tables, statements, 0, reach, raw, ^tails)
 }
 
 // `parser_value_tails` for a block `arms` tables deep.
-parser_value_tails_at: fn(statements: [Stmt], arms: Int, reach: ParserTailReach, raw: [U8], tails: ^[ParserValueTail]) -[]> {
+parser_value_tails_at: fn(tables: ASTTables, statements: [StmtNode], arms: Int, reach: ParserTailReach, raw: [U8], tails: ^[ParserValueTail]) -[]> {
     count: statements.len()
     if count == 0 {
         return
     }
-    if count >= 2 && parser_else_arm_tail(statements[count - 2], statements[count - 1]) == .Val(tail) {
+    if count >= 2 && parser_else_arm_tail(tables, statements[count - 2], statements[count - 1]) == .Val(tail) {
         tails.push(tail)
     }
     spelled: reach == ParserTailReach.SpelledTables
-    if statements[count - 1] == {
-        .Return(value, span) -> {
+    last: statements[count - 1]
+    if ast_stmt_kind(tables, last) == {
+        .Return -> {
+            return_view: ast_stmt_return(tables, last)
             // A generated value (a synthesized body's own `return`) has no
             // source to rewrite.
-            if value == .Val(returned) && expr_node_id(returned) != AST_NODE_GENERATED {
+            if return_view.value == .Val(returned) && ast_expr_id(tables, returned) != AST_NODE_GENERATED {
                 empty: Span{start: 0, end: 0}
-                tails.push(ParserValueTail{kind: ParserValueTailKind.FinalReturn, keyword: span.start, table: empty, returns: [ParserArmReturn]{}, default: empty, value: expr_source_start(returned), arm: arms > 0})
+                tails.push(ParserValueTail{kind: ParserValueTailKind.FinalReturn, keyword: return_view.span.start, table: empty, returns: [ParserArmReturn]{}, default: empty, value: ast_expr_source_start(tables, returned), arm: arms > 0})
             }
         }
-        .Switch(subject, table_arms, else_body, span) -> {
-            if spelled && parser_is_subjectless_guard(subject, span) && !parser_spelled_table(raw, span.start) {
+        .Switch -> {
+            switch_view: ast_stmt_switch(tables, last)
+            span: switch_view.span
+            if spelled && parser_is_subjectless_guard(tables, tables, switch_view.subject, span) && !parser_spelled_table(raw, span.start) {
                 return
             }
-            loop arm in table_arms { parser_value_tails_at(arm.body, arms + 1, reach, raw, ^tails) }
-            if else_body == .Val(rest) { parser_value_tails_at(rest, arms + 1, reach, raw, ^tails) }
+            loop arm in switch_view.arms { parser_value_tails_at(tables, arm.body, arms + 1, reach, raw, ^tails) }
+            if switch_view.else_body == .Val(rest) { parser_value_tails_at(tables, rest, arms + 1, reach, raw, ^tails) }
         }
-        .Unsafe(_, _, body, _) -> { parser_value_tails_at(body, arms, reach, raw, ^tails) }
-        .Expr(value) -> {
-            if spelled && parser_spelled_table(raw, expr_source_span(value).start) && parser_if_chain_closed(value) {
-                parser_if_chain_tails(value, arms, reach, raw, ^tails)
+        .Unsafe -> { parser_value_tails_at(tables, ast_stmt_unsafe(tables, last).body, arms, reach, raw, ^tails) }
+        .Expr -> {
+            value: ast_stmt_expr(tables, last).expr
+            if spelled && parser_spelled_table(raw, ast_expr_source_span(tables, value).start) && parser_if_chain_closed(tables, value) {
+                parser_if_chain_tails(tables, value, arms, reach, raw, ^tails)
             }
         }
-        .Val(_) | .Assign(_, _, _, _) | .While(_, _, _, _, _) | .For(_, _, _, _, _, _, _, _, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .Loop(_, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .Impure(_, _, _, _) | .Reactive(_, _) | .Shield(_, _) | .Defer(_, _) | .Switched(_, _, _) | .Region(_, _, _, _) | .Policy(_, _, _) | .TaskGroup(_, _, _, _, _) | .Layout(_, _, _, _) | .AuthorityScope(_, _, _, _, _) | .ComptimeIf(_, _, _, _, _, _) | .ComptimeSwitch(_, _, _, _) | .ComptimeBlock(_, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .AssumeDet(_, _, _, _) | .Transact(_, _, _, _, _) | .Yield(_, _) | .ScopeMember(_, _, _, _, _, _, _, _) | .DeferClose(_, _) -> {}
+        .Val | .Assign | .While | .For | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> {}
     }
 }
 
@@ -111,12 +125,15 @@ parser_spelled_table: fn(raw: [U8], start: Int) -[]> Bool {
 // carries the block's value. A branch that only runs statements holds a
 // zero-width value; an `else if` is an `else` of no statements whose value
 // is the next `if`.
-parser_if_chain_closed: fn(value: Expr) -[]> Bool {
-    if value == .If(_, _, _, else_body, else_value, _, _) {
+parser_if_chain_closed: fn(tables: ASTTables, value: ExprNode) -[]> Bool {
+    if ast_expr_kind(tables, value) == .If {
+        if_view: ast_expr_if(tables, value)
+        else_body: if_view.else_body
+        else_value: if_view.else_value
         if else_body.len() > 0 { return true }
-        else_span: expr_source_span(else_value)
+        else_span: ast_expr_source_span(tables, else_value)
         if else_span.start == else_span.end { return false }
-        if else_value == .If(_, _, _, _, _, _, _) { return parser_if_chain_closed(else_value) }
+        if ast_expr_kind(tables, else_value) == .If { return parser_if_chain_closed(tables, else_value) }
         return true
     }
     false
@@ -124,52 +141,66 @@ parser_if_chain_closed: fn(value: Expr) -[]> Bool {
 
 // `parser_value_tails_at` for each branch of the closed `if` chain `value`,
 // whose branches are arms of a table `arms` deep.
-parser_if_chain_tails: fn(value: Expr, arms: Int, reach: ParserTailReach, raw: [U8], tails: ^[ParserValueTail]) -[]> {
-    if value == .If(_, then_body, then_value, else_body, else_value, _, _) {
-        parser_if_branch_tails(then_body, then_value, arms, reach, raw, ^tails)
-        parser_if_branch_tails(else_body, else_value, arms, reach, raw, ^tails)
+parser_if_chain_tails: fn(tables: ASTTables, value: ExprNode, arms: Int, reach: ParserTailReach, raw: [U8], tails: ^[ParserValueTail]) -[]> {
+    if ast_expr_kind(tables, value) == .If {
+        if_view: ast_expr_if(tables, value)
+        then_body: if_view.then_body
+        then_value: if_view.then_value
+        else_body: if_view.else_body
+        else_value: if_view.else_value
+        parser_if_branch_tails(tables, then_body, then_value, arms, reach, raw, ^tails)
+        parser_if_branch_tails(tables, else_body, else_value, arms, reach, raw, ^tails)
     }
 }
 
 // One branch of a closed `if` chain: a branch of statements ends one arm;
 // an `else if` continues the chain.
-parser_if_branch_tails: fn(body: [Stmt], value: Expr, arms: Int, reach: ParserTailReach, raw: [U8], tails: ^[ParserValueTail]) -[]> {
-    span: expr_source_span(value)
+parser_if_branch_tails: fn(tables: ASTTables, body: [StmtNode], value: ExprNode, arms: Int, reach: ParserTailReach, raw: [U8], tails: ^[ParserValueTail]) -[]> {
+    span: ast_expr_source_span(tables, value)
     if {
-        span.start == span.end -> parser_value_tails_at(body, arms + 1, reach, raw, ^tails)
-        body.len() == 0 -> parser_if_chain_tails(value, arms, reach, raw, ^tails)
+        span.start == span.end -> parser_value_tails_at(tables, body, arms + 1, reach, raw, ^tails)
+        body.len() == 0 -> parser_if_chain_tails(tables, value, arms, reach, raw, ^tails)
     }
 }
 
 // A value-dispatch table (not a subjectless guard or readiness table) with
 // no `else`, whose arms each only return a value, then a default
 // `return value`.
-parser_else_arm_tail: fn(table: Stmt, fallback: Stmt) -[]> ParserValueTail? {
-    if fallback == .Return(fallback_value, fallback_span) {
+parser_else_arm_tail: fn(tables: ASTTables, table: StmtNode, fallback: StmtNode) -[]> ParserValueTail? {
+    if ast_stmt_kind(tables, fallback) == .Return {
+        return_view: ast_stmt_return(tables, fallback)
+        fallback_value: return_view.value
+        fallback_span: return_view.span
         default: fallback_value ?? return None
-        if table == .Switch(subject, arms, else_body, span) {
-            if else_body != None || arms.len() == 0 || parser_is_subjectless_guard(subject, span) {
+        if ast_stmt_kind(tables, table) == .Switch {
+            switch_view: ast_stmt_switch(tables, table)
+            subject: switch_view.subject
+            arms: switch_view.arms
+            else_body: switch_view.else_body
+            span: switch_view.span
+            if else_body != None || arms.len() == 0 || parser_is_subjectless_guard(tables, tables, subject, span) {
                 return None
             }
             ^returns: [ParserArmReturn]{}
             loop arm in arms {
-                if parser_readiness_arm(arm.cond) || arm.body.len() != 1 { return None }
-                if arm.body[0] == .Return(arm_value, return_span) {
-                    if arm_value == None { return None }
-                    returns.push(ParserArmReturn{keyword: return_span.start})
+                if parser_readiness_arm(tables, arm.cond) || arm.body.len() != 1 { return None }
+                if ast_stmt_kind(tables, arm.body[0]) == .Return {
+                    arm_return: ast_stmt_return(tables, arm.body[0])
+                    if arm_return.value == None { return None }
+                    returns.push(ParserArmReturn{keyword: arm_return.span.start})
                     skip
                 }
                 return None
             }
-            return Val(ParserValueTail{kind: ParserValueTailKind.ElseArm, keyword: fallback_span.start, table: span, returns: returns, default: expr_source_span(default), value: 0, arm: false})
+            return Val(ParserValueTail{kind: ParserValueTailKind.ElseArm, keyword: fallback_span.start, table: span, returns: returns, default: ast_expr_source_span(tables, default), value: 0, arm: false})
         }
     }
     None
 }
 
 // A readiness arm reads one `(name: source)` or `(after: duration)` field.
-parser_readiness_arm: fn(cond: Expr) -[]> Bool {
-    if cond == .TupleLit(fields, _, _, _) { return fields.len() == 1 }
+parser_readiness_arm: fn(tables: ASTTables, cond: ExprNode) -[]> Bool {
+    if ast_expr_kind(tables, cond) == .TupleLit { return ast_expr_tuple_lit(tables, cond).fields.len() == 1 }
     false
 }
 

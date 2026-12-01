@@ -21,9 +21,27 @@ use jet_foundation.[
     Stmt,
     Type,
     ast_binding,
-    expr_span,
     owned_trait_codec_names,
     module_text,
+    ExprNode,
+    StmtNode,
+    ASTTables,
+    ast_add_expr_copy,
+    ast_add_expr_ident,
+    ast_add_expr_int,
+    ast_add_expr_method_call,
+    ast_add_expr_ok,
+    ast_add_expr_or_fallback,
+    ast_add_stmt_expr,
+    ast_add_stmt_val,
+    ast_add_expr_list_lit,
+    ast_over_expr_ident,
+    ast_over_expr_kind,
+    ast_over_expr_lambda,
+    ast_over_expr_method_call,
+    ast_over_expr_span,
+    ast_over_stmt_expr,
+    ast_over_stmt_kind,
 ]
 
 // The app marker of a job method.
@@ -38,7 +56,10 @@ SemaAppJob: struct {
     method: Func,
     module: ModuleID,
     wire: String,
-    retries: Expr,
+    // The `retries:` the job's marker writes; None takes the default, at
+    // the marker (`marker_span`).
+    retries: Expr?,
+    marker_span: Span,
     receiver_span: Span,
     receiver_id: Int,
     encoded: [Expr],
@@ -50,7 +71,7 @@ SemaAppJob: struct {
 // (`sema_app_mount_callback`), is checked on its own against the parameter
 // of the Core function that fills the AppEnqueue role, with whatever effects
 // its package's authority allows.
-sema_call_enqueue: fn(alias: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
+sema_call_enqueue: fn(tables: ASTTables, alias: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
     if args.len() == 0 {
         return sema_app_job_refused("it is given no closure", span, ^check.diagnostics)
     }
@@ -60,7 +81,7 @@ sema_call_enqueue: fn(alias: String, args: [CallArg], span: Span, expected: Type
     if args[0].spread || args[0].label != None {
         return sema_app_job_refused("its closure is not passed on its own", args[0].span, ^check.diagnostics)
     }
-    job: sema_app_job_call(alias, args[0].expr, program, environment, ^check) ?? return sema_live_rejected()
+    job: sema_app_job_call(tables, alias, args[0].expr, program, environment, ^check) ?? return sema_live_rejected()
     graph: program.registration_graph
     filler: sema_core_role_function(graph, "AppEnqueue") ?? {
         check.diagnostics.push(sema_missing_core_role("AppEnqueue", span))
@@ -80,20 +101,28 @@ sema_call_enqueue: fn(alias: String, args: [CallArg], span: Span, expected: Type
         return sema_live_rejected()
     }
     service_name: "__jet_job_{span.start}_service"
-    service: Expr.Copy{value: Expr.Ident{name: "self", span: job.receiver_span, id: job.receiver_id}, span: job.receiver_span, id: AST_NODE_GENERATED}
     args_name: "__jet_job_{span.start}_args"
-    statements: sema_app_job_statements(args_name, service_name, job.method, job.module, span, graph, environment)
-    name_arg: sema_app_enqueue_arg(sema_live_string(job.wire, span), params.name, span, program, environment, ^check) ?? return sema_live_rejected()
-    encoded_arg: sema_app_enqueue_arg(Expr.ListLit{elements: job.encoded, span: span, id: AST_NODE_GENERATED}, params.encoded, span, program, environment, ^check) ?? return sema_live_rejected()
-    retries_arg: sema_app_enqueue_arg(job.retries, params.retries, span, program, environment, ^check) ?? return sema_live_rejected()
+    name_arg: sema_call_http_static_read_arg(sema_app_checked_text(tables, job.wire, params.name, span, program, environment, ^check) ?? return sema_live_rejected())
+    encoded_list: ast_add_expr_list_lit(^check.tables_own, job.encoded.move(), span, AST_NODE_GENERATED)
+    encoded_arg: sema_app_enqueue_arg(tables, encoded_list, params.encoded, span, program, environment, ^check) ?? return sema_live_rejected()
+    retries_arg: sema_call_http_static_read_arg(sema_app_job_retries_checked(tables, job.retries, job.marker_span, params.retries, program, environment, ^check) ?? return sema_live_rejected())
     sema_scope_enter(^check.scopes, ^check.state, "enqueue:{span.start}")
     ^body: [TStmt]{}
-    statement: sema_stmt_check_binding(ast_binding(service_name, span, false, service, None), None, program, environment, ^check) ?? {
+    // The service's copy and the job's function are made of fresh nodes
+    // only, so they are built in the check's own tables (SemaBodyCheck
+    // `tables_own`) and checked there. The copy's `self` keeps the written
+    // receiver's node id.
+    receiver: ast_add_expr_ident(^check.tables_own, "self", job.receiver_span, job.receiver_id)
+    service: ast_add_expr_copy(^check.tables_own, receiver, job.receiver_span, AST_NODE_GENERATED)
+    held: sema_stmt_check_binding(tables, ast_binding(service_name, span, false, service, None), None, program, environment, ^check)
+    statements: sema_app_job_statements(^check.tables_own, args_name, service_name, job.method, job.module, span, graph, environment)
+    run_checked: if held != None { sema_app_mount_callback(tables, args_name, statements, params.run, span, program, environment, ^check) } else { TCallArg?{None} }
+    statement: held ?? {
         sema_single_use_leave_scope(^check)
         return sema_live_rejected()
     }
     body.push(statement)
-    run: sema_app_mount_callback(args_name, statements, params.run, span, program, environment, ^check) ?? {
+    run: run_checked ?? {
         sema_single_use_leave_scope(^check)
         return sema_live_rejected()
     }
@@ -128,8 +157,8 @@ sema_app_enqueue_params: fn(signature: Type, program: SemaProgramTables, environ
 
 // `value`, written at `span`, checked as `param_type` and passed as a
 // parameter of the AppEnqueue filler.
-sema_app_enqueue_arg: fn(value: ^^Expr, param_type: Type, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TCallArg? {
-    checked: sema_check_expression(value, Val(param_type), program, environment, ^check) ?? return None
+sema_app_enqueue_arg: fn(tables: ASTTables, value: ^^ExprNode, param_type: Type, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TCallArg? {
+    checked: sema_check_expression(tables, value, Val(param_type), program, environment, ^check) ?? return None
     Val(sema_call_http_static_tree_arg(checked, sema_http_mount_arg(value, span)))
 }
 
@@ -138,34 +167,40 @@ sema_app_enqueue_arg: fn(value: ^^Expr, param_type: Type, span: Span, program: S
 // value: service.method(a_1, …) ?? return Ok(args.__reply_err<E>(err));
 // Ok(args.__ran(value))`. A method error that doesn't encode replies
 // `__failed`, a bare failure.
-sema_app_job_statements: fn(args_name: String, service_name: String, method: Func, method_module: ModuleID, span: Span, graph: SemaRegistrationGraph, environment: SemaScopeEnvironment) -> [Stmt] {
+sema_app_job_statements: fn(tables: ^ASTTables, args_name: String, service_name: String, method: Func, method_module: ModuleID, span: Span, graph: SemaRegistrationGraph, environment: SemaScopeEnvironment) -> [StmtNode] {
     ^statements: [Stmt]{}
     reads: [loop index in 1..<method.params.len() {
         local_name: "{args_name}_{index}"
         param: sema_type_resolve_declared(graph, method.params[index].ty, method_module)
-        decoded: sema_app_remote_method_call(args_name, "__take", [Type]{param}, [CallArg]{sema_http_mount_arg(Expr.Int{value: index - 1, span: span, width: None, raw: None, id: AST_NODE_GENERATED}, span)}, span)
-        statements.push(Stmt.Val{binding: ast_binding(local_name, span, false, decoded, None)})
-        sema_http_mount_arg(sema_app_remote_ident(local_name, span), span)
+        taken: ast_add_expr_int(^tables, index - 1, span, None, None, AST_NODE_GENERATED)
+        decoded: sema_app_remote_method_call(^tables, args_name, "__take", [Type]{param}, [CallArg]{sema_http_mount_arg(taken, span)}, span)
+        statements.push(ast_add_stmt_val(^tables, ast_binding(local_name, span, false, decoded, None)))
+        sema_http_mount_arg(sema_app_remote_ident(^tables, local_name, span), span)
     }]
-    invocation: Expr.MethodCall{receiver: sema_app_remote_ident(service_name, span), method: "{method.name}", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: reads, id: AST_NODE_GENERATED}
+    service_ident: sema_app_remote_ident(^tables, service_name, span)
+    invocation: ast_add_expr_method_call(^tables, service_ident, "{method.name}", span, [Type]{}, [Type]{}, reads, AST_NODE_GENERATED)
     declared: sema_type_resolve_declared(graph, method.return_type ?? Type.Named{name: "Unit"}, method_module)
     value_name: "{args_name}_value"
     value_type: if {
         declared == .Result(ok, failure) -> {
             encodes: sema_type_bound_satisfied(graph, failure, "Encode", environment.module_identity) == (Val(true))
             reply: if encodes { "__reply_err" } else { "__failed" }
-            failed: sema_app_remote_method_call(args_name, reply, [Type]{failure}, [CallArg]{sema_http_mount_arg(sema_app_remote_ident("err", span), span)}, span)
-            settled: Expr.OrFallback{value: invocation, fallback: OrFallback.Return{value: Val(Expr.Ok{value: failed, span: span, id: AST_NODE_GENERATED}), span: span}, is_option: false, span: span, id: AST_NODE_GENERATED}
-            statements.push(Stmt.Val{binding: ast_binding(value_name, span, false, settled, None)})
+            err_ident: sema_app_remote_ident(^tables, "err", span)
+            failed: sema_app_remote_method_call(^tables, args_name, reply, [Type]{failure}, [CallArg]{sema_http_mount_arg(err_ident, span)}, span)
+            or_fallback_fallback: OrFallback.Return{value: Val(ast_add_expr_ok(^tables, failed, span, AST_NODE_GENERATED)), span: span}
+            settled: ast_add_expr_or_fallback(^tables, invocation, or_fallback_fallback, false, span, AST_NODE_GENERATED)
+            statements.push(ast_add_stmt_val(^tables, ast_binding(value_name, span, false, settled, None)))
             ok
         }
         else -> {
-            statements.push(Stmt.Val{binding: ast_binding(value_name, span, false, invocation, None)})
+            statements.push(ast_add_stmt_val(^tables, ast_binding(value_name, span, false, invocation, None)))
             declared
         }
     }
-    ran: sema_app_remote_method_call(args_name, "__ran", [Type]{value_type}, [CallArg]{sema_http_mount_arg(sema_app_remote_ident(value_name, span), span)}, span)
-    statements.push(Stmt.Expr{expr: Expr.Ok{value: ran, span: span, id: AST_NODE_GENERATED}})
+    value_ident: sema_app_remote_ident(^tables, value_name, span)
+    ran: sema_app_remote_method_call(^tables, args_name, "__ran", [Type]{value_type}, [CallArg]{sema_http_mount_arg(value_ident, span)}, span)
+    expr_expr: ast_add_expr_ok(^tables, ran, span, AST_NODE_GENERATED)
+    statements.push(ast_add_stmt_expr(^tables, expr_expr))
     statements
 }
 
@@ -184,17 +219,19 @@ sema_app_job_not_one: fn(found: String, at: Span, diagnostics: ^[Diagnostic]) ->
 
 // The closure `expression` given to `enqueue`, which must take no
 // parameters and be one call, `self.method(args)` (sema_app_job_method).
-sema_app_job_call: fn(alias: String, expression: Expr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaAppJob? {
-    span: expr_span(expression)
-    if expression == .Lambda(lambda, _) {
+sema_app_job_call: fn(tables: ASTTables, alias: String, expression: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaAppJob? {
+    span: ast_over_expr_span(tables, check.tables_own, expression)
+    if ast_over_expr_kind(tables, check.tables_own, expression) == .Lambda {
+        lambda_view: ast_over_expr_lambda(tables, check.tables_own, expression)
+        lambda: lambda_view.lambda
         if lambda.params.len() != 0 {
             return sema_app_job_not_one("its closure takes parameters", span, ^check.diagnostics)
         }
-        if lambda.body == .Expr(value) { return sema_app_job_method(alias, value, span, program, environment, ^check) }
+        if lambda.body == .Expr(value) { return sema_app_job_method(tables, alias, value, span, program, environment, ^check) }
         if lambda.body == .Block(statements) {
             if statements.len() == 1 {
-                if statements[0] == .Expr(value) {
-                    return sema_app_job_method(alias, value, span, program, environment, ^check)
+                if ast_over_stmt_kind(tables, check.tables_own, statements[0]) == .Expr {
+                    return sema_app_job_method(tables, alias, ast_over_stmt_expr(tables, check.tables_own, statements[0]).expr, span, program, environment, ^check)
                 }
             }
         }
@@ -205,21 +242,32 @@ sema_app_job_call: fn(alias: String, expression: Expr, program: SemaProgramTable
 
 // The closure's one call, which must be a method call without type
 // arguments on `self`, in a method of a service.
-sema_app_job_method: fn(alias: String, call: Expr, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaAppJob? {
-    if call == .MethodCall(receiver, method, method_span, owner_type_args, type_args, args, _) {
+sema_app_job_method: fn(tables: ASTTables, alias: String, call: ExprNode, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaAppJob? {
+    if ast_over_expr_kind(tables, check.tables_own, call) == .MethodCall {
+        method_call_view: ast_over_expr_method_call(tables, check.tables_own, call)
+        receiver: method_call_view.receiver
+        method: method_call_view.method
+        method_span: method_call_view.method_span
+        owner_type_args: method_call_view.owner_type_args
+        type_args: method_call_view.type_args
+        args: method_call_view.args
         if owner_type_args.len() != 0 || type_args.len() != 0 {
             return sema_app_job_not_one("its call has type arguments", method_span, ^check.diagnostics)
         }
         ^on_self: false
         ^receiver_span: method_span
         ^receiver_id: AST_NODE_GENERATED
-        if receiver == .Ident(written, at, id) {
+        if ast_over_expr_kind(tables, check.tables_own, receiver) == .Ident {
+            ident_view: ast_over_expr_ident(tables, check.tables_own, receiver)
+            written: ident_view.name.move()
+            at: ident_view.span
+            id: ident_view.id
             on_self = written == "self"
             receiver_span = at
             receiver_id = id
         }
         if !on_self {
-            return sema_app_job_not_one("its call of `{method}` is not on `self`", expr_span(receiver), ^check.diagnostics)
+            return sema_app_job_not_one("its call of `{method}` is not on `self`", ast_over_expr_span(tables, check.tables_own, receiver), ^check.diagnostics)
         }
         index: sema_scope_resolve_index(check.scopes, "self") ?? return sema_app_job_not_one("it is not in a method of a service, so no `self` names one", receiver_span, ^check.diagnostics)
         held: sema_scope_binding_type(environment, check.scopes, index) ?? return None
@@ -284,16 +332,24 @@ sema_app_job_endpoint: fn(alias: String, service: Type, method: String, method_s
         if missing != "" {
             return sema_app_job_not_one("parameter `{declaration.params[index].name}` of `{service_name}.{method}` has the type {sema_type_show_quoted(param)}, which isn't `{missing}`", argument.span, ^check.diagnostics)
         }
-        encoded.push(sema_live_module_call(alias, arg_member, [Type]{param}, [CallArg]{sema_live_arg(argument.expr, argument.span)}, argument.span))  // copy: the written call keeps its argument
+        encoded.push(sema_live_module_call(^check.tables_own, alias, arg_member, [Type]{param}, [CallArg]{sema_live_arg(argument.expr, argument.span)}, argument.span))  // copy: the written call keeps its argument
     }
-    Val(SemaAppJob{method: declaration, module: service_module, wire: "{module_text(graph.module_table, service_module)}.{service_name}.{method}", retries: sema_app_job_retries(marker), receiver_span: receiver_span, receiver_id: receiver_id, encoded: encoded})
+    Val(SemaAppJob{method: declaration, module: service_module, wire: "{module_text(graph.module_table, service_module)}.{service_name}.{method}", retries: sema_app_job_retries(marker), marker_span: marker.span, receiver_span: receiver_span, receiver_id: receiver_id, encoded: encoded})
 }
 
-// The retries a job's `#App.Job` marker writes as `retries:`, else the
-// default.
-sema_app_job_retries: fn(marker: Marker) -> Expr {
+// The retries a job's `#App.Job` marker writes as `retries:`; None when it
+// writes none, for the default.
+sema_app_job_retries: fn(marker: Marker) -> ExprNode? {
     if sema_app_marker_arg_at(marker, "retries", 0) == .Val(at) {
-        if marker.args[at] == .Expr(value) { return value.copy() }  // copy: the marker keeps its argument
+        if marker.args[at] == .Expr(value) { return Val(value.copy()) }  // copy: the marker keeps its argument
     }
-    Expr.Int{value: SEMA_APP_JOB_RETRIES, span: marker.span, width: None, raw: None, id: AST_NODE_GENERATED}
+    None
+}
+
+// A job's retries checked as `expected`: the `retries:` its marker writes
+// (`written`), else the default, built in the check's own tables at the
+// marker (`marker_span`).
+sema_app_job_retries_checked: fn(tables: ASTTables, written: ExprNode?, marker_span: Span, expected: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    if written == .Val(value) { return sema_check_expression(tables, value, Val(expected), program, environment, ^check) }
+    sema_app_checked_int(tables, SEMA_APP_JOB_RETRIES, expected, marker_span, program, environment, ^check)
 }

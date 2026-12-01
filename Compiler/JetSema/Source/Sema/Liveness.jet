@@ -19,6 +19,11 @@ use {
         CompilerThreads,
         Diagnostic,
         FnBody,
+        ASTTables,
+        ast_expr_enum_lit,
+        ast_expr_field,
+        ast_expr_ident,
+        ast_expr_kind,
         Func,
         Program,
         Span,
@@ -249,7 +254,7 @@ sema_liveness_ignored: fn(name: String) -> Bool {
     name == "" || name.starts_with("_") || name.starts_with("__jet_")
 }
 
-sema_liveness_is_root: fn(function: Func, is_entry: Bool) -> Bool {
+sema_liveness_is_root: fn(tables: ASTTables, function: Func, is_entry: Bool) -> Bool {
     if sema_function_is_build_entry(function) { return true }
     if function.name == "dev" && function.params.len() == 1 {
         if function.params[0].ty == .Named(name) {
@@ -258,7 +263,7 @@ sema_liveness_is_root: fn(function: Func, is_entry: Bool) -> Bool {
     }
     // A `#Export(c)` function is called by its C symbol, which no Jet
     // reference records.
-    if function.is_job || function.web_marker == .Val(.WasmExport) || sema_function_is_guest_export(function) {
+    if function.is_job || function.web_marker == .Val(.WasmExport) || sema_function_is_guest_export(tables, function) {
         return true
     }
     // A declared `impl Source -> Target` is used by the fallible calls whose
@@ -321,7 +326,7 @@ sema_liveness_structure: fn(graph: SemaRegistrationGraph, modules: [SemaGraphMod
             }
             // A runtime binding is the jet.runtime interface's member: Core,
             // not the runtime package, calls a `priv` one (#6615).
-            if sema_liveness_is_root(function.declaration, is_entry) || sema_guest_runtime_binding(module_row.package_identity, function.declaration) {
+            if sema_liveness_is_root(module_row.program.tables, function.declaration, is_entry) || sema_guest_runtime_binding(module_row.program.tables, module_row.package_identity, function.declaration) {
                 skip
             }
             sema_liveness_add_candidate(^candidates, symbol.id, SemaLivenessCandidate{module_index: module_index, body: function.declaration.span, package_identity: module_row.package_identity, private: symbol.visibility == 0})
@@ -1052,7 +1057,7 @@ sema_liveness_member_uses_range: fn(graph: SemaRegistrationGraph, modules: [Sema
                 sema_liveness_type_names(ty, ^uses.read_types)
                 sema_liveness_type_names(ty, ^uses.built_types)
             }
-            loop site in comptime_walk_identifiers(constant.declaration.value) {
+            loop site in comptime_walk_identifiers(module_row.program.tables, module_row.program.tables, constant.declaration.value) {
                 leaf: sema_call_reflection_leaf_name(site.name)
                 ^_: name_intern(^uses.read_types, leaf)
                 ^_: name_intern(^uses.built_types, leaf)
@@ -1064,11 +1069,15 @@ sema_liveness_member_uses_range: fn(graph: SemaRegistrationGraph, modules: [Sema
             if item == .ModuleAlias(alias) {
                 loop arg in alias.args {
                     if arg == .Value(value, _) {
-                        if value == .Field(base, member, _, _) && base == .Ident(enum_name, _, _) {
-                            sema_liveness_note_case(^uses, enum_name, member)
+                        if ast_expr_kind(module_row.program.tables, value) == .Field {
+                            field_view: ast_expr_field(module_row.program.tables, value)
+                            if ast_expr_kind(module_row.program.tables, field_view.base) == .Ident {
+                                sema_liveness_note_case(^uses, ast_expr_ident(module_row.program.tables, field_view.base).name, field_view.member)
+                            }
                         }
-                        if value == .EnumLit(enum_name, variant, _, _, _, _, _) {
-                            sema_liveness_note_case(^uses, enum_name, variant)
+                        if ast_expr_kind(module_row.program.tables, value) == .EnumLit {
+                            enum_lit: ast_expr_enum_lit(module_row.program.tables, value)
+                            sema_liveness_note_case(^uses, enum_lit.type_name, enum_lit.variant)
                         }
                     }
                 }

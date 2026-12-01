@@ -15,13 +15,16 @@ use {
         SEMA_PRELUDE_ERROR_PROGRAM,
         SEMA_PRELUDE_ERROR_SOURCE,
         SEMA_PRELUDE_MARKER_DECLS,
+        SEMA_PRELUDE_MARKER_TABLES,
         SEMA_PRELUDE_RULE_LINE_STARTS,
         SEMA_PRELUDE_RULE_PROGRAM,
         SEMA_PRELUDE_RULE_SOURCE,
         SEMA_PRELUDE_TAGS,
         SEMA_UNITS_CATALOG,
+        SEMA_UNITS_CATALOG_TABLES,
         sema_derive_builtin_providers,
-        sema_marker_module_prelude_decls,
+        sema_marker_module_prelude_program,
+        sema_marker_module_prelude_rows,
         sema_marker_module_prelude_tags,
         sema_marker_rules_applied_row,
         sema_prelude_text_error,
@@ -29,6 +32,7 @@ use {
         sema_registration_original_error_program,
         sema_registration_rule_program,
         sema_units_catalog_read,
+        sema_units_catalog_tables,
     ]
 }
 
@@ -40,17 +44,19 @@ prelude_build_rows_same: fn<T: Encode>(built: T, read: T, what: String) {
     }
 }
 
-// The marker declarations parse to the stored rows, and each one's
-// applied-rule row, read from the parsed declaration, is the marker row the
-// registration table holds for it, in the same order.
+// The marker declarations and the AST tables they index parse to the stored
+// rows, and each one's applied-rule row, read from the parsed declaration, is
+// the marker row the registration table holds for it, in the same order.
 #Test("the build-time marker rows equal the marker source read now") {
-    declarations: sema_marker_module_prelude_decls() !! panic("{err.file}: {err.message}")
+    marker_program: sema_marker_module_prelude_program() !! panic("{err.file}: {err.message}")
+    declarations: sema_marker_module_prelude_rows(marker_program.items)
     assert(declarations.len() > 20, "Prelude/Markers.jet declares no markers")
     prelude_build_rows_same(SEMA_PRELUDE_MARKER_DECLS, declarations, "marker declarations")
+    prelude_build_rows_same(SEMA_PRELUDE_MARKER_TABLES, marker_program.tables, "marker AST tables")
     rules: registration_marker_rules()
     assert_eq(rules.len(), declarations.len())
     loop index in 0..<declarations.len() {
-        row: sema_marker_rules_applied_row(declarations[index], MARKER_SOURCE) ?? panic("`#{declarations[index].name}` reads no applied-rule row")
+        row: sema_marker_rules_applied_row(marker_program.tables, declarations[index], MARKER_SOURCE) ?? panic("`#{declarations[index].name}` reads no applied-rule row")
         prelude_build_rows_same(rules[index], row, "`#{row.name}` rule row")
     }
 }
@@ -90,6 +96,8 @@ prelude_build_rows_same: fn<T: Encode>(built: T, read: T, what: String) {
     catalog: sema_units_catalog_read() !! panic("{err.file}: {err.message}")
     assert_eq(catalog.len(), 34)
     prelude_build_rows_same(SEMA_UNITS_CATALOG, catalog, "unit catalog")
+    catalog_tables: sema_units_catalog_tables() !! panic("{err.file}: {err.message}")
+    prelude_build_rows_same(SEMA_UNITS_CATALOG_TABLES, catalog_tables, "unit catalog AST tables")
 }
 
 // A Prelude text that does not parse is its reader's error, naming the file

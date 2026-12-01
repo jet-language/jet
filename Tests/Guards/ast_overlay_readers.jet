@@ -1,0 +1,49 @@
+use ao_files: core.files
+
+// A check reads the nodes it builds and the module's nodes they wrap through
+// the pair (`tables`, `own`) (JetFoundation AST/Overlay.jet), with
+// the `ast_over_` twin of each one-node reader. A reader added to Nodes.jet
+// or Views.jet without its twin leaves such a check no way to read that
+// node, so every one-node reader there needs its twin in Overlay.jet.
+// ast_call_close_end has none: a built call has no close row, so it is read
+// from the base only.
+AO_DIR: "Compiler/JetFoundation/Source/AST"
+
+AO_READER_FILES: [String]{"Nodes.jet", "Views.jet"}
+
+AO_NO_TWIN: [String]{"ast_call_close_end"}
+
+// The reader `line` declares when it is a top-level function whose first
+// parameter is one file's tables, or None.
+ao_reader: fn(line: String) -[]> String? {
+    if !line.contains(": fn(tables: ASTTables, ") && !line.contains(": fn(_tables: ASTTables, ") { return None }
+    name: line.split(": fn(").to_list()[0]
+    if name == "" || name.contains(" ") { return None }
+    Val(name)
+}
+
+// The twin of reader `name`: `ast_over_` and the name without its `ast_`.
+ao_twin: fn(name: String) -[]> String {
+    bare: name.removeprefix("ast_")
+    "ast_over_{bare}"
+}
+
+#Test("ast_overlay_readers") {
+    guards_enter_root()
+    overlay: ao_files.read("{AO_DIR}/Overlay.jet") !! panic("read Overlay.jet: {err}")
+    ^missing: [String]{}
+    loop file in AO_READER_FILES {
+        text: ao_files.read("{AO_DIR}/{file}") !! panic("read {file}: {err}")
+        loop line in text.lines() {
+            reader: ao_reader(line)
+            if reader == .Val(name) && !AO_NO_TWIN.contains(name) {
+                twin: ao_twin(name)
+                if !overlay.contains("\n{twin}: fn(tables: ASTTables, own: ASTTables, ") { missing.push("{file}: {name}") }
+            }
+        }
+    }
+    assert_eq(missing.join("\n"), "")
+    assert((ao_reader("ast_expr_kind: fn(_tables: ASTTables, node: ExprNode) -> ASTExprKind {{") ?? "") == "ast_expr_kind")
+    assert(ao_reader("    ast_expr_kind(tables, node)") == None)
+    assert(ao_twin("expr_source_end") == "ast_over_expr_source_end")
+}

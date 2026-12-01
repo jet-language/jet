@@ -1,6 +1,6 @@
 // Freeze provenance and frozen-write checks over the production ownership state.
 use {
-    jet_foundation.[AST_NODE_GENERATED, AccessConvention, Diagnostic, Expr, Span, Symbol, SymbolKind, Type, expr_span, module_none, symbol_key_text, symbol_local_keys, symbol_local_keys_intern]
+    jet_foundation.[AST_NODE_GENERATED, AccessConvention, Diagnostic, Span, Symbol, SymbolKind, Type, ast_add_expr_field, ast_add_expr_ident, ast_expr_span, ast_tables, module_none, symbol_key_text, symbol_local_keys, symbol_local_keys_intern]
     jet_sema.[SemaOwnershipFreezeSite, sema_ownership_declare_binding, sema_ownership_fork, sema_ownership_fork_apply, sema_ownership_fork_base, sema_ownership_fork_close, sema_ownership_fork_path, sema_ownership_fork_rollback, sema_ownership_frozen_expr_site, sema_ownership_frozen_for_key, sema_ownership_join_paths, sema_ownership_note_undo, sema_ownership_path_join, sema_ownership_reject_frozen_write, sema_ownership_state_init, sema_ownership_state_snapshot, sema_scope_declare_local, sema_scope_init]
 }
 
@@ -17,13 +17,14 @@ run: fn() {
     sema_ownership_declare_binding(state, symbol, false)
     site: SemaOwnershipFreezeSite{span: Span{start: 10, end: 16}, line: 3, column: 5}
     state.declarations[0].frozen_site = Val(site)
-    source: Expr.Ident{name: "snapshot", span: Span{start: 20, end: 28}, id: AST_NODE_GENERATED}
-    projected: Expr.Field{base: source, member: "value", span: Span{start: 20, end: 34}, id: AST_NODE_GENERATED}
-    if sema_ownership_frozen_expr_site(state, projected, scopes) != Val(site) {
+    ^tables: ast_tables()
+    source: ast_add_expr_ident(^tables, "snapshot", Span{start: 20, end: 28}, AST_NODE_GENERATED)
+    projected: ast_add_expr_field(^tables, source.move(), "value", Span{start: 20, end: 34}, AST_NODE_GENERATED)
+    if sema_ownership_frozen_expr_site(tables, state, projected, scopes) != Val(site) {
         panic("a projected place lost its freeze provenance")
     }
     ^diagnostics: [Diagnostic]{}
-    if !sema_ownership_reject_frozen_write(state, projected, "be edited", expr_span(projected), scopes, diagnostics) {
+    if !sema_ownership_reject_frozen_write(tables, state, projected, "be edited", ast_expr_span(tables, projected), scopes, diagnostics) {
         panic("a frozen place accepted a write")
     }
     if diagnostics.len() != 1 || diagnostics[0].code != "E1113" || !diagnostics[0].what.contains("line 3, column 5") {

@@ -19,7 +19,6 @@ use jet_foundation.[
     DeclID,
     Diagnostic,
     EffectRowEntry,
-    Expr,
     MARKER_CONTEXT_KEY,
     Marker,
     MarkerCallArg,
@@ -29,7 +28,11 @@ use jet_foundation.[
     SymbolID,
     SymbolKind,
     Type,
-    expr_span,
+    ExprNode,
+    ASTTables,
+    ast_over_expr_ident,
+    ast_over_expr_kind,
+    ast_over_expr_span,
 ]
 
 // The names of the context's own fields and of `context.get`, which a key
@@ -273,17 +276,20 @@ sema_context_root: fn(root: String, root_span: Span, program: SemaProgramTables,
 // and a `#Memo` key holds the value (Effects/Checks.jet
 // sema_effect_context_reach), compared by the type's equality.
 // Unhandled unless the receiver names the task context (sema_context_root).
-sema_context_get: fn(receiver: Expr, method: String, method_span: Span, args: [CallArg], expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
+sema_context_get: fn(tables: ASTTables, receiver: ExprNode, method: String, method_span: Span, args: [CallArg], expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
     unhandled: SemaDirectSpecialCheck{handled: false, value: None}
     ^root: ""
     ^root_span: Span{start: 0, end: 0}
-    if receiver == .Ident(name, name_span, _) {
+    if ast_over_expr_kind(tables, check.tables_own, receiver) == .Ident {
+        ident_view: ast_over_expr_ident(tables, check.tables_own, receiver)
+        name: ident_view.name
+        name_span: ident_view.span
         root = name
         root_span = name_span
     }
     if root == "" || !sema_context_root(root, root_span, program, environment, ^check) { return unhandled }
     failed: SemaDirectSpecialCheck{handled: true, value: None}
-    span: Span{start: expr_span(receiver).start, end: method_span.end}
+    span: Span{start: ast_over_expr_span(tables, check.tables_own, receiver).start, end: method_span.end}
     if method != "get" {
         check.diagnostics.push(sema_error("E0302", method_span, "`context` has no method `{method}`", "the task context reads its fields as `context.<field>` and a package's keys as `context.get(key)`", "write `context.get(key)` for a `#ContextKey` constant"))
         return failed
@@ -293,7 +299,7 @@ sema_context_get: fn(receiver: Expr, method: String, method_span: Span, args: [C
         return failed
     }
     ^name: ""
-    if args[0].expr == .Ident(written, _, _) { name = written }
+    if ast_over_expr_kind(tables, check.tables_own, args[0].expr) == .Ident { name = ast_over_expr_ident(tables, check.tables_own, args[0].expr).name }
     resolved: if name == "" { SemaContextKey?{None} } else { sema_context_key_resolve(name, program, environment, check) }
     found: resolved ?? {
         // A constant whose value is still being computed while building has
@@ -301,13 +307,13 @@ sema_context_get: fn(receiver: Expr, method: String, method_span: Span, args: [C
         // the wait, and the check runs again once the value lands
         // (sema_check_comptime_function).
         if name != "" && sema_context_key_waits(name, program, environment, check) {
-            ^_: sema_check_expression(args[0].expr, None, program, environment, ^check)
+            ^_: sema_check_expression(tables, args[0].expr, None, program, environment, ^check)
             return failed
         }
-        check.diagnostics.push(sema_error("E0761", expr_span(args[0].expr), "`context.get` needs a context key", "only a constant declared with `#ContextKey` names a context value", "declare a snake_case key such as `#ContextKey frame_index: 0` and pass its name"))
+        check.diagnostics.push(sema_error("E0761", ast_over_expr_span(tables, check.tables_own, args[0].expr), "`context.get` needs a context key", "only a constant declared with `#ContextKey` names a context value", "declare a snake_case key such as `#ContextKey frame_index: 0` and pass its name"))
         return failed
     }
-    default: sema_check_expression(args[0].expr, None, program, environment, ^check) ?? return failed
+    default: sema_check_expression(tables, args[0].expr, None, program, environment, ^check) ?? return failed
     if !sema_effect_record_intrinsic_effects(program, environment, ^check, "context.get", span, [EffectRowEntry]{}) {
         return failed
     }

@@ -31,6 +31,11 @@ use {
         diagnostic_from_registry,
         diagnostic_with_structured_edit,
         owned_trait_auto_derive_marker,
+        ExprNode,
+        ast_add_expr_enum_lit,
+        ast_add_expr_list_lit,
+        ast_add_expr_unit,
+        ast_add_stmt_expr,
     ]
     jet_lexer.[
         TOKEN_BANG,
@@ -73,7 +78,7 @@ ParsedMarkerGroup: struct {
     span: Span,
 }
 
-parser_marker_expression: fn(marker: Marker, index: Int) -> Expr? {
+parser_marker_expression: fn(marker: Marker, index: Int) -> ExprNode? {
     if index < 0 || index >= marker.args.len() { return None }
     if marker.args[index] == {
         .Expr(value) -> Val(value)
@@ -181,7 +186,9 @@ parser_parse_marker_check: fn(state: ^JetParserState, value: ^StructDef, declara
     }
     end: Span{start: method.span.end, end: method.span.end}
     method.return_type = Val(Type.Result{ok: Type.Option{inner: Type.Named{name: "CompilerRejection"}}, err: Type.Named{name: "Err"}})
-    method.body.push(Stmt.Expr{expr: Expr.EnumLit{type_name: "", variant: "None", variant_span: Val(end), args: [EnumLitArg]{}, leading_dot: false, span: end, id: parser_node_id(^state)}})
+    enum_lit_id: parser_node_id(^state)
+    expr_expr: ast_add_expr_enum_lit(^state.ast[0], "", "None", Val(end), [EnumLitArg]{}, false, end, enum_lit_id)
+    method.body.push(ast_add_stmt_expr(^state.ast[0], expr_expr))
     method.marker_check = true
     declaration.check = Val(method.name_span)
     value.methods.push(method)
@@ -350,8 +357,10 @@ parser_parse_derive_impl: fn(state: ^JetParserState, modifiers: ParsedItemModifi
         parser_add_error(^state, parser_cover(modifiers.start_span, start.span), "`impl {name}.Derive` is written with markers or `priv`", "a derive is as visible as the trait `{name}`, and its template is all it declares", "remove what is written before `impl`")
     }
     parser_expect(^state, TOKEN_LBRACE, "`{{` to open the `impl {name}.Derive` body")
-    sites: Expr.EnumLit{type_name: "", variant: "Type", variant_span: Val(name_token.span), args: [EnumLitArg]{}, leading_dot: true, span: name_token.span, id: parser_node_id(^state)}
-    setting: MarkerDeclParam{name: "$sites", name_span: name_token.span, ty: None, value: Val(Expr.ListLit{elements: [Expr]{sites}, span: name_token.span, id: parser_node_id(^state)}), variadic: false}
+    enum_lit_id: parser_node_id(^state)
+    sites: ast_add_expr_enum_lit(^state.ast[0], "", "Type", Val(name_token.span), [EnumLitArg]{}, true, name_token.span, enum_lit_id)
+    list_lit_id: parser_node_id(^state)
+    setting: MarkerDeclParam{name: "$sites", name_span: name_token.span, ty: None, value: Val(ast_add_expr_list_lit(^state.ast[0], [Expr]{sites}, name_token.span, list_lit_id)), variadic: false}
     ^declaration: MarkerDecl{name: name, name_span: name_token.span, params: [MarkerDeclParam]{setting}, body: None, is_derive: true, span: start.span}
     loop parser_current_kind(^state) != TOKEN_RBRACE && parser_current_kind(^state) != TOKEN_EOF && !parser_aborting(^state) {
         parser_skip_semicolons(^state)
@@ -731,7 +740,8 @@ parser_parse_marker_required_arg: fn(state: ^JetParserState, args: ^[MarkerCallA
     if !condition {
         parser_add_error_code(^state, "E0391", span, "`#run {{ … }}` is used as a marker value this compiler does not decide while building", "today only a `#Pre` or `#Post` condition is decided while building, for each call", "write `#Pre(#run {{ condition }}, \"message\")` or `#Post(#run {{ condition }}, \"message\")`, or drop `#run`")
     }
-    args.push(MarkerCallArg.Expr{value: Expr.Unit{span: span, id: parser_node_id(^state)}})
+    unit_id: parser_node_id(^state)
+    args.push(MarkerCallArg.Expr{value: ast_add_expr_unit(^state.ast[0], span, unit_id)})
     false
 }
 

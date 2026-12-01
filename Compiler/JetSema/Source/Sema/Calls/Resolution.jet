@@ -32,6 +32,7 @@ use jet_foundation.[
     ModuleID,
     type_name,
     module_text,
+    ASTTables,
 ]
 
 SemaCallFacts: struct {
@@ -485,19 +486,19 @@ sema_call_method_receiver_candidate_type: fn(candidate: SemaCallMethodCandidate)
     sema_call_method_receiver_type(candidate.signature, candidate.receiver_offset)
 }
 
-sema_call_direct_shape_matches: fn(target: SemaCallDirectTarget, name: String, args: [CallArg], span: Span) -> Bool {
+sema_call_direct_shape_matches: fn(tables: ASTTables, own: ASTTables, target: SemaCallDirectTarget, name: String, args: [CallArg], span: Span) -> Bool {
     ^probe: [CallArg]{}
     loop arg in args { probe.push(arg.copy()) }
     ^probe_diagnostics: [Diagnostic]{}
-    sema_call_bind_direct(name, target.signature, ^probe, span, ^probe_diagnostics) != None
+    sema_call_bind_direct(tables, own, name, target.signature, ^probe, span, ^probe_diagnostics) != None
 }
 
-sema_call_resolve_direct_candidates: fn(name: String, args: [CallArg], candidates: [SemaCallDirectTarget], span: Span, diagnostics: ^[Diagnostic]) -> SemaCallDirectTarget? {
+sema_call_resolve_direct_candidates: fn(tables: ASTTables, own: ASTTables, name: String, args: [CallArg], candidates: [SemaCallDirectTarget], span: Span, diagnostics: ^[Diagnostic]) -> SemaCallDirectTarget? {
     if candidates.len() == 0 {
         diagnostics.push(sema_call_unknown_function(name, span))
         return None
     }
-    shape_matches: [loop candidate in candidates if sema_call_direct_shape_matches(candidate, name, args, span) { candidate }]
+    shape_matches: [loop candidate in candidates if sema_call_direct_shape_matches(tables, own, candidate, name, args, span) { candidate }]
     if {
         shape_matches.len() == 1 -> Val(shape_matches[0])
         shape_matches.len() > 1 -> {
@@ -512,14 +513,14 @@ sema_call_resolve_direct_candidates: fn(name: String, args: [CallArg], candidate
     }
 }
 
-sema_call_method_shape_matches: fn(candidate: SemaCallMethodCandidate, method: String, args: [CallArg], span: Span) -> Bool {
+sema_call_method_shape_matches: fn(tables: ASTTables, own: ASTTables, candidate: SemaCallMethodCandidate, method: String, args: [CallArg], span: Span) -> Bool {
     ^probe: [CallArg]{}
     loop arg in args { probe.push(arg.copy()) }
     ^probe_diagnostics: [Diagnostic]{}
-    sema_call_bind_method(method, candidate.signature, candidate.receiver_offset, ^probe, span, ^probe_diagnostics) != None
+    sema_call_bind_method(tables, own, method, candidate.signature, candidate.receiver_offset, ^probe, span, ^probe_diagnostics) != None
 }
 
-sema_call_resolve_method: fn(receiver_type: Type, method: String, args: [CallArg], span: Span, candidates: [SemaCallMethodCandidate], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaCallMethodCandidate? {
+sema_call_resolve_method: fn(tables: ASTTables, receiver_type: Type, method: String, args: [CallArg], span: Span, candidates: [SemaCallMethodCandidate], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaCallMethodCandidate? {
     ^receiver_matches: [Int]{}
     loop (index, candidate) in candidates {
         if candidate.method.name == method {
@@ -533,7 +534,7 @@ sema_call_resolve_method: fn(receiver_type: Type, method: String, args: [CallArg
         check.diagnostics.push(sema_call_missing_method_diagnostic(receiver_type, method, args.len(), span, environment, program))
         return None
     }
-    shape_matches: [loop index in receiver_matches if sema_call_method_shape_matches(candidates[index], method, args, span) { index }]
+    shape_matches: [loop index in receiver_matches if sema_call_method_shape_matches(tables, check.tables_own, candidates[index], method, args, span) { index }]
     if {
         shape_matches.len() == 1 -> Val(candidates[shape_matches[0]])
         shape_matches.len() > 1 -> {

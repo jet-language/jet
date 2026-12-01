@@ -8,7 +8,6 @@ use {
     jet_foundation.[
         effect_vocabulary_view_count,
         symbol_builtin_keys,
-        AST_NODE_GENERATED,
         AccessConvention,
         CORE_SOURCE_OWNED_ROWS,
         CODABLE_TAG,
@@ -106,7 +105,6 @@ use {
         core_source_owns_type,
         core_identity_is,
         CORE_BUILTINS_MODULE,
-        expr_span,
         core_bare_source_module,
         ir_runtime_handle_row,
         ir_native_provider_handle_row,
@@ -165,6 +163,17 @@ use {
         TCompilerBuiltin,
         foundation_byte_text,
         jet_target_machine_hosted,
+        ExprNode,
+        StmtNode,
+        ASTTables,
+        ast_expr_bool,
+        ast_expr_enum_lit,
+        ast_expr_ident,
+        ast_expr_kind,
+        ast_expr_span,
+        ast_over_expr_kind,
+        ast_over_expr_paren,
+        ast_over_expr_str,
     ]
     jet_codec.[BodyCodecIn]
     jet_parser.[
@@ -865,6 +874,15 @@ SemaRegistrationModule: struct {
     // (CoreBodies.jet sema_core_bodies_unread).
     derive_captures: [SemaDeriveCapture]{[SemaDeriveCapture]{}},
     derive_unread: Int{0},
+    // The templates other modules wrote (a Prelude derive provider) copied
+    // into this module's tables, each once, with the count of the
+    // expansions that read those copies (Derives.jet SemaDeriveImports),
+    // and the same two counts of its declared markers' rule expansions,
+    // which copy their templates into a chunk of their own
+    // (UserTemplates.jet sema_user_rule_expand_module).
+    derive_imports: SemaDeriveImports{SemaDeriveImports{}},
+    template_imports: Int{0},
+    template_expansions: Int{0},
     // The record of the plans of the grammars this Core module declares,
     // as the Core library's check took them (CoreBodies.jet
     // sema_core_grammar_capture), at most one, which its bodies file holds.
@@ -949,6 +967,9 @@ SemaBuildFacts: struct {
     // Package site), as written and, after sema_marker_package_check, bound
     // to their declarations; their spans are in `package_manifest`.
     package_markers: [Marker]{[Marker]{}},
+    // The AST tables of each package marker's own parse, by position in
+    // `package_markers`: the tables its argument nodes index.
+    package_marker_tables: [ASTTables]{[ASTTables]{}},
     package_manifest: String{""},
     // The device permissions the package's `purposes:` gives a purpose
     // for, by key; a call that needs another one fails the build
@@ -1022,12 +1043,15 @@ SemaLookupCounters: struct {
     scope_compares: Atomic<Int>,
 }
 
-// The counts of a SemaLookupCounters at one moment.
+// The counts of a SemaLookupCounters at one moment, with the modules'
+// template imports and expansions (SemaRegistrationModule.derive_imports).
 SemaLookupCounts: struct {
     module_lookups: Int,
     name_lookups: Int,
     scope_lookups: Int,
     scope_compares: Int,
+    template_imports: Int{0},
+    template_expansions: Int{0},
 }
 
 // What the program tables' registration graph stands for. A Program graph is
@@ -1759,8 +1783,8 @@ sema_registration_extern_parameters: fn(function: ExternFn, module_id: ModuleID,
     parameters
 }
 
-sema_registration_function_signature: fn(func: Func, raw_protocol_return: Bool, owner_key: String, fallback_source_file: String, fallback_source_origin: SemaSourceOrigin, source_segments: [SemaSourceSegment]) -> Type {
-    projected: sema_function_symbol_type(func, raw_protocol_return, owner_key, fallback_source_file, fallback_source_origin, source_segments)
+sema_registration_function_signature: fn(tables: ASTTables, func: Func, raw_protocol_return: Bool, owner_key: String, fallback_source_file: String, fallback_source_origin: SemaSourceOrigin, source_segments: [SemaSourceSegment]) -> Type {
+    projected: sema_function_symbol_type(tables, tables, func, raw_protocol_return, owner_key, fallback_source_file, fallback_source_origin, source_segments)
     if func.declared_effects == None { return projected }
     if projected == {
         .Fn(params, ret, _, contract, metadata, provenance) -> Type.Fn{params: params, ret: ret, effect_bound: func.declared_effects, param_contract: contract, call_metadata: metadata, return_view_provenance: provenance}
@@ -1990,7 +2014,7 @@ sema_registration_enum_header: fn(definition: EnumDef) -> EnumDef {
 
 // Canonical body of a registered function or method: reads the program item
 // in place when the registration row stores only a header (`item_index >= 0`).
-sema_registration_function_body: fn(module_row: SemaRegistrationModule, function: SemaRegistrationFunction) -> [Stmt] {
+sema_registration_function_body: fn(module_row: SemaRegistrationModule, function: SemaRegistrationFunction) -> [StmtNode] {
     if function.declaration.body.len() > 0 { return function.declaration.body }
     index: function.item_index
     if index >= 0 && index < module_row.program.items.len() {
@@ -2083,14 +2107,14 @@ sema_registration_function_with_body: fn(module_row: SemaRegistrationModule, fun
     updated
 }
 
-sema_registration_function: fn(func: Func, raw_protocol_return: Bool, module_id: ModuleID, module_identity: String, owner: SymbolID?, symbols: ^SymbolTable, fallback_source_file: String, fallback_source_origin: SemaSourceOrigin, source_segments: [SemaSourceSegment], diagnostics: ^[Diagnostic], keep_body: Bool{true}, item_index: Int{-1}, method_index: Int{-1}, trait_block_index: Int{-1}) -> SemaRegistrationFunction {
+sema_registration_function: fn(tables: ASTTables, func: Func, raw_protocol_return: Bool, module_id: ModuleID, module_identity: String, owner: SymbolID?, symbols: ^SymbolTable, fallback_source_file: String, fallback_source_origin: SemaSourceOrigin, source_segments: [SemaSourceSegment], diagnostics: ^[Diagnostic], keep_body: Bool{true}, item_index: Int{-1}, method_index: Int{-1}, trait_block_index: Int{-1}) -> SemaRegistrationFunction {
     owner_key: if owner == .Val(value) { symbol_table_key(symbols, value) } else { "" }
     symbol_kind: SymbolKind.Function
     symbol_id_value: symbol_mint(^symbols, symbol_kind, module_identity, owner_key, func.name)
     // The interned key itself: the parameters' owner and the signature share
     // it, so the run holds one copy of each function key.
     key: symbol_table_key(symbols, symbol_id_value)
-    signature: sema_registration_function_signature(func, raw_protocol_return, key, fallback_source_file, fallback_source_origin, source_segments)
+    signature: sema_registration_function_signature(tables, func, raw_protocol_return, key, fallback_source_file, fallback_source_origin, source_segments)
     visibility: if owner == None { sema_registration_item_visibility(module_id, func.name, func.is_pub, func.is_package_pub) } else { sema_registration_visibility(func.is_pub, func.is_package_pub) }
     symbol: Symbol{
         id: symbol_id_value,
@@ -2116,8 +2140,9 @@ sema_registration_function: fn(func: Func, raw_protocol_return: Bool, module_id:
         metadata: sema_registration_signature_metadata(signature)
         if metadata == .Val(row) {
             loop (index, parameter) in func.params {
-                if parameter.default != None && (index >= row.defaults.len() || row.defaults[index] == None) {
-                    diagnostics.push(sema_error("E0003", expr_span(parameter.default ?? Expr.Unit{span: parameter.name_span, id: AST_NODE_GENERATED}), "a callable default has no stable source identity", "default expressions are resolved by their owning declaration, parameter index, and span", "preserve the declaration's FunctionDefaultRef metadata"))
+                default: parameter.default ?? skip
+                if index >= row.defaults.len() || row.defaults[index] == None {
+                    diagnostics.push(sema_error("E0003", ast_expr_span(tables, default), "a callable default has no stable source identity", "default expressions are resolved by their owning declaration, parameter index, and span", "preserve the declaration's FunctionDefaultRef metadata"))
                 }
             }
         }
@@ -2833,7 +2858,7 @@ sema_registration_enum_variants: fn(definition: EnumDef, module_identity: String
     variants
 }
 
-sema_registration_trait_method_signature: fn(method: TraitMethodSig, raw_protocol_return: Bool, owner_key: String, fallback_source_file: String, fallback_source_origin: SemaSourceOrigin, source_segments: [SemaSourceSegment]) -> Type {
+sema_registration_trait_method_signature: fn(tables: ASTTables, method: TraitMethodSig, raw_protocol_return: Bool, owner_key: String, fallback_source_file: String, fallback_source_origin: SemaSourceOrigin, source_segments: [SemaSourceSegment]) -> Type {
     ^params: [Type]{}
     ^names: [String]{}
     ^defaults: [FunctionDefaultRef?]{}
@@ -2856,7 +2881,8 @@ sema_registration_trait_method_signature: fn(method: TraitMethodSig, raw_protoco
         if label != "" || parameter.zone != ParamZone.Either { has_contract = true }
         if parameter.default == {
             .Val(expression) -> {
-                defaults.push(Val(FunctionDefaultRef{source_file: sema_source_file_at(source_segments, fallback_source_file, fallback_source_origin, expr_span(expression)), owner_key: owner_key, parameter_index: index, span: expr_span(expression)}))
+                span: ast_expr_span(tables, expression)
+                defaults.push(Val(FunctionDefaultRef{source_file: sema_source_file_at(source_segments, fallback_source_file, fallback_source_origin, span), owner_key: owner_key, parameter_index: index, span: span}))
             }
             .None -> defaults.push(None)
         }
@@ -2872,7 +2898,7 @@ sema_registration_trait_method_signature: fn(method: TraitMethodSig, raw_protoco
     Type.Fn{params: params, ret: Val(return_type), effect_bound: effect_bound, param_contract: param_contract, call_metadata: metadata, return_view_provenance: sema_signature_view_provenance(method.return_view_provenance, method.declared_return_view_provenance, method.return_type)}
 }
 
-sema_registration_trait_method: fn(method: TraitMethodSig, module_identity: String, module_name: String, owner: Symbol, symbols: ^SymbolTable, fallback_source_file: String, fallback_source_origin: SemaSourceOrigin, source_segments: [SemaSourceSegment]) -> SemaRegistrationTraitMethod {
+sema_registration_trait_method: fn(tables: ASTTables, method: TraitMethodSig, module_identity: String, module_name: String, owner: Symbol, symbols: ^SymbolTable, fallback_source_file: String, fallback_source_origin: SemaSourceOrigin, source_segments: [SemaSourceSegment]) -> SemaRegistrationTraitMethod {
     // An owned trait's declaration holds the trait's builtin id
     // (sema_registration_trait_symbol), outside the module's own range, which
     // is all a prepared module's table holds; its key is the builtin one.
@@ -2881,7 +2907,7 @@ sema_registration_trait_method: fn(method: TraitMethodSig, module_identity: Stri
     key: symbol_table_key(symbols, id)
     // A protocol ABI trait's own method signature is raw at dispatch, for
     // trait-bound and trait-object method calls alike.
-    signature: sema_registration_trait_method_signature(method, sema_raw_protocol_trait(Val(owner.name)), key, fallback_source_file, fallback_source_origin, source_segments)
+    signature: sema_registration_trait_method_signature(tables, method, sema_raw_protocol_trait(Val(owner.name)), key, fallback_source_file, fallback_source_origin, source_segments)
     ^parameters: [SemaRegistrationParameter]{}
     metadata: sema_registration_signature_metadata(signature) ?? FunctionCallMetadata{names: [String]{}, defaults: [FunctionDefaultRef?]{}, variadic: [Bool]{}, conventions: [AccessConvention]{}, policies: CallablePolicyChain{policies: [CallablePolicy]{}}}
     loop (index, parameter) in method.params {
@@ -2942,7 +2968,7 @@ sema_registration_item_trait_blocks: fn(item: Item) -> [TraitImplBlock] {
 
 // `module_id` is the declaring module, `module_identity` its identity text,
 // which the nominal's symbol keys spell, and `module_name` its module name.
-sema_registration_nominal: fn(item: Item, module_id: ModuleID, module_identity: String, module_name: String, symbols: ^SymbolTable, fallback_source_file: String, fallback_source_origin: SemaSourceOrigin, source_segments: [SemaSourceSegment], diagnostics: ^[Diagnostic], item_index: Int{-1}) -> SemaRegistrationNominal? {
+sema_registration_nominal: fn(tables: ASTTables, item: Item, module_id: ModuleID, module_identity: String, module_name: String, symbols: ^SymbolTable, fallback_source_file: String, fallback_source_origin: SemaSourceOrigin, source_segments: [SemaSourceSegment], diagnostics: ^[Diagnostic], item_index: Int{-1}) -> SemaRegistrationNominal? {
     if item == {
         .Struct(definition) -> {
             ty: sema_registration_nominal_type(definition.name, definition.type_params)
@@ -2951,7 +2977,7 @@ sema_registration_nominal: fn(item: Item, module_id: ModuleID, module_identity: 
             generic_params: sema_registration_generic_params(definition.type_params, key, module_id, ^diagnostics)
             ^methods: [SemaRegistrationFunction]{}
             loop method_index in 0..<definition.methods.len() {
-                methods.push(sema_registration_function(definition.methods[method_index], false, module_id, module_identity, Val(symbol.id), ^symbols, fallback_source_file, fallback_source_origin, source_segments, ^diagnostics, item_index < 0, item_index, method_index, -1))
+                methods.push(sema_registration_function(tables, definition.methods[method_index], false, module_id, module_identity, Val(symbol.id), ^symbols, fallback_source_file, fallback_source_origin, source_segments, ^diagnostics, item_index < 0, item_index, method_index, -1))
             }
             trait_methods: [SemaRegistrationTraitMethod]{}
             loop block_index in 0..<definition.trait_impls.len() {
@@ -2959,7 +2985,7 @@ sema_registration_nominal: fn(item: Item, module_id: ModuleID, module_identity: 
                 loop method_index in 0..<block.methods.len() {
                     method: block.methods[method_index]
                     hook_owner: sema_registration_operator_owner(symbol.id, ^symbols, module_identity, ty, Val(block.trait_name), block.operator_rhs)
-                    methods.push(sema_registration_function(method, sema_raw_protocol_function_return(Val(block.trait_name), block.compiler_generated, method), module_id, module_identity, Val(hook_owner), ^symbols, fallback_source_file, fallback_source_origin, source_segments, ^diagnostics, item_index < 0, item_index, method_index, block_index))
+                    methods.push(sema_registration_function(tables, method, sema_raw_protocol_function_return(Val(block.trait_name), block.compiler_generated, method), module_id, module_identity, Val(hook_owner), ^symbols, fallback_source_file, fallback_source_origin, source_segments, ^diagnostics, item_index < 0, item_index, method_index, block_index))
                 }
             }
             Val(SemaRegistrationNominal{symbol: symbol, kind: SemaRegistrationNominalKind.Struct, source: SemaRegistrationNominalSource.SourceAST{value: Item.Struct{value: sema_registration_struct_header(definition)}}, ty: ty, identity_key: sema_registration_identity_key(module_identity, ty), generic_params: generic_params, fields: sema_registration_struct_fields(definition, module_identity, symbol, ^symbols, ^diagnostics), variants: [SemaRegistrationVariant]{}, methods: methods, trait_methods: trait_methods, compiler_owned: definition.compiler_builtin_error, generated_provenance: if definition.compiler_builtin_error { Val(sema_registration_compiler_owned_default_err_provenance()) } else { None }})
@@ -2971,7 +2997,7 @@ sema_registration_nominal: fn(item: Item, module_id: ModuleID, module_identity: 
             generic_params: sema_registration_generic_params(definition.type_params, key, module_id, ^diagnostics)
             ^methods: [SemaRegistrationFunction]{}
             loop method_index in 0..<definition.methods.len() {
-                methods.push(sema_registration_function(definition.methods[method_index], false, module_id, module_identity, Val(symbol.id), ^symbols, fallback_source_file, fallback_source_origin, source_segments, ^diagnostics, item_index < 0, item_index, method_index, -1))
+                methods.push(sema_registration_function(tables, definition.methods[method_index], false, module_id, module_identity, Val(symbol.id), ^symbols, fallback_source_file, fallback_source_origin, source_segments, ^diagnostics, item_index < 0, item_index, method_index, -1))
             }
             trait_methods: [SemaRegistrationTraitMethod]{}
             loop block_index in 0..<definition.trait_impls.len() {
@@ -2979,7 +3005,7 @@ sema_registration_nominal: fn(item: Item, module_id: ModuleID, module_identity: 
                 loop method_index in 0..<block.methods.len() {
                     method: block.methods[method_index]
                     hook_owner: sema_registration_operator_owner(symbol.id, ^symbols, module_identity, ty, Val(block.trait_name), block.operator_rhs)
-                    methods.push(sema_registration_function(method, sema_raw_protocol_function_return(Val(block.trait_name), block.compiler_generated, method), module_id, module_identity, Val(hook_owner), ^symbols, fallback_source_file, fallback_source_origin, source_segments, ^diagnostics, item_index < 0, item_index, method_index, block_index))
+                    methods.push(sema_registration_function(tables, method, sema_raw_protocol_function_return(Val(block.trait_name), block.compiler_generated, method), module_id, module_identity, Val(hook_owner), ^symbols, fallback_source_file, fallback_source_origin, source_segments, ^diagnostics, item_index < 0, item_index, method_index, block_index))
                 }
             }
             Val(SemaRegistrationNominal{symbol: symbol, kind: SemaRegistrationNominalKind.Enum, source: SemaRegistrationNominalSource.SourceAST{value: Item.Enum{value: sema_registration_enum_header(definition)}}, ty: ty, identity_key: sema_registration_identity_key(module_identity, ty), generic_params: generic_params, fields: [SemaRegistrationField]{}, variants: sema_registration_enum_variants(definition, module_identity, symbol, ^symbols, ^diagnostics), methods: methods, trait_methods: trait_methods, compiler_owned: false, generated_provenance: None, is_open: sema_registration_has_open_marker(definition.type_markers)})
@@ -3000,7 +3026,7 @@ sema_registration_nominal: fn(item: Item, module_id: ModuleID, module_identity: 
         .Trait(definition) -> {
             ty: Type.Named{name: definition.name}
             symbol: sema_registration_trait_symbol(module_id, module_identity, module_name, ^symbols, definition.name, definition.name_span, sema_registration_item_visibility(module_id, definition.name, definition.is_pub, definition.is_package_pub))
-            trait_methods: [loop method in definition.methods { sema_registration_trait_method(method, module_identity, module_name, symbol, ^symbols, fallback_source_file, fallback_source_origin, source_segments) }]
+            trait_methods: [loop method in definition.methods { sema_registration_trait_method(tables, method, module_identity, module_name, symbol, ^symbols, fallback_source_file, fallback_source_origin, source_segments) }]
             Val(SemaRegistrationNominal{symbol: symbol, kind: SemaRegistrationNominalKind.Trait, source: SemaRegistrationNominalSource.SourceAST{value: item}, ty: ty, identity_key: sema_registration_identity_key(module_identity, ty), generic_params: [SemaRegistrationGenericParam]{}, fields: [SemaRegistrationField]{}, variants: [SemaRegistrationVariant]{}, methods: [SemaRegistrationFunction]{}, trait_methods: trait_methods, compiler_owned: false, generated_provenance: None})
         }
         .Tag(definition) -> {
@@ -3527,14 +3553,14 @@ sema_registration_add_root: fn(module_row: ^SemaRegistrationModule, module_text_
     }
     if !sema_registration_value_type_rules(module_row, item, ^diagnostics) { return false }
     function: if item == {
-        .Func(value) -> Val(sema_registration_function(value, false, module_row.module_identity, module_text_value, None, ^symbols, source_file, source_origin, source_segments, ^diagnostics, item_index < 0, item_index))
+        .Func(value) -> Val(sema_registration_function(module_row.program.tables, value, false, module_row.module_identity, module_text_value, None, ^symbols, source_file, source_origin, source_segments, ^diagnostics, item_index < 0, item_index))
         .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> None
     }
     symbol: if function == {
         Val(value) -> Symbol{id: value.symbol.id, kind: value.symbol.kind, name: value.symbol.name, module_identity: value.symbol.module_identity, owner: value.symbol.owner, span: value.symbol.span, ty: Val(value.signature), visibility: value.symbol.visibility}
         None -> sema_registration_root_symbol(item, module_row.module_identity, module_text_value, module_row.module_name, ^symbols, source_file, source_origin, source_segments, diagnostics) ?? return false
     }
-    nominal: sema_registration_nominal(item, module_row.module_identity, module_text_value, module_row.module_name, ^symbols, source_file, source_origin, source_segments, ^diagnostics, item_index)
+    nominal: sema_registration_nominal(module_row.program.tables, item, module_row.module_identity, module_text_value, module_row.module_name, ^symbols, source_file, source_origin, source_segments, ^diagnostics, item_index)
     declaration_id: sema_registration_set_symbol_position(^module_row, name, module_row.symbols.len())
     loop module_row.declaration_rows.len() <= declaration_id { module_row.declaration_rows.push(-1) }
     module_row.declaration_rows[declaration_id] = module_row.declarations.len()
@@ -3795,7 +3821,7 @@ sema_registration_impl: fn(module_row: SemaRegistrationModule, module_text_value
         SemaRegistrationAssociatedType{symbol: associated_symbol, declaration: declaration.copy(), ty: declaration.ty}
     }]
     hook_owner: sema_registration_operator_owner(owner_id, ^symbols, module_text_value, target_type, definition.trait_name, definition.operator_rhs)
-    ^methods: [loop method_index in 0..<definition.methods.len() { sema_registration_function(definition.methods[method_index], sema_raw_protocol_function_return(definition.trait_name, false, definition.methods[method_index]), module_row.module_identity, module_text_value, Val(hook_owner), ^symbols, module_row.source_file, module_row.source_origin, module_row.source_segments, ^diagnostics, item_index < 0, item_index, method_index, -1) }]
+    ^methods: [loop method_index in 0..<definition.methods.len() { sema_registration_function(module_row.program.tables, definition.methods[method_index], sema_raw_protocol_function_return(definition.trait_name, false, definition.methods[method_index]), module_row.module_identity, module_text_value, Val(hook_owner), ^symbols, module_row.source_file, module_row.source_origin, module_row.source_segments, ^diagnostics, item_index < 0, item_index, method_index, -1) }]
     // A conditional impl's methods carry its bounds. A list that does not
     // name a resolved type's parameters is E0003 and the impl applies as an
     // unconditional one. The type another package member declares resolves
@@ -4220,7 +4246,7 @@ sema_registration_foreign_handle_close_key: fn(module_row: SemaRegistrationModul
 // `settings` are its package's declared settings (sema_build_facts_settings_at),
 // which module arguments may read. `codecs` are the codecs the graph gives the
 // types its declarations hold (sema_derive_foreign_codecs).
-sema_registration_prepare_module_row: fn(input: ^^SemaRegistrationModuleInput, module_text_value: String, symbols: ^SymbolTable, templates: [SemaGenericModuleSource], policies: [UserPolicyDecl], settings: [SemaBuildSetting], codecs: SemaCodecNames, reported: ^[Diagnostic]) -> SemaRegistrationModule {
+sema_registration_prepare_module_row: fn(input: ^^SemaRegistrationModuleInput, module_text_value: String, symbols: ^SymbolTable, templates: [SemaGenericModuleImport], policies: [UserPolicyDecl], settings: [SemaBuildSetting], codecs: SemaCodecNames, reported: ^[Diagnostic]) -> SemaRegistrationModule {
     ^diagnostics: [Diagnostic]{}
     ^owned: input.move()
     ^module_row: SemaRegistrationModule{
@@ -4307,7 +4333,7 @@ sema_registration_prepare_module_row: fn(input: ^^SemaRegistrationModuleInput, m
     sema_generic_modules_expand(^module_row.program, module_row.module_identity, module_text_value, templates, settings)
     // Ordered multi-head declarations fold into one ordinary enum pattern
     // table before inline lifting and registration see the items.
-    sema_head_patterns_fold_items(^module_row.program.items, ^diagnostics)
+    sema_head_patterns_fold_items(^module_row.program.tables, ^module_row.program.items, ^diagnostics)
     // Inline modules give their members one lifted identity
     // (types beside the module, top-level member functions by member name)
     // and resolve `module.f(...)` and `use module.[f]` before registration.
@@ -4320,7 +4346,7 @@ sema_registration_prepare_module_row: fn(input: ^^SemaRegistrationModuleInput, m
     sema_marker_rules_validate_allow(module_row.program, ^diagnostics)
     // Root `#loop` declarations expand first, so every
     // generated impl, conversion, and test registers as a written item.
-    sema_derive_expand_template_loops(^module_row.program.items, owned.loop_values.move(), owned.loop_values_pending, module_is_core(module_row.module_identity), ^diagnostics)
+    sema_derive_expand_template_loops(^module_row.program.tables, ^module_row.program.items, owned.loop_values.move(), owned.loop_values_pending, module_is_core(module_row.module_identity), ^diagnostics)
     // A grammar binding gives way to the types, rule and token enums its
     // plan describes (GrammarItems.jet), before the enums are numbered. The
     // Core library's check, which keeps a Core module's derive expansions,
@@ -4330,7 +4356,7 @@ sema_registration_prepare_module_row: fn(input: ^^SemaRegistrationModuleInput, m
     sema_grammar_items_expand(^module_row.program, owned.grammar_plans.move(), ^diagnostics)
     // A number family's impl becomes one impl per standard size, after the
     // root `#loop`s so a family impl one generates expands too.
-    module_row.program.items = sema_derive_expand_family_impls(module_row.program.items.move(), module_row.program.imports, ^diagnostics)
+    module_row.program.items = sema_derive_expand_family_impls(^module_row.program.tables, module_row.program.items.move(), module_row.program.imports, ^diagnostics)
     // Each `protocol` becomes its generated `.Client`/`.Server` handle types
     // and transition methods before any declaration is registered.
     sema_protocols_expand(^module_row.program.items, ^diagnostics)
@@ -4350,39 +4376,39 @@ sema_registration_prepare_module_row: fn(input: ^^SemaRegistrationModuleInput, m
     sema_patchable_expand(^module_row.program.items)
     // Each struct's `validate { … }` block becomes its
     // generated `T.validate(value)` before any declaration is registered.
-    sema_validate_blocks(module_row.program.tables, ^module_row.program.items, ^diagnostics)
+    sema_validate_blocks(^module_row.program.tables, ^module_row.program.items, ^diagnostics)
     // A `#Layout(U8)` enum gains its `to_int` and `from_int` methods
     // (EnumNumbers.jet).
-    sema_enum_numbers_expand(^module_row.program.items, module_row.source, ^diagnostics)
+    sema_enum_numbers_expand(module_row.program.tables, ^module_row.program.items, module_row.source, ^diagnostics)
     // `#As` sits on one stored field of a struct (E1129, E1131), read
     // before the computed fields become getters.
     sema_registration_as_fields(module_row.program.items, ^diagnostics)
     // Each computed field becomes its generated getter method, which a
     // read of the field calls.
-    sema_derive_computed_getters(^module_row.program.items)
+    sema_derive_computed_getters(^module_row.program.tables, ^module_row.program.items)
     // Declared conversions register once per module and become
     // their checked conversion routines before any declaration is resolved.
-    sema_error_conversion_items(^module_row.program.items, ^module_row.program.rule_facts, module_row.namespace_refs, ^diagnostics)
+    sema_error_conversion_items(^module_row.program.tables, ^module_row.program.items, ^module_row.program.rule_facts, module_row.namespace_refs, ^diagnostics)
     // Selected built-in capabilities expand from the Prelude
     // derive templates into compiler-generated trait blocks before any
     // declaration, impl, or known-time value is registered. The Core
     // library's check keeps a Core module's template expansions; a compile
     // bound to that Core takes them in place of expanding.
     ^derive_memo: owned.derive_memo.move()
-    sema_derive_expand_builtin_items_with(^module_row.program.items, ^diagnostics, ^derive_memo)
+    sema_derive_expand_builtin_items_with(^module_row.program.tables, ^module_row.program.items, ^diagnostics, ^derive_memo, ^module_row.derive_imports)
     module_row.derive_unread = derive_memo.unread
     sema_derive_memo_capture(derive_memo.move(), ^module_row.derive_captures)
     // Explicit and structurally selected codecs
     // enter as ordinary generated `impl T.Encode`/`impl T.Decode` items.
-    sema_serde_expand_builtin_items(^module_row.program.items, codecs)
+    sema_serde_expand_builtin_items(^module_row.program.tables, ^module_row.program.items, codecs)
     // A user type that holds itself and a Clock gains its generated fork
     // function, the copy that forks each Clock it holds (ForkMethods.jet).
     if !module_is_core(module_row.module_identity) {
-        sema_fork_methods_expand(^module_row.program.items)
+        sema_fork_methods_expand(^module_row.program.tables, ^module_row.program.items)
     }
     // S62 delegation and default bodies become written impl methods
     // before registration (TraitImpls.jet).
-    sema_trait_impls_synthesize(^module_row.program.items, ^module_row.trait_defaults_unread)
+    sema_trait_impls_synthesize(^module_row.program.tables, ^module_row.program.items, ^module_row.trait_defaults_unread)
     // A return type naming a fallible alias is written as its expansion.
     sema_registration_expand_fallible_aliases(^module_row.program.items)
     // A `Self` written in an impl method's signature names the impl's type.
@@ -4403,11 +4429,11 @@ sema_registration_prepare_module_row: fn(input: ^^SemaRegistrationModuleInput, m
     module_row.program.items = items.move()
     // (E2408, E2415): serde field markers and anonymous-union decode shapes
     // are checked on the registered items, after the trait registry is built.
-    sema_registration_serde_items(module_row.program.items, ^diagnostics)
+    sema_registration_serde_items(module_row.program.tables, module_row.program.items, ^diagnostics)
     sema_registration_codable_options(module_row.program.items, ^diagnostics)
     // The `#CLI` items are checked on the registered items, after struct
     // registration.
-    sema_registration_cli_items(module_row.program.items, ^diagnostics)
+    sema_registration_cli_items(module_row.program.tables, module_row.program.items, ^diagnostics)
     // Only foreign-handle rows change; every other row is read in place (a
     // copied row would carry its whole source declaration).
     loop nominal_index in 0..<module_row.nominals.len() {
@@ -4726,7 +4752,7 @@ SemaRegistrationPrepareJob: struct {
     // The module's reserved symbol range, which its preparation interns
     // into.
     symbols: SymbolKeys,
-    templates: [SemaGenericModuleSource],
+    templates: [SemaGenericModuleImport],
     policies: [UserPolicyDecl],
     settings: [SemaBuildSetting],
     codecs: SemaCodecNames,
@@ -4893,7 +4919,7 @@ SemaRegistrationCLIFieldKind: enum {
 // methods and bound members are commands with one namespace (E1344), read-only
 // receivers (E1347), and callable shapes (E1345), and are not allowed on a
 // Codable struct (E1346).
-sema_registration_cli_items: fn(items: [Item], diagnostics: ^[Diagnostic]) {
+sema_registration_cli_items: fn(tables: ASTTables, items: [Item], diagnostics: ^[Diagnostic]) {
     loop item in items {
         if item == .Struct(definition) {
             ^cli: false
@@ -4919,7 +4945,7 @@ sema_registration_cli_items: fn(items: [Item], diagnostics: ^[Diagnostic]) {
             // Each short option in `short_names`, the field that selects it at its id.
             ^short_names: name_table_sized(8)
             ^short_fields: [String]{""}
-            if sema_registration_cli_standard(definition.type_markers) {
+            if sema_registration_cli_standard(tables, definition.type_markers) {
                 loop name in ([String]{"verbose", "quiet", "color", "version"}) {
                     ^_: name_intern(^seen_flags, name)
                 }
@@ -4932,19 +4958,19 @@ sema_registration_cli_items: fn(items: [Item], diagnostics: ^[Diagnostic]) {
                     skip
                 }
                 flag_only: sema_registration_cli_arg_option(field.serde_markers, "flag_only")
-                if flag_only == .Val(value) && sema_registration_cli_true(value) && kind != SemaRegistrationCLIFieldKind.RequiredOption {
-                    diagnostics.push(sema_error("E1309", expr_span(value), "`#Arg(flag_only: true)` on `{field.name}` has nothing to opt out of", "`flag_only: true` keeps a required value field off bare positional input. Bool fields, optional fields (`T?`), and fields with a `{{expr}}` default already stay flag-only.", "remove `flag_only: true`, or make the field a required scalar without a `{{expr}}` default"))
+                if flag_only == .Val(value) && sema_registration_cli_true(tables, value) && kind != SemaRegistrationCLIFieldKind.RequiredOption {
+                    diagnostics.push(sema_error("E1309", ast_expr_span(tables, value), "`#Arg(flag_only: true)` on `{field.name}` has nothing to opt out of", "`flag_only: true` keeps a required value field off bare positional input. Bool fields, optional fields (`T?`), and fields with a `{{expr}}` default already stay flag-only.", "remove `flag_only: true`, or make the field a required scalar without a `{{expr}}` default"))
                 }
-                flag: sema_checked_field_shape_names(definition, field).args
+                flag: sema_checked_field_shape_names(tables, tables, definition, field).args
                 known_flags: name_count(seen_flags)
                 if name_index(name_intern(^seen_flags, flag)) < known_flags {
                     diagnostics.push(sema_error("E1306", field.name_span, "two `#[CLI]` fields both derive the flag `--{flag}`", "every field needs a distinct `--flag`; generated commands reserve `--help`, `--allow`, and `--deny`.", "rename the colliding field or choose a non-reserved flag name."))
                 }
-                sema_registration_cli_short_name(field, ^short_names, ^short_fields, ^diagnostics)
+                sema_registration_cli_short_name(tables, field, ^short_names, ^short_fields, ^diagnostics)
                 if kind == SemaRegistrationCLIFieldKind.Flag {
                     env_option: sema_registration_cli_arg_option(field.serde_markers, "env")
-                    if env_option == .Val(value) && sema_registration_cli_literal(value) != None {
-                        diagnostics.push(sema_registration_e1319("Arg(env:)", field.name, "a `Bool` command field is a presence flag, while `env:` lowers to a value option.", "remove `env:`, or use it on an `Int`, `Float`, `String`, `Path`, or optional value field", expr_span(value)))
+                    if env_option == .Val(value) && sema_registration_cli_literal(tables, tables, value) != None {
+                        diagnostics.push(sema_registration_e1319("Arg(env:)", field.name, "a `Bool` command field is a presence flag, while `env:` lowers to a value option.", "remove `env:`, or use it on an `Int`, `Float`, `String`, `Path`, or optional value field", ast_expr_span(tables, value)))
                     }
                 }
             }
@@ -4965,7 +4991,7 @@ sema_registration_cli_items: fn(items: [Item], diagnostics: ^[Diagnostic]) {
                 if receiver == .Val(self_param) && self_param.convention != AccessConvention.Read {
                     diagnostics.push(sema_error("E1347", self_param.name_span, "a CLI method receiver must be read-only", "shared root flags are parsed into one program value and command dispatch must not mutate that value.", "change the receiver to read-only `self`"))
                 }
-                sema_registration_cli_callable_params(function, command, None, ^diagnostics)
+                sema_registration_cli_callable_params(tables, function, command, None, ^diagnostics)
             }
             loop binding in definition.cli_bindings {
                 command_count += 1
@@ -4977,11 +5003,11 @@ sema_registration_cli_items: fn(items: [Item], diagnostics: ^[Diagnostic]) {
                 if foreign_marker {
                     diagnostics.push(sema_registration_e1345(binding.name, binding.name_span, "a callable member accepts `#Doc`, but field-only CLI markers do not apply to bindings"))
                 }
-                target: sema_registration_cli_binding_target(items, binding.target) ?? {
-                    diagnostics.push(sema_registration_e1345(binding.name, expr_span(binding.target), "the binding target must be a function declared in the same program module"))
+                target: sema_registration_cli_binding_target(tables, items, binding.target) ?? {
+                    diagnostics.push(sema_registration_e1345(binding.name, ast_expr_span(tables, binding.target), "the binding target must be a function declared in the same program module"))
                     skip
                 }
-                sema_registration_cli_callable_params(target, binding.name, Val(definition.name), ^diagnostics)
+                sema_registration_cli_callable_params(tables, target, binding.name, Val(definition.name), ^diagnostics)
             }
             ^codable: false
             loop derive_item in definition.derives {
@@ -5026,10 +5052,10 @@ sema_registration_as_marker: fn(markers: [Marker]) -> Span? {
 
 // E1318: the field's `#Arg(short:)`, when it is one literal string, is one
 // ASCII letter that no earlier field (or the standard pack) already selects.
-sema_registration_cli_short_name: fn(field: Field, short_names: ^NameTable, short_fields: ^[String], diagnostics: ^[Diagnostic]) {
+sema_registration_cli_short_name: fn(tables: ASTTables, field: Field, short_names: ^NameTable, short_fields: ^[String], diagnostics: ^[Diagnostic]) {
     value: sema_registration_cli_arg_option(field.serde_markers, "short") ?? return
-    short: sema_registration_cli_literal(value) ?? return
-    span: expr_span(value)
+    short: sema_registration_cli_literal(tables, tables, value) ?? return
+    span: ast_expr_span(tables, value)
     bytes: short.bytes()
     ^letter: false
     if bytes.len() == 1 {
@@ -5075,7 +5101,7 @@ sema_registration_cli_command_word: fn(command: String, span: Span, seen_flags: 
 // A command takes the shared program struct at most once, first and read-only
 // (bound members only), and otherwise only scalar or optional scalar,
 // non-variadic parameters with literal defaults.
-sema_registration_cli_callable_params: fn(function: Func, command: String, shared_type: String?, diagnostics: ^[Diagnostic]) {
+sema_registration_cli_callable_params: fn(tables: ASTTables, function: Func, command: String, shared_type: String?, diagnostics: ^[Diagnostic]) {
     ^shared_slots: [Int]{}
     if shared_type == .Val(shared_name) {
         loop (index, param) in function.params {
@@ -5106,18 +5132,18 @@ sema_registration_cli_callable_params: fn(function: Func, command: String, share
         if !sema_registration_cli_field_mapped(param.ty) {
             diagnostics.push(sema_registration_e1345(command, param.ty_span, "every command parameter must be a CLI scalar or optional scalar"))
         }
-        if param.default == .Val(default) && !sema_registration_cli_literal_default(default) {
+        if param.default == .Val(default) && !sema_registration_cli_literal_default(tables, default) {
             diagnostics.push(sema_registration_e1345(command, param.name_span, "a command default must be a CLI compile-time scalar value"))
         }
     }
 }
 
 // A literal Int, Float, Bool or String, under any parentheses.
-sema_registration_cli_literal_default: fn(expr: Expr) -> Bool {
-    current: sema_registration_cli_without_parens(expr)
-    if current == {
-        .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Str(_, _, _) -> true
-        .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
+sema_registration_cli_literal_default: fn(tables: ASTTables, expr: ExprNode) -> Bool {
+    current: sema_registration_cli_without_parens(tables, tables, expr)
+    if ast_expr_kind(tables, current) == {
+        .Int | .Float | .Bool | .Str -> true
+        .StrMatchLit | .BinMatchLit | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
     }
 }
 
@@ -5131,9 +5157,11 @@ sema_registration_cli_named_leaf: fn(ty: Type) -> String? {
 }
 
 // The module function a bound CLI member names.
-sema_registration_cli_binding_target: fn(items: [Item], target: Expr) -> Func? {
-    current: sema_registration_cli_without_parens(target)
-    if current == .Ident(name, _, _) {
+sema_registration_cli_binding_target: fn(tables: ASTTables, items: [Item], target: ExprNode) -> Func? {
+    current: sema_registration_cli_without_parens(tables, tables, target)
+    if ast_expr_kind(tables, current) == .Ident {
+        ident_view: ast_expr_ident(tables, current)
+        name: ident_view.name.move()
         loop item in items {
             if item == .Func(function) && function.name == name { return Val(function) }
         }
@@ -5141,10 +5169,11 @@ sema_registration_cli_binding_target: fn(items: [Item], target: Expr) -> Func? {
     None
 }
 
-sema_registration_cli_without_parens: fn(expr: Expr) -> Expr {
+sema_registration_cli_without_parens: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> ExprNode {
     ^current: expr
     loop {
-        if current == .Paren(inner, _, _) { current = inner } else { break }
+        if ast_over_expr_kind(tables, own, current) != .Paren { break }
+        current = ast_over_expr_paren(tables, own, current).value
     }
     current
 }
@@ -5159,7 +5188,7 @@ sema_registration_cli_marker: fn(markers: [Marker], name: String) -> Marker? {
 
 // The written option of a field's `#Arg(flag_only:, short:,
 // env:)` bound to `name`, by label or by position.
-sema_registration_cli_arg_option: fn(markers: [Marker], name: String) -> Expr? {
+sema_registration_cli_arg_option: fn(markers: [Marker], name: String) -> ExprNode? {
     marker: sema_registration_cli_marker(markers, MARKER_ARG) ?? return None
     parameters: [String]{"flag_only", "short", "env"}
     loop index in 0..<marker.args.len() {
@@ -5175,28 +5204,30 @@ sema_registration_cli_arg_option: fn(markers: [Marker], name: String) -> Expr? {
 }
 
 // An `#Arg` option's one literal string.
-sema_registration_cli_literal: fn(value: Expr) -> String? {
-    if value == .Str(parts, _, _) && parts.len() == 1 {
+sema_registration_cli_literal: fn(tables: ASTTables, own: ASTTables, value: ExprNode) -> String? {
+    if ast_over_expr_kind(tables, own, value) != .Str { return None }
+    parts: ast_over_expr_str(tables, own, value).parts
+    if parts.len() == 1 {
         if parts[0] == .Lit(text) { return Val(text) }
     }
     None
 }
 
-sema_registration_cli_true: fn(value: Expr) -> Bool {
-    if value == .Bool(written, _, _) { return written }
+sema_registration_cli_true: fn(tables: ASTTables, value: ExprNode) -> Bool {
+    if ast_expr_kind(tables, value) == .Bool { return ast_expr_bool(tables, value).value }
     false
 }
 
 // Whether the field's `#Arg` says `flag_only: true`.
-sema_registration_cli_arg_flag_only: fn(markers: [Marker]) -> Bool {
+sema_registration_cli_arg_flag_only: fn(tables: ASTTables, markers: [Marker]) -> Bool {
     value: sema_registration_cli_arg_option(markers, "flag_only") ?? return false
-    sema_registration_cli_true(value)
+    sema_registration_cli_true(tables, value)
 }
 
 // The `#Arg` option's text (`short:` or `env:`), when it is one literal string.
-sema_registration_cli_arg_text: fn(markers: [Marker], name: String) -> String? {
+sema_registration_cli_arg_text: fn(tables: ASTTables, own: ASTTables, markers: [Marker], name: String) -> String? {
     value: sema_registration_cli_arg_option(markers, name) ?? return None
-    sema_registration_cli_literal(value)
+    sema_registration_cli_literal(tables, own, value)
 }
 
 // `Bool` is a flag; `T?` of a CLI scalar is an optional option; any other CLI
@@ -5227,11 +5258,11 @@ sema_registration_e1345: fn(name: String, span: Span, why: String) -> Diagnostic
 }
 
 // The `#CLI` standard-pack test: `#CLI(Standard)`.
-sema_registration_cli_standard: fn(markers: [Marker]) -> Bool {
+sema_registration_cli_standard: fn(tables: ASTTables, markers: [Marker]) -> Bool {
     loop marker in markers {
         if marker.name != MARKER_CLI { skip }
         loop argument in marker.args {
-            if argument == .Expr(value) && value == .Ident(name, _, _) && name == "Standard" {
+            if argument == .Expr(value) && ast_expr_kind(tables, value) == .Ident && ast_expr_ident(tables, value).name == "Standard" {
                 return true
             }
         }
@@ -5256,11 +5287,9 @@ sema_registration_cli_scalar: fn(ty: Type) -> Bool {
 }
 
 // The marker's first argument when it is one literal string.
-sema_registration_cli_marker_string: fn(marker: Marker) -> String? {
+sema_registration_cli_marker_string: fn(tables: ASTTables, marker: Marker) -> String? {
     if marker.args.len() == 0 { return None }
-    if marker.args[0] == .Expr(value) && value == .Str(parts, _, _) && parts.len() == 1 {
-        if parts[0] == .Lit(text) { return Val(text) }
-    }
+    if marker.args[0] == .Expr(value) { return sema_registration_cli_literal(tables, tables, value) }
     None
 }
 
@@ -5271,7 +5300,7 @@ sema_registration_cli_marker_string: fn(marker: Marker) -> String? {
 // wire shape per member (E2415, or E2411 for a member with no known shape).
 // Automatic codecs are selected only for declarations whose fields already
 // qualify.
-sema_registration_serde_items: fn(items: [Item], diagnostics: ^[Diagnostic]) {
+sema_registration_serde_items: fn(tables: ASTTables, items: [Item], diagnostics: ^[Diagnostic]) {
     if !sema_registration_serde_any_explicit(items) {
         return
     }
@@ -5283,7 +5312,7 @@ sema_registration_serde_items: fn(items: [Item], diagnostics: ^[Diagnostic]) {
             encode: sema_registration_serde_derives(definition.derives, "Encode")
             decode: sema_registration_serde_derives(definition.derives, "Decode")
             if !encode && !decode { skip }
-            sema_registration_serde_rename_all(definition.serde_markers, ^diagnostics)
+            sema_registration_serde_rename_all(tables, definition.serde_markers, ^diagnostics)
             loop field in definition.fields {
                 flatten: sema_serde_items_flattens(field)
                 if flatten && !sema_registration_serde_struct_named(field.ty) {
@@ -5306,7 +5335,7 @@ sema_registration_serde_items: fn(items: [Item], diagnostics: ^[Diagnostic]) {
             encode: sema_registration_serde_derives(definition.derives, "Encode")
             decode: sema_registration_serde_derives(definition.derives, "Decode")
             if !encode && !decode { skip }
-            sema_registration_serde_rename_all(definition.serde_markers, ^diagnostics)
+            sema_registration_serde_rename_all(tables, definition.serde_markers, ^diagnostics)
             loop variant in definition.variants {
                 if variant.payload == {
                     .Unit -> {}
@@ -5401,23 +5430,27 @@ sema_registration_codable_error: fn(marker: Marker, what: String, why: String, f
 // NamingCase word; an unknown word, a plain name or a string there is refused.
 // An argument that is neither a name nor text is the marker signature's problem
 // (E0930).
-sema_registration_serde_rename_all: fn(markers: [Marker], diagnostics: ^[Diagnostic]) {
+sema_registration_serde_rename_all: fn(tables: ASTTables, markers: [Marker], diagnostics: ^[Diagnostic]) {
     loop marker in markers {
         if marker.name != MARKER_RENAME || marker.negated || marker.args.len() == 0 { skip }
         if marker.args[0] == .Expr(argument) {
-            if argument == {
-                .EnumLit(_, name, _, _, _, _, _) -> {
-                    if sema_checked_wire_style_valid(sema_checked_rename_case_word(marker)) { skip }
-                    sema_registration_push_rename_style_error(".{name}", expr_span(argument), ^diagnostics)
+            if ast_expr_kind(tables, argument) == {
+                .EnumLit -> {
+                    enum_lit_view: ast_expr_enum_lit(tables, argument)
+                    name: enum_lit_view.variant.move()
+                    if sema_checked_wire_style_valid(sema_checked_rename_case_word(tables, tables, marker)) { skip }
+                    sema_registration_push_rename_style_error(".{name}", ast_expr_span(tables, argument), ^diagnostics)
                 }
-                .Ident(name, _, _) -> {
-                    sema_registration_push_rename_style_error(name, expr_span(argument), ^diagnostics)
+                .Ident -> {
+                    ident_view: ast_expr_ident(tables, argument)
+                    name: ident_view.name.move()
+                    sema_registration_push_rename_style_error(name, ast_expr_span(tables, argument), ^diagnostics)
                 }
-                .Str(_, _, _) -> {
-                    text: sema_checked_marker_text(marker) ?? skip
-                    sema_registration_push_rename_style_error("\"{text}\"", expr_span(argument), ^diagnostics)
+                .Str -> {
+                    text: sema_checked_marker_text(tables, tables, marker) ?? skip
+                    sema_registration_push_rename_style_error("\"{text}\"", ast_expr_span(tables, argument), ^diagnostics)
                 }
-                .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .TypeValue(_, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) -> {}
+                .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Paren | .Pipe -> {}
             }
         }
     }
@@ -5905,11 +5938,17 @@ sema_registration_module_id: fn(graph: SemaRegistrationGraph, identity: String) 
     module_find(graph.module_table, identity) ?? module_none()
 }
 
-// The graph's lookup counts so far (SemaLookupCounters).
+// The graph's lookup counts so far (SemaLookupCounters), and its modules'
+// template imports and expansions.
 sema_registration_lookup_counts: fn(graph: SemaRegistrationGraph) -> SemaLookupCounts {
     counters: graph.lookup_counters
     permit: counters.guard_read()
-    SemaLookupCounts{module_lookups: permit.value.module_lookups.load(), name_lookups: permit.value.name_lookups.load(), scope_lookups: permit.value.scope_lookups.load(), scope_compares: permit.value.scope_compares.load()}
+    ^counts: SemaLookupCounts{module_lookups: permit.value.module_lookups.load(), name_lookups: permit.value.name_lookups.load(), scope_lookups: permit.value.scope_lookups.load(), scope_compares: permit.value.scope_compares.load()}
+    loop module_row in graph.modules {
+        counts.template_imports += module_row.derive_imports.templates.len() + module_row.template_imports
+        counts.template_expansions += module_row.derive_imports.expansions + module_row.template_expansions
+    }
+    counts
 }
 
 // The registered module NAME (`core.term`) of module `module_id` (its Core
@@ -6679,7 +6718,7 @@ sema_registration_prepare_graph: fn(inputs: ^^[SemaRegistrationModuleInput], edg
         if !sema_units_scanned(prepared_inputs, index, canonical_effect_module_identity) || !sema_units_mentioned(SEMA_UNITS_CATALOG, units_names, units_mentions[index]) {
             skip
         }
-        sema_units_inject(^prepared_inputs[index], SEMA_UNITS_CATALOG, units_names, units_mentions[index])
+        sema_units_inject(^prepared_inputs[index], SEMA_UNITS_CATALOG, SEMA_UNITS_CATALOG_TABLES, units_names, units_mentions[index])
     }
     sema_units_resolve(^prepared_inputs, edges, ^diagnostics)
     // #6176: a `Name: path` binding whose path names a type is a type
@@ -6717,7 +6756,7 @@ sema_registration_prepare_graph: fn(inputs: ^^[SemaRegistrationModuleInput], edg
     ^policy_packages: name_table_sized(16)
     ^package_policies: [[UserPolicyDecl]]{}
     ^policy_ready: [Bool]{}
-    ^imported_templates: [[SemaGenericModuleSource]]{}
+    ^imported_templates: [[SemaGenericModuleImport]]{}
     loop index in 0..<prepared_inputs.len() {
         policy_id: name_index(name_intern(^policy_packages, prepared_inputs[index].package_identity))
         loop package_policies.len() <= policy_id {
@@ -7645,7 +7684,7 @@ sema_grammar_declaring_binding: fn(imports: [ImportDecl], definition: ConstDef) 
 
 // The head `Head{...}` writes, when `value` is a DSL/typed literal under a
 // named head.
-sema_grammar_written_head: fn(value: Expr) -> String? {
+sema_grammar_written_head: fn(value: ExprNode) -> String? {
     if value == .TypedLit(written, _, _, _) && written == .Val(head) && head == .Named(name) {
         return Val(name)
     }

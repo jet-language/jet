@@ -4,7 +4,6 @@ use jet_foundation.[
     DIAGNOSTIC_ERROR,
     Diagnostic,
     DiagnosticRegistryRow,
-    Expr,
     InternalTag,
     SourceFile,
     Span,
@@ -32,6 +31,11 @@ use jet_foundation.[
     type_unqualified_name,
     type_written_head,
     ViewSourcePath,
+    ASTTables,
+    ExprNode,
+    ast_over_expr_field,
+    ast_over_expr_ident,
+    ast_over_expr_kind,
 ]
 
 SemaSourceOrigin: enum {
@@ -466,10 +470,10 @@ sema_unknown_name_in: fn(name: String, span: Span, scopes: SemaScopeTable) -> Di
 // path, and `call` is what follows it in the fix: `(...)` for a call, else
 // empty. None when the path doesn't open with `core`, something in scope is
 // named `core`, or no prefix is a Core module.
-sema_core_path_unimported: fn(base: Expr, member: String, call: String, scopes: SemaScopeTable) -> Diagnostic? {
-    root: sema_core_path_root(base) ?? return None
+sema_core_path_unimported: fn(tables: ASTTables, own: ASTTables, base: ExprNode, member: String, call: String, scopes: SemaScopeTable) -> Diagnostic? {
+    root: sema_core_path_root(tables, own, base) ?? return None
     if sema_scope_resolve_index(scopes, "core") != None { return None }
-    names: "{sema_core_path_text(base)}.{member}".split(".").to_list()
+    names: "{sema_core_path_text(tables, own, base)}.{member}".split(".").to_list()
     // The index of the last name of the longest prefix that is a Core module.
     ^module_end: 0
     ^prefix: "core"
@@ -486,18 +490,24 @@ sema_core_path_unimported: fn(base: Expr, member: String, call: String, scopes: 
 
 // The span of the `core` a dotted path `core.a.b` opens with; None for any
 // other expression.
-sema_core_path_root: fn(expr: Expr) -> Span? {
-    if expr == .Ident(name, span, _) {
+sema_core_path_root: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> Span? {
+    if ast_over_expr_kind(tables, own, expr) == .Ident {
+        ident_view: ast_over_expr_ident(tables, own, expr)
+        name: ident_view.name
+        span: ident_view.span
         if name == "core" { return Val(span) }
         return None
     }
-    if expr == .Field(base, _, _, _) { return sema_core_path_root(base) }
+    if ast_over_expr_kind(tables, own, expr) == .Field { return sema_core_path_root(tables, own, ast_over_expr_field(tables, own, expr).base) }
     None
 }
 
 // The dotted text of a path sema_core_path_root accepts, `core.a.b`.
-sema_core_path_text: fn(expr: Expr) -> String {
-    if expr == .Field(base, member, _, _) { return "{sema_core_path_text(base)}.{member}" }
+sema_core_path_text: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> String {
+    if ast_over_expr_kind(tables, own, expr) == .Field {
+        field_view: ast_over_expr_field(tables, own, expr)
+        return "{sema_core_path_text(tables, own, field_view.base)}.{field_view.member}"
+    }
     "core"
 }
 

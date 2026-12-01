@@ -19,17 +19,25 @@ use {
         CtMapEntry,
         CtValue,
         Diagnostic,
-        Expr,
         NamedCtValue,
         Span,
         ast_comptime_key_from_value,
         comptime_walk_identifiers,
         diagnostic_from_registry,
-        expr_span,
-        expr_source_start,
         jet_config_eval_diagnostic,
         jet_config_literal,
         jet_config_plain_literal,
+        ASTTables,
+        ExprNode,
+        ast_expr_enum_lit,
+        ast_expr_ident,
+        ast_expr_kind,
+        ast_expr_list_lit,
+        ast_expr_map_lit,
+        ast_expr_source_start,
+        ast_expr_span,
+        ast_expr_struct_lit,
+        ast_expr_field,
     ]
     jet_lexer.[TOKEN_LBRACE, TOKEN_LBRACKET, TOKEN_LPAREN, TOKEN_RBRACE, TOKEN_RBRACKET, TOKEN_RPAREN, Token, lex_config, lexer_without_comments]
     jet_pkg_model.[pkg_bytes_text]
@@ -127,29 +135,37 @@ envmodel_value_copy: fn(plan: ^EnvValueProgram, start: Int, end: Int) {
 }
 
 // Whether `expr` is a headless record (`{ … }`, no type name).
-envmodel_value_headless_record: fn(expr: Expr) -> Bool {
-    if envmodel_unparen(expr) == .StructLit(type_name, _, _, _, _, _, _, _) {
-        return type_name == ""
+envmodel_value_headless_record: fn(tables: ASTTables, expr: ExprNode) -> Bool {
+    current: envmodel_unparen(tables, expr)
+    if ast_expr_kind(tables, current) == .StructLit {
+        return ast_expr_struct_lit(tables, current).type_name == ""
     }
     false
 }
 
 // Whether `expr` is EnvModel syntax the compiler can't type on its own: a
 // headless record or enum case, or a list or map literal holding one.
-envmodel_value_structural: fn(expr: Expr) -> Bool {
-    current: envmodel_unparen(expr)
-    if current == .StructLit(type_name, _, _, _, _, _, _, _) { return type_name == "" }
-    if current == .EnumLit(type_name, _, _, _, leading_dot, _, _) {
+envmodel_value_structural: fn(tables: ASTTables, expr: ExprNode) -> Bool {
+    current: envmodel_unparen(tables, expr)
+    if ast_expr_kind(tables, current) == .StructLit { return ast_expr_struct_lit(tables, current).type_name == "" }
+    if ast_expr_kind(tables, current) == .EnumLit {
+        enum_lit_view: ast_expr_enum_lit(tables, current)
+        type_name: enum_lit_view.type_name.move()
+        leading_dot: enum_lit_view.leading_dot
         return leading_dot || type_name == ""
     }
-    if current == .ListLit(values, _, _) {
+    if ast_expr_kind(tables, current) == .ListLit {
+        list_lit_view: ast_expr_list_lit(tables, current)
+        values: list_lit_view.elements.move()
         loop value in values {
-            if envmodel_value_structural(value) { return true }
+            if envmodel_value_structural(tables, value) { return true }
         }
     }
-    if current == .MapLit(entries, _, _) {
+    if ast_expr_kind(tables, current) == .MapLit {
+        map_lit_view: ast_expr_map_lit(tables, current)
+        entries: map_lit_view.entries.move()
         loop entry in entries {
-            if envmodel_value_structural(entry.key) || envmodel_value_structural(entry.value) {
+            if envmodel_value_structural(tables, entry.key) || envmodel_value_structural(tables, entry.value) {
                 return true
             }
         }
@@ -161,31 +177,39 @@ envmodel_value_structural: fn(expr: Expr) -> Bool {
 // walked, and each value inside it (or the whole value) is one generated
 // value. `siblings` names the generated value of each sibling field ("" for
 // a field written in EnvModel syntax, which no value can read).
-envmodel_value_plan: fn(plan: ^EnvValueProgram, expr: Expr, siblings: [String:String], globals: [String:CtValue]) EnvModelEvalError! {
-    current: envmodel_unparen(expr)
-    if !envmodel_value_structural(current) {
-        extent: envmodel_value_extent(plan, current)
-        envmodel_value_leaf(^plan, current, "", "", extent, siblings, globals)!
+envmodel_value_plan: fn(tables: ASTTables, plan: ^EnvValueProgram, expr: ExprNode, siblings: [String:String], globals: [String:CtValue]) EnvModelEvalError! {
+    current: envmodel_unparen(tables, expr)
+    if !envmodel_value_structural(tables, current) {
+        extent: envmodel_value_extent(tables, plan, current)
+        envmodel_value_leaf(tables, ^plan, current, "", "", extent, siblings, globals)!
         return
     }
-    if current == .StructLit(_, _, _, _, fields, _, _, _) {
-        loop field in fields { envmodel_value_plan(^plan, field.value, siblings, globals)! }
+    if ast_expr_kind(tables, current) == .StructLit {
+        struct_lit_view: ast_expr_struct_lit(tables, current)
+        fields: struct_lit_view.fields.move()
+        loop field in fields { envmodel_value_plan(tables, ^plan, field.value, siblings, globals)! }
     }
-    if current == .EnumLit(_, _, _, args, _, _, _) {
+    if ast_expr_kind(tables, current) == .EnumLit {
+        enum_lit_view: ast_expr_enum_lit(tables, current)
+        args: enum_lit_view.args.move()
         loop arg in args {
             if arg == {
-                .Positional(value) -> { envmodel_value_plan(^plan, value, siblings, globals)! }
-                .Named(_, value) -> envmodel_value_plan(^plan, value, siblings, globals)!
+                .Positional(value) -> { envmodel_value_plan(tables, ^plan, value, siblings, globals)! }
+                .Named(_, value) -> envmodel_value_plan(tables, ^plan, value, siblings, globals)!
             }
         }
     }
-    if current == .ListLit(values, _, _) {
-        loop value in values { envmodel_value_plan(^plan, value, siblings, globals)! }
+    if ast_expr_kind(tables, current) == .ListLit {
+        list_lit_view: ast_expr_list_lit(tables, current)
+        values: list_lit_view.elements.move()
+        loop value in values { envmodel_value_plan(tables, ^plan, value, siblings, globals)! }
     }
-    if current == .MapLit(entries, _, _) {
+    if ast_expr_kind(tables, current) == .MapLit {
+        map_lit_view: ast_expr_map_lit(tables, current)
+        entries: map_lit_view.entries.move()
         loop entry in entries {
-            envmodel_value_plan(^plan, entry.key, siblings, globals)!
-            envmodel_value_plan(^plan, entry.value, siblings, globals)!
+            envmodel_value_plan(tables, ^plan, entry.key, siblings, globals)!
+            envmodel_value_plan(tables, ^plan, entry.value, siblings, globals)!
         }
     }
 }
@@ -193,50 +217,58 @@ envmodel_value_plan: fn(plan: ^EnvValueProgram, expr: Expr, siblings: [String:St
 // Plan a value at a position whose records have one type: a headless
 // record in it, alone or as a list, map or bare-name entry, is passed
 // through `expect`, the type's `envmodel_expect_*` function.
-envmodel_value_plan_typed: fn(plan: ^EnvValueProgram, expr: Expr, expect: String, siblings: [String:String], globals: [String:CtValue]) EnvModelEvalError! {
-    current: envmodel_unparen(expr)
-    if !envmodel_value_structural(current) {
-        extent: envmodel_value_extent(plan, current)
-        envmodel_value_leaf(^plan, current, "", "", extent, siblings, globals)!
+envmodel_value_plan_typed: fn(tables: ASTTables, plan: ^EnvValueProgram, expr: ExprNode, expect: String, siblings: [String:String], globals: [String:CtValue]) EnvModelEvalError! {
+    current: envmodel_unparen(tables, expr)
+    if !envmodel_value_structural(tables, current) {
+        extent: envmodel_value_extent(tables, plan, current)
+        envmodel_value_leaf(tables, ^plan, current, "", "", extent, siblings, globals)!
         return
     }
-    if current == .StructLit(_, _, _, _, fields, _, _, _) {
+    if ast_expr_kind(tables, current) == .StructLit {
+        struct_lit_view: ast_expr_struct_lit(tables, current)
+        fields: struct_lit_view.fields.move()
         loop field in fields {
-            envmodel_value_plan_element(^plan, field.value, expect, siblings, globals)!
+            envmodel_value_plan_element(tables, ^plan, field.value, expect, siblings, globals)!
         }
         return
     }
-    if current == .ListLit(values, _, _) {
-        loop value in values { envmodel_value_plan_element(^plan, value, expect, siblings, globals)! }
+    if ast_expr_kind(tables, current) == .ListLit {
+        list_lit_view: ast_expr_list_lit(tables, current)
+        values: list_lit_view.elements.move()
+        loop value in values { envmodel_value_plan_element(tables, ^plan, value, expect, siblings, globals)! }
         return
     }
-    if current == .MapLit(entries, _, _) {
+    if ast_expr_kind(tables, current) == .MapLit {
+        map_lit_view: ast_expr_map_lit(tables, current)
+        entries: map_lit_view.entries.move()
         loop entry in entries {
-            envmodel_value_plan(^plan, entry.key, siblings, globals)!
-            envmodel_value_plan_element(^plan, entry.value, expect, siblings, globals)!
+            envmodel_value_plan(tables, ^plan, entry.key, siblings, globals)!
+            envmodel_value_plan_element(tables, ^plan, entry.value, expect, siblings, globals)!
         }
         return
     }
-    envmodel_value_plan(^plan, current, siblings, globals)!
+    envmodel_value_plan(tables, ^plan, current, siblings, globals)!
 }
 
 // One element of a typed position: a headless record is passed through
 // `expect`; anything else is planned as written.
-envmodel_value_plan_element: fn(plan: ^EnvValueProgram, expr: Expr, expect: String, siblings: [String:String], globals: [String:CtValue]) EnvModelEvalError! {
-    current: envmodel_unparen(expr)
-    if envmodel_value_headless_record(current) {
-        extent: envmodel_value_extent(plan, current)
-        envmodel_value_leaf(^plan, current, expect, "", extent, siblings, globals)!
+envmodel_value_plan_element: fn(tables: ASTTables, plan: ^EnvValueProgram, expr: ExprNode, expect: String, siblings: [String:String], globals: [String:CtValue]) EnvModelEvalError! {
+    current: envmodel_unparen(tables, expr)
+    if envmodel_value_headless_record(tables, current) {
+        extent: envmodel_value_extent(tables, plan, current)
+        envmodel_value_leaf(tables, ^plan, current, expect, "", extent, siblings, globals)!
         return
     }
-    envmodel_value_plan(^plan, current, siblings, globals)!
+    envmodel_value_plan(tables, ^plan, current, siblings, globals)!
 }
 
 // The value of `expr` when no program is needed for it: a plain literal, a
 // `$NAME` read, or a read of a module value already known.
-envmodel_value_known: fn(plan: EnvValueProgram, expr: Expr, siblings: [String:String], globals: [String:CtValue]) -> CtValue? {
-    if jet_config_plain_literal(expr) == .Val(value) { return Val(value) }
-    if expr == .Ident(name, _, _) {
+envmodel_value_known: fn(tables: ASTTables, plan: EnvValueProgram, expr: ExprNode, siblings: [String:String], globals: [String:CtValue]) -> CtValue? {
+    if jet_config_plain_literal(tables, expr) == .Val(value) { return Val(value) }
+    if ast_expr_kind(tables, expr) == .Ident {
+        ident_view: ast_expr_ident(tables, expr)
+        name: ident_view.name
         if siblings.get(name) != None { return None }
         if name.starts_with("$") { return Val(plan.environment.get(name) ?? CtValue.Str{value: ""}) }
         return globals.get(name)
@@ -248,9 +280,9 @@ envmodel_value_known: fn(plan: EnvValueProgram, expr: Expr, siblings: [String:St
 // method call by its name and a member path by its last name, so the text
 // runs from the receiver's start through the argument lists or indexes
 // right after the expression's own span.
-envmodel_value_extent: fn(plan: EnvValueProgram, expr: Expr) -> Span {
-    start: expr_source_start(expr)
-    ^end: expr_span(expr).end
+envmodel_value_extent: fn(tables: ASTTables, plan: EnvValueProgram, expr: ExprNode) -> Span {
+    start: ast_expr_source_start(tables, expr)
+    ^end: ast_expr_span(tables, expr).end
     ^low: 0
     ^high: plan.tokens.len()
     loop low < high {
@@ -276,14 +308,18 @@ envmodel_value_extent: fn(plan: EnvValueProgram, expr: Expr) -> Span {
 // Whether `expr`, copied after a module-level `NAME: `, would read as a type
 // alias: a name or path, or a one-element list or one-entry map of them
 // (`[PORT]`, `[KEY: VALUE]`).
-envmodel_value_reads_as_type: fn(expr: Expr) -> Bool {
-    if expr == .Ident(name, _, _) { return !name.starts_with("$") }
-    if expr == .Field(base, _, _, _) { return envmodel_value_reads_as_type(base) }
-    if expr == .ListLit(values, _, _) {
-        return values.len() == 1 && envmodel_value_reads_as_type(values[0])
+envmodel_value_reads_as_type: fn(tables: ASTTables, expr: ExprNode) -> Bool {
+    if ast_expr_kind(tables, expr) == .Ident { return !ast_expr_ident(tables, expr).name.starts_with("$") }
+    if ast_expr_kind(tables, expr) == .Field { return envmodel_value_reads_as_type(tables, ast_expr_field(tables, expr).base) }
+    if ast_expr_kind(tables, expr) == .ListLit {
+        list_lit_view: ast_expr_list_lit(tables, expr)
+        values: list_lit_view.elements
+        return values.len() == 1 && envmodel_value_reads_as_type(tables, values[0])
     }
-    if expr == .MapLit(entries, _, _) {
-        return entries.len() == 1 && envmodel_value_reads_as_type(entries[0].key) && envmodel_value_reads_as_type(entries[0].value)
+    if ast_expr_kind(tables, expr) == .MapLit {
+        map_lit_view: ast_expr_map_lit(tables, expr)
+        entries: map_lit_view.entries
+        return entries.len() == 1 && envmodel_value_reads_as_type(tables, entries[0].key) && envmodel_value_reads_as_type(tables, entries[0].value)
     }
     false
 }
@@ -291,24 +327,24 @@ envmodel_value_reads_as_type: fn(expr: Expr) -> Bool {
 // One generated value computing `expr`, passed through `expect` unless it is
 // empty. `name` is the generated name a sibling field reads ("" for a fresh
 // one), and `label_span` the span its declaration stands for.
-envmodel_value_leaf: fn(plan: ^EnvValueProgram, expr: Expr, expect: String, name: String, label_span: Span, siblings: [String:String], globals: [String:CtValue]) EnvModelEvalError! {
-    span: expr_span(expr)
-    extent: envmodel_value_extent(plan, expr)
+envmodel_value_leaf: fn(tables: ASTTables, plan: ^EnvValueProgram, expr: ExprNode, expect: String, name: String, label_span: Span, siblings: [String:String], globals: [String:CtValue]) EnvModelEvalError! {
+    span: ast_expr_span(tables, expr)
+    extent: envmodel_value_extent(tables, plan, expr)
     ^known: CtValue?{None}
-    if expect == "" { known = envmodel_value_known(plan, expr, siblings, globals) }
+    if expect == "" { known = envmodel_value_known(tables, plan, expr, siblings, globals) }
     if known == {
         .Val(value) -> { plan.known[span.start] = value }
         .None -> plan.needed = true
     }
     generated: if name == "" { envmodel_value_name(^plan) } else { name }
     ^wrap: expect
-    if wrap == "" && (expr == .ListLit(_, _, _) || expr == .MapLit(_, _, _)) && envmodel_value_reads_as_type(expr) {
+    if wrap == "" && (ast_expr_kind(tables, expr) == .ListLit || ast_expr_kind(tables, expr) == .MapLit) && envmodel_value_reads_as_type(tables, expr) {
         wrap = ENVMODEL_VALUE_WHOLE
     }
     head: if wrap == "" { "{generated}: " } else { "{generated}: {wrap}(" }
     envmodel_value_append(^plan, head, label_span)
     ^sites: [{span: Span, text: String}]{}
-    loop site in comptime_walk_identifiers(expr) {
+    loop site in comptime_walk_identifiers(tables, tables, expr) {
         if site.name.starts_with("$") {
             value: plan.environment.get(site.name) ?? CtValue.Str{value: ""}
             literal: jet_config_literal(value) ?? return Err(EnvModelEvalError{diagnostic: jet_config_eval_diagnostic(Val(site.span), "the environment read `{site.name}` holds a value the module values' program can't spell")})
@@ -379,43 +415,54 @@ envmodel_value_diagnostic: fn(plan: EnvValueProgram, diagnostic: Diagnostic, spa
 
 // The value of `expr`, as the compiler (or the literal itself) computed it,
 // with EnvModel syntax around it assembled here.
-envmodel_value_of: fn(expr: Expr, scope: ModuleEvalScope) -> CtValue EnvModelEvalError! {
-    current: envmodel_unparen(expr)
-    span: expr_span(current)
+envmodel_value_of: fn(tables: ASTTables, expr: ExprNode, scope: ModuleEvalScope) -> CtValue EnvModelEvalError! {
+    current: envmodel_unparen(tables, expr)
+    span: ast_expr_span(tables, current)
     if scope.values.get(span.start) == .Val(value) { return Ok(value) }
-    if current == .StructLit(type_name, _, _, _, fields, _, _, _) {
+    if ast_expr_kind(tables, current) == .StructLit {
+        struct_lit_view: ast_expr_struct_lit(tables, current)
+        type_name: struct_lit_view.type_name.move()
+        fields: struct_lit_view.fields.move()
         ^lowered: [NamedCtValue]{}
         loop field in fields {
-            lowered.push(NamedCtValue{name: field.name, value: envmodel_value_of(field.value, scope)!})
+            lowered.push(NamedCtValue{name: field.name, value: envmodel_value_of(tables, field.value, scope)!})
         }
         return Ok(CtValue.Struct{type_name: type_name, fields: lowered})
     }
-    if current == .EnumLit(type_name, variant, _, args, _, _, _) {
+    if ast_expr_kind(tables, current) == .EnumLit {
+        enum_lit_view: ast_expr_enum_lit(tables, current)
+        type_name: enum_lit_view.type_name.move()
+        variant: enum_lit_view.variant.move()
+        args: enum_lit_view.args.move()
         ^lowered: [CtEnumArg]{}
         loop arg in args {
             if arg == {
                 .Positional(value) -> {
-                    lowered.push(CtEnumArg{label: None, value: envmodel_value_of(value, scope)!})
+                    lowered.push(CtEnumArg{label: None, value: envmodel_value_of(tables, value, scope)!})
                 }
                 .Named(label, value) -> {
-                    lowered.push(CtEnumArg{label: Val(label), value: envmodel_value_of(value, scope)!})
+                    lowered.push(CtEnumArg{label: Val(label), value: envmodel_value_of(tables, value, scope)!})
                 }
             }
         }
         return Ok(CtValue.Enum{type_name: type_name, variant: variant, args: lowered})
     }
-    if current == .ListLit(values, _, _) {
+    if ast_expr_kind(tables, current) == .ListLit {
+        list_lit_view: ast_expr_list_lit(tables, current)
+        values: list_lit_view.elements.move()
         ^items: [CtValue]{}
-        loop value in values { items.push(envmodel_value_of(value, scope)!) }
+        loop value in values { items.push(envmodel_value_of(tables, value, scope)!) }
         return Ok(CtValue.List{values: items})
     }
-    if current == .MapLit(entries, _, _) {
+    if ast_expr_kind(tables, current) == .MapLit {
+        map_lit_view: ast_expr_map_lit(tables, current)
+        entries: map_lit_view.entries.move()
         ^lowered: [CtMapEntry]{}
         loop entry in entries {
-            key_value: envmodel_value_of(entry.key, scope)!
-            key: ast_comptime_key_from_value(key_value) ?? return Err(envmodel_error("E1333", "module map keys must be deterministic scalar values", "named module facts become stable plan keys", "use a string, integer, boolean, or character key", Val(expr_span(entry.key))))
-            if !envmodel_ct_map_insert(^lowered, key, envmodel_value_of(entry.value, scope)!) {
-                return Err(envmodel_error("E1333", "module map contains a duplicate key", "one module fact cannot silently choose between two values for the same key", "remove the duplicate key or merge its values", Val(expr_span(entry.key))))
+            key_value: envmodel_value_of(tables, entry.key, scope)!
+            key: ast_comptime_key_from_value(key_value) ?? return Err(envmodel_error("E1333", "module map keys must be deterministic scalar values", "named module facts become stable plan keys", "use a string, integer, boolean, or character key", Val(ast_expr_span(tables, entry.key))))
+            if !envmodel_ct_map_insert(^lowered, key, envmodel_value_of(tables, entry.value, scope)!) {
+                return Err(envmodel_error("E1333", "module map contains a duplicate key", "one module fact cannot silently choose between two values for the same key", "remove the duplicate key or merge its values", Val(ast_expr_span(tables, entry.key))))
             }
         }
         return Ok(CtValue.Map{entries: lowered})

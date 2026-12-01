@@ -7,14 +7,11 @@ use {
         AccessConvention,
         CallArg,
         ContextField,
-        Expr,
         ExprPair,
         StrPart,
         authority_is_deny_only,
         core_source_owns_type,
-        expr_span,
         Span,
-        Stmt,
         Symbol,
         SymbolID,
         SymbolKind,
@@ -28,6 +25,17 @@ use {
         symbol_table_key,
         type_carrier_identity,
         type_name,
+        ExprNode,
+        StmtNode,
+        ASTTables,
+        ast_add_expr_map_lit,
+        ast_add_expr_str,
+        ast_over_expr_field,
+        ast_over_expr_ident,
+        ast_over_expr_kind,
+        ast_over_expr_span,
+        ast_over_expr_struct_lit,
+        ast_over_expr_type_value,
     ]
     jet_parser.[parse_type_text]
 }
@@ -67,7 +75,7 @@ sema_context_resolve_effect_trait: fn(written: String, program: SemaProgramTable
         loop module_row in graph.modules {
             loop item in module_row.program.items {
                 if item == .Trait(definition) && definition.type_params.len() == 0 {
-                    if sema_effect_trait_meta(definition) == .Val(meta) {
+                    if sema_effect_trait_meta(module_row.program.tables, definition) == .Val(meta) {
                         if meta.leaf == dot.tail && meta.parent == .Val(parent_span) && parent_span.name == dot.head {
                             resolved_symbol = sema_type_graph_trait_symbol_at(graph, sema_type_module_row(graph, module_row.module_identity), definition.name)
                             if resolved_symbol != None { break }
@@ -85,7 +93,7 @@ sema_context_resolve_effect_trait: fn(written: String, program: SemaProgramTable
     ^is_prelude_emit: false
     loop item in graph.modules[trait_module].program.items {
         if item == .Trait(definition) && definition.name == trait_symbol.name && definition.type_params.len() == 0 {
-            found_meta = sema_effect_trait_meta(definition)
+            found_meta = sema_effect_trait_meta(graph.modules[trait_module].program.tables, definition)
             trait_def_name = definition.name
             is_prelude_emit = sema_is_prelude_emit_trait(definition)
             break
@@ -159,9 +167,11 @@ sema_context_effect_handler_check: fn(resolved: SemaResolvedEffectTrait, actual:
 
 // Extracts an effect trait receiver name from `Clock.now()`, `Emit<Int>.emit(v)`,
 // or `mod.Clock.now()`, returning None when the receiver is a local value.
-sema_effect_trait_receiver_name: fn(receiver: Expr, owner_type_args: [Type], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> String? {
-    if receiver == {
-        .Ident(name, _, _) -> {
+sema_effect_trait_receiver_name: fn(tables: ASTTables, receiver: ExprNode, owner_type_args: [Type], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> String? {
+    if ast_over_expr_kind(tables, check.tables_own, receiver) == {
+        .Ident -> {
+            ident_view: ast_over_expr_ident(tables, check.tables_own, receiver)
+            name: ident_view.name
             if sema_scope_resolve_index(check.scopes, name) == .Val(index) {
                 kind: sema_scope_binding_symbol(environment, check.scopes, index).kind
                 if kind != SymbolKind.Type && kind != SymbolKind.Trait && kind != SymbolKind.Import { return None }
@@ -170,13 +180,20 @@ sema_effect_trait_receiver_name: fn(receiver: Expr, owner_type_args: [Type], pro
                 args_text: [loop arg_ty in owner_type_args { type_name(arg_ty) }]
                 return Val("{name}<{args_text.join(", ")}>")
             }
-            return Val(name)
+            Val(name)
         }
-        .TypeValue(ty, _, _) -> {
-            return Val(type_name(ty))
+        .TypeValue -> {
+            type_value_view: ast_over_expr_type_value(tables, check.tables_own, receiver)
+            ty: type_value_view.ty
+            Val(type_name(ty))
         }
-        .Field(base, member, _, _) -> {
-            if base == .Ident(head, _, _) {
+        .Field -> {
+            field_view: ast_over_expr_field(tables, check.tables_own, receiver)
+            base: field_view.base
+            member: field_view.member
+            if ast_over_expr_kind(tables, check.tables_own, base) == .Ident {
+                ident_view_2: ast_over_expr_ident(tables, check.tables_own, base)
+                head: ident_view_2.name.move()
                 if sema_scope_resolve_index(check.scopes, head) == .Val(index) {
                     kind: sema_scope_binding_symbol(environment, check.scopes, index).kind
                     if kind != SymbolKind.Type && kind != SymbolKind.Trait && kind != SymbolKind.Import { return None }
@@ -189,21 +206,21 @@ sema_effect_trait_receiver_name: fn(receiver: Expr, owner_type_args: [Type], pro
             }
             None
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) -> None
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe -> None
     }
 }
 
 // Ambient call through an `#Effect` trait name (`Clock.now()`,
 // `Emit<Int>.emit(v)`): resolves the method on the `#Effect` trait, checks its
 // arguments, and emits `THostCall.EffectCall` dispatched through `#Context`.
-sema_call_effect_trait_method: fn(receiver: Expr, method: String, method_span: Span, owner_type_args: [Type], type_args: [Type], args: [CallArg], expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
+sema_call_effect_trait_method: fn(tables: ASTTables, receiver: ExprNode, method: String, method_span: Span, owner_type_args: [Type], type_args: [Type], args: [CallArg], expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
     unhandled: SemaDirectSpecialCheck{handled: false, value: None}
-    written: sema_effect_trait_receiver_name(receiver, owner_type_args, program, environment, check) ?? return unhandled
-    span: Span{start: expr_span(receiver).start, end: method_span.end}
+    written: sema_effect_trait_receiver_name(tables, receiver, owner_type_args, program, environment, check) ?? return unhandled
+    span: Span{start: ast_over_expr_span(tables, check.tables_own, receiver).start, end: method_span.end}
     resolved_opt: sema_context_resolve_effect_trait(written, program, environment, check)
     if resolved_opt == None {
         if written == "Emit" && method == "emit" && owner_type_args.len() == 0 && type_args.len() == 0 {
-            return sema_call_check_emit_args(span, method_span, args, expected, program, environment, ^check)
+            return sema_call_check_emit_args(tables, span, method_span, args, expected, program, environment, ^check)
         }
         if written.starts_with("Emit<") && written.ends_with(">") && method == "emit" && type_args.len() == 0 {
             ^raw_elem: Type?{None}
@@ -216,7 +233,7 @@ sema_call_effect_trait_method: fn(receiver: Expr, method: String, method_span: S
                 graph: program.registration_graph
                 caller: sema_scope_caller_row(environment, graph)
                 elem_ty: sema_type_resolve_declared_recursive(graph, elem_ast, caller, environment.generic_params)
-                return sema_call_check_emit_typed(span, method_span, elem_ty, false, args, expected, program, environment, ^check)
+                return sema_call_check_emit_typed(tables, span, method_span, elem_ty, false, args, expected, program, environment, ^check)
             }
         }
         return unhandled
@@ -246,7 +263,7 @@ sema_call_effect_trait_method: fn(receiver: Expr, method: String, method_span: S
     loop arg_index in 0..<args.len() {
         param: trait_method.parameters[param_offset + arg_index]
         param_ty: sema_type_resolve_declared_recursive(graph, param.ty, resolved.module_index, [TGenericParam]{})
-        checked_arg: sema_check_expression(args[arg_index].expr, Val(param_ty), program, environment, ^check) ?? return failed
+        checked_arg: sema_check_expression(tables, args[arg_index].expr, Val(param_ty), program, environment, ^check) ?? return failed
         adapted_arg: sema_expr_expected_owned(checked_arg, Val(param_ty), environment, program, ^check.diagnostics) ?? return failed
         checked_args.push(TCallArg{value: adapted_arg, template_items: [SymbolID]{}, borrow: param.convention == AccessConvention.Read, mut_borrow: param.convention == AccessConvention.Write, fn_coerce: None, widen_to_vec: false, widen_to_union: None, box_as_trait: None, label: None, spread: false})
     }
@@ -265,14 +282,17 @@ sema_call_effect_trait_method: fn(receiver: Expr, method: String, method_span: S
 
 // Desugar `{CC: "clang", ...}` (inferred anonymous StructLit) in `#Context(env: ...)`
 // into a String-to-String MapLit whose keys are the field names.
-sema_stmt_context_env_desugar: fn(expr: Expr) -> Expr? {
-    if expr == .StructLit(type_name, _, _, _, fields, inferred, lit_span, _) && inferred && type_name == "" {
+sema_stmt_context_env_desugar: fn(tables: ASTTables, own: ^ASTTables, expr: ExprNode) -> ExprNode? {
+    if ast_over_expr_kind(tables, own, expr) == .StructLit && ast_over_expr_struct_lit(tables, own, expr).inferred && ast_over_expr_struct_lit(tables, own, expr).type_name == "" {
+        struct_lit_view: ast_over_expr_struct_lit(tables, own, expr)
+        fields: struct_lit_view.fields
+        lit_span: struct_lit_view.span
         ^entries: [ExprPair]{}
         loop f in fields {
-            key: Expr.Str{parts: [StrPart]{StrPart.Lit{text: f.name}}, span: f.name_span, id: AST_NODE_GENERATED}
+            key: ast_add_expr_str(^own, [StrPart]{StrPart.Lit{text: f.name}}, f.name_span, AST_NODE_GENERATED)
             entries.push(ExprPair{key: key, value: f.value})
         }
-        return Val(Expr.MapLit{entries: entries, span: lit_span, id: AST_NODE_GENERATED})
+        return Val(ast_add_expr_map_lit(^own, entries, lit_span, AST_NODE_GENERATED))
     }
     None
 }
@@ -301,10 +321,10 @@ sema_stmt_context_dir_path: fn(ty: Type) -> Bool {
 // (the marker binding, E0930). Then the body is an ordinary nested block.
 // Lowering installs the guards around the body (IR BuildTransact.jet
 // ir_context_block).
-sema_stmt_check_context_block: fn(fields: [ContextField], body: [Stmt], span: Span, return_type: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, loop_depth: Int, output: ^[TStmt]) -> Bool {
+sema_stmt_check_context_block: fn(tables: ASTTables, fields: [ContextField], body: [StmtNode], span: Span, return_type: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, loop_depth: Int, output: ^[TStmt]) -> Bool {
     // The block's `#Context` or `#Deadline` application binds first; fields
     // that do not bind (E0930) get no E0762 of their own.
-    signature_valid: sema_marker_rules_check_context_fact(span, program, environment, ^check)
+    signature_valid: sema_marker_rules_check_context_fact(tables, span, program, environment, ^check)
     ^complete: signature_valid
     ^guards: [TContextGuard]{}
     ^pending_borrows: [SemaOwnershipContextBorrow]{}
@@ -313,7 +333,7 @@ sema_stmt_check_context_block: fn(fields: [ContextField], body: [Stmt], span: Sp
             name_span: Span{start: field.span.start, end: field.span.start + field.name.len()}
             if sema_context_label_key(field.name, program, environment, check) == .Val(found) {
                 if field.name == "dir" {
-                    checked_dir: sema_check_expression(field.value, None, program, environment, ^check) ?? {
+                    checked_dir: sema_check_expression(tables, field.value, None, program, environment, ^check) ?? {
                         complete = false
                         skip
                     }
@@ -330,10 +350,10 @@ sema_stmt_check_context_block: fn(fields: [ContextField], body: [Stmt], span: Sp
                     guards.push(TContextGuard{field: field.name, value: dir_val, key: found.key})
                     skip
                 }
-                checked_opt: if field.name == "env" && sema_stmt_context_env_desugar(field.value) == .Val(desugared) {
-                    sema_check_expression(desugared, Val(found.ty), program, environment, ^check)
+                checked_opt: if field.name == "env" && sema_stmt_context_env_desugar(tables, ^check.tables_own, field.value) == .Val(desugared) {
+                    sema_check_expression(tables, desugared, Val(found.ty), program, environment, ^check)
                 } else {
-                    sema_check_expression(field.value, Val(found.ty), program, environment, ^check)
+                    sema_check_expression(tables, field.value, Val(found.ty), program, environment, ^check)
                 }
                 checked_key: checked_opt ?? {
                     complete = false
@@ -349,19 +369,19 @@ sema_stmt_check_context_block: fn(fields: [ContextField], body: [Stmt], span: Sp
                 skip
             }
             if sema_context_non_swappable_builtin(field.name) {
-                ^_: sema_check_expression(field.value, None, program, environment, ^check)
+                ^_: sema_check_expression(tables, field.value, None, program, environment, ^check)
                 check.diagnostics.push(sema_error("E0782", name_span, "`{field.name}` is not a swappable effect and cannot be installed in `#Context`", "Structural and non-swappable effects (`Unsafe`, `Panic`, `Mem.*`, `FFI.*`, `Meta.*`, or any `#Effect(swappable: false)` trait) represent language or machine guarantees that cannot be replaced or discharged by a local handler", "Remove `{field.name}: ...` from `#Context(...)` and declare or control `{field.name}` in the function's effect row"))
                 complete = false
                 skip
             }
             if sema_context_resolve_effect_trait(field.name, program, environment, check) == .Val(resolved) {
                 if !resolved.meta.swappable || resolved.meta.deny_only {
-                    ^_: sema_check_expression(field.value, None, program, environment, ^check)
+                    ^_: sema_check_expression(tables, field.value, None, program, environment, ^check)
                     check.diagnostics.push(sema_error("E0782", name_span, "`{field.name}` is not a swappable effect and cannot be installed in `#Context`", "Structural and non-swappable effects (`Unsafe`, `Panic`, `Mem.*`, `FFI.*`, `Meta.*`, or any `#Effect(swappable: false)` trait) represent language or machine guarantees that cannot be replaced or discharged by a local handler", "Remove `{field.name}: ...` from `#Context(...)` and declare or control `{field.name}` in the function's effect row"))
                     complete = false
                     skip
                 }
-                checked_handler: sema_check_expression(field.value, None, program, environment, ^check) ?? {
+                checked_handler: sema_check_expression(tables, field.value, None, program, environment, ^check) ?? {
                     complete = false
                     skip
                 }
@@ -375,10 +395,10 @@ sema_stmt_check_context_block: fn(fields: [ContextField], body: [Stmt], span: Sp
                     skip
                 }
                 if field.borrowed {
-                    if sema_scope_place_root(field.value) == .Val(root) && sema_scope_resolve_index(check.scopes, root) == .Val(index) {
+                    if sema_scope_place_root(tables, check.tables_own, field.value) == .Val(root) && sema_scope_resolve_index(check.scopes, root) == .Val(index) {
                         sema_ownership_note_binding_write(^check.state, check.scopes.bindings[index])
                     }
-                    places: sema_ownership_places_from_expr_in_state(field.value, check.scopes, check.state)
+                    places: sema_ownership_places_from_expr_in_state(tables, check.tables_own, field.value, check.scopes, check.state)
                     ^place_name: ""
                     ^place_id: symbol_none()
                     if places.len() > 0 && !symbol_is_none(places[0].root_id) {
@@ -396,16 +416,16 @@ sema_stmt_check_context_block: fn(fields: [ContextField], body: [Stmt], span: Sp
                 }
                 skip
             }
-            ^_: sema_check_expression(field.value, None, program, environment, ^check)
+            ^_: sema_check_expression(tables, field.value, None, program, environment, ^check)
             check.diagnostics.push(sema_error("E0761", name_span, "`{field.name}` isn't a context field, effect trait, or key", "`#Context` sets `allocator`, `logger`, `on_stop`, `dir` and `env`, swappable `#Effect` traits, and constants declared with `#ContextKey`", "declare `#Effect {field.name}: trait {{ … }}`, declare `#ContextKey {field.name}: …`, or write `#Context(allocator: …)`"))
             complete = false
             skip
         }
-        if field.name == "allocator" && sema_stmt_context_scratch(field.value, program, environment, ^check) {
+        if field.name == "allocator" && sema_stmt_context_scratch(tables, field.value, program, environment, ^check) {
             guards.push(TContextGuard{field: field.name, value: sema_tree_node(Type.Named{name: SEMA_MEMORY_ARENA}, TExprKind.HostCall{call: THostCall.ContextRead{field: "scratch"}}, field.span)})
             skip
         }
-        checked: sema_check_expression(field.value, None, program, environment, ^check) ?? {
+        checked: sema_check_expression(tables, field.value, None, program, environment, ^check) ?? {
             complete = false
             skip
         }
@@ -430,10 +450,10 @@ sema_stmt_check_context_block: fn(fields: [ContextField], body: [Stmt], span: Sp
             } else {
                 // The block's allocations write through the allocator it
                 // names, so the block writes that binding (E0514, E0518).
-                if sema_scope_place_root(field.value) == .Val(root) && sema_scope_resolve_index(check.scopes, root) == .Val(index) {
+                if sema_scope_place_root(tables, check.tables_own, field.value) == .Val(root) && sema_scope_resolve_index(check.scopes, root) == .Val(index) {
                     sema_ownership_note_binding_write(^check.state, check.scopes.bindings[index])
                 }
-                handler: sema_stmt_context_allocator_handler(field, checked.ty, program, environment, ^check) ?? {
+                handler: sema_stmt_context_allocator_handler(tables, field, checked.ty, program, environment, ^check) ?? {
                     complete = false
                     skip
                 }
@@ -452,7 +472,7 @@ sema_stmt_check_context_block: fn(fields: [ContextField], body: [Stmt], span: Sp
     loop field in fields {
         if field.name != "allocator" { skip }
         names_allocator = true
-        places: sema_ownership_places_from_expr_in_state(field.value, check.scopes, check.state)
+        places: sema_ownership_places_from_expr_in_state(tables, check.tables_own, field.value, check.scopes, check.state)
         if places.len() > 0 && !symbol_is_none(places[0].root_id) {
             check.state.block_allocators.push(SemaOwnershipBlockAllocator{name: sema_ownership_place_name(places[0]), id: SymbolID{id: places[0].root_id.id}})
         }
@@ -464,7 +484,7 @@ sema_stmt_check_context_block: fn(fields: [ContextField], body: [Stmt], span: Sp
     // L0506 reads the enclosing one.
     no_alloc_block: fields.len() == 1 && (fields[0].name == "deadline" || fields[0].name == "frame")
     check.scopes.context_allocation = if names_allocator || previous_allocation == 2 { 2 } else if no_alloc_block { previous_allocation } else { 1 }
-    nested: sema_stmt_check_block(body, return_type, program, environment, ^check, "context@{span.start}", loop_depth)
+    nested: sema_stmt_check_block(tables, body, return_type, program, environment, ^check, "context@{span.start}", loop_depth)
     loop check.state.context_borrows.len() > open_borrows {
         ^_: check.state.context_borrows.pop()
     }
@@ -481,9 +501,10 @@ sema_stmt_check_context_block: fn(fields: [ContextField], body: [Stmt], span: Sp
 // Whether the allocator guard `value` is `context.scratch` (any root that
 // names the task context, sema_context_root), the task's own arena. Its
 // guard is a context read of type `Arena` that lowering never evaluates.
-sema_stmt_context_scratch: fn(value: Expr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
-    if value == .Field(base, member, _, _) && member == "scratch" && base == .Ident(root, root_span, _) {
-        return sema_context_root(root, root_span, program, environment, ^check)
+sema_stmt_context_scratch: fn(tables: ASTTables, value: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+    if ast_over_expr_kind(tables, check.tables_own, value) == .Field && ast_over_expr_field(tables, check.tables_own, value).member == "scratch" && ast_over_expr_kind(tables, check.tables_own, ast_over_expr_field(tables, check.tables_own, value).base) == .Ident {
+        root_view: ast_over_expr_ident(tables, check.tables_own, ast_over_expr_field(tables, check.tables_own, value).base)
+        return sema_context_root(root_view.name, root_view.span, program, environment, ^check)
     }
     false
 }
@@ -533,7 +554,7 @@ sema_stmt_context_user_allocator: fn(ty: Type, program: SemaProgramTables, envir
 // and release inside the block (JetRuntime Alloc.jet alloc_user_call). It
 // lends `a` as `^`, and the block keeps `a` in place until it ends (E0204,
 // Ownership/Checks.jet SemaOwnershipBlockAllocator).
-sema_stmt_context_allocator_handler: fn(field: ContextField, ty: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_stmt_context_allocator_handler: fn(tables: ASTTables, field: ContextField, ty: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     if sema_call_core_module_identity(environment, program, "core.mem") == None {
         return None
     }
@@ -548,7 +569,7 @@ sema_stmt_context_allocator_handler: fn(field: ContextField, ty: Type, program: 
     }
     args: [CallArg]{CallArg{convention: AccessConvention.Write, expr: field.value, span: field.span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}}
     check.scopes.ownership_call_depth += 1
-    value: sema_call_core_check_source_owned(target, "#Context(allocator:)", [Type]{ty}, args, field.span, None, program, environment, ^check)
+    value: sema_call_core_check_source_owned(tables, target, "#Context(allocator:)", [Type]{ty}, args, field.span, None, program, environment, ^check)
     check.scopes.ownership_call_depth -= 1
     value
 }

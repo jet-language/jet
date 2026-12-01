@@ -1,6 +1,6 @@
 // Checked package settings become ordinary wrapper
 // functions and the existing TFnValueKind.Policy carrier. No backend policy.
-use jet_foundation.[ASTTables, AccessConvention, Call, Diagnostic, Expr, ExprNode, Func, Item, MARKER_ALLOW, MARKER_CONTEXT_KEY, MARKER_HTML, MARKER_NO_PRELUDE, MARKER_POLICY, MARKER_STEP_LIMIT, MARKER_TARGET, NameTable, NamedSpan, Param, ParamZone, Program, RuleSite, Span, SymbolID, SymbolKind, TCapture, Type, UserPolicyDecl, ast_expr, ast_func, ast_visit_statement, name_column, name_column_get, name_column_set, name_column_table, name_find, name_intern, symbol_key_text]
+use jet_foundation.[ASTTables, AccessConvention, Call, Diagnostic, ExprNode, Func, Item, MARKER_ALLOW, MARKER_CONTEXT_KEY, MARKER_HTML, MARKER_NO_PRELUDE, MARKER_POLICY, MARKER_STEP_LIMIT, MARKER_TARGET, NameTable, NamedSpan, Param, ParamZone, Program, RuleSite, Span, SymbolID, SymbolKind, TCapture, Type, UserPolicyDecl, ast_expr_call, ast_expr_ident, ast_expr_kind, ast_func, ast_visit_statement, name_column, name_column_get, name_column_set, name_column_table, name_find, name_intern, symbol_key_text, ast_over_expr_call, ast_over_expr_ident, ast_over_expr_kind]
 
 sema_policy_builtin: fn(name: String) -> Bool {
     name == "cache" || name == "retry" || name == "trace" || name == "registration" || name == "route"
@@ -17,12 +17,14 @@ sema_policy_wrapper_function: fn(func: Func) -> Bool {
     func.compiler_generated && func.name.starts_with("__jet_policy_")
 }
 
-sema_policy_calls: fn(function: Func) -> [Call] {
+sema_policy_calls: fn(tables: ASTTables, own: ASTTables, function: Func) -> [Call] {
     ^calls: [Call]{}
     loop marker in function.markers {
         if marker.name != MARKER_POLICY { skip }
         loop argument in marker.args {
-            if argument == .Expr(value) && value == .Call(call, _) && !sema_policy_builtin(call.name) {
+            if argument == .Expr(value) && ast_over_expr_kind(tables, own, value) == .Call {
+                call: ast_over_expr_call(tables, own, value).call
+                if sema_policy_builtin(call.name) { skip }
                 calls.push(call.copy())
             }
         }
@@ -39,12 +41,14 @@ SemaPolicyUses: struct {
     names: [[NamedSpan]]{[[NamedSpan]]{}},
 
     visit: fn(^self, tables: ASTTables, expression: ExprNode) {
-        if ast_expr(tables, expression) == .Call(call, _) && call.name == "apply" && call.args.len() > 0 {
-            if call.args[call.args.len() - 1].expr == .Ident(target, _, _) {
-                loop index in 0..<(call.args.len() - 1) {
-                    if call.args[index].expr == .Call(policy, _) && !sema_policy_builtin(policy.name) {
-                        sema_policy_note_use(^self, target, policy.name, policy.name_span)
-                    }
+        if ast_expr_kind(tables, expression) != .Call { return }
+        call: ast_expr_call(tables, expression).call
+        if call.name == "apply" && call.args.len() > 0 && ast_expr_kind(tables, call.args[call.args.len() - 1].expr) == .Ident {
+            target: ast_expr_ident(tables, call.args[call.args.len() - 1].expr).name
+            loop index in 0..<(call.args.len() - 1) {
+                if ast_expr_kind(tables, call.args[index].expr) == .Call {
+                    policy: ast_expr_call(tables, call.args[index].expr).call
+                    if !sema_policy_builtin(policy.name) { sema_policy_note_use(^self, target, policy.name, policy.name_span) }
                 }
             }
         }
@@ -78,11 +82,11 @@ sema_policy_wrappers: fn(tables: ASTTables, items: [Item], declarations: [UserPo
     ^uses: SemaPolicyUses{}
     loop item in items {
         if item == .Func(function) {
-            loop call in sema_policy_calls(function) {
+            loop call in sema_policy_calls(tables, tables, function) {
                 sema_policy_note_use(^uses, function.name, call.name, call.name_span)
             }
             loop statement in function.body {
-                ast_visit_statement(tables, statement, fn(expression: ExprNode) { uses.visit(tables, expression) }, true)
+                ast_visit_statement(tables, tables, statement, fn(expression: ExprNode) { uses.visit(tables, expression) }, true)
             }
         }
     }
@@ -90,7 +94,7 @@ sema_policy_wrappers: fn(tables: ASTTables, items: [Item], declarations: [UserPo
     loop item in items {
         if item == .Func(target) {
             names: uses.names[name_column_get(uses.keys, uses.rows, target.name) ?? skip]
-            signature: sema_function_symbol_type(target, false, symbol_key_text(SymbolKind.Function, module_identity, "", target.name), source_file, origin, segments)
+            signature: sema_function_symbol_type(tables, tables, target, false, symbol_key_text(SymbolKind.Function, module_identity, "", target.name), source_file, origin, segments)
             loop used in names {
                 name: used.name
                 ^declaration: UserPolicyDecl?{None}
@@ -156,7 +160,7 @@ sema_policy_package_declarations: fn(inputs: [SemaRegistrationModuleInput], pack
 }
 
 // Settings use the same default/label/variadic binder as every ordinary call.
-sema_policy_wrap: fn(callee: TExpr, target: SemaCallDirectTarget, policy: Call, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_policy_wrap: fn(tables: ASTTables, callee: TExpr, target: SemaCallDirectTarget, policy: Call, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     wrapper_name: sema_policy_wrapper_name(policy.name, target.symbol.name)
     wrapper: sema_call_resolve_direct(wrapper_name, [Type]{}, program, environment, ^check, policy.name_span) ?? return None
     all_params: sema_call_params_from_type(wrapper.signature) ?? return None
@@ -164,13 +168,13 @@ sema_policy_wrap: fn(callee: TExpr, target: SemaCallDirectTarget, policy: Call, 
     count: all_params.len() - target_params.len() - 1
     params: [loop index in 0..<count { all_params[index] }]
     ^arguments: policy.args
-    ^binding: sema_call_bind_args(policy.name, params, ^arguments, policy.name_span, ^check.diagnostics) ?? return None
+    ^binding: sema_call_bind_args(tables, check.tables_own, policy.name, params, ^arguments, policy.name_span, ^check.diagnostics) ?? return None
     if binding.default_refs.len() > 0 {
         // Snapshot: a lone program's defaults are its own declarations'.
-        defaults: if program.registration_graph.mode == .Snapshot { sema_call_local_default_values(wrapper, binding, program, environment, ^check) ?? return None } else { sema_call_registration_defaults(program.registration_graph, binding) ?? return None }
+        defaults: if program.registration_graph.mode == .Snapshot { sema_call_local_default_values(tables, wrapper, binding, program, environment, ^check) ?? return None } else { sema_call_registration_defaults(program.registration_graph, binding) ?? return None }
         binding = sema_call_materialize_defaults(params, binding, ^arguments, defaults, policy.name_span, ^check.diagnostics) ?? return None
     }
-    {lowered, pins}: sema_call_check_bound_arguments_owned(program, environment, ^check, policy.name, params, None, true, binding, ^arguments, policy.name_span) ?? return None
+    {lowered, pins}: sema_call_check_bound_arguments_owned(tables, program, environment, ^check, policy.name, params, None, true, binding, ^arguments, policy.name_span) ?? return None
     ^captured: callee
     captured_ty: all_params[count].ty ?? return None
     tree_expr_retype(^captured, captured_ty)
@@ -188,49 +192,49 @@ sema_policy_registered_calls: fn(graph: SemaRegistrationGraph, target: SymbolID)
             if graph.modules[module_index].functions[index].declaration.markers.len() == 0 {
                 return None
             }
-            Val(sema_policy_calls(graph.modules[module_index].functions[index].declaration))
+            Val(sema_policy_calls(graph.modules[module_index].program.tables, graph.modules[module_index].program.tables, graph.modules[module_index].functions[index].declaration))
         }
         .Foreign(_, _) -> None
         .NominalMethod(module_index, owner, index) -> {
             if graph.modules[module_index].nominals[owner].methods[index].declaration.markers.len() == 0 {
                 return None
             }
-            Val(sema_policy_calls(graph.modules[module_index].nominals[owner].methods[index].declaration))
+            Val(sema_policy_calls(graph.modules[module_index].program.tables, graph.modules[module_index].program.tables, graph.modules[module_index].nominals[owner].methods[index].declaration))
         }
         .ImplMethod(module_index, owner, index) -> {
             if graph.modules[module_index].impls[owner].methods[index].declaration.markers.len() == 0 {
                 return None
             }
-            Val(sema_policy_calls(graph.modules[module_index].impls[owner].methods[index].declaration))
+            Val(sema_policy_calls(graph.modules[module_index].program.tables, graph.modules[module_index].program.tables, graph.modules[module_index].impls[owner].methods[index].declaration))
         }
     }
 }
 
 // The policy calls of a callable declared in the checked scope.
-sema_policy_local_calls: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, target: SymbolID) -> [Call]? {
+sema_policy_local_calls: fn(tables: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, target: SymbolID) -> [Call]? {
     item: sema_scope_resolve_declaration(environment, program, target) ?? return None
-    if item == .Func(function) { return Val(sema_policy_calls(function)) }
+    if item == .Func(function) { return Val(sema_policy_calls(tables, check.tables_own, function)) }
     None
 }
 
-sema_policy_direct_value: fn(target: SemaCallDirectTarget, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_policy_direct_value: fn(tables: ASTTables, target: SemaCallDirectTarget, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     // The callee's policies are read from its registered declaration in
     // place: returning the declaration copied the whole function, body
     // included, on every direct call.
     // Snapshot: a lone program's policies are its own declarations'.
-    policies: if program.registration_graph.mode == .Snapshot { sema_policy_local_calls(program, environment, check, target.symbol.id) ?? return None } else { sema_policy_registered_calls(program.registration_graph, target.symbol.id) ?? return None }
+    policies: if program.registration_graph.mode == .Snapshot { sema_policy_local_calls(tables, program, environment, check, target.symbol.id) ?? return None } else { sema_policy_registered_calls(program.registration_graph, target.symbol.id) ?? return None }
     if policies.len() == 0 { return None }
     function: sema_call_callee_decl(program, target.symbol.id, span, ^check.diagnostics) ?? return None
     ^callee: sema_tree_node(target.signature, TExprKind.FnValue{kind: TFnValueKind.NamedFn{function: Val(function), lambda: None}}, span)
     ^index: policies.len()
     loop index > 0 {
         index -= 1
-        callee = sema_policy_wrap(callee, target, policies[index], program, environment, ^check) ?? return None
+        callee = sema_policy_wrap(tables, callee, target, policies[index], program, environment, ^check) ?? return None
     }
     Val(callee)
 }
 
-sema_policy_try_apply: fn(call: Call, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
+sema_policy_try_apply: fn(tables: ASTTables, call: Call, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
     if call.name != "apply" || !sema_call_gate_is_unshadowed(call.name, check.scopes) {
         return SemaDirectSpecialCheck{handled: false, value: None}
     }
@@ -239,16 +243,17 @@ sema_policy_try_apply: fn(call: Call, expected: Type?, program: SemaProgramTable
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
     last: call.args[call.args.len() - 1]
-    target_name: if last.expr == .Ident(name, _, _) { name } else { "" }
+    target_name: if ast_over_expr_kind(tables, check.tables_own, last.expr) == .Ident { ast_over_expr_ident(tables, check.tables_own, last.expr).name } else { "" }
     target: sema_call_resolve_direct(target_name, [Type]{}, program, environment, ^check, last.span) ?? return SemaDirectSpecialCheck{handled: true, value: None}
     function: sema_call_callee_decl(program, target.symbol.id, last.span, ^check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
     ^callee: sema_tree_node(target.signature, TExprKind.FnValue{kind: TFnValueKind.NamedFn{function: Val(function), lambda: None}}, last.span)
     ^index: call.args.len() - 1
     loop index > 0 {
         index -= 1
-        if call.args[index].expr == .Call(policy, _) {
+        if ast_over_expr_kind(tables, check.tables_own, call.args[index].expr) == .Call {
+            policy: ast_over_expr_call(tables, check.tables_own, call.args[index].expr).call
             if sema_policy_builtin(policy.name) { skip }
-            callee = sema_policy_wrap(callee, target, policy, program, environment, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+            callee = sema_policy_wrap(tables, callee, target, policy, program, environment, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
         } else {
             check.diagnostics.push(sema_error("E0355", call.args[index].span, "`apply` received an invalid callable policy", "policy values are checked before application and cannot change a callable's signature", "write `apply(policy(…), function)`"))
             return SemaDirectSpecialCheck{handled: true, value: None}

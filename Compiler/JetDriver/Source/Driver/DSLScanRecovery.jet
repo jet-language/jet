@@ -13,6 +13,7 @@
 //      `E2727` (`DSLUnbalancedBrace`) suggesting backtick fences `` Head{ `...` } ``.
 use {
     jet_foundation.[
+        ASTTables,
         AST_EMPTY_CALL_ARG_FLAGS,
         AST_NODE_GENERATED,
         AccessConvention,
@@ -22,7 +23,7 @@ use {
         ConstDef,
         CtValue,
         Diagnostic,
-        Expr,
+        ExprNode,
         Item,
         Marker,
         RustConstKind,
@@ -30,6 +31,10 @@ use {
         Stmt,
         StrPart,
         Type,
+        ast_add_expr_ident,
+        ast_add_expr_int,
+        ast_add_expr_method_call,
+        ast_add_expr_str,
         diagnostic_from_registry,
         diagnostic_with_source_path,
         foundation_byte_text,
@@ -83,7 +88,7 @@ jet_driver_dsl_recover_parse_errors: fn(request: JetDriverCompileRequest, load: 
                 info: jet_driver_dsl_head_info(load, cand.head)
                 if !info.is_dsl { skip }
                 if info.has_scan_end || info.has_grammar {
-                    scanned: jet_driver_dsl_eval_scan_end(request, load, mod_idx, cand.head, info.has_scan_end, source, cand.open_brace + 1, current_first_err)!
+                    scanned: jet_driver_dsl_eval_scan_end(request, load, mod_idx, cand.head, info, source, cand.open_brace + 1, current_first_err)!
                     if scanned == .Val(end_pos) && end_pos > cand.open_brace && end_pos < source.count_bytes() && (Int{source.bytes()[end_pos]}) == 125 {
                         overrides[cand.open_brace] = end_pos
                         override_spans: jet_driver_dsl_override_spans(overrides)
@@ -318,6 +323,32 @@ jet_driver_dsl_head_info: fn(load: JetDriverLoadResult, head: String) -> JetDriv
     JetDriverDSLHeadInfo{is_dsl: is_dsl, has_scan_end: has_scan_end, has_grammar: has_grammar}
 }
 
+// The probe's value, built into `tables`: `Head.scan_end(source, start)`, or
+// `Grammar.dsl_scan_end_opt(Head.grammar(), source, start)` when the head has
+// no `scan_end`.
+jet_driver_dsl_scan_end_probe: fn(tables: ^ASTTables, head: String, info: JetDriverDSLHeadInfo, source: String, start: Int, span: Span) -> ExprNode {
+    src_lit: ast_add_expr_str(^tables, [StrPart]{StrPart.Lit{text: source}}, span, AST_NODE_GENERATED)
+    start_lit: ast_add_expr_int(^tables, start, span, None, None, AST_NODE_GENERATED)
+    // copy: the probe's identifier owns the head's name; the candidate keeps its own.
+    head_ident: ast_add_expr_ident(^tables, head.copy(), span, AST_NODE_GENERATED)
+    if info.has_scan_end {
+        args: [CallArg]{
+            CallArg{convention: AccessConvention.Read, expr: src_lit, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false},
+            CallArg{convention: AccessConvention.Read, expr: start_lit, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false},
+        }
+        return ast_add_expr_method_call(^tables, head_ident, "scan_end", span, [Type]{}, [Type]{}, args, AST_NODE_GENERATED)
+    }
+    // `grammar()` already returns `Grammar?`, which `dsl_scan_end_opt` takes as is.
+    grammar_call: ast_add_expr_method_call(^tables, head_ident, "grammar", span, [Type]{}, [Type]{}, [CallArg]{}, AST_NODE_GENERATED)
+    grammar_ident: ast_add_expr_ident(^tables, "Grammar", span, AST_NODE_GENERATED)
+    args: [CallArg]{
+        CallArg{convention: AccessConvention.Read, expr: grammar_call, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false},
+        CallArg{convention: AccessConvention.Read, expr: src_lit, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false},
+        CallArg{convention: AccessConvention.Read, expr: start_lit, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false},
+    }
+    ast_add_expr_method_call(^tables, grammar_ident, "dsl_scan_end_opt", span, [Type]{}, [Type]{}, args, AST_NODE_GENERATED)
+}
+
 // Evaluates `Head.scan_end(source, start)` (or `Grammar.dsl_scan_end_opt(Head.grammar(), source, start)`)
 // lazily using `JetDriverStagesPass.GrammarBatch` on a cut-down copy of `load`:
 // that pass only checks, so the copy needs no `run` entry.
@@ -326,53 +357,18 @@ jet_driver_dsl_eval_scan_end: fn(
     load: JetDriverLoadResult,
     failing_mod_idx: Int,
     head: String,
-    has_scan_end: Bool,
+    info: JetDriverDSLHeadInfo,
     source: String,
     start: Int,
     err_offset: Int,
 ) -> Int? Err! {
     probe_name: "__jet_dsl_scan_end_probe"
     span: Span{start: 0, end: 0}
-    src_lit: Expr.Str{parts: [StrPart]{StrPart.Lit{text: source}}, span: span, id: AST_NODE_GENERATED}
-    start_lit: Expr.Int{value: start, span: span, width: None, raw: None, id: AST_NODE_GENERATED}
-    raw_probe: if has_scan_end {
-        Expr.MethodCall{
-            receiver: Expr.Ident{name: head, span: span, id: AST_NODE_GENERATED},
-            method: "scan_end",
-            method_span: span,
-            owner_type_args: [Type]{},
-            type_args: [Type]{},
-            args: [CallArg]{
-                CallArg{convention: AccessConvention.Read, expr: src_lit, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false},
-                CallArg{convention: AccessConvention.Read, expr: start_lit, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false},
-            },
-            id: AST_NODE_GENERATED,
-        }
-    } else {
-        // `grammar()` already returns `Grammar?`, which `dsl_scan_end_opt` takes as is.
-        grammar_call: Expr.MethodCall{
-            receiver: Expr.Ident{name: head, span: span, id: AST_NODE_GENERATED},
-            method: "grammar",
-            method_span: span,
-            owner_type_args: [Type]{},
-            type_args: [Type]{},
-            args: [CallArg]{},
-            id: AST_NODE_GENERATED,
-        }
-        Expr.MethodCall{
-            receiver: Expr.Ident{name: "Grammar", span: span, id: AST_NODE_GENERATED},
-            method: "dsl_scan_end_opt",
-            method_span: span,
-            owner_type_args: [Type]{},
-            type_args: [Type]{},
-            args: [CallArg]{
-                CallArg{convention: AccessConvention.Read, expr: grammar_call, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false},
-                CallArg{convention: AccessConvention.Read, expr: src_lit, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false},
-                CallArg{convention: AccessConvention.Read, expr: start_lit, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false},
-            },
-            id: AST_NODE_GENERATED,
-        }
-    }
+    // copy: the probe compiles a cut-down copy of the load; the caller's load stays whole.
+    ^probe_load: load.copy()
+    // The probe constant lands in the failing module, so its nodes are built
+    // into that module's tables.
+    raw_probe: jet_driver_dsl_scan_end_probe(^probe_load.modules[failing_mod_idx].program.tables, head, info, source, start, span)
     // `scan_end` and `dsl_scan_end_opt` both return `Int?`; the probe constant
     // holds that option directly.
     probe_const: Item.Const{
@@ -396,7 +392,6 @@ jet_driver_dsl_eval_scan_end: fn(
             resolved_output: None,
         },
     }
-    ^probe_load: load.copy()
     probe_load.diagnostics = [Diagnostic]{}
     probe_load.failed_stage = None
     probe_load.complete = true

@@ -7,7 +7,6 @@ use jet_foundation.[
     CallArg,
     Diagnostic,
     EffectRowEntry,
-    Expr,
     FunctionDefaultRef,
     ComponentSignatureDescriptor,
     ComponentTypeDescriptor,
@@ -21,6 +20,8 @@ use jet_foundation.[
     owned_trait_codec_names,
     type_name,
     type_written_head,
+    ExprNode,
+    ASTTables,
 ]
 
 sema_plugin_loaded_type: fn(interface: SemaPluginInterface) -> Type {
@@ -199,8 +200,8 @@ sema_plugin_result_descriptor: fn(graph: SemaRegistrationGraph, program: SemaPro
     Val(ComponentTypeDescriptor.Record{name: "", fields: fields})
 }
 
-sema_plugin_infer_args: fn(args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
-    loop argument in args { ^_: sema_check_expression(argument.expr, None, program, environment, ^check) }
+sema_plugin_infer_args: fn(tables: ASTTables, args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+    loop argument in args { ^_: sema_check_expression(tables, argument.expr, None, program, environment, ^check) }
 }
 
 sema_plugin_method_diagnostic: fn(method: String, interface: SemaPluginInterface?, span: Span, diagnostics: ^[Diagnostic]) {
@@ -246,9 +247,9 @@ sema_plugin_unsupported_export_diagnostic: fn(export: SemaPluginInterfaceExport,
     diagnostics.push(sema_error("E1260", span, "plugin export `{export.name}` uses unsupported Component value `{export.unsupported}`", "plugin parameters and results must use Component Model shapes with a Jet spelling", "export it with Int, Float, Bool, String, or a list/option/result of them"))
 }
 
-sema_call_try_plugin_method: fn(receiver: Expr, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, facts: SemaPluginInterfaceFacts, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_try_plugin_method: fn(tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, facts: SemaPluginInterfaceFacts, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     identity: sema_plugin_handle_identity(receiver_value.ty, program, environment, check) ?? return SemaMethodSpecialCheck{handled: false, value: None}
-    if !sema_ownership_check_call_receiver(program, environment, ^check, receiver, AccessConvention.Read, span) {
+    if !sema_ownership_check_call_receiver(tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     if method == "call" || method == "call_int" || method == "call_bool" || method == "call_text" {
@@ -256,7 +257,7 @@ sema_call_try_plugin_method: fn(receiver: Expr, receiver_value: TExpr, method: S
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
         sema_plugin_retired_method_diagnostic(method, span, ^check.diagnostics)
-        sema_plugin_infer_args(args, program, environment, ^check)
+        sema_plugin_infer_args(tables, args, program, environment, ^check)
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     interface: sema_plugin_interface_by_identity(facts, identity)
@@ -265,7 +266,7 @@ sema_call_try_plugin_method: fn(receiver: Expr, receiver_value: TExpr, method: S
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
         sema_plugin_method_diagnostic(method, None, span, ^check.diagnostics)
-        sema_plugin_infer_args(args, program, environment, ^check)
+        sema_plugin_infer_args(tables, args, program, environment, ^check)
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     ^found_export: SemaPluginInterfaceExport?{None}
@@ -280,7 +281,7 @@ sema_call_try_plugin_method: fn(receiver: Expr, receiver_value: TExpr, method: S
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
         sema_plugin_method_diagnostic(method, Val(interface_value), span, ^check.diagnostics)
-        sema_plugin_infer_args(args, program, environment, ^check)
+        sema_plugin_infer_args(tables, args, program, environment, ^check)
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     if export_value.unsupported != "" {
@@ -288,7 +289,7 @@ sema_call_try_plugin_method: fn(receiver: Expr, receiver_value: TExpr, method: S
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
         sema_plugin_unsupported_export_diagnostic(export_value, span, ^check.diagnostics)
-        sema_plugin_infer_args(args, program, environment, ^check)
+        sema_plugin_infer_args(tables, args, program, environment, ^check)
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     ^result_type: Type.Named{name: "Unit"}
@@ -300,7 +301,7 @@ sema_call_try_plugin_method: fn(receiver: Expr, receiver_value: TExpr, method: S
     }
     if args.len() != export_value.params.len() {
         check.diagnostics.push(sema_call_arity_diagnostic(export_value.name, export_value.params.len(), args.len(), false, span))
-        sema_plugin_infer_args(args, program, environment, ^check)
+        sema_plugin_infer_args(tables, args, program, environment, ^check)
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     params: [loop index in 0..<export_value.params.len() {
@@ -308,8 +309,8 @@ sema_call_try_plugin_method: fn(receiver: Expr, receiver_value: TExpr, method: S
         SemaCallParam{label: "", name: "arg{index + 1}", zone: ParamZone.PositionalOnly, default: None, default_ref: None, convention: parameter.convention, ty: Val(parameter.ty), variadic: false}
     }]
     ^checked_args: args
-    binding: sema_call_bind_args("Plugin.{method}", params, ^checked_args, span, ^check.diagnostics) ?? {
-        sema_plugin_infer_args(args, program, environment, ^check)
+    binding: sema_call_bind_args(tables, check.tables_own, "Plugin.{method}", params, ^checked_args, span, ^check.diagnostics) ?? {
+        sema_plugin_infer_args(tables, args, program, environment, ^check)
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     graph: program.registration_graph
@@ -328,8 +329,8 @@ sema_call_try_plugin_method: fn(receiver: Expr, receiver_value: TExpr, method: S
             }
         }
     }
-    typed: sema_call_typecheck_bound_arguments("Plugin.{method}", params, None, false, binding, ^checked_args, program, environment, ^check, span, true) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    ownership: sema_ownership_check_call_arguments(program, environment, ^check.state, "Plugin.{method}", params, ^checked_args, check.scopes, ^check.diagnostics)
+    typed: sema_call_typecheck_bound_arguments(tables, "Plugin.{method}", params, None, false, binding, ^checked_args, program, environment, ^check, span, true) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    ownership: sema_ownership_check_call_arguments(tables, ^check.tables_own, program, environment, ^check.state, "Plugin.{method}", params, ^checked_args, check.scopes, ^check.diagnostics)
     if !ownership.accepted || !ownership.complete {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }

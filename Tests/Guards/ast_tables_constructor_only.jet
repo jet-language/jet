@@ -1,0 +1,70 @@
+use at_files: core.files
+
+// `ast_tables()` makes empty AST tables. It may
+// appear only as a fresh build destination: a mutable binding
+// `^name: ast_tables()` that builders then append nodes to, and that the same
+// code reads those nodes back from. An `ExprNode`, `StmtNode` or `PatternNode`
+// is a row id into its own module's tables, so passing `ast_tables()` straight
+// to a reader, or storing it as a stand-in for a module's tables, reads the
+// wrong node. A reader is lent the owning module's tables as a place
+// (`graph.modules[row].program.tables`) instead. The ceiling is 0: any other
+// code use fails here. Nodes.jet, which defines the constructor, is not read.
+AT_ROOTS: [String]{"Compiler", "Jetpack", "Tools"}
+
+AT_SKIPPED: [String]{"target", "node_modules"}
+
+AT_DEFINITION: "Compiler/JetFoundation/Source/AST/Nodes.jet"
+
+AT_CALL: "ast_tables()"
+
+// Whether one line of Jet uses the constructor other than as a fresh build
+// destination. Comments are not code.
+at_line_refused: fn(line: String) -[]> Bool {
+    code: line.split("//").to_list()[0].trim()
+    if !code.contains(AT_CALL) { return false }
+    if !code.starts_with("^") || !code.ends_with(": {AT_CALL}") { return true }
+    name: code.removeprefix("^").removesuffix(": {AT_CALL}")
+    name == "" || name.contains(" ") || name.contains(AT_CALL)
+}
+
+// Every code line under `path` that uses `ast_tables()` other than as a
+// fresh build destination, as `path:line`.
+at_lines: fn(path: String, out: ^[String]) -[FS]> {
+    if at_files.is_symlink(path) || path == AT_DEFINITION {
+        return
+    }
+    if at_files.is_dir(path) {
+        loop child in (at_files.list_dir(path) !! panic("list {path}: {err}")) {
+            if child.name.starts_with(".") || AT_SKIPPED.contains(child.name) { skip }
+            at_lines(child.path, ^out)
+        }
+        return
+    }
+    if !path.ends_with(".jet") {
+        return
+    }
+    text: at_files.read(path) !! return
+    if !text.contains(AT_CALL) {
+        return
+    }
+    loop (index, line) in text.lines() {
+        if at_line_refused(line) { out.push("{path}:{index + 1}") }
+    }
+}
+
+#Test("ast_tables_constructor_only") {
+    guards_enter_root()
+    ^found: [String]{}
+    loop root in AT_ROOTS {
+        assert(at_files.exists(root), "the root {root} must exist")
+        at_lines(root, ^found)
+    }
+    assert_eq(found.join("\n"), "")
+    // A fresh build destination passes; a read through empty tables, an
+    // immutable stand-in and a stored one are refused; comments are not code.
+    assert(!at_line_refused("    ^literal_tables: ast_tables()"))
+    assert(!at_line_refused("    // made by ast_tables() as a destination"))
+    assert(at_line_refused("    kind: ast_expr_kind(ast_tables(), node)"))
+    assert(at_line_refused("    tables: ast_tables()"))
+    assert(at_line_refused("    scope: Scope{{tables: ast_tables()}}"))
+}

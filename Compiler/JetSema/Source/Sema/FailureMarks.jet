@@ -13,7 +13,6 @@ use jet_foundation.[
     Diagnostic,
     DiagnosticFixApplicability,
     DiagnosticFixSafety,
-    Expr,
     Span,
     StrSelector,
     TTryConvert,
@@ -22,10 +21,19 @@ use jet_foundation.[
     Type,
     ast_generated_fragment_function_key,
     diagnostic_with_edit_grade,
-    expr_node_id,
-    expr_source_span,
-    expr_source_start,
-    expr_span,
+    ASTTables,
+    ExprNode,
+    ast_over_expr_call,
+    ast_over_expr_call_value,
+    ast_over_expr_field,
+    ast_over_expr_id,
+    ast_over_expr_kind,
+    ast_over_expr_method_call,
+    ast_over_expr_opt_field,
+    ast_over_expr_opt_method_call,
+    ast_over_expr_source_span,
+    ast_over_expr_source_start,
+    ast_over_expr_span,
 ]
 
 // Prefix carried on a deferred L0537 stale-mark lint when the callee's failure
@@ -34,36 +42,36 @@ use jet_foundation.[
 sema_failure_marks_stale_mark: fn() -> String { "failure-stale-obligation:" }
 
 // Whether `expr` is a call form that can carry a bare `?` failure mark.
-sema_failure_marks_is_call: fn(expr: Expr) -> Bool {
-    if expr == {
-        .Call(_, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .CallValue(_, _, _, _) -> true
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
+sema_failure_marks_is_call: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> Bool {
+    if ast_over_expr_kind(tables, own, expr) == {
+        .Call | .MethodCall | .OptMethodCall | .CallValue -> true
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
     }
 }
 
 // The node of the receiver `expr` reads a member of or calls a method on.
 // Non-optional receivers chain cleanly as `call()!.member`; an optional
 // receiver (`T? E!`) wraps `(call()!)` so `?.` stays optional chaining.
-sema_failure_marks_receiver: fn(expr: Expr) -> Int {
-    if expr == .MethodCall(receiver, _, _, _, _, _, _) { return expr_node_id(receiver) }
-    if expr == .OptMethodCall(receiver, _, _, _, _, _, _) { return expr_node_id(receiver) }
-    if expr == .Field(base, _, _, _) { return expr_node_id(base) }
-    if expr == .OptField(base, _, _, _, _, _) { return expr_node_id(base) }
+sema_failure_marks_receiver: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> Int {
+    if ast_over_expr_kind(tables, own, expr) == .MethodCall { return ast_over_expr_id(tables, own, ast_over_expr_method_call(tables, own, expr).receiver) }
+    if ast_over_expr_kind(tables, own, expr) == .OptMethodCall { return ast_over_expr_id(tables, own, ast_over_expr_opt_method_call(tables, own, expr).receiver) }
+    if ast_over_expr_kind(tables, own, expr) == .Field { return ast_over_expr_id(tables, own, ast_over_expr_field(tables, own, expr).base) }
+    if ast_over_expr_kind(tables, own, expr) == .OptField { return ast_over_expr_id(tables, own, ast_over_expr_opt_field(tables, own, expr).base) }
     AST_NODE_GENERATED
 }
 
 // The node of a `CallValue` callee: a mark on that callee must wrap
 // `(callee()!)(args)`, because `callee()!(args)` parses as a context frame.
-sema_failure_marks_callee: fn(expr: Expr) -> Int {
-    if expr == .CallValue(callee, _, _, _) { return expr_node_id(callee) }
+sema_failure_marks_callee: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> Int {
+    if ast_over_expr_kind(tables, own, expr) == .CallValue { return ast_over_expr_id(tables, own, ast_over_expr_call_value(tables, own, expr).callee) }
     AST_NODE_GENERATED
 }
 
 // Whether a parsed `value?` is a call's bare failure mark. Generated trees
 // spell out their own `?` and stay ordinary.
-sema_failure_marks_written: fn(value: Expr, conversion: TryConvert, note: Expr?, try_id: Int) -> Bool {
+sema_failure_marks_written: fn(tables: ASTTables, own: ASTTables, value: ExprNode, conversion: TryConvert, note: ExprNode?, try_id: Int) -> Bool {
     if try_id == AST_NODE_GENERATED || note != None { return false }
-    conversion == .NoConversion && sema_failure_marks_is_call(value)
+    conversion == .NoConversion && sema_failure_marks_is_call(tables, own, value)
 }
 
 // The stale mark written at `mark`, `?` or `!`, as L0537 names it.
@@ -109,26 +117,26 @@ sema_failure_marks_defer_unused: fn(mark: Span, callee: SemaFailureCallee?, envi
 // (with the mark satisfied), and warns L0537 if the call did not actually
 // propagate a failure. A `!` (`bang`) on a call that hands back a plain
 // optional is E0403: the optional takes `?` and `??`.
-sema_failure_marks_check_written: fn(value: Expr, span: Span, expected: Type?, bang: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_failure_marks_check_written: fn(tables: ASTTables, value: ExprNode, span: Span, expected: Type?, bang: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     mark: Span{start: span.end - 1, end: span.end}
     previous_written: check.context.failure_mark_written
     previous_written_span: check.context.failure_mark_written_span
     previous_consumed: check.context.failure_mark_consumed
-    target_id: expr_node_id(value)
+    target_id: ast_over_expr_id(tables, check.tables_own, value)
     check.context.failure_mark_written = target_id
     check.context.failure_mark_written_span = Val(mark)
     check.context.failure_mark_consumed = -1
-    checked: sema_check_expression(value, expected, program, environment, ^check)
+    checked: sema_check_expression(tables, value, expected, program, environment, ^check)
     consumed: check.context.failure_mark_consumed == target_id
     check.context.failure_mark_written = previous_written
     check.context.failure_mark_written_span = previous_written_span
     check.context.failure_mark_consumed = previous_consumed
     if checked != None && consumed && !bang && span.end > span.start {
-        sema_expression_question_on_fallible("?", "a call that can fail", span, value, program, environment, ^check)
+        sema_expression_question_on_fallible(tables, "?", "a call that can fail", span, value, program, environment, ^check)
     }
     if checked != None && !consumed && span.end > span.start {
         if bang && sema_expr_unwrap_tag(checked.ty) == .Option(_) {
-            sema_expression_bang_on_optional("!", checked.ty, span, value, span.end, program, environment, ^check)
+            sema_expression_bang_on_optional(tables, "!", checked.ty, span, value, span.end, program, environment, ^check)
             return None
         }
         sema_failure_marks_warn_unused(mark, environment, program, check.scopes, check.context, ^check.diagnostics)
@@ -180,11 +188,11 @@ sema_failure_marks_reads_err: fn(from: Int, to: Int, environment: SemaScopeEnvir
 // E0434 for a call that passes a failure up without `!`. The report is an
 // obligation of the bundle failure solve while the callee's failure set is
 // still inferred: a callee the solve finds infallible owes no mark.
-sema_failure_marks_require: fn(expr: Expr, payload: Type, conversion: TTryConvert, callee: SemaFailureCallee?, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable, context: SemaCheckContext, diagnostics: ^[Diagnostic]) {
+sema_failure_marks_require: fn(tables: ASTTables, own: ASTTables, expr: ExprNode, payload: Type, conversion: TTryConvert, callee: SemaFailureCallee?, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable, context: SemaCheckContext, diagnostics: ^[Diagnostic]) {
     if conversion == .Never {
         return
     }
-    id: expr_node_id(expr)
+    id: ast_over_expr_id(tables, own, expr)
     if id == AST_NODE_GENERATED || context.compiler_generated || context.compiler_records || ast_generated_fragment_function_key(sema_scope_function_owner_key(scopes), context.compiler_generated) {
         return
     }
@@ -195,9 +203,9 @@ sema_failure_marks_require: fn(expr: Expr, payload: Type, conversion: TTryConver
         return
     }
     ^name: "this call"
-    if expr == .Call(written, _) { name = "`{written.name}`" }
-    if expr == .MethodCall(_, method, _, _, _, _, _) { name = "`.{method}`" }
-    if expr == .OptMethodCall(_, method, _, _, _, _, _) { name = "`.{method}`" }
+    if ast_over_expr_kind(tables, own, expr) == .Call { name = "`{ast_over_expr_call(tables, own, expr).call.name}`" }
+    if ast_over_expr_kind(tables, own, expr) == .MethodCall { name = "`.{ast_over_expr_method_call(tables, own, expr).method}`" }
+    if ast_over_expr_kind(tables, own, expr) == .OptMethodCall { name = "`.{ast_over_expr_opt_method_call(tables, own, expr).method}`" }
     unwrapped: sema_expr_unwrap_tag(payload)
     resolved: sema_expr_unwrap_tag(sema_expr_expected_type(payload, environment, program))
     is_option: unwrapped == .Option(_) || resolved == .Option(_)
@@ -210,10 +218,10 @@ sema_failure_marks_require: fn(expr: Expr, payload: Type, conversion: TTryConver
         id == context.failure_mark_receiver -> "write `!` after the call (`call()!.member`), or `!(text)` to add a context frame"
         else -> "write `!` after the call, or `!(text)` to add a context frame"
     }
-    reported: sema_error("E0434", expr_span(expr), "{name} can fail, so the call is written with `!`", "every call that can pass a failure up writes `!` so each early exit shows in the text", fix)
-    close: sema_failure_marks_call_end(expr, environment, program)
+    reported: sema_error("E0434", ast_over_expr_span(tables, own, expr), "{name} can fail, so the call is written with `!`", "every call that can pass a failure up writes `!` so each early exit shows in the text", fix)
+    close: sema_failure_marks_call_end(tables, own, expr, environment, program)
     if close == .Val(end) {
-        start: expr_source_start(expr)
+        start: ast_over_expr_source_start(tables, own, expr)
         first: if needs_parens { TextEdit{span: Span{start: start, end: start}, new_text: "("} } else { TextEdit{span: Span{start: end, end: end}, new_text: "!"} }
         ^diagnostic: diagnostic_with_edit_grade(reported, first, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
         if needs_parens {
@@ -315,31 +323,49 @@ sema_failure_marks_at_loop_keyword: fn(raw: [U8], at: Int) -> Bool {
 // A call whose last argument is an item block written after the list
 // (`b.generate("name") { items }`) ends past that block's `}`.
 // Returns None when the source has no parenthesized call list at that site.
-sema_failure_marks_call_end: fn(expr: Expr, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Int? {
+sema_failure_marks_call_end: fn(tables: ASTTables, own: ASTTables, expr: ExprNode, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Int? {
     graph: program.registration_graph
     caller: sema_scope_caller_index(environment, graph) ?? return None
     raw: graph.modules[caller].source_bytes
-    from: if expr == {
-        .Call(call, _) -> call.name_span.end
-        .MethodCall(_, _, method_span, _, _, _, _) -> method_span.end
-        .OptMethodCall(_, _, method_span, _, _, _, _) -> method_span.end
-        .CallValue(callee, _, _, _) -> sema_failure_marks_call_end(callee, environment, program) ?? expr_source_span(callee).end
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> return None
+    from: if ast_over_expr_kind(tables, own, expr) == {
+        .Call -> {
+            call_view: ast_over_expr_call(tables, own, expr)
+            call: call_view.call
+            call.name_span.end
+        }
+        .MethodCall -> {
+            method_call_view: ast_over_expr_method_call(tables, own, expr)
+            method_span: method_call_view.method_span
+            method_span.end
+        }
+        .OptMethodCall -> {
+            opt_method_call_view: ast_over_expr_opt_method_call(tables, own, expr)
+            method_span: opt_method_call_view.method_span
+            method_span.end
+        }
+        .CallValue -> {
+            call_value_view: ast_over_expr_call_value(tables, own, expr)
+            callee: call_value_view.callee
+            sema_failure_marks_call_end(tables, own, callee, environment, program) ?? ast_over_expr_source_span(tables, own, callee).end
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> return None
     }
     if from < 0 || from > raw.len() { return None }
     ^at: sema_failure_marks_skip_space(raw, from)
     at = sema_failure_marks_skip_type_args(raw, at)
     if at >= raw.len() || raw[at] != (U8{40}) { return None }
     end: sema_failure_marks_skip_parens(raw, at) ?? return None
-    if !sema_failure_marks_has_item_block(expr) { return Val(end) }
+    if !sema_failure_marks_has_item_block(tables, own, expr) { return Val(end) }
     block: sema_failure_marks_skip_space(raw, end)
     if block >= raw.len() || raw[block] != (U8{123}) { return Val(end) }
     Val(sema_failure_marks_skip_braces(raw, block))
 }
 
 // Whether a method call takes an item block (`b.generate("name") { items }`).
-sema_failure_marks_has_item_block: fn(expr: Expr) -> Bool {
-    if expr == .MethodCall(_, _, _, _, _, args, _) {
+sema_failure_marks_has_item_block: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> Bool {
+    if ast_over_expr_kind(tables, own, expr) == .MethodCall {
+        method_call_view: ast_over_expr_method_call(tables, own, expr)
+        args: method_call_view.args
         loop argument in args {
             if argument.flags.template_items != None { return true }
         }

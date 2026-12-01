@@ -10,7 +10,6 @@ use jet_foundation.[
     Diagnostic,
     InternerDelta,
     EnumLitArg,
-    Expr,
     FactRead,
     Func,
     Item,
@@ -61,6 +60,15 @@ use jet_foundation.[
     ModuleID,
     module_is_core,
     type_carrier_identity,
+    ASTTables,
+    ExprNode,
+    ast_add_expr_field,
+    ast_add_expr_ident,
+    ast_add_expr_typed_lit,
+    ast_over_expr_field,
+    ast_over_expr_ident,
+    ast_over_expr_kind,
+    ast_over_expr_method_call,
 ]
 
 SemaFactReadCheck: struct {
@@ -823,31 +831,41 @@ sema_fact_reflection_field: fn(base: TExpr, member: String, span: Span, context:
     Val(sema_tree_node(field_ty, TExprKind.Field{receiver: base, field: reference}, span))
 }
 
-sema_fact_path_text: fn(base: Expr, member: String) -> String? {
-    if base == {
-        .Ident(name, _, _) -> return Val("{name}.{member}")
-        .Field(inner, inner_member, _, _) -> {
-            prefix: sema_fact_path_text(inner, inner_member) ?? return None
+sema_fact_path_text: fn(tables: ASTTables, own: ASTTables, base: ExprNode, member: String) -> String? {
+    if ast_over_expr_kind(tables, own, base) == {
+        .Ident -> return Val("{ast_over_expr_ident(tables, own, base).name}.{member}")
+        .Field -> {
+            field_view: ast_over_expr_field(tables, own, base)
+            prefix: sema_fact_path_text(tables, own, field_view.base, field_view.member) ?? return None
             return Val("{prefix}.{member}")
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
     }
 }
 
-sema_fact_expr_path: fn(expr: Expr) -> String? {
-    if expr == {
-        .Ident(name, _, _) -> return Val(name)
-        .Field(base, member, _, _) -> return sema_fact_path_text(base, member)
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
+sema_fact_expr_path: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> String? {
+    if ast_over_expr_kind(tables, own, expr) == {
+        .Ident -> {
+            ident_view: ast_over_expr_ident(tables, own, expr)
+            name: ident_view.name
+            Val(name)
+        }
+        .Field -> {
+            field_view: ast_over_expr_field(tables, own, expr)
+            base: field_view.base
+            member: field_view.member
+            sema_fact_path_text(tables, own, base, member)
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
     }
 }
 
 // `#build` and `#package` are compiler values, which no binding shadows.
-sema_fact_build_rooted: fn(base: Expr) -> Bool {
-    if base == {
-        .Ident(name, _, _) -> return name == "#build" || name == "#package"
-        .Field(inner, _, _, _) -> return sema_fact_build_rooted(inner)
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> return false
+sema_fact_build_rooted: fn(tables: ASTTables, own: ASTTables, base: ExprNode) -> Bool {
+    if ast_over_expr_kind(tables, own, base) == {
+        .Ident -> return ast_over_expr_ident(tables, own, base).name == "#build" || ast_over_expr_ident(tables, own, base).name == "#package"
+        .Field -> return sema_fact_build_rooted(tables, own, ast_over_expr_field(tables, own, base).base)
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> return false
     }
 }
 
@@ -1037,9 +1055,9 @@ sema_fact_build_per_program: fn(path: String) -> Bool {
 // `#build.settings.<key>` reads a declared setting. Core reads only the target's
 // facts, so Core means the same in every program built for that target and one
 // precompiled Core serves them all.
-sema_fact_build_read: fn(base: Expr, member: String, span: Span, expected: Type?, environment: SemaScopeEnvironment, program: SemaProgramTables, context: ^SemaCheckContext, diagnostics: ^[Diagnostic]) -> SemaFactReadCheck {
-    if !sema_fact_build_rooted(base) { return sema_fact_read_unhandled() }
-    path: sema_fact_path_text(base, member) ?? return sema_fact_read_unhandled()
+sema_fact_build_read: fn(tables: ASTTables, own: ASTTables, base: ExprNode, member: String, span: Span, expected: Type?, environment: SemaScopeEnvironment, program: SemaProgramTables, context: ^SemaCheckContext, diagnostics: ^[Diagnostic]) -> SemaFactReadCheck {
+    if !sema_fact_build_rooted(tables, own, base) { return sema_fact_read_unhandled() }
+    path: sema_fact_path_text(tables, own, base, member) ?? return sema_fact_read_unhandled()
     if module_is_core(environment.module_identity) && sema_fact_build_per_program(path) {
         diagnostics.push(sema_error("E0302", span, "Core reads `{path}`, a fact of the program being built", "Core means the same in every program built for a target, so it reads only the target's facts (`#build.target.*`)", "take the value as a parameter from the program that reads it"))
         return sema_fact_read_failed()
@@ -1843,7 +1861,8 @@ sema_fact_uses_at: fn(graph: SemaRegistrationGraph, module_index: Int, markers: 
         if resolved.declaring_module_identity != target.module_identity || declaration.name_span.start != target.marker.name_span.start || declaration.name_span.end != target.marker.name_span.end {
             skip
         }
-        receiver: sema_user_rule_receiver(declaration, marker)
+        declaring_index: sema_registration_module_index(graph, resolved.declaring_module_identity) ?? skip
+        receiver: sema_user_rule_receiver(graph.modules[module_index].program.tables, graph.modules[declaring_index].program.tables, declaration, marker)
         bound: if receiver == .Struct(_, bound_fields) { bound_fields.len() } else { 0 }
         ^expected_count: 0
         loop param in declaration.params {
@@ -1885,14 +1904,16 @@ sema_fact_read_no_value: fn(member: String, span: Span, diagnostics: ^[Diagnosti
 
 // Resolve `base.$member`. `handled: false` leaves an unregistered `$` member
 // (or a nominal fact the subject cannot answer) to the ordinary field path.
-sema_fact_read_check: fn(base: Expr, member: String, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaFactReadCheck {
+sema_fact_read_check: fn(tables: ASTTables, base: ExprNode, member: String, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaFactReadCheck {
     read: sema_fact_read_kind(member) ?? return sema_fact_read_unhandled()
     if !sema_scope_build_time(check.scopes, environment, program) {
-        fix: if sema_fact_path_text(base, member) == .Val(path) { "Write `FACT: #run {path.replace(".$", ".reflect().")}`, then use `FACT` in this expression" } else { "Move the read into a prepared value `NAME: #run {{ … }}` or a `#run {{ … }}` block" }
+        fix: if sema_fact_path_text(tables, check.tables_own, base, member) == .Val(path) { "Write `FACT: #run {path.replace(".$", ".reflect().")}`, then use `FACT` in this expression" } else { "Move the read into a prepared value `NAME: #run {{ … }}` or a `#run {{ … }}` block" }
         check.diagnostics.push(sema_error("E0302", span, "fact read `{sema_fact_member_display(member)}` is compile-time only", "a fact is a value known before code generation; it never selects runtime behavior", fix))
         return sema_fact_read_failed()
     }
-    if base == .Ident(name, _, _) {
+    if ast_over_expr_kind(tables, check.tables_own, base) == .Ident {
+        ident_view: ast_over_expr_ident(tables, check.tables_own, base)
+        name: ident_view.name
         index: sema_scope_resolve_index(check.scopes, name)
         ^symbol: Symbol?{None}
         if index == .Val(binding_index) {
@@ -1912,13 +1933,13 @@ sema_fact_read_check: fn(base: Expr, member: String, span: Span, expected: Type?
             check.state.used_ids[bound.id.id] = true
             if read == FactRead.Sendability {
                 local_ty: bound.ty ?? return sema_fact_read_no_value(member, span, ^check.diagnostics)
-                problem: sema_ownership_crossing_problem_for_name(name, local_ty, SemaSendCrossing.TaskCapture, true, environment, program, check.scopes, check.state, check.context)
+                problem: sema_ownership_crossing_problem_for_name(tables, ^check.tables_own, name, local_ty, SemaSendCrossing.TaskCapture, true, environment, program, check.scopes, check.state, check.context)
                 value: sema_fact_known("SendabilityInfo", problem == None)
                 return SemaFactReadCheck{handled: true, value: sema_expr_expected_owned(sema_tree_node(sema_fact_named("SendabilityInfo"), TExprKind.CtLit{value: value}, span), expected, environment, program, ^check.diagnostics)}
             }
             if read == FactRead.Movedness {
                 ^moved: false
-                place: sema_ownership_place_from_expr_inner(base, check.scopes)
+                place: sema_ownership_place_from_expr_inner(tables, check.tables_own, base, check.scopes)
                 if place == .Val(found) {
                     moved = sema_ownership_place_moved(check.state, found) != None
                 }
@@ -1928,7 +1949,7 @@ sema_fact_read_check: fn(base: Expr, member: String, span: Span, expected: Type?
             if read == FactRead.Origin {
                 binding_index: index ?? return sema_fact_read_failed()
                 ^origin: check.scopes.bindings[binding_index].origin
-                place: sema_ownership_place_from_expr_inner(base, check.scopes)
+                place: sema_ownership_place_from_expr_inner(tables, check.tables_own, base, check.scopes)
                 if place == .Val(found) && sema_ownership_place_moved(check.state, found) != None {
                     origin = None
                 }
@@ -1960,22 +1981,22 @@ sema_fact_read_check: fn(base: Expr, member: String, span: Span, expected: Type?
         }
     }
     // `module.Marker.reflect().uses` names a marker struct of another module.
-    if base == .Field(_, _, _, _) && read == FactRead.Uses {
-        if sema_fact_expr_path(base) == .Val(path) {
+    if ast_over_expr_kind(tables, check.tables_own, base) == .Field && read == FactRead.Uses {
+        if sema_fact_expr_path(tables, check.tables_own, base) == .Val(path) {
             return sema_fact_uses_check(path, None, span, expected, program, environment, ^check)
         }
     }
     // `module.Type.reflect().name`: a qualified type path is no value to check; it reads
     // the reflected type it names.
-    if base == .Field(_, _, _, _) && (read == FactRead.Layout || read == FactRead.Name || read == FactRead.Fields) {
-        if sema_fact_expr_path(base) == .Val(path) {
+    if ast_over_expr_kind(tables, check.tables_own, base) == .Field && (read == FactRead.Layout || read == FactRead.Name || read == FactRead.Fields) {
+        if sema_fact_expr_path(tables, check.tables_own, base) == .Val(path) {
             if sema_fact_subject_value(read, path, None, program, environment, ^check) == .Val(resolved) {
                 folded: sema_fact_read_node(resolved, span)
                 return SemaFactReadCheck{handled: true, value: sema_expr_expected(folded, expected, environment, program, ^check.diagnostics)}
             }
         }
     }
-    checked_base: sema_check_expression(base, None, program, environment, ^check) ?? return sema_fact_read_failed()
+    checked_base: sema_check_expression(tables, base, None, program, environment, ^check) ?? return sema_fact_read_failed()
     aggregate_ty: sema_fact_reflected_type(checked_base.ty, read)
     if aggregate_ty == .Val(ty) {
         if checked_base.kind == .CtLit(aggregate) {
@@ -1999,12 +2020,18 @@ sema_fact_read_check: fn(base: Expr, member: String, span: Span, expected: Type?
 // literal `[T]{T.A, T.Group.B}`, so each item is the ordinary case value, and
 // every read builds its own list. Only a reflected type is a subject: a value
 // named `values` and a user `values` method are untouched.
-sema_fact_enum_values: fn(base: Expr, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaFactReadCheck {
-    if base == .MethodCall(receiver, method, _, owner_type_args, type_args, args, _) {
+sema_fact_enum_values: fn(tables: ASTTables, base: ExprNode, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaFactReadCheck {
+    if ast_over_expr_kind(tables, check.tables_own, base) == .MethodCall {
+        method_call_view: ast_over_expr_method_call(tables, check.tables_own, base)
+        receiver: method_call_view.receiver
+        method: method_call_view.method
+        owner_type_args: method_call_view.owner_type_args
+        type_args: method_call_view.type_args
+        args: method_call_view.args
         if method != "reflect" || owner_type_args.len() > 0 || type_args.len() > 0 || args.len() > 0 {
             return sema_fact_read_unhandled()
         }
-        written: sema_fact_expr_path(receiver) ?? return sema_fact_read_unhandled()
+        written: sema_fact_expr_path(tables, check.tables_own, receiver) ?? return sema_fact_read_unhandled()
         at: Span{start: span.end - "values".len(), end: span.end}
         // A builtin type (`Int`, `String`) is never an enum.
         if !(foundation_named_type(written) == .Named(_)) {
@@ -2025,11 +2052,11 @@ sema_fact_enum_values: fn(base: Expr, span: Span, expected: Type?, program: Sema
                 check.diagnostics.push(sema_error("E0949", at, "`{written}.{variant.name}` carries a payload, so `{written}` has no list of case values", "`.values` lists every case once as a value, and a case with a payload is no value until its data is given", "remove the payload from `{variant.name}`, or list the values you need yourself"))
                 return sema_fact_read_failed()
             }
-            sema_fact_enum_value_path(written, variant.name, span)
+            sema_fact_enum_value_path(written, variant.name, span, ^check) ?? return sema_fact_read_unhandled()
         }]
         head: Type.List{element: Type.Named{name: written}}
-        catalog: Expr.TypedLit{head: Val(head), body: TypedLitBody.Elements{elements: elements}, span: span, id: AST_NODE_GENERATED}
-        return SemaFactReadCheck{handled: true, value: sema_check_expression(catalog, expected, program, environment, ^check)}
+        catalog: ast_add_expr_typed_lit(^check.tables_own, Val(head), TypedLitBody.Elements{elements: elements}, span, AST_NODE_GENERATED)
+        return SemaFactReadCheck{handled: true, value: sema_check_expression(tables, catalog, expected, program, environment, ^check)}
     }
     sema_fact_read_unhandled()
 }
@@ -2039,16 +2066,15 @@ sema_fact_enum_values_not_enum: fn(written: String, at: Span) -> Diagnostic {
 }
 
 // `Owner.Group.Leaf` as source: `owner` is the type as the program wrote it
-// (`Kind` or `types.Kind`), `path` the case's declared path.
-sema_fact_enum_value_path: fn(owner: String, path: String, span: Span) -> Expr {
-    ^value: Expr.Ident{name: "", span: span, id: AST_NODE_GENERATED}
-    ^first: true
+// (`Kind` or `types.Kind`), `path` the case's declared path. None only for a
+// path with no segment.
+sema_fact_enum_value_path: fn(owner: String, path: String, span: Span, check: ^SemaBodyCheck) -> ExprNode? {
+    ^value: ExprNode?{None}
     loop segment in "{owner}.{path}".split(".") {
-        value = if {
-            first -> Expr.Ident{name: segment, span: span, id: AST_NODE_GENERATED}
-            else -> Expr.Field{base: value, member: segment, span: span, id: AST_NODE_GENERATED}
+        value = if value == {
+            .Val(base) -> Val(ast_add_expr_field(^check.tables_own, base, segment, span, AST_NODE_GENERATED))
+            .None -> Val(ast_add_expr_ident(^check.tables_own, segment, span, AST_NODE_GENERATED))
         }
-        first = false
     }
     value
 }

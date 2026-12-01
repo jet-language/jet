@@ -10,17 +10,21 @@ use jet_foundation.[
     AccessConvention,
     CallArg,
     Diagnostic,
-    Expr,
     MARKER_CODABLE,
     MARKER_RECEIPT,
     Marker,
     Span,
     StructDef,
     Type,
-    expr_span,
     sha256_bytes,
     sha256_hex_bytes,
     type_name,
+    ASTTables,
+    ExprNode,
+    ast_over_expr_ident,
+    ast_over_expr_kind,
+    ast_over_expr_span,
+    ast_over_expr_str,
 ]
 
 // The record's live `#Receipt` marker.
@@ -39,11 +43,13 @@ sema_receipt_codable: fn(definition: StructDef) -> Bool {
 }
 
 // The marker's one compile-time string argument.
-sema_receipt_marker_name: fn(marker: Marker) -> String? {
+sema_receipt_marker_name: fn(tables: ASTTables, own: ASTTables, marker: Marker) -> String? {
     if marker.ct == .Val(value) { return if value == .Str(text) { Val(text) } else { None } }
     if marker.args.len() != 1 { return None }
     if marker.args[0] == .Expr(expression) {
-        if expression == .Str(parts, _, _) {
+        if ast_over_expr_kind(tables, own, expression) == .Str {
+            str_view: ast_over_expr_str(tables, own, expression)
+            parts: str_view.parts.move()
             if parts.len() == 0 { return Val("") }
             if parts.len() == 1 {
                 if parts[0] == .Lit(text) { return Val(text) }
@@ -71,13 +77,13 @@ sema_receipt_section_name_valid: fn(name: String) -> Bool {
 
 // A `#Receipt` declaration must be `#Codable` and name its section with one
 // valid compile-time string.
-sema_receipt_validate_declaration: fn(definition: StructDef, diagnostics: ^[Diagnostic]) {
+sema_receipt_validate_declaration: fn(tables: ASTTables, own: ASTTables, definition: StructDef, diagnostics: ^[Diagnostic]) {
     marker: sema_receipt_marker(definition) ?? return
     if !sema_receipt_codable(definition) {
         diagnostics.push(sema_error("E2411", marker.span, "receipt section type `{definition.name}` must be `#Codable`", "typed receipt sections use the shared Codable wire contract", "add `#Codable` beside `#Receipt`"))
         return
     }
-    name: sema_receipt_marker_name(marker) ?? {
+    name: sema_receipt_marker_name(tables, own, marker) ?? {
         diagnostics.push(sema_error("E0103", marker.span, "`#Receipt` requires one compile-time string name", "receipt section identity is fixed at declaration time", "write `#Receipt(\"name\")`"))
         return
     }
@@ -87,10 +93,10 @@ sema_receipt_validate_declaration: fn(definition: StructDef, diagnostics: ^[Diag
 }
 
 // The section name of a valid `#Receipt` declaration.
-sema_receipt_section_name: fn(definition: StructDef) -> String? {
+sema_receipt_section_name: fn(tables: ASTTables, own: ASTTables, definition: StructDef) -> String? {
     marker: sema_receipt_marker(definition) ?? return None
     if !sema_receipt_codable(definition) { return None }
-    name: sema_receipt_marker_name(marker) ?? return None
+    name: sema_receipt_marker_name(tables, own, marker) ?? return None
     if !sema_receipt_section_name_valid(name) { return None }
     Val(name)
 }
@@ -125,20 +131,20 @@ sema_receipt_text: fn(text: String, span: Span) -> TExpr {
 }
 
 // `receipt.attach(value)` while no local binding named `receipt` exists.
-sema_receipt_try_attach: fn(receiver: Expr, method: String, span: Span, args: [CallArg], expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_receipt_try_attach: fn(tables: ASTTables, receiver: ExprNode, method: String, span: Span, args: [CallArg], expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     if method != "attach" { return SemaMethodSpecialCheck{handled: false, value: None} }
-    receiver_name: if receiver == .Ident(name, _, _) { name } else { "" }
+    receiver_name: if ast_over_expr_kind(tables, check.tables_own, receiver) == .Ident { ast_over_expr_ident(tables, check.tables_own, receiver).name } else { "" }
     if receiver_name != "receipt" || sema_scope_resolve_index(check.scopes, "receipt") != None {
         return SemaMethodSpecialCheck{handled: false, value: None}
     }
     if args.len() != 1 {
         check.diagnostics.push(sema_error("E0103", span, "`receipt.attach` takes exactly one argument", "one typed value becomes one named receipt section", "write `receipt.attach(value)`"))
-        loop argument in args { ^_: sema_check_expression(argument.expr, None, program, environment, ^check) }
+        loop argument in args { ^_: sema_check_expression(tables, argument.expr, None, program, environment, ^check) }
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    payload_span: expr_span(args[0].expr)
+    payload_span: ast_over_expr_span(tables, check.tables_own, args[0].expr)
     check.scopes.ownership_call_depth += 1
-    checked: sema_check_expression(args[0].expr, None, program, environment, ^check)
+    checked: sema_check_expression(tables, args[0].expr, None, program, environment, ^check)
     check.scopes.ownership_call_depth -= 1
     payload: checked ?? return SemaMethodSpecialCheck{handled: true, value: None}
     payload_name: if payload.ty == {
@@ -153,7 +159,7 @@ sema_receipt_try_attach: fn(receiver: Expr, method: String, span: Span, args: [C
     }
     definition: sema_receipt_payload_struct(payload.ty, program, environment, check)
     ^section: String?{None}
-    if definition == .Val(found) { section = sema_receipt_section_name(found) }
+    if definition == .Val(found) { section = sema_receipt_section_name(tables, check.tables_own, found) }
     if section == None {
         check.diagnostics.push(sema_error("E2411", payload_span, "type `{type_name(payload.ty)}` is not a `#Receipt` section", "receipt attachment accepts only declaration-owned typed sections", "add `#Receipt(\"name\")` and `#Codable` to the record"))
         return SemaMethodSpecialCheck{handled: true, value: None}
@@ -162,7 +168,7 @@ sema_receipt_try_attach: fn(receiver: Expr, method: String, span: Span, args: [C
         check.diagnostics.push(sema_error("E0905", payload_span, "`{type_name(payload.ty)}` does not implement `Encode`", "a receipt section is the value's canonical encoding", "derive `Codable` on this type, or write its Encode implementation"))
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    if !sema_ownership_check_call_receiver(program, environment, ^check, args[0].expr, AccessConvention.Read, payload_span) {
+    if !sema_ownership_check_call_receiver(tables, program, environment, ^check, args[0].expr, AccessConvention.Read, payload_span) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     declared: definition ?? return SemaMethodSpecialCheck{handled: true, value: None}

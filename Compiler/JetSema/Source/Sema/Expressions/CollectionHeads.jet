@@ -8,16 +8,23 @@ use jet_foundation.[
     Call,
     CallArg,
     Diagnostic,
-    Expr,
     Marker,
     Span,
     Stmt,
     SymbolKind,
     Type,
-    expr_span,
     type_name,
     diagnostic_with_edit,
     TextEdit,
+    ASTTables,
+    ExprNode,
+    ast_add_expr_ident,
+    ast_add_expr_typed_lit,
+    ast_add_stmt_val,
+    ast_over_expr_kind,
+    ast_over_expr_span,
+    ast_over_expr_struct_lit,
+    ast_over_expr_typed_lit,
 ]
 
 // A static call on a written list type. `[T#N].filled(value)` is N copies of
@@ -25,7 +32,7 @@ use jet_foundation.[
 // in a frame of its own, so the value is checked against `T` and evaluated
 // once, every slot but the last shares it and the last takes it. A copy that
 // `T` refuses is refused there (E0211). Any other static is E0311.
-sema_expr_check_list_type_static: fn(written: Type, method: String, method_span: Span, args: [CallArg], expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_expr_check_list_type_static: fn(tables: ASTTables, written: Type, method: String, method_span: Span, args: [CallArg], expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     if written == .FixedList(element, _) && method == "filled" {
         if args.len() != 1 {
             check.diagnostics.push(sema_error("E0104", method_span, "`{type_name(written)}.filled` expects 1 argument, got {args.len()}", "`filled` takes the one value every slot holds; the length is the type's `#N`", "Call `.filled(value)` with one value."))
@@ -37,18 +44,21 @@ sema_expr_check_list_type_static: fn(written: Type, method: String, method_span:
         }
         span: Span{start: method_span.start, end: args[0].span.end}
         name: "__jet_filled_{method_span.start}"
-        binding: Stmt.Val{binding: Binding{mutable: false, markers: [Marker]{}, reactive_upgrade: false, meta: None, name: name, name_span: method_span, sigil_span: None, pattern: None, ty: Val(element), ty_span: Val(method_span), init: args[0].expr.copy(), is_comptime: false, ct: None, uninit: false, arena_view: false, string_view: false}}
-        slots: [loop _ in 0..<length { Expr.Ident{name: name.copy(), span: method_span, id: AST_NODE_GENERATED} }]
-        filled: Expr.TypedLit{head: Val(written.copy()), body: TypedLitBody.Elements{elements: slots}, span: span, id: AST_NODE_GENERATED}
+        // copy: the literal holds its own `args[0].expr`; the caller keeps `args`.
+        binding: ast_add_stmt_val(^check.tables_own, Binding{mutable: false, markers: [Marker]{}, reactive_upgrade: false, meta: None, name: name, name_span: method_span, sigil_span: None, pattern: None, ty: Val(element), ty_span: Val(method_span), init: args[0].expr.copy(), is_comptime: false, ct: None, uninit: false, arena_view: false, string_view: false})
+        // copy: each slot's `ast_add_expr_ident` stores its own `name`; the binding above holds `name` too.
+        slots: [loop _ in 0..<length { ast_add_expr_ident(^check.tables_own, name.copy(), method_span, AST_NODE_GENERATED) }]
+        // copy: the result owns its `written`; the caller keeps `written`.
+        filled: ast_add_expr_typed_lit(^check.tables_own, Val(written.copy()), TypedLitBody.Elements{elements: slots}, span, AST_NODE_GENERATED)
         return_type: check.scopes.return_type
         mark: sema_scope_mark(^check.scopes)
         sema_scope_enter(^check.scopes, ^check.state, "filled@{method_span.start}")
-        checked_binding: sema_check_statements([Stmt]{binding}, return_type, program, environment, ^check, check.scopes.loop_depth)
+        checked_binding: sema_check_statements(tables, [Stmt]{binding}, return_type, program, environment, ^check, check.scopes.loop_depth)
         if !checked_binding.complete {
             sema_scope_leave(^check.scopes, ^check.state)
             return None
         }
-        value: sema_check_expression(filled, expected, program, environment, ^check) ?? {
+        value: sema_check_expression(tables, filled, expected, program, environment, ^check) ?? {
             sema_scope_leave(^check.scopes, ^check.state)
             return None
         }
@@ -95,14 +105,14 @@ sema_expr_names_list_element_type: fn(name: String, scopes: SemaScopeTable) -> B
 // Whether the plain call `receiver.method(args)` resolves to a method that
 // writes its receiver. The call is checked as a probe: scopes, context and
 // ownership state roll back and its diagnostics are dropped.
-sema_expr_shared_place_call_writes: fn(receiver: Expr, method: String, method_span: Span, owner_type_args: [Type], type_args: [Type], args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+sema_expr_shared_place_call_writes: fn(tables: ASTTables, receiver: ExprNode, method: String, method_span: Span, owner_type_args: [Type], type_args: [Type], args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     scope_mark: sema_scope_mark(^check.scopes)
     context_mark: sema_check_context_mark(^check.context)
     fork: sema_ownership_fork(^check.state)
     ^probe_diagnostics: [Diagnostic]{}
-    unmarked: sema_receiver_mark_begin(^check.state, receiver)
+    unmarked: sema_receiver_mark_begin(tables, check.tables_own, ^check.state, receiver)
     sema_body_check_swap_diagnostics(^check, ^probe_diagnostics)
-    ^_: sema_expr_check_method_call(unmarked, method, method_span, owner_type_args, type_args, args, None, program, environment, ^check)
+    ^_: sema_expr_check_method_call(tables, unmarked, method, method_span, owner_type_args, type_args, args, None, program, environment, ^check)
     sema_body_check_swap_diagnostics(^check, ^probe_diagnostics)
     ^writes: false
     if check.state.receiver_frames.pop() == .Val(frame) {
@@ -115,10 +125,10 @@ sema_expr_shared_place_call_writes: fn(receiver: Expr, method: String, method_sp
     writes
 }
 
-sema_expr_check_list_literal: fn(elements: [Expr], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    expanded: sema_expression_list_member_spreads(elements)
-    checked: sema_expression_list(Expr.ListLit{elements: expanded, span: span, id: AST_NODE_GENERATED}, expanded, span, expected, program, environment, ^check)
-    if checked != None && sema_expr_repeated_list_head(elements) == .Val(head) && !head.starts_with("__jet_grammar_") {
+sema_expr_check_list_literal: fn(tables: ASTTables, elements: [ExprNode], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    expanded: sema_expression_list_member_spreads(tables, elements, ^check)
+    checked: sema_expression_list(tables, expanded, span, expected, program, environment, ^check)
+    if checked != None && sema_expr_repeated_list_head(tables, check.tables_own, elements) == .Val(head) && !head.starts_with("__jet_grammar_") {
         lint: sema_lint("L0523", span, "this list repeats `{head}` on every element", "a typed list head states the shared element type once and leaves each record body focused on its fields", "write `[{head}]{{{{…}}, {{…}}}}` and remove the repeated element heads")
         // A fixed-length list keeps its literal: `[T]{…}` builds a growable one.
         ^fixed: false
@@ -126,7 +136,7 @@ sema_expr_check_list_literal: fn(elements: [Expr], span: Span, expected: Type?, 
             if ty == .FixedList(_, _) { fixed = true }
         }
         ^edit: TextEdit?{None}
-        if !fixed { edit = sema_expr_repeated_list_head_edit(elements, span, head, program, environment, check) }
+        if !fixed { edit = sema_expr_repeated_list_head_edit(tables, elements, span, head, program, environment, check) }
         if edit == .Val(rewrite) { check.diagnostics.push(diagnostic_with_edit(lint, rewrite)) } else {
             check.diagnostics.push(lint)
         }
@@ -138,7 +148,7 @@ sema_expr_check_list_literal: fn(elements: [Expr], span: Span, expected: Type?, 
 // each element's head deleted, `}` in place of `]`; everything else, comments
 // and layout included, stays as written. A head written with anything but
 // blanks before its `{` (a comment, say) gets no edit.
-sema_expr_repeated_list_head_edit: fn(elements: [Expr], span: Span, head: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TextEdit? {
+sema_expr_repeated_list_head_edit: fn(tables: ASTTables, elements: [ExprNode], span: Span, head: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TextEdit? {
     graph: program.registration_graph
     caller: sema_scope_caller_index(environment, graph) ?? return None
     raw: graph.modules[caller].source_bytes
@@ -148,7 +158,7 @@ sema_expr_repeated_list_head_edit: fn(elements: [Expr], span: Span, head: String
     ^out: "[{head}]{{"
     ^at: span.start + 1
     loop element in elements {
-        from: expr_span(element).start
+        from: ast_over_expr_span(tables, check.tables_own, element).start
         ^brace: if from > at { from } else { at }
         loop brace < span.end && raw[brace] != 123 { brace += 1 }
         if brace >= span.end { return None }
@@ -179,24 +189,33 @@ sema_expr_repeated_list_head_edit: fn(elements: [Expr], span: Span, head: String
 // same struct head (`[Point{…}, Point{…}]`, parsed as typed literals with field
 // bodies, or `alias.Type{…}`). The head named in the message is the written
 // one.
-sema_expr_repeated_list_head: fn(elements: [Expr]) -> String? {
+sema_expr_repeated_list_head: fn(tables: ASTTables, own: ASTTables, elements: [ExprNode]) -> String? {
     if elements.len() < 2 { return None }
     ^head: ""
     loop element in elements {
-        written: sema_expr_struct_literal_head(element) ?? return None
+        written: sema_expr_struct_literal_head(tables, own, element) ?? return None
         if head == "" { head = written } else if head != written { return None }
     }
     Val(head)
 }
 
 // The written head of a struct literal element with a field body.
-sema_expr_struct_literal_head: fn(element: Expr) -> String? {
-    if element == {
-        .StructLit(type_name, type_args, import_ns, as_trait, _, inferred, _, _) -> {
+sema_expr_struct_literal_head: fn(tables: ASTTables, own: ASTTables, element: ExprNode) -> String? {
+    if ast_over_expr_kind(tables, own, element) == {
+        .StructLit -> {
+            struct_lit_view: ast_over_expr_struct_lit(tables, own, element)
+            type_name: struct_lit_view.type_name
+            type_args: struct_lit_view.type_args
+            import_ns: struct_lit_view.import_ns
+            as_trait: struct_lit_view.as_trait
+            inferred: struct_lit_view.inferred
             if inferred || as_trait != None { return None }
-            return Val(sema_expr_struct_head_text(type_name, type_args, import_ns))
+            Val(sema_expr_struct_head_text(type_name, type_args, import_ns))
         }
-        .TypedLit(head, body, _, _) -> {
+        .TypedLit -> {
+            typed_lit_view: ast_over_expr_typed_lit(tables, own, element)
+            head: typed_lit_view.head
+            body: typed_lit_view.body
             if body == {
                 .Fields(_) -> {}
                 .Elements(_) | .Entries(_) | .Value(_) | .ByteText(_) | .Empty -> return None
@@ -207,9 +226,9 @@ sema_expr_struct_literal_head: fn(element: Expr) -> String? {
                     .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return None
                 }
             }
-            return None
+            None
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> return None
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
     }
 }
 

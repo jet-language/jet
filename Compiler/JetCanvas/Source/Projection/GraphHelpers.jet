@@ -1,7 +1,7 @@
 // What the graph projection reads off the source and the semantic index:
 // ids, source offsets, titles, value types, and effect badges.
 use {
-    jet_foundation.[ASTTables, BinOp, Binding, ExprNode, Func, LValue, Span, Type, ast_expr, foundation_byte_text, type_name]
+    jet_foundation.[ASTTables, BinOp, Binding, ExprNode, Func, LValue, Span, Type, foundation_byte_text, type_name, ast_expr_binary, ast_expr_call, ast_expr_compare_chain, ast_expr_copy, ast_expr_err, ast_expr_float, ast_expr_ident, ast_expr_kind, ast_expr_map_lit, ast_expr_ok, ast_expr_paren, ast_expr_present, ast_expr_try, ast_expr_tuple_lit, ast_expr_unary]
     jet_parser.[jfmt_bin_op_spell, jfmt_stmt_span]
     jet_semindex.[SemCallable, SemIndex]
 }
@@ -38,9 +38,9 @@ is_space_byte: fn(byte: Int) -> Bool {
     byte == 32 || byte == 9 || byte == 10 || byte == 13 || byte == 12
 }
 
-insert_offset: fn(src: String, f: Func) -> Int {
+insert_offset: fn(tables: ASTTables, src: String, f: Func) -> Int {
     if f.body.len() > 0 {
-        first_start: jfmt_stmt_span(f.body[0]).start
+        first_start: jfmt_stmt_span(tables, tables, f.body[0]).start
         line: line_start(src, first_start)
         if foundation_byte_text(src.bytes(), line, first_start).contains("{{") { return first_start }
         return line
@@ -83,25 +83,25 @@ lvalue_type: fn(g: GraphBuilder, target: LValue) -> String {
 }
 
 expr_title: fn(tables: ASTTables, expr: ExprNode) -> String {
-    if ast_expr(tables, expr) == {
-        .StructLit(_, _, _, _, _, _, _, _) -> "construct"
-        .EnumLit(_, _, _, _, _, _, _) -> "variant"
-        .Lambda(_, _) -> "lambda"
-        .If(_, _, _, _, _, _, _) -> "if expression"
-        .ListLit(_, _, _) -> "list"
-        .MapLit(_, _, _) -> "map"
-        .TupleLit(_, _, _, _) -> "tuple"
-        .Index(_, _, _, _, _) -> "index"
-        .Slice(_, _, _, _, _, _) -> "slice"
-        .CallValue(_, _, _, _) -> "call value"
-        .Deref(_, _, _) -> "unsafe expr"
-        .RawOf(_, _, _) -> "unsafe expr"
-        .PtrFromAddr(_, _, _, _, _, _) -> "unsafe expr"
-        .OrFallback(_, _, _, _, _) -> "fallback"
-        .PatternTest(_, _, _, _) -> "pattern test"
-        .Try(_, _, _, _, _, _) -> "fallible"
-        .Pipe(_, _, _, _) -> "pipe"
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .Ok(_, _, _) | .Err(_, _, _) | .ComptimeName(_, _, _, _) | .TypeValue(_, _, _) | .Paren(_, _, _) -> "expression"
+    if ast_expr_kind(tables, expr) == {
+        .StructLit -> "construct"
+        .EnumLit -> "variant"
+        .Lambda -> "lambda"
+        .If -> "if expression"
+        .ListLit -> "list"
+        .MapLit -> "map"
+        .TupleLit -> "tuple"
+        .Index -> "index"
+        .Slice -> "slice"
+        .CallValue -> "call value"
+        .Deref -> "unsafe expr"
+        .RawOf -> "unsafe expr"
+        .PtrFromAddr -> "unsafe expr"
+        .OrFallback -> "fallback"
+        .PatternTest -> "pattern test"
+        .Try -> "fallible"
+        .Pipe -> "pipe"
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .MemberSpread | .Spread | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .Ok | .Err | .ComptimeName | .TypeValue | .Paren -> "expression"
     }
 }
 
@@ -117,17 +117,38 @@ binding_type: fn(g: GraphBuilder, name: String, b: Binding) -> String {
 }
 
 expr_type: fn(g: GraphBuilder, index: SemIndex, expr: ExprNode) -> String {
-    if ast_expr(g.tables, expr) == {
-        .Int(_, _, _, _, _) -> "Int"
-        .Float(_, _, is_f32, _, _) -> if is_f32 { "F32" } else { "Float" }
-        .Bool(_, _, _) -> "Bool"
-        .Str(_, _, _) -> "String"
-        .Char(_, _, _) -> "Char"
-        .Ident(name, _, _) -> ident_type(g, index, name)
-        .Binary(op, left, _, _, _) -> if op_is_bool(op) { "Bool" } else { expr_type(g, index, left) }
-        .Call(call, _) -> call_ret(index, call.name) ?? "unknown"
-        .Try(inner, _, _, _, _, _) -> expr_type(g, index, inner).remove_suffix("?")
-        .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Unit(_, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Unary(_, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .TypeValue(_, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) -> "unknown"
+    if ast_expr_kind(g.tables, expr) == {
+        .Int -> "Int"
+        .Float -> {
+            float_view: ast_expr_float(g.tables, expr)
+            is_f32: float_view.is_f32
+            if is_f32 { "F32" } else { "Float" }
+        }
+        .Bool -> "Bool"
+        .Str -> "String"
+        .Char -> "Char"
+        .Ident -> {
+            ident_view: ast_expr_ident(g.tables, expr)
+            name: ident_view.name
+            ident_type(g, index, name)
+        }
+        .Binary -> {
+            binary_view: ast_expr_binary(g.tables, expr)
+            op: binary_view.op
+            left: binary_view.left
+            if op_is_bool(op) { "Bool" } else { expr_type(g, index, left) }
+        }
+        .Call -> {
+            call_view: ast_expr_call(g.tables, expr)
+            call: call_view.call
+            call_ret(index, call.name) ?? "unknown"
+        }
+        .Try -> {
+            try_view: ast_expr_try(g.tables, expr)
+            inner: try_view.value
+            expr_type(g, index, inner).remove_suffix("?")
+        }
+        .StrMatchLit | .BinMatchLit | .Unit | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Unary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Paren | .Pipe -> "unknown"
     }
 }
 
@@ -195,48 +216,86 @@ call_has_effects: fn(index: SemIndex, name: String) -> Bool {
 }
 
 pure_leaf: fn(tables: ASTTables, expr: ExprNode) -> Bool {
-    if ast_expr(tables, expr) == {
-        .Str(_, _, _) -> true
-        .Int(_, _, _, _, _) -> true
-        .Float(_, _, _, _, _) -> true
-        .Bool(_, _, _) -> true
-        .Char(_, _, _) -> true
-        .Ident(_, _, _) -> true
-        .Field(_, _, _, _) -> true
-        .OptField(_, _, _, _, _, _) -> true
-        .Absent(_, _) -> true
-        .Todo(_, _, _) -> true
-        .Unary(_, inner, _, _) -> pure_leaf(tables, inner)
-        .Paren(inner, _, _) -> pure_leaf(tables, inner)
-        .Copy(inner, _, _) -> pure_leaf(tables, inner)
-        .Binary(_, left, right, _, _) -> pure_leaf(tables, left) && pure_leaf(tables, right)
-        .CompareChain(operands, _, _, _, _) -> {
+    if ast_expr_kind(tables, expr) == {
+        .Str -> true
+        .Int -> true
+        .Float -> true
+        .Bool -> true
+        .Char -> true
+        .Ident -> true
+        .Field -> true
+        .OptField -> true
+        .Absent -> true
+        .Todo -> true
+        .Unary -> {
+            unary_view: ast_expr_unary(tables, expr)
+            inner: unary_view.operand
+            pure_leaf(tables, inner)
+        }
+        .Paren -> {
+            paren_view: ast_expr_paren(tables, expr)
+            inner: paren_view.value
+            pure_leaf(tables, inner)
+        }
+        .Copy -> {
+            copy_view: ast_expr_copy(tables, expr)
+            inner: copy_view.value
+            pure_leaf(tables, inner)
+        }
+        .Binary -> {
+            binary_view: ast_expr_binary(tables, expr)
+            left: binary_view.left
+            right: binary_view.right
+            pure_leaf(tables, left) && pure_leaf(tables, right)
+        }
+        .CompareChain -> {
+            compare_chain_view: ast_expr_compare_chain(tables, expr)
+            operands: compare_chain_view.operands
             loop operand in operands {
                 if !pure_leaf(tables, operand) { return false }
             }
             true
         }
-        .MapLit(entries, _, _) -> {
+        .MapLit -> {
+            map_lit_view: ast_expr_map_lit(tables, expr)
+            entries: map_lit_view.entries
             loop entry in entries {
                 if !pure_leaf(tables, entry.key) || !pure_leaf(tables, entry.value) { return false }
             }
             true
         }
-        .TupleLit(fields, _, _, _) -> {
+        .TupleLit -> {
+            tuple_lit_view: ast_expr_tuple_lit(tables, expr)
+            fields: tuple_lit_view.fields
             loop field in fields {
                 if !pure_leaf(tables, field.value) { return false }
             }
             true
         }
-        .Ok(inner, _, _) -> pure_leaf(tables, inner)
-        .Err(inner, _, _) -> pure_leaf(tables, inner)
-        .Present(inner, _, _) -> pure_leaf(tables, inner)
-        .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Unit(_, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Place(_, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .TypeValue(_, _, _) | .Pipe(_, _, _, _) -> false
+        .Ok -> {
+            ok_view: ast_expr_ok(tables, expr)
+            inner: ok_view.value
+            pure_leaf(tables, inner)
+        }
+        .Err -> {
+            err_view: ast_expr_err(tables, expr)
+            inner: err_view.value
+            pure_leaf(tables, inner)
+        }
+        .Present -> {
+            present_view: ast_expr_present(tables, expr)
+            inner: present_view.value
+            pure_leaf(tables, inner)
+        }
+        .StrMatchLit | .BinMatchLit | .Unit | .ListLit | .MemberSpread | .Spread | .Index | .Slice | .Range | .Call | .UnitLit | .Deref | .RawOf | .Place | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .NoElse | .PatternTest | .Try | .OrFallback | .If | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Pipe -> false
     }
 }
 
 wire_ident_refs: fn(g: ^GraphBuilder, expr: ExprNode, input_pin: String) {
-    if ast_expr(g.tables, expr) == .Ident(name, span, _) {
+    if ast_expr_kind(g.tables, expr) == .Ident {
+        ident_view: ast_expr_ident(g.tables, expr)
+        name: ident_view.name
+        span: ident_view.span
         if g.local_pins.get(name) == .Val(pin) {
             add_wire_with_span(^g, pin, input_pin, "data", Val(span))
         }

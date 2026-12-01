@@ -11,7 +11,6 @@ use {
         BinOp,
         CallArg,
         Diagnostic,
-        Expr,
         Span,
         TIntegerBounds,
         TUnaryOp,
@@ -24,6 +23,12 @@ use {
         type_identity_equal,
         type_name,
         type_written_head,
+        ExprNode,
+        ASTTables,
+        ast_add_expr_binary,
+        ast_add_expr_ident,
+        ast_add_expr_method_call,
+        ast_add_expr_typed_lit,
     ]
 }
 
@@ -143,7 +148,7 @@ SemaEndianBinaryResult: struct {
 // same-type `+`/`-`/`*`/`/` and comparisons run their trait impls; integer
 // bitwise/shift/remainder/floor-div ops and mixed endian-with-literal ops
 // unwrap via `.get()`, evaluate on the native scalar, and re-encode via `.new()`.
-sema_expr_endian_binary: fn(op: BinOp, left: Expr, right: Expr, lhs: TExpr, rhs: TExpr, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaEndianBinaryResult {
+sema_expr_endian_binary: fn(tables: ASTTables, op: BinOp, left: ExprNode, right: ExprNode, lhs: TExpr, rhs: TExpr, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaEndianBinaryResult {
     left_endian: sema_expression_endian_leaf(lhs.ty)
     right_endian: sema_expression_endian_leaf(rhs.ty)
     if left_endian == None && right_endian == None {
@@ -161,12 +166,15 @@ sema_expr_endian_binary: fn(op: BinOp, left: Expr, right: Expr, lhs: TExpr, rhs:
         if !is_int_only_op || leaf.starts_with("F") {
             return SemaEndianBinaryResult{handled: false, value: None}
         }
-        left_get: Expr.MethodCall{receiver: left, method: "get", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{}, id: AST_NODE_GENERATED}
-        right_get: Expr.MethodCall{receiver: right, method: "get", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{}, id: AST_NODE_GENERATED}
-        combined: Expr.Binary{op: op, left: left_get, right: right_get, span: span, id: AST_NODE_GENERATED}
+        // copy: the binary keeps its operands; each getter owns its receiver.
+        left_get: ast_add_expr_method_call(^check.tables_own, left.copy(), "get", span, [Type]{}, [Type]{}, [CallArg]{}, AST_NODE_GENERATED)
+        // copy: `ast_add_expr_method_call` stores its own `right`; the caller keeps `right`.
+        right_get: ast_add_expr_method_call(^check.tables_own, right.copy(), "get", span, [Type]{}, [Type]{}, [CallArg]{}, AST_NODE_GENERATED)
+        combined: ast_add_expr_binary(^check.tables_own, op, left_get, right_get, span, AST_NODE_GENERATED)
         call_arg: CallArg{convention: AccessConvention.Read, expr: combined, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
-        wrapped: Expr.MethodCall{receiver: Expr.Ident{name: leaf, span: span, id: AST_NODE_GENERATED}, method: "new", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{call_arg}, id: AST_NODE_GENERATED}
-        return SemaEndianBinaryResult{handled: true, value: sema_check_expression(wrapped, expected, program, environment, ^check)}
+        carrier: ast_add_expr_ident(^check.tables_own, leaf, span, AST_NODE_GENERATED)
+        wrapped: ast_add_expr_method_call(^check.tables_own, carrier, "new", span, [Type]{}, [Type]{}, [CallArg]{call_arg}, AST_NODE_GENERATED)
+        return SemaEndianBinaryResult{handled: true, value: sema_check_expression(tables, wrapped, expected, program, environment, ^check)}
     }
     // One side is an endian type and the other is a compatible literal (or shift count).
     if left_endian != None && right_endian != None {
@@ -182,13 +190,16 @@ sema_expr_endian_binary: fn(op: BinOp, left: Expr, right: Expr, lhs: TExpr, rhs:
         if is_float && is_int_only_op {
             return SemaEndianBinaryResult{handled: false, value: None}
         }
-        left_native = Expr.MethodCall{receiver: left, method: "get", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{}, id: AST_NODE_GENERATED}
+        // copy: the binary keeps its operands; each rebuilt operand owns its own.
+        left_native = ast_add_expr_method_call(^check.tables_own, left.copy(), "get", span, [Type]{}, [Type]{}, [CallArg]{}, AST_NODE_GENERATED)
         if !is_float && (op == BinOp.Shl || op == BinOp.Shr) && sema_expr_is_integer(rhs.ty) {
             right_native = right
         } else if !is_float && sema_expr_integer_literal_value(rhs) != None {
-            right_native = Expr.TypedLit{head: Val(native_ty), body: TypedLitBody.Value{value: right}, span: span, id: AST_NODE_GENERATED}
-        } else if is_float && (sema_dyn_float_literal_value(right) != None || rhs.ty == native_ty) {
-            right_native = Expr.TypedLit{head: Val(native_ty), body: TypedLitBody.Value{value: right}, span: span, id: AST_NODE_GENERATED}
+            // copy: the literal holds its own `right`; the caller keeps `right`.
+            right_native = ast_add_expr_typed_lit(^check.tables_own, Val(native_ty), TypedLitBody.Value{value: right.copy()}, span, AST_NODE_GENERATED)
+        } else if is_float && (sema_dyn_float_literal_value(tables, check.tables_own, right) != None || rhs.ty == native_ty) {
+            // copy: the literal holds its own `right`; the caller keeps `right`.
+            right_native = ast_add_expr_typed_lit(^check.tables_own, Val(native_ty), TypedLitBody.Value{value: right.copy()}, span, AST_NODE_GENERATED)
         } else {
             return SemaEndianBinaryResult{handled: false, value: None}
         }
@@ -199,24 +210,28 @@ sema_expr_endian_binary: fn(op: BinOp, left: Expr, right: Expr, lhs: TExpr, rhs:
         if is_float && is_int_only_op {
             return SemaEndianBinaryResult{handled: false, value: None}
         }
-        right_native = Expr.MethodCall{receiver: right, method: "get", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{}, id: AST_NODE_GENERATED}
+        // copy: the binary keeps its operands; each rebuilt operand owns its own.
+        right_native = ast_add_expr_method_call(^check.tables_own, right.copy(), "get", span, [Type]{}, [Type]{}, [CallArg]{}, AST_NODE_GENERATED)
         if !is_float && sema_expr_integer_literal_value(lhs) != None {
-            left_native = Expr.TypedLit{head: Val(native_ty), body: TypedLitBody.Value{value: left}, span: span, id: AST_NODE_GENERATED}
-        } else if is_float && (sema_dyn_float_literal_value(left) != None || lhs.ty == native_ty) {
-            left_native = Expr.TypedLit{head: Val(native_ty), body: TypedLitBody.Value{value: left}, span: span, id: AST_NODE_GENERATED}
+            // copy: the literal holds its own `left`; the caller keeps `left`.
+            left_native = ast_add_expr_typed_lit(^check.tables_own, Val(native_ty), TypedLitBody.Value{value: left.copy()}, span, AST_NODE_GENERATED)
+        } else if is_float && (sema_dyn_float_literal_value(tables, check.tables_own, left) != None || lhs.ty == native_ty) {
+            // copy: the literal holds its own `left`; the caller keeps `left`.
+            left_native = ast_add_expr_typed_lit(^check.tables_own, Val(native_ty), TypedLitBody.Value{value: left.copy()}, span, AST_NODE_GENERATED)
         } else {
             return SemaEndianBinaryResult{handled: false, value: None}
         }
     } else {
         return SemaEndianBinaryResult{handled: false, value: None}
     }
-    combined: Expr.Binary{op: op, left: left_native, right: right_native, span: span, id: AST_NODE_GENERATED}
+    combined: ast_add_expr_binary(^check.tables_own, op, left_native, right_native, span, AST_NODE_GENERATED)
     if is_comparison {
-        return SemaEndianBinaryResult{handled: true, value: sema_check_expression(combined, expected, program, environment, ^check)}
+        return SemaEndianBinaryResult{handled: true, value: sema_check_expression(tables, combined, expected, program, environment, ^check)}
     }
     call_arg: CallArg{convention: AccessConvention.Read, expr: combined, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
-    wrapped: Expr.MethodCall{receiver: Expr.Ident{name: leaf, span: span, id: AST_NODE_GENERATED}, method: "new", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{call_arg}, id: AST_NODE_GENERATED}
-    SemaEndianBinaryResult{handled: true, value: sema_check_expression(wrapped, expected, program, environment, ^check)}
+    carrier: ast_add_expr_ident(^check.tables_own, leaf, span, AST_NODE_GENERATED)
+    wrapped: ast_add_expr_method_call(^check.tables_own, carrier, "new", span, [Type]{}, [Type]{}, [CallArg]{call_arg}, AST_NODE_GENERATED)
+    SemaEndianBinaryResult{handled: true, value: sema_check_expression(tables, wrapped, expected, program, environment, ^check)}
 }
 
 sema_expr_is_math_type_name: fn(name: String) -> Bool {

@@ -3,17 +3,18 @@
 // the config expression as the in-process evaluator places it.
 use {
     jet_foundation.[
+        ASTTables,
         CtValue,
-        Expr,
+        ExprNode,
         Func,
         JET_CONFIG_VALUE_NAME,
         JetConfigOutcome,
         NamedCtValue,
+        ast_expr_span,
         compiler_service_comptime_outcome,
         compiler_service_comptime_request,
         compiler_service_comptime_request_from,
         compiler_service_comptime_response,
-        expr_span,
         foundation_parse_protocol_json,
         jet_config_eval_diagnostic,
         jet_config_eval_placed,
@@ -24,12 +25,13 @@ use {
     files: core.files
 }
 
-// The first top-level constant of `source`, with the source's functions.
-envmodel_service_test_constant: fn(source: String) -> {expr: Expr, funcs: [Func]} {
+// The first top-level constant of `source`, with the source's functions and
+// the AST tables the constant is in.
+envmodel_service_test_constant: fn(source: String) -> {tables: ASTTables, expr: ExprNode, funcs: [Func]} {
     parsed: parse_source(source.bytes())
     assert_eq(parsed.diagnostics.len(), 0)
     ^funcs: [Func]{}
-    ^found: Expr?{None}
+    ^found: ExprNode?{None}
     loop item in parsed.program.items {
         if item == {
             .Func(function) -> { funcs.push(function) }
@@ -39,14 +41,14 @@ envmodel_service_test_constant: fn(source: String) -> {expr: Expr, funcs: [Func]
             .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
-    {expr: found ?? panic("the fixture declares a constant"), funcs: funcs}
+    {tables: parsed.program.tables.move(), expr: found ?? panic("the fixture declares a constant"), funcs: funcs}
 }
 
 #Test("compiler service comptime request carries the config value program") {
     source: "double: fn(x: Int) -> Int {{ x * 2 }}\nVALUE: double(PORT)\n"
     fixture: envmodel_service_test_constant(source)
     globals: [NamedCtValue]{NamedCtValue{name: "PORT", value: CtValue.Int{value: 21}}}
-    program: jet_config_program(fixture.expr, source, fixture.funcs, globals) !! panic("the config value program builds")
+    program: jet_config_program(fixture.tables, fixture.expr, source, fixture.funcs, globals) !! panic("the config value program builds")
     assert(program.contains("double: fn(x: Int) -> Int {{ x * 2 }}"), program)
     assert(program.contains("JET_CONFIG_GLOBAL_0: 21"), program)
     assert(program.contains("{JET_CONFIG_VALUE_NAME}: #run {{ double(JET_CONFIG_GLOBAL_0) }}"), program)
@@ -62,7 +64,7 @@ envmodel_service_test_constant: fn(source: String) -> {expr: Expr, funcs: [Func]
 #Test("config value program carries a call operand through its closing paren") {
     source: "VALUE: 1 + missing()\n"
     fixture: envmodel_service_test_constant(source)
-    program: jet_config_program(fixture.expr, source, fixture.funcs, [NamedCtValue]{}) !! panic("the config value program builds: {err.diagnostic.what}")
+    program: jet_config_program(fixture.tables, fixture.expr, source, fixture.funcs, [NamedCtValue]{}) !! panic("the config value program builds: {err.diagnostic.what}")
     assert_eq(program, "{JET_CONFIG_VALUE_NAME}: #run {{ 1 + missing() }}\n")
 }
 
@@ -70,7 +72,7 @@ envmodel_service_test_constant: fn(source: String) -> {expr: Expr, funcs: [Func]
     source: "g: fn(x: Int) -> Int {{ x }}\nf: fn(x: Int, label: String) -> Int {{ x }}\nVALUE: f(g(X), \")\")\n"
     fixture: envmodel_service_test_constant(source)
     globals: [NamedCtValue]{NamedCtValue{name: "X", value: CtValue.Int{value: 1}}}
-    program: jet_config_program(fixture.expr, source, fixture.funcs, globals) !! panic("the config value program builds: {err.diagnostic.what}")
+    program: jet_config_program(fixture.tables, fixture.expr, source, fixture.funcs, globals) !! panic("the config value program builds: {err.diagnostic.what}")
     assert(program.contains("JET_CONFIG_GLOBAL_0: 1"), program)
     assert(program.contains("{JET_CONFIG_VALUE_NAME}: #run {{ f(g(JET_CONFIG_GLOBAL_0), \")\") }}\n"), program)
 }
@@ -79,7 +81,7 @@ envmodel_service_test_constant: fn(source: String) -> {expr: Expr, funcs: [Func]
     source: "double: fn(x: Int) -> Int {{ x * 2 }}\nVALUE: double(PORT /* ) */) // (twice)\n"
     fixture: envmodel_service_test_constant(source)
     globals: [NamedCtValue]{NamedCtValue{name: "PORT", value: CtValue.Int{value: 21}}}
-    program: jet_config_program(fixture.expr, source, fixture.funcs, globals) !! panic("the config value program builds: {err.diagnostic.what}")
+    program: jet_config_program(fixture.tables, fixture.expr, source, fixture.funcs, globals) !! panic("the config value program builds: {err.diagnostic.what}")
     assert(program.contains("{JET_CONFIG_VALUE_NAME}: #run {{ double(JET_CONFIG_GLOBAL_0 /* ) */) }}\n"), program)
     assert(!program.contains("twice"), program)
 }
@@ -91,9 +93,9 @@ envmodel_service_test_constant: fn(source: String) -> {expr: Expr, funcs: [Func]
     response: foundation_parse_protocol_json(compiler_service_comptime_response(JetConfigOutcome.Refused{diagnostic: refusal})) ?? panic("the response is protocol JSON")
     if compiler_service_comptime_outcome(response) == {
         .Val(.Refused(diagnostic)) -> {
-            placed: jet_config_eval_placed(fixture.expr, diagnostic)
+            placed: jet_config_eval_placed(fixture.tables, fixture.expr, diagnostic)
             assert_eq(placed.diagnostic.code, "E0956")
-            assert_eq(placed.diagnostic.span, Val(expr_span(fixture.expr)))
+            assert_eq(placed.diagnostic.span, Val(ast_expr_span(fixture.tables, fixture.expr)))
             assert_eq(placed.diagnostic.what, refusal.what)
             assert_eq(placed.diagnostic.why, refusal.why)
             assert_eq(placed.diagnostic.fix, refusal.fix)

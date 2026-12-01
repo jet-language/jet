@@ -4,7 +4,6 @@ use jet_foundation.[
     AccessConvention,
     ArithmeticOperation,
     CallArg,
-    Expr,
     Span,
     TIntegerWidth,
     TUnaryOp,
@@ -13,11 +12,19 @@ use jet_foundation.[
     AST_EMPTY_CALL_ARG_FLAGS,
     type_name,
     TTryConvert,
+    ExprNode,
+    ASTTables,
+    ast_add_expr_ident,
+    ast_add_expr_method_call,
+    ast_add_expr_unary,
+    ast_over_expr_int,
+    ast_over_expr_kind,
+    ast_over_expr_paren,
 ]
 
 // Unary `-` through the standard `Neg` operator trait: either a generic
 // parameter bounded by `Neg`, or a concrete `impl Neg` (`neg: fn(self) -> Self`).
-sema_expr_check_unary_neg_operator: fn(operand: Expr, value: TExpr, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_expr_check_unary_neg_operator: fn(tables: ASTTables, operand: ExprNode, value: TExpr, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     graph: program.registration_graph
     if value.ty == .Named(name) && sema_type_name_is_generic(environment.generic_params, name) {
         bound: sema_type_bound_satisfied_at(graph, value.ty, "Neg", sema_scope_caller_row(environment, graph), environment.generic_params) ?? false
@@ -46,7 +53,7 @@ sema_expr_check_unary_neg_operator: fn(operand: Expr, value: TExpr, span: Span, 
         }
     }
     check.scopes.ownership_call_depth += 1
-    checked: sema_call_check_method_candidate_from_value_owned(program, environment, ^check, operand, value, resolved.candidate, [CallArg]{}, [SemaCallDefaultValue]{}, span, None)
+    checked: sema_call_check_method_candidate_from_value_owned(tables, program, environment, ^check, operand, value, resolved.candidate, [CallArg]{}, [SemaCallDefaultValue]{}, span, None)
     check.scopes.ownership_call_depth -= 1
     value_checked: checked ?? return None
     check.context.call_return_views.push(SemaCallReturnView{span: span, facts: value_checked.return_view_facts})
@@ -58,19 +65,24 @@ sema_expr_check_unary_neg_operator: fn(operand: Expr, value: TExpr, span: Span, 
     sema_expr_expected(result, expected, environment, program, ^check.diagnostics)
 }
 
-sema_expr_check_unary: fn(op: UnOp, operand: Expr, expected: Type?, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_expr_check_unary: fn(tables: ASTTables, op: UnOp, operand: ExprNode, expected: Type?, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     if op == UnOp.Neg {
         ^unwrapped_operand: operand
-        loop unwrapped_operand == .Paren(inner, _, _) {
-            unwrapped_operand = inner
+        loop ast_over_expr_kind(tables, check.tables_own, unwrapped_operand) == .Paren {
+            unwrapped_operand = ast_over_expr_paren(tables, check.tables_own, unwrapped_operand).value
         }
-        if unwrapped_operand == .Int(value, literal_span, width, raw, _) {
+        if ast_over_expr_kind(tables, check.tables_own, unwrapped_operand) == .Int {
+            int_view: ast_over_expr_int(tables, check.tables_own, unwrapped_operand)
+            value: int_view.value
+            literal_span: int_view.span
+            width: int_view.width
+            raw: int_view.raw.move()
             return sema_expr_negative_integer(sema_expr_exact_integer_literal(value, raw), width, expected, span, literal_span, program, environment, ^check)
         }
         // `-1.5` folds its sign into an exact Decimal literal when a Decimal
         // carrier is expected; otherwise it defaults to machine Float.
         // Transparent parentheses keep the same literal: `-(2.5)` is `-2.5`.
-        if sema_expr_paren_decimal_spelling(operand) == .Val(text) {
+        if sema_expr_paren_decimal_spelling(tables, check.tables_own, operand) == .Val(text) {
             if sema_expr_expects_decimal(expected) {
                 return sema_expr_expected_owned(sema_expr_decimal_literal("-{text}", span), expected, environment, program, ^check.diagnostics)
             }
@@ -78,22 +90,22 @@ sema_expr_check_unary: fn(op: UnOp, operand: Expr, expected: Type?, span: Span, 
     }
     // The operand is checked under the surrounding expectation when a machine
     // float or Decimal carrier governs how a decimal literal operand elaborates.
-    float_literal: op == UnOp.Neg && (sema_expr_expects_machine_float(expected) || sema_expr_expects_decimal(expected)) && sema_expr_decimal_literal_operand(operand, true)
+    float_literal: op == UnOp.Neg && (sema_expr_expects_machine_float(expected) || sema_expr_expects_decimal(expected)) && sema_expr_decimal_literal_operand(tables, check.tables_own, operand, true)
     // `~0` under a fixed width is that width's all-ones value, so the
     // operand takes an integer expectation.
     integer_complement: op == UnOp.Complement && (if expected == .Val(wanted) { sema_expr_is_integer(wanted) } else { false })
     // Under a Dyn expectation the literal operand is a Float that wraps after negation.
     ^checked_operand: TExpr?{None}
     if float_literal && expected == (Val(sema_dyn_type())) {
-        checked_operand = sema_check_expression(operand, Val(Type.Float), program, environment, ^check)
+        checked_operand = sema_check_expression(tables, operand, Val(Type.Float), program, environment, ^check)
     } else if float_literal || integer_complement {
-        checked_operand = sema_check_expression(operand, expected, program, environment, ^check)
+        checked_operand = sema_check_expression(tables, operand, expected, program, environment, ^check)
     } else {
-        checked_operand = sema_check_expression(operand, None, program, environment, ^check)
+        checked_operand = sema_check_expression(tables, operand, None, program, environment, ^check)
     }
     value: checked_operand ?? return None
     if sema_expr_fixed_unary_applies(op, value.ty, program, environment, check) {
-        return sema_expr_check_fixed_unary(op, value, span, expected, program, environment, ^check)
+        return sema_expr_check_fixed_unary(tables, op, value, span, expected, program, environment, ^check)
     }
     if op == UnOp.Neg {
         if value.ty == {
@@ -135,15 +147,17 @@ sema_expr_check_unary: fn(op: UnOp, operand: Expr, expected: Type?, span: Span, 
                 check.diagnostics.push(sema_error("E0109", span, "`-` can't negate {type_name(value.ty)}, which is unsigned", "unsigned numbers have no negative values", "use a signed integer type if this value needs a negative result"))
                 return None
             }
-            getter: Expr.MethodCall{receiver: operand, method: "get", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{}, id: AST_NODE_GENERATED}
-            neg_expr: Expr.Unary{op: UnOp.Neg, operand: getter, span: span, id: AST_NODE_GENERATED}
+            // copy: the negation keeps its operand; the getter owns its receiver.
+            getter: ast_add_expr_method_call(^check.tables_own, operand.copy(), "get", span, [Type]{}, [Type]{}, [CallArg]{}, AST_NODE_GENERATED)
+            neg_expr: ast_add_expr_unary(^check.tables_own, UnOp.Neg, getter, span, AST_NODE_GENERATED)
             call_arg: CallArg{convention: AccessConvention.Read, expr: neg_expr, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
-            wrapped: Expr.MethodCall{receiver: Expr.Ident{name: carrier_leaf, span: span, id: AST_NODE_GENERATED}, method: "new", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{call_arg}, id: AST_NODE_GENERATED}
-            return sema_check_expression(wrapped, expected, program, environment, ^check)
+            carrier: ast_add_expr_ident(^check.tables_own, carrier_leaf, span, AST_NODE_GENERATED)
+            wrapped: ast_add_expr_method_call(^check.tables_own, carrier, "new", span, [Type]{}, [Type]{}, [CallArg]{call_arg}, AST_NODE_GENERATED)
+            return sema_check_expression(tables, wrapped, expected, program, environment, ^check)
         }
         if !sema_expr_is_numeric(value.ty) {
             neg_diag_start: check.diagnostics.len()
-            if sema_expr_check_unary_neg_operator(operand, value, span, expected, program, environment, ^check) == .Val(negated) {
+            if sema_expr_check_unary_neg_operator(tables, operand, value, span, expected, program, environment, ^check) == .Val(negated) {
                 return Val(negated)
             }
             if sema_has_error_since(check.diagnostics, neg_diag_start) {
@@ -162,11 +176,13 @@ sema_expr_check_unary: fn(op: UnOp, operand: Expr, expected: Type?, span: Span, 
     if op == UnOp.Complement {
         if sema_expression_endian_leaf(value.ty) == .Val(endian_leaf) {
             if endian_leaf.starts_with("U") || endian_leaf.starts_with("I") {
-                getter: Expr.MethodCall{receiver: operand, method: "get", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{}, id: AST_NODE_GENERATED}
-                flip_expr: Expr.Unary{op: UnOp.Complement, operand: getter, span: span, id: AST_NODE_GENERATED}
+                // copy: `operand` stays the expression being checked; the getter call owns its receiver.
+                getter: ast_add_expr_method_call(^check.tables_own, operand.copy(), "get", span, [Type]{}, [Type]{}, [CallArg]{}, AST_NODE_GENERATED)
+                flip_expr: ast_add_expr_unary(^check.tables_own, UnOp.Complement, getter, span, AST_NODE_GENERATED)
                 call_arg: CallArg{convention: AccessConvention.Read, expr: flip_expr, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
-                wrapped: Expr.MethodCall{receiver: Expr.Ident{name: endian_leaf, span: span, id: AST_NODE_GENERATED}, method: "new", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{call_arg}, id: AST_NODE_GENERATED}
-                return sema_check_expression(wrapped, expected, program, environment, ^check)
+                carrier: ast_add_expr_ident(^check.tables_own, endian_leaf, span, AST_NODE_GENERATED)
+                wrapped: ast_add_expr_method_call(^check.tables_own, carrier, "new", span, [Type]{}, [Type]{}, [CallArg]{call_arg}, AST_NODE_GENERATED)
+                return sema_check_expression(tables, wrapped, expected, program, environment, ^check)
             }
         }
         if sema_expr_is_integer(value.ty) {

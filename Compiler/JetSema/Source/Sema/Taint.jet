@@ -20,7 +20,6 @@ use jet_foundation.[
     NameTable,
     NamedSpan,
     Span,
-    Stmt,
     SwitchArm,
     TagDef,
     TextEdit,
@@ -28,7 +27,6 @@ use jet_foundation.[
     diagnostic_with_edit,
     expr_binary_operands,
     expr_optional_method_call_as_call,
-    expr_span,
     module_is_core,
     module_is_none,
     module_none,
@@ -42,6 +40,84 @@ use jet_foundation.[
     sema_effect_covers,
     type_name,
     type_written_head,
+    ExprNode,
+    StmtNode,
+    ast_expr_binary,
+    ast_expr_bool,
+    ast_expr_call,
+    ast_expr_call_value,
+    ast_expr_compare_chain,
+    ast_expr_copy,
+    ast_expr_deref,
+    ast_expr_enum_lit,
+    ast_expr_err,
+    ast_expr_field,
+    ast_expr_ident,
+    ast_expr_if,
+    ast_expr_index,
+    ast_expr_int,
+    ast_expr_kind,
+    ast_expr_lambda,
+    ast_expr_list_lit,
+    ast_expr_map_lit,
+    ast_expr_member_spread,
+    ast_expr_method_call,
+    ast_expr_ok,
+    ast_expr_opt_field,
+    ast_expr_opt_method_call,
+    ast_expr_or_fallback,
+    ast_expr_paren,
+    ast_expr_pattern_test,
+    ast_expr_pipe,
+    ast_expr_place,
+    ast_expr_present,
+    ast_expr_ptr_from_addr,
+    ast_expr_range,
+    ast_expr_raw_of,
+    ast_expr_slice,
+    ast_expr_span,
+    ast_expr_spread,
+    ast_expr_str,
+    ast_expr_struct_lit,
+    ast_expr_tainted,
+    ast_expr_try,
+    ast_expr_tuple_lit,
+    ast_expr_typed_lit,
+    ast_expr_unary,
+    ast_stmt_assign,
+    ast_stmt_assume_det,
+    ast_stmt_authority_scope,
+    ast_stmt_break_label_value,
+    ast_stmt_break_value,
+    ast_stmt_comptime_block,
+    ast_stmt_comptime_if,
+    ast_stmt_comptime_switch,
+    ast_stmt_context_block,
+    ast_stmt_counted_loop,
+    ast_stmt_defer,
+    ast_stmt_defer_close,
+    ast_stmt_expr,
+    ast_stmt_for,
+    ast_stmt_impure,
+    ast_stmt_kind,
+    ast_stmt_layout,
+    ast_stmt_live,
+    ast_stmt_loop,
+    ast_stmt_policy,
+    ast_stmt_reactive,
+    ast_stmt_region,
+    ast_stmt_return,
+    ast_stmt_scope_member,
+    ast_stmt_shield,
+    ast_stmt_switch,
+    ast_stmt_switched,
+    ast_stmt_task_group,
+    ast_stmt_transact,
+    ast_stmt_unsafe,
+    ast_stmt_val,
+    ast_stmt_while,
+    ast_stmt_yield,
+    ast_tables_over,
 ]
 
 SEMA_TAINT_ORIGIN_NET: "$origin.net"
@@ -258,8 +334,6 @@ SemaTaintPlane: struct {
 
 SemaTaintWalkFrame: struct {
     module_identity: ModuleID,
-    // The AST tables of the module walked now.
-    tables: ASTTables{ASTTables{}},
     // The flow walk of the taint plane (Flow.jet): the store at the current
     // point, whether the current path has left its block, and the store of
     // each path that left the innermost loop.
@@ -950,8 +1024,10 @@ sema_taint_bare_callable: fn(state: SemaTaintFlowState, name: String) -> SemaTai
 
 // The callable `receiver.method(...)` reaches: a function of the module an
 // import alias names, else a method of the receiver's declared type.
-sema_taint_method_callable: fn(state: SemaTaintFlowState, receiver: Expr, method: String) -> SemaTaintCallableFact? {
-    if receiver == .Ident(alias, _, _) {
+sema_taint_method_callable: fn(tables: ASTTables, state: SemaTaintFlowState, receiver: ExprNode, method: String) -> SemaTaintCallableFact? {
+    if ast_expr_kind(tables, receiver) == .Ident {
+        ident_view: ast_expr_ident(tables, receiver)
+        alias: ident_view.name
         if !sema_taint_bound(state, alias) && state.frames[state.top].scope_at >= 0 {
             loop item in state.scopes[state.frames[state.top].scope_at].imports {
                 if item.alias != alias || module_is_none(item.module_identity) { skip }
@@ -959,7 +1035,7 @@ sema_taint_method_callable: fn(state: SemaTaintFlowState, receiver: Expr, method
             }
         }
     }
-    owner: sema_taint_type_of_expr(state, receiver) ?? return None
+    owner: sema_taint_type_of_expr(tables, state, receiver) ?? return None
     sema_taint_find_callable(state.catalog, state.frames[state.top].module_identity, owner, method)
 }
 
@@ -1189,14 +1265,21 @@ sema_taint_scope_row: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowStat
     row
 }
 
-sema_taint_core_module_for_receiver: fn(state: SemaTaintFlowState, receiver: Expr) -> String {
-    if receiver == {
-        .Ident(name, _, _) -> return sema_taint_core_alias(state, name)
-        .Field(base, field, _, _) -> {
-            module_row: sema_taint_core_module_for_receiver(state, base)
+sema_taint_core_module_for_receiver: fn(tables: ASTTables, state: SemaTaintFlowState, receiver: ExprNode) -> String {
+    if ast_expr_kind(tables, receiver) == {
+        .Ident -> {
+            ident_view: ast_expr_ident(tables, receiver)
+            name: ident_view.name
+            return sema_taint_core_alias(state, name)
+        }
+        .Field -> {
+            field_view: ast_expr_field(tables, receiver)
+            base: field_view.base
+            field: field_view.member
+            module_row: sema_taint_core_module_for_receiver(tables, state, base)
             if module_row != "" { return "{module_row}.{field}" }
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
     }
     ""
 }
@@ -1205,13 +1288,15 @@ sema_taint_core_module_for_receiver: fn(state: SemaTaintFlowState, receiver: Exp
 // effects its declaration writes (its call record's, for a member the Core
 // dispatcher routes with no source declaration), and a call whose
 // declaration leaks a credential (sema_taint_leaks_credential) adds `Log`.
-sema_taint_method_destinations: fn(state: SemaTaintFlowState, receiver: Expr, method: String) -> [String] {
+sema_taint_method_destinations: fn(tables: ASTTables, state: SemaTaintFlowState, receiver: ExprNode, method: String) -> [String] {
     ^destinations: [String]{}
-    if receiver == {
-        .Ident(alias, _, _) -> {
+    if ast_expr_kind(tables, receiver) == {
+        .Ident -> {
+            ident_view: ast_expr_ident(tables, receiver)
+            alias: ident_view.name
             module_row: sema_taint_core_alias(state, alias)
             destinations.push(if module_row == "" { "{alias}.{method}" } else { "{module_row}.{method}" })
-            found: sema_taint_method_callable(state, receiver, method)
+            found: sema_taint_method_callable(tables, state, receiver, method)
             serializes: if found == .Val(fact) { fact.serializes } else { false }
             // The found declaration's effects move here: this is its last use.
             effects: if found == {
@@ -1222,7 +1307,7 @@ sema_taint_method_destinations: fn(state: SemaTaintFlowState, receiver: Expr, me
             if module_row != "" { destinations.extend(effects) }
             if leaks { destinations.push("Log") }
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
     }
     destinations
 }
@@ -1244,38 +1329,98 @@ sema_taint_call_destinations: fn(state: SemaTaintFlowState, name: String) -> [St
     [String]{name}
 }
 
-sema_taint_is_typed_decode: fn(state: SemaTaintFlowState, receiver: Expr, method: String) -> Bool {
+sema_taint_is_typed_decode: fn(tables: ASTTables, state: SemaTaintFlowState, receiver: ExprNode, method: String) -> Bool {
     if method != "decode" { return false }
-    module_row: sema_taint_core_module_for_receiver(state, receiver)
+    module_row: sema_taint_core_module_for_receiver(tables, state, receiver)
     module_row == "core.encoding.json" || module_row == "core.encoding.jsonl" || module_row == "core.encoding.csv" || module_row == "core.encoding.toml" || module_row == "core.encoding.yaml" || module_row == "core.encoding.cbor" || module_row == "core.encoding.xml"
 }
 
-sema_taint_is_credential_verify: fn(state: SemaTaintFlowState, receiver: Expr, method: String) -> Bool {
-    module_row: sema_taint_core_module_for_receiver(state, receiver)
+sema_taint_is_credential_verify: fn(tables: ASTTables, state: SemaTaintFlowState, receiver: ExprNode, method: String) -> Bool {
+    module_row: sema_taint_core_module_for_receiver(tables, state, receiver)
     module_row == "core.auth" && (method == "verify_jwt" || method == "verify_paseto")
 }
 
-sema_taint_type_of_expr: fn(state: SemaTaintFlowState, expression: Expr) -> String? {
-    if expression == {
-        .Ident(name, _, _) -> return sema_taint_binding_type(state, name)
-        .StructLit(type_name, _, _, _, _, _, _, _) -> return Val(type_name)
+sema_taint_type_of_expr: fn(tables: ASTTables, state: SemaTaintFlowState, expression: ExprNode) -> String? {
+    if ast_expr_kind(tables, expression) == {
+        .Ident -> {
+            ident_view: ast_expr_ident(tables, expression)
+            name: ident_view.name
+            return sema_taint_binding_type(state, name)
+        }
+        .StructLit -> {
+            struct_lit_view: ast_expr_struct_lit(tables, expression)
+            type_name: struct_lit_view.type_name
+            return Val(type_name)
+        }
         // `Row{field: value}` parses as a typed literal headed by its type.
-        .TypedLit(head, _, _, _) -> {
+        .TypedLit -> {
+            typed_lit_view: ast_expr_typed_lit(tables, expression)
+            head: typed_lit_view.head
             if head == .Val(ty) { return sema_taint_type_name(ty) }
         }
-        .Call(call, _) -> {
+        .Call -> {
+            call_view: ast_expr_call(tables, expression)
+            call: call_view.call
             fact: sema_taint_bare_callable(state, call.name) ?? return None
             return sema_taint_type_name(fact.return_type ?? Type.Named{name: "Unit"})
         }
-        .OptMethodCall(receiver, method, method_span, type_args, args, _, _) -> return sema_taint_type_of_expr(state, expr_optional_method_call_as_call(receiver, method, method_span, type_args, args))
-        .Field(base, field, _, _) | .OptField(base, field, _, _, _, _) -> {
-            owner: sema_taint_type_of_expr(state, base) ?? return None
+        .OptMethodCall -> {
+            opt_method_call_view: ast_expr_opt_method_call(tables, expression)
+            receiver: opt_method_call_view.receiver.move()
+            method: opt_method_call_view.method.move()
+            method_span: opt_method_call_view.method_span
+            type_args: opt_method_call_view.type_args.move()
+            args: opt_method_call_view.args.move()
+            ^own: ast_tables_over(tables)
+            return sema_taint_type_of_expr(tables, state, expr_optional_method_call_as_call(^own, receiver, method, method_span, type_args, args))
+        }
+        .Field -> {
+            field_view: ast_expr_field(tables, expression)
+            base: field_view.base
+            field: field_view.member
+            owner: sema_taint_type_of_expr(tables, state, base) ?? return None
             fact: sema_taint_find_field(state.catalog, state.frames[state.top].module_identity, owner, field) ?? return None
             return fact.type_name
         }
-        .Paren(inner, _, _) | .Copy(inner, _, _) | .Present(inner, _, _) | .Ok(inner, _, _) | .Err(inner, _, _) -> return sema_taint_type_of_expr(state, inner)
-        .Try(inner, _, _, _, _, _) -> return sema_taint_type_of_expr(state, inner)
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Place(_, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
+        .OptField -> {
+            opt_field_view: ast_expr_opt_field(tables, expression)
+            base: opt_field_view.base
+            field: opt_field_view.member
+            owner: sema_taint_type_of_expr(tables, state, base) ?? return None
+            fact: sema_taint_find_field(state.catalog, state.frames[state.top].module_identity, owner, field) ?? return None
+            return fact.type_name
+        }
+        .Paren -> {
+            paren_view: ast_expr_paren(tables, expression)
+            inner: paren_view.value
+            return sema_taint_type_of_expr(tables, state, inner)
+        }
+        .Copy -> {
+            copy_view: ast_expr_copy(tables, expression)
+            inner: copy_view.value
+            return sema_taint_type_of_expr(tables, state, inner)
+        }
+        .Present -> {
+            present_view: ast_expr_present(tables, expression)
+            inner: present_view.value
+            return sema_taint_type_of_expr(tables, state, inner)
+        }
+        .Ok -> {
+            ok_view: ast_expr_ok(tables, expression)
+            inner: ok_view.value
+            return sema_taint_type_of_expr(tables, state, inner)
+        }
+        .Err -> {
+            err_view: ast_expr_err(tables, expression)
+            inner: err_view.value
+            return sema_taint_type_of_expr(tables, state, inner)
+        }
+        .Try -> {
+            try_view: ast_expr_try(tables, expression)
+            inner: try_view.value
+            return sema_taint_type_of_expr(tables, state, inner)
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Place | .MethodCall | .EnumLit | .Tainted | .Absent | .Todo | .NoElse | .PatternTest | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> {}
     }
     None
 }
@@ -1294,19 +1439,47 @@ sema_taint_apply_callable: fn(tags: ^[String], fact: SemaTaintCallableFact?) {
     }
 }
 
-sema_taint_tags_of: fn(state: ^SemaTaintFlowState, expression: Expr) -> [String] {
-    if expression == {
-        .Tainted(inner, tag_value, _, _) -> {
-            ^tags: sema_taint_tags_of(^state, inner)
+// The tags of `base.field`: the base's, plus the tags the field's
+// declaration in the base's type carries.
+sema_taint_field_tags: fn(tables: ASTTables, state: ^SemaTaintFlowState, base: ExprNode, field: String) -> [String] {
+    ^tags: sema_taint_tags_of(tables, ^state, base)
+    if !state.catalog.has_tagged_field { return tags }
+    owner: sema_taint_type_of_expr(tables, state, base)
+    if owner == {
+        .Val(type_name) -> {
+            fact: sema_taint_find_field(state.catalog, state.frames[state.top].module_identity, type_name, field)
+            if fact == {
+                .Val(row) -> { sema_taint_union(^tags, row.tags) }
+                .None -> {}
+            }
+        }
+        .None -> {}
+    }
+    tags
+}
+
+sema_taint_tags_of: fn(tables: ASTTables, state: ^SemaTaintFlowState, expression: ExprNode) -> [String] {
+    if ast_expr_kind(tables, expression) == {
+        .Tainted -> {
+            tainted_view: ast_expr_tainted(tables, expression)
+            inner: tainted_view.value
+            tag_value: tainted_view.tag
+            ^tags: sema_taint_tags_of(tables, ^state, inner)
             actual: tag_value ?? "Input"
             sema_taint_add(^tags, actual)
             return tags
         }
-        .Ident(name, _, _) -> return sema_taint_binding_tags(state, name)
-        .Call(call, _) -> {
+        .Ident -> {
+            ident_view: ast_expr_ident(tables, expression)
+            name: ident_view.name
+            return sema_taint_binding_tags(state, name)
+        }
+        .Call -> {
+            call_view: ast_expr_call(tables, expression)
+            call: call_view.call
             ^tags: [String]{}
             loop argument in call.args {
-                sema_taint_union(^tags, sema_taint_tags_of(^state, argument.expr))
+                sema_taint_union(^tags, sema_taint_tags_of(tables, ^state, argument.expr))
             }
             if sema_taint_name_is_source(state.catalog, call.name) {
                 sema_taint_union(^tags, sema_taint_source_tags(state, [String]{call.name}))
@@ -1319,175 +1492,264 @@ sema_taint_tags_of: fn(state: ^SemaTaintFlowState, expression: Expr) -> [String]
 
             return tags
         }
-        .MethodCall(receiver, method, _, _, _, args, _) -> {
-            ^tags: sema_taint_tags_of(^state, receiver)
+        .MethodCall -> {
+            method_call_view: ast_expr_method_call(tables, expression)
+            receiver: method_call_view.receiver
+            method: method_call_view.method
+            args: method_call_view.args
+            ^tags: sema_taint_tags_of(tables, ^state, receiver)
             // A list's or a string's length is public, whatever its contents carry.
             if args.len() == 0 && (method == "len" || method == "is_empty" || method == "capacity") {
                 sema_taint_drop_fixed(state, ^tags)
                 return tags
             }
             loop argument in args {
-                sema_taint_union(^tags, sema_taint_tags_of(^state, argument.expr))
+                sema_taint_union(^tags, sema_taint_tags_of(tables, ^state, argument.expr))
             }
-            ^destinations: sema_taint_method_destinations(state, receiver, method)
+            ^destinations: sema_taint_method_destinations(tables, state, receiver, method)
             // A method of a local type also reaches `from:` rows that name it
             // by its type (`Store.read`), whatever the receiver is called.
-            if state.catalog.has_user_from && sema_taint_type_of_expr(state, receiver) == .Val(owner) {
+            if state.catalog.has_user_from && sema_taint_type_of_expr(tables, state, receiver) == .Val(owner) {
                 destinations.push("{owner}.{method}")
             }
             if destinations.len() > 0 {
                 sema_taint_union(^tags, sema_taint_source_tags(state, destinations))
             }
-            callable: sema_taint_method_callable(state, receiver, method)
+            callable: sema_taint_method_callable(tables, state, receiver, method)
             if state.catalog.has_user_from {
                 sema_taint_union(^tags, sema_taint_callable_source_tags(state, callable))
             }
             sema_taint_apply_callable(^tags, callable)
-            if sema_taint_is_typed_decode(state, receiver, method) { sema_taint_clear_origins(^tags) }
-            if sema_taint_is_credential_verify(state, receiver, method) {
+            if sema_taint_is_typed_decode(tables, state, receiver, method) { sema_taint_clear_origins(^tags) }
+            if sema_taint_is_credential_verify(tables, state, receiver, method) {
                 sema_taint_remove(^tags, "Credential")
             }
             return tags
         }
-        .OptMethodCall(receiver, method, method_span, type_args, args, _, _) -> return sema_taint_tags_of(^state, expr_optional_method_call_as_call(receiver, method, method_span, type_args, args))
-        .CallValue(callee, args, _, _) -> {
-            ^tags: sema_taint_tags_of(^state, callee)
+        .OptMethodCall -> {
+            opt_method_call_view: ast_expr_opt_method_call(tables, expression)
+            receiver: opt_method_call_view.receiver.move()
+            method: opt_method_call_view.method.move()
+            method_span: opt_method_call_view.method_span
+            type_args: opt_method_call_view.type_args.move()
+            args: opt_method_call_view.args.move()
+            ^own: ast_tables_over(tables)
+            return sema_taint_tags_of(tables, ^state, expr_optional_method_call_as_call(^own, receiver, method, method_span, type_args, args))
+        }
+        .CallValue -> {
+            call_value_view: ast_expr_call_value(tables, expression)
+            callee: call_value_view.callee
+            args: call_value_view.args
+            ^tags: sema_taint_tags_of(tables, ^state, callee)
             loop argument in args {
-                sema_taint_union(^tags, sema_taint_tags_of(^state, argument.expr))
+                sema_taint_union(^tags, sema_taint_tags_of(tables, ^state, argument.expr))
             }
             return tags
         }
         // A left-leaning chain (`a + b + c …`) costs no stack per operator.
-        .Binary(_, left, right, _, _) -> {
+        .Binary -> {
+            binary_view: ast_expr_binary(tables, expression)
+            left: binary_view.left
+            right: binary_view.right
             ^tags: [String]{}
-            loop operand in expr_binary_operands(state.frames[state.top].tables, left, right) {
-                sema_taint_union(^tags, sema_taint_tags_of(^state, operand))
+            loop operand in expr_binary_operands(tables, left, right) {
+                sema_taint_union(^tags, sema_taint_tags_of(tables, ^state, operand))
             }
             return tags
         }
-        .Range(left, right, _, _, _) -> {
-            ^tags: sema_taint_tags_of(^state, left)
-            sema_taint_union(^tags, sema_taint_tags_of(^state, right))
+        .Range -> {
+            range_view: ast_expr_range(tables, expression)
+            left: range_view.start
+            right: range_view.end
+            ^tags: sema_taint_tags_of(tables, ^state, left)
+            sema_taint_union(^tags, sema_taint_tags_of(tables, ^state, right))
             return tags
         }
-        .CompareChain(operands, _, _, _, _) | .ListLit(operands, _, _) -> {
+        .CompareChain -> {
+            compare_chain_view: ast_expr_compare_chain(tables, expression)
             ^tags: [String]{}
-            loop value in operands { sema_taint_union(^tags, sema_taint_tags_of(^state, value)) }
+            loop value in compare_chain_view.operands { sema_taint_union(^tags, sema_taint_tags_of(tables, ^state, value)) }
             return tags
         }
-        .Field(base, field, _, _) | .OptField(base, field, _, _, _, _) -> {
-            ^tags: sema_taint_tags_of(^state, base)
-            if !state.catalog.has_tagged_field { return tags }
-            owner: sema_taint_type_of_expr(state, base)
-            if owner == {
-                .Val(type_name) -> {
-                    fact: sema_taint_find_field(state.catalog, state.frames[state.top].module_identity, type_name, field)
-                    if fact == {
-                        .Val(row) -> { sema_taint_union(^tags, row.tags) }
-                        .None -> {}
-                    }
-                }
-                .None -> {}
-            }
+        .ListLit -> {
+            list_lit_view: ast_expr_list_lit(tables, expression)
+            ^tags: [String]{}
+            loop value in list_lit_view.elements { sema_taint_union(^tags, sema_taint_tags_of(tables, ^state, value)) }
             return tags
         }
-        .Unary(_, inner, _, _) | .Deref(inner, _, _) | .RawOf(inner, _, _) | .Copy(inner, _, _) | .Place(inner, _, _, _) | .Present(inner, _, _) | .Ok(inner, _, _) | .Err(inner, _, _) | .Paren(inner, _, _) | .Spread(inner, _, _) -> return sema_taint_tags_of(^state, inner)
-        .Try(inner, _, _, note, _, _) -> {
-            ^tags: sema_taint_tags_of(^state, inner)
+        .Field -> {
+            field_view: ast_expr_field(tables, expression)
+            return sema_taint_field_tags(tables, ^state, field_view.base, field_view.member)
+        }
+        .OptField -> {
+            opt_field_view: ast_expr_opt_field(tables, expression)
+            return sema_taint_field_tags(tables, ^state, opt_field_view.base, opt_field_view.member)
+        }
+        .Unary -> {
+            unary_view: ast_expr_unary(tables, expression)
+            return sema_taint_tags_of(tables, ^state, unary_view.operand)
+        }
+        .Deref -> {
+            deref_view: ast_expr_deref(tables, expression)
+            return sema_taint_tags_of(tables, ^state, deref_view.value)
+        }
+        .RawOf -> {
+            raw_of_view: ast_expr_raw_of(tables, expression)
+            return sema_taint_tags_of(tables, ^state, raw_of_view.value)
+        }
+        .Copy -> {
+            copy_view: ast_expr_copy(tables, expression)
+            return sema_taint_tags_of(tables, ^state, copy_view.value)
+        }
+        .Place -> {
+            place_view: ast_expr_place(tables, expression)
+            return sema_taint_tags_of(tables, ^state, place_view.value)
+        }
+        .Present -> {
+            present_view: ast_expr_present(tables, expression)
+            return sema_taint_tags_of(tables, ^state, present_view.value)
+        }
+        .Ok -> {
+            ok_view: ast_expr_ok(tables, expression)
+            return sema_taint_tags_of(tables, ^state, ok_view.value)
+        }
+        .Err -> {
+            err_view: ast_expr_err(tables, expression)
+            return sema_taint_tags_of(tables, ^state, err_view.value)
+        }
+        .Paren -> {
+            paren_view: ast_expr_paren(tables, expression)
+            return sema_taint_tags_of(tables, ^state, paren_view.value)
+        }
+        .Spread -> {
+            spread_view: ast_expr_spread(tables, expression)
+            return sema_taint_tags_of(tables, ^state, spread_view.value)
+        }
+        .Try -> {
+            try_view: ast_expr_try(tables, expression)
+            inner: try_view.value
+            note: try_view.context
+            ^tags: sema_taint_tags_of(tables, ^state, inner)
             if note == {
-                .Val(other) -> { sema_taint_union(^tags, sema_taint_tags_of(^state, other)) }
+                .Val(other) -> { sema_taint_union(^tags, sema_taint_tags_of(tables, ^state, other)) }
                 .None -> {}
             }
             return tags
         }
-        .MemberSpread(base, _, _, _) -> return sema_taint_tags_of(^state, base)
-        .Index(base, index, _, _, _) -> {
-            ^tags: sema_taint_tags_of(^state, base)
-            sema_taint_union(^tags, sema_taint_tags_of(^state, index))
+        .MemberSpread -> {
+            member_spread_view: ast_expr_member_spread(tables, expression)
+            return sema_taint_tags_of(tables, ^state, member_spread_view.base)
+        }
+        .Index -> {
+            index_view: ast_expr_index(tables, expression)
+            base: index_view.base
+            index: index_view.index
+            ^tags: sema_taint_tags_of(tables, ^state, base)
+            sema_taint_union(^tags, sema_taint_tags_of(tables, ^state, index))
             return tags
         }
-        .Slice(base, start, end, range, _, _) -> {
-            ^tags: sema_taint_tags_of(^state, base)
+        .Slice -> {
+            slice_view: ast_expr_slice(tables, expression)
+            base: slice_view.base
+            start: slice_view.start
+            end: slice_view.end
+            range: slice_view.range
+            ^tags: sema_taint_tags_of(tables, ^state, base)
             if range == {
-                .Val(value) -> { sema_taint_union(^tags, sema_taint_tags_of(^state, value)) }
+                .Val(value) -> { sema_taint_union(^tags, sema_taint_tags_of(tables, ^state, value)) }
                 .None -> {
-                    sema_taint_union(^tags, sema_taint_tags_of(^state, start))
-                    sema_taint_union(^tags, sema_taint_tags_of(^state, end))
+                    sema_taint_union(^tags, sema_taint_tags_of(tables, ^state, start))
+                    sema_taint_union(^tags, sema_taint_tags_of(tables, ^state, end))
                 }
             }
             return tags
         }
-        .MapLit(entries, _, _) -> {
+        .MapLit -> {
+            map_lit_view: ast_expr_map_lit(tables, expression)
+            entries: map_lit_view.entries
             ^tags: [String]{}
             loop entry in entries {
-                sema_taint_union(^tags, sema_taint_tags_of(^state, entry.key))
-                sema_taint_union(^tags, sema_taint_tags_of(^state, entry.value))
+                sema_taint_union(^tags, sema_taint_tags_of(tables, ^state, entry.key))
+                sema_taint_union(^tags, sema_taint_tags_of(tables, ^state, entry.value))
             }
             return tags
         }
-        .TupleLit(fields, _, _, _) -> {
+        .TupleLit -> {
+            tuple_lit_view: ast_expr_tuple_lit(tables, expression)
+            fields: tuple_lit_view.fields
             ^tags: [String]{}
-            loop field in fields { sema_taint_union(^tags, sema_taint_tags_of(^state, field.value)) }
+            loop field in fields { sema_taint_union(^tags, sema_taint_tags_of(tables, ^state, field.value)) }
             return tags
         }
-        .StructLit(_, _, _, _, fields, _, _, _) -> {
+        .StructLit -> {
+            struct_lit_view: ast_expr_struct_lit(tables, expression)
+            fields: struct_lit_view.fields
             ^tags: [String]{}
-            loop field in fields { sema_taint_union(^tags, sema_taint_tags_of(^state, field.value)) }
+            loop field in fields { sema_taint_union(^tags, sema_taint_tags_of(tables, ^state, field.value)) }
             sema_taint_clear_origins(^tags)
             return tags
         }
-        .TypedLit(_, body, _, _) -> {
+        .TypedLit -> {
+            typed_lit_view: ast_expr_typed_lit(tables, expression)
+            body: typed_lit_view.body
             ^tags: [String]{}
             if body == {
                 .Fields(fields) -> {
                     loop field in fields {
-                        sema_taint_union(^tags, sema_taint_tags_of(^state, field.value))
+                        sema_taint_union(^tags, sema_taint_tags_of(tables, ^state, field.value))
                     }
                 }
                 .Elements(elements) -> {
                     loop value in elements {
-                        sema_taint_union(^tags, sema_taint_tags_of(^state, value))
+                        sema_taint_union(^tags, sema_taint_tags_of(tables, ^state, value))
                     }
                 }
                 .Entries(entries) -> {
                     loop entry in entries {
-                        sema_taint_union(^tags, sema_taint_tags_of(^state, entry.value))
+                        sema_taint_union(^tags, sema_taint_tags_of(tables, ^state, entry.value))
                     }
                 }
-                .Value(value) -> sema_taint_union(^tags, sema_taint_tags_of(^state, value))
+                .Value(value) -> sema_taint_union(^tags, sema_taint_tags_of(tables, ^state, value))
                 .ByteText(_) | .Empty -> {}
             }
             sema_taint_clear_origins(^tags)
             return tags
         }
-        .EnumLit(_, _, _, args, _, _, _) -> {
+        .EnumLit -> {
+            enum_lit_view: ast_expr_enum_lit(tables, expression)
+            args: enum_lit_view.args
             ^tags: [String]{}
             loop argument in args {
                 if argument == {
                     .Positional(value) -> {
-                        sema_taint_union(^tags, sema_taint_tags_of(^state, value))
+                        sema_taint_union(^tags, sema_taint_tags_of(tables, ^state, value))
                     }
-                    .Named(_, value) -> sema_taint_union(^tags, sema_taint_tags_of(^state, value))
+                    .Named(_, value) -> sema_taint_union(^tags, sema_taint_tags_of(tables, ^state, value))
                 }
             }
             return tags
         }
-        .Str(parts, _, _) -> {
+        .Str -> {
+            str_view: ast_expr_str(tables, expression)
+            parts: str_view.parts
             ^tags: [String]{}
             loop part in parts {
                 if part == .Interp(value, _) {
-                    sema_taint_union(^tags, sema_taint_tags_of(^state, value))
+                    sema_taint_union(^tags, sema_taint_tags_of(tables, ^state, value))
                 }
             }
             return tags
         }
-        .OrFallback(value, fallback, _, _, _) -> {
-            ^tags: sema_taint_tags_of(^state, value)
+        .OrFallback -> {
+            or_fallback_view: ast_expr_or_fallback(tables, expression)
+            value: or_fallback_view.value
+            fallback: or_fallback_view.fallback
+            ^tags: sema_taint_tags_of(tables, ^state, value)
             if fallback == {
-                .Value(other) -> { sema_taint_union(^tags, sema_taint_tags_of(^state, other)) }
+                .Value(other) -> { sema_taint_union(^tags, sema_taint_tags_of(tables, ^state, other)) }
                 .Return(other, _) -> {
                     if other == {
-                        .Val(item) -> { sema_taint_union(^tags, sema_taint_tags_of(^state, item)) }
+                        .Val(item) -> { sema_taint_union(^tags, sema_taint_tags_of(tables, ^state, item)) }
                         .None -> {}
                     }
                 }
@@ -1496,29 +1758,42 @@ sema_taint_tags_of: fn(state: ^SemaTaintFlowState, expression: Expr) -> [String]
             }
             return tags
         }
-        .PatternTest(subject, _, _, _) -> return sema_taint_tags_of(^state, subject)
+        .PatternTest -> {
+            pattern_test_view: ast_expr_pattern_test(tables, expression)
+            return sema_taint_tags_of(tables, ^state, pattern_test_view.subject)
+        }
         // Which arm's value it is depends on the test: a fixed test's tag
         // reaches the value (a masked branch, sema_taint_mask_branch).
-        .If(cond, _, then_value, _, else_value, _, _) -> {
-            ^tags: sema_taint_tags_of(^state, then_value)
-            sema_taint_union(^tags, sema_taint_tags_of(^state, else_value))
-            if sema_taint_fixed_in(^state, cond) == .Val(tag_value) {
+        .If -> {
+            if_view: ast_expr_if(tables, expression)
+            cond: if_view.cond
+            then_value: if_view.then_value
+            else_value: if_view.else_value
+            ^tags: sema_taint_tags_of(tables, ^state, then_value)
+            sema_taint_union(^tags, sema_taint_tags_of(tables, ^state, else_value))
+            if sema_taint_fixed_in(tables, ^state, cond) == .Val(tag_value) {
                 sema_taint_add(^tags, tag_value)
             }
             return tags
         }
-        .PtrFromAddr(_, _, _, addr, _, _) -> return sema_taint_tags_of(^state, addr)
+        .PtrFromAddr -> {
+            ptr_from_addr_view: ast_expr_ptr_from_addr(tables, expression)
+            return sema_taint_tags_of(tables, ^state, ptr_from_addr_view.addr)
+        }
         // Each step's hidden name carries the tags of the value it receives.
-        .Pipe(head, steps, _, _) -> {
-            ^tags: sema_taint_tags_of(^state, head)
+        .Pipe -> {
+            pipe_view: ast_expr_pipe(tables, expression)
+            head: pipe_view.head
+            steps: pipe_view.steps
+            ^tags: sema_taint_tags_of(tables, ^state, head)
             loop step in steps {
                 sema_taint_bind(^state, step.name, tags, None)
-                tags = sema_taint_tags_of(^state, step.value)
+                tags = sema_taint_tags_of(tables, ^state, step.value)
             }
             return tags
         }
-        .Lambda(_, _) -> return [String]{}
-        .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .ComptimeName(_, _, _, _) | .TypeValue(_, _, _) -> return [String]{}
+        .Lambda -> return [String]{}
+        .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .UnitLit | .Absent | .Todo | .NoElse | .ComptimeName | .TypeValue -> return [String]{}
     }
 }
 
@@ -1575,8 +1850,8 @@ sema_taint_drop_fixed: fn(state: SemaTaintFlowState, tags: ^[String]) {
 }
 
 // The fixed tag `value` carries, if any.
-sema_taint_fixed_in: fn(state: ^SemaTaintFlowState, value: Expr) -> String? {
-    sema_taint_fixed_of(state, sema_taint_tags_of(^state, value))
+sema_taint_fixed_in: fn(tables: ASTTables, state: ^SemaTaintFlowState, value: ExprNode) -> String? {
+    sema_taint_fixed_of(state, sema_taint_tags_of(tables, ^state, value))
 }
 
 sema_taint_untagged_name: fn(ty: Type) -> String {
@@ -1584,8 +1859,8 @@ sema_taint_untagged_name: fn(ty: Type) -> String {
     type_name(ty)
 }
 
-sema_taint_is_str: fn(value: Expr) -> Bool {
-    if value == .Str(_, _, _) { return true }
+sema_taint_is_str: fn(tables: ASTTables, value: ExprNode) -> Bool {
+    if ast_expr_kind(tables, value) == .Str { return true }
     false
 }
 
@@ -1647,9 +1922,9 @@ sema_taint_finding_names: fn(finding: SemaTaintFinding, marker: String) -> Bool 
 }
 
 // E0737 when `value` carries a fixed tag.
-sema_taint_check_steer: fn(state: ^SemaTaintFlowState, value: Expr, steers: String) {
-    tag_value: sema_taint_fixed_in(^state, value) ?? return
-    sema_taint_e0737(^state, tag_value, steers, expr_span(value))
+sema_taint_check_steer: fn(tables: ASTTables, state: ^SemaTaintFlowState, value: ExprNode, steers: String) {
+    tag_value: sema_taint_fixed_in(tables, ^state, value) ?? return
+    sema_taint_e0737(^state, tag_value, steers, ast_expr_span(tables, value))
 }
 
 // The E0737 and E0739 checks at operator `op` whose operands carry the fixed
@@ -1717,37 +1992,37 @@ sema_taint_mask_branch: fn(state: ^SemaTaintFlowState, tag_value: String, total:
 // are total. The branch of arm 0 is the switch's span and that of a later
 // arm is the arm's own span, as the checked `if` chain gives them. Any other
 // switch on a fixed arm value is E0737.
-sema_taint_mask_arms: fn(state: ^SemaTaintFlowState, subject: Expr, arms: [SwitchArm], else_body: [Stmt]?, span: Span) -> [String] {
+sema_taint_mask_arms: fn(tables: ASTTables, state: ^SemaTaintFlowState, subject: ExprNode, arms: [SwitchArm], else_body: [StmtNode]?, span: Span) -> [String] {
     ^tests: [String]{}
     ^first: -1
     loop index in 0..<arms.len() {
-        test: sema_taint_fixed_in(^state, arms[index].cond) ?? ""
+        test: sema_taint_fixed_in(tables, ^state, arms[index].cond) ?? ""
         if test != "" && first < 0 { first = index }
         tests.push(test.move())
     }
     if first < 0 { return tests }
-    ^total: sema_taint_is_true(subject)
+    ^total: sema_taint_is_true(tables, subject)
     loop index in first..<arms.len() {
         if !total { break }
-        total = sema_taint_total_expr(state, arms[index].cond) && sema_taint_total_block(state, arms[index].body)
+        total = sema_taint_total_expr(tables, state, arms[index].cond) && sema_taint_total_block(tables, state, arms[index].body)
     }
     if total {
-        if else_body == .Val(body) { total = sema_taint_total_block(state, body) }
+        if else_body == .Val(body) { total = sema_taint_total_block(tables, state, body) }
     }
     // An `if` with no else whose arms only fail to be total by returning
     // at their end is an early exit, settled once its body is walked.
-    ^plain: !total && sema_taint_is_true(subject)
+    ^plain: !total && sema_taint_is_true(tables, subject)
     if else_body == .Val(_) { plain = false }
     ^exits: false
     if plain {
         state.tail_any = true
-        exits = sema_taint_exit_arms(state, arms, first)
+        exits = sema_taint_exit_arms(tables, state, arms, first)
         state.tail_any = false
     }
     loop index in first..<arms.len() {
         if tests[index] == "" { skip }
         branch: if index == 0 { span } else { arms[index].span }
-        test_span: expr_span(arms[index].cond)
+        test_span: ast_expr_span(tables, arms[index].cond)
         if exits { sema_taint_pend_exit(^state, tests[index], branch, test_span) } else {
             sema_taint_mask_branch(^state, tests[index], total, branch, test_span)
         }
@@ -1755,46 +2030,63 @@ sema_taint_mask_arms: fn(state: ^SemaTaintFlowState, subject: Expr, arms: [Switc
     tests
 }
 
-sema_taint_total_block: fn(state: SemaTaintFlowState, body: [Stmt]) -> Bool {
+sema_taint_total_block: fn(tables: ASTTables, state: SemaTaintFlowState, body: [StmtNode]) -> Bool {
     loop statement in body {
-        if !sema_taint_total_stmt(state, statement) { return false }
+        if !sema_taint_total_stmt(tables, state, statement) { return false }
     }
     true
 }
 
-sema_taint_total_stmt: fn(state: SemaTaintFlowState, statement: Stmt) -> Bool {
-    if statement == {
-        .Val(binding) -> return binding.pattern == None && sema_taint_total_expr(state, binding.init)
-        .Assign(target, op, _, value) -> {
+sema_taint_total_stmt: fn(tables: ASTTables, state: SemaTaintFlowState, statement: StmtNode) -> Bool {
+    if ast_stmt_kind(tables, statement) == {
+        .Val -> {
+            val_view: ast_stmt_val(tables, statement)
+            binding: val_view.binding
+            binding.pattern == None && sema_taint_total_expr(tables, state, binding.init)
+        }
+        .Assign -> {
+            assign_view: ast_stmt_assign(tables, statement)
+            target: assign_view.target
+            op: assign_view.op
+            value: assign_view.value
             if target == {
                 .Local(_, _) -> {}
                 .Index(_, _, _, _) | .Field(_, _, _) -> return false
             }
             if op == .Val(operator) {
-                if !sema_taint_total_operator(state, operator, value) { return false }
+                if !sema_taint_total_operator(tables, state, operator, value) { return false }
             }
-            return sema_taint_total_expr(state, value)
+            sema_taint_total_expr(tables, state, value)
         }
-        .Switch(subject, arms, else_body, _) -> {
-            if !sema_taint_is_true(subject) { return false }
+        .Switch -> {
+            switch_view: ast_stmt_switch(tables, statement)
+            subject: switch_view.subject
+            arms: switch_view.arms
+            else_body: switch_view.else_body
+            if !sema_taint_is_true(tables, subject) { return false }
             loop arm in arms {
-                if !sema_taint_total_expr(state, arm.cond) || !sema_taint_total_block(state, arm.body) {
+                if !sema_taint_total_expr(tables, state, arm.cond) || !sema_taint_total_block(tables, state, arm.body) {
                     return false
                 }
             }
-            if else_body == .Val(body) { return sema_taint_total_block(state, body) }
-            return true
+            if else_body == .Val(body) { return sema_taint_total_block(tables, state, body) }
+            true
         }
-        .Expr(value) -> {
-            if value == .If(_, _, _, _, _, _, _) { return sema_taint_total_expr(state, value) }
-            return false
+        .Expr -> {
+            expr_view: ast_stmt_expr(tables, statement)
+            value: expr_view.expr
+            if ast_expr_kind(tables, value) == .If { return sema_taint_total_expr(tables, state, value) }
+            false
         }
-        .Return(_, _) | .While(_, _, _, _, _) | .For(_, _, _, _, _, _, _, _, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .Loop(_, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .Unsafe(_, _, _, _) | .Impure(_, _, _, _) | .Reactive(_, _) | .Shield(_, _) | .Defer(_, _) | .Switched(_, _, _) | .Region(_, _, _, _) | .Policy(_, _, _) | .TaskGroup(_, _, _, _, _) | .Layout(_, _, _, _) | .AuthorityScope(_, _, _, _, _) | .ComptimeIf(_, _, _, _, _, _) | .ComptimeSwitch(_, _, _, _) | .ComptimeBlock(_, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .AssumeDet(_, _, _, _) | .Transact(_, _, _, _, _) | .Yield(_, _) | .ScopeMember(_, _, _, _, _, _, _, _) | .DeferClose(_, _) -> return false
+        .Return | .While | .For | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> false
     }
 }
 
-sema_taint_is_true: fn(value: Expr) -> Bool {
-    if value == .Bool(flag, _, _) { return flag }
+sema_taint_is_true: fn(tables: ASTTables, value: ExprNode) -> Bool {
+    if ast_expr_kind(tables, value) == .Bool {
+        bool_view: ast_expr_bool(tables, value)
+        return bool_view.value
+    }
     false
 }
 
@@ -1802,11 +2094,11 @@ sema_taint_is_true: fn(value: Expr) -> Bool {
 // branch. `+`, `-` and `*` stop on overflow unless they wrap; a division, a
 // remainder, a power and a shift by an amount that is not a literal can
 // stop; `&&` and `||` branch.
-sema_taint_total_operator: fn(state: SemaTaintFlowState, op: BinOp, right: Expr) -> Bool {
+sema_taint_total_operator: fn(tables: ASTTables, state: SemaTaintFlowState, op: BinOp, right: ExprNode) -> Bool {
     if op == {
         .BitAnd | .BitOr | .BitXor | .Eq | .Ne | .Lt | .Gt | .Le | .Ge -> return true
         .Add | .Sub | .Mul -> return state.frames[state.top].wrapping
-        .Shl | .Shr -> return right == .Int(_, _, _, _, _)
+        .Shl | .Shr -> return ast_expr_kind(tables, right) == .Int
         .Div | .FloorDiv | .Mod | .Rem | .Pow | .Compare | .And | .Or -> return false
     }
 }
@@ -1817,80 +2109,131 @@ sema_taint_total_method: fn(method: String, count: Int) -> Bool {
     count == 0 && (method == "len" || method == "is_empty")
 }
 
-sema_taint_total_expr: fn(state: SemaTaintFlowState, value: Expr) -> Bool {
-    if value == {
-        .Int(_, _, _, _, _) | .Bool(_, _, _) | .Char(_, _, _) | .Unit(_, _) | .Ident(_, _, _) -> return true
-        .TypedLit(_, body, _, _) -> {
+sema_taint_total_expr: fn(tables: ASTTables, state: SemaTaintFlowState, value: ExprNode) -> Bool {
+    if ast_expr_kind(tables, value) == {
+        .Int | .Bool | .Char | .Unit | .Ident -> true
+        .TypedLit -> {
+            typed_lit_view: ast_expr_typed_lit(tables, value)
+            body: typed_lit_view.body
             if body == .Value(inner) {
-                return inner == .Int(_, _, _, _, _) || inner == .Bool(_, _, _)
+                return ast_expr_kind(tables, inner) == .Int || ast_expr_kind(tables, inner) == .Bool
             }
-            return false
+            false
         }
-        .Paren(inner, _, _) -> return sema_taint_total_expr(state, inner)
-        .Field(base, _, _, _) -> return sema_taint_total_expr(state, base)
-        .Tainted(inner, _, _, _) -> return sema_taint_total_expr(state, inner)
-        .Unary(op, operand, _, _) -> return (op == .Not || op == .Complement) && sema_taint_total_expr(state, operand)
-        .Binary(op, left, right, _, _) -> return sema_taint_total_operator(state, op, right) && sema_taint_total_expr(state, left) && sema_taint_total_expr(state, right)
-        .CompareChain(operands, _, _, _, _) -> {
+        .Paren -> {
+            paren_view: ast_expr_paren(tables, value)
+            inner: paren_view.value
+            sema_taint_total_expr(tables, state, inner)
+        }
+        .Field -> {
+            field_view: ast_expr_field(tables, value)
+            base: field_view.base
+            sema_taint_total_expr(tables, state, base)
+        }
+        .Tainted -> {
+            tainted_view: ast_expr_tainted(tables, value)
+            inner: tainted_view.value
+            sema_taint_total_expr(tables, state, inner)
+        }
+        .Unary -> {
+            unary_view: ast_expr_unary(tables, value)
+            op: unary_view.op
+            operand: unary_view.operand
+            (op == .Not || op == .Complement) && sema_taint_total_expr(tables, state, operand)
+        }
+        .Binary -> {
+            binary_view: ast_expr_binary(tables, value)
+            op: binary_view.op
+            left: binary_view.left
+            right: binary_view.right
+            sema_taint_total_operator(tables, state, op, right) && sema_taint_total_expr(tables, state, left) && sema_taint_total_expr(tables, state, right)
+        }
+        .CompareChain -> {
+            compare_chain_view: ast_expr_compare_chain(tables, value)
+            operands: compare_chain_view.operands
             loop operand in operands {
-                if !sema_taint_total_expr(state, operand) { return false }
+                if !sema_taint_total_expr(tables, state, operand) { return false }
             }
-            return true
+            true
         }
         // `wrapping(a + b)`: its one operator wraps; the operands' own
         // operators stay checked.
-        .Call(call, _) -> {
+        .Call -> {
+            call_view: ast_expr_call(tables, value)
+            call: call_view.call
             if call.name != "wrapping" || call.args.len() != 1 { return false }
-            if call.args[0].expr == .Binary(op, left, right, _, _) {
+            if ast_expr_kind(tables, call.args[0].expr) == .Binary {
+                binary_view: ast_expr_binary(tables, call.args[0].expr)
+                op: binary_view.op
+                left: binary_view.left
+                right: binary_view.right
                 if op != .Add && op != .Sub && op != .Mul { return false }
-                return sema_taint_total_expr(state, left) && sema_taint_total_expr(state, right)
+                return sema_taint_total_expr(tables, state, left) && sema_taint_total_expr(tables, state, right)
             }
-            return false
+            false
         }
-        .MethodCall(receiver, method, _, _, _, args, _) -> {
-            if !sema_taint_total_method(method, args.len()) || !sema_taint_total_expr(state, receiver) {
+        .MethodCall -> {
+            method_call_view: ast_expr_method_call(tables, value)
+            receiver: method_call_view.receiver
+            method: method_call_view.method
+            args: method_call_view.args
+            if !sema_taint_total_method(method, args.len()) || !sema_taint_total_expr(tables, state, receiver) {
                 return false
             }
             loop argument in args {
-                if !sema_taint_total_expr(state, argument.expr) { return false }
+                if !sema_taint_total_expr(tables, state, argument.expr) { return false }
             }
-            return true
+            true
         }
-        .If(cond, then_body, then_value, else_body, else_value, _, _) -> return sema_taint_total_expr(state, cond) && sema_taint_total_block(state, then_body) && sema_taint_total_expr(state, then_value) && sema_taint_total_block(state, else_body) && sema_taint_total_expr(state, else_value)
+        .If -> {
+            if_view: ast_expr_if(tables, value)
+            cond: if_view.cond
+            then_body: if_view.then_body
+            then_value: if_view.then_value
+            else_body: if_view.else_body
+            else_value: if_view.else_value
+            sema_taint_total_expr(tables, state, cond) && sema_taint_total_block(tables, state, then_body) && sema_taint_total_expr(tables, state, then_value) && sema_taint_total_block(tables, state, else_body) && sema_taint_total_expr(tables, state, else_value)
+        }
         // An index is total only in the code an early return skips, at a
         // counter proved in bounds (sema_taint_tail_index). The walk has no
         // types yet, so the kind is mostly Unknown here; the proof itself
         // only admits list parameters.
-        .Index(base, index, _, kind, _) -> {
+        .Index -> {
+            index_view: ast_expr_index(tables, value)
+            base: index_view.base
+            index: index_view.index
+            kind: index_view.kind
             if kind == {
-                .Unknown | .List | .FixedListProof -> return sema_taint_tail_index(state, base, index)
+                .Unknown | .List | .FixedListProof -> return sema_taint_tail_index(tables, state, base, index)
                 .Range | .Map | .Lane(_) | .User(_) | .LayoutField(_) | .Pool | .Get | .Link -> return false
             }
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Float(_, _, _, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .TypeValue(_, _, _) | .Pipe(_, _, _, _) -> return false
+        .Str | .StrMatchLit | .BinMatchLit | .Float | .ListLit | .MemberSpread | .Spread | .MapLit | .Slice | .Range | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .OptMethodCall | .StructLit | .EnumLit | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Pipe -> false
     }
 }
 
 // Whether the arms of a statement `if` with no else, from arm `first` on,
 // are total but for a last `return` of a total value, and one of them
 // returns: an early exit sema_taint_settle_exits may mask.
-sema_taint_exit_arms: fn(state: SemaTaintFlowState, arms: [SwitchArm], first: Int) -> Bool {
+sema_taint_exit_arms: fn(tables: ASTTables, state: SemaTaintFlowState, arms: [SwitchArm], first: Int) -> Bool {
     ^exits: false
     loop index in first..<arms.len() {
-        if !sema_taint_total_expr(state, arms[index].cond) { return false }
+        if !sema_taint_total_expr(tables, state, arms[index].cond) { return false }
         count: arms[index].body.len()
         loop at in 0..<count {
             statement: arms[index].body[at]
             ^returned: false
             if at == count - 1 {
-                if statement == .Return(value, _) {
+                if ast_stmt_kind(tables, statement) == .Return {
+                    return_view: ast_stmt_return(tables, statement)
+                    value: return_view.value
                     if value == .Val(result) {
-                        if !sema_taint_total_expr(state, result) { return false }
+                        if !sema_taint_total_expr(tables, state, result) { return false }
                     }
                     returned = true
                 }
             }
-            if returned { exits = true } else if !sema_taint_total_stmt(state, statement) {
+            if returned { exits = true } else if !sema_taint_total_stmt(tables, state, statement) {
                 return false
             }
         }
@@ -1919,14 +2262,14 @@ sema_taint_pend_exit: fn(state: ^SemaTaintFlowState, tag_value: String, span: Sp
 // and `xs` is `ys`, or a guard before proved the two as long (`if xs.len() !=
 // ys.len() -> return …`); `xs` and `ys` are read list parameters (`params`).
 // Otherwise each early exit is E0737.
-sema_taint_settle_exits: fn(state: ^SemaTaintFlowState, body: [Stmt], params: ^^[String]) {
+sema_taint_settle_exits: fn(tables: ASTTables, state: ^SemaTaintFlowState, body: [StmtNode], params: ^^[String]) {
     if state.frames[state.top].exits.len() == 0 {
         return
     }
     state.tail_loops = [String]{}
     state.tail_same = [String]{}
     state.tail_lists = params
-    masks: sema_taint_exit_tail(^state, body)
+    masks: sema_taint_exit_tail(tables, ^state, body)
     ^refused: 0
     loop index in 0..<state.frames[state.top].exits.len() {
         tag_value: state.frames[state.top].exit_tags[index]
@@ -1947,29 +2290,53 @@ sema_taint_settle_exits: fn(state: ^SemaTaintFlowState, body: [Stmt], params: ^^
     state.tail_lists = [String]{}
 }
 
-sema_taint_exit_tail: fn(state: ^SemaTaintFlowState, body: [Stmt]) -> Bool {
+sema_taint_exit_tail: fn(tables: ASTTables, state: ^SemaTaintFlowState, body: [StmtNode]) -> Bool {
     ^held: 0
     ^started: false
     loop statement in body {
-        reach: sema_taint_stmt_reach(statement) ?? Span{start: 0, end: 0}
+        reach: sema_taint_stmt_reach(tables, statement) ?? Span{start: 0, end: 0}
         inside: sema_taint_exits_in(state, reach)
         if !started && inside == 0 {
-            sema_taint_note_guard(^state, statement)
+            sema_taint_note_guard(tables, ^state, statement)
             skip
         }
         started = true
         held += inside
-        if !sema_taint_tail_stmt(^state, statement) { return false }
+        if !sema_taint_tail_stmt(tables, ^state, statement) { return false }
     }
     // Every exit lies in a top-level loop or `if` the tail covers.
     held == state.frames[state.top].exits.len()
 }
 
 // The span of a statement that can hold a statement `if`, else None.
-sema_taint_stmt_reach: fn(statement: Stmt) -> Span? {
-    if statement == {
-        .Switch(_, _, _, span) | .For(_, _, _, _, _, span, _, _, _) | .While(_, _, span, _, _) | .Loop(_, span, _, _) | .CountedLoop(_, _, _, _, span, _, _) -> return Val(span)
-        .Expr(_) | .Val(_) | .Assign(_, _, _, _) | .Return(_, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .Unsafe(_, _, _, _) | .Impure(_, _, _, _) | .Reactive(_, _) | .Shield(_, _) | .Defer(_, _) | .Switched(_, _, _) | .Region(_, _, _, _) | .Policy(_, _, _) | .TaskGroup(_, _, _, _, _) | .Layout(_, _, _, _) | .AuthorityScope(_, _, _, _, _) | .ComptimeIf(_, _, _, _, _, _) | .ComptimeSwitch(_, _, _, _) | .ComptimeBlock(_, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .AssumeDet(_, _, _, _) | .Transact(_, _, _, _, _) | .Yield(_, _) | .ScopeMember(_, _, _, _, _, _, _, _) | .DeferClose(_, _) -> return None
+sema_taint_stmt_reach: fn(tables: ASTTables, statement: StmtNode) -> Span? {
+    if ast_stmt_kind(tables, statement) == {
+        .Switch -> {
+            switch_view: ast_stmt_switch(tables, statement)
+            span: switch_view.span
+            Val(span)
+        }
+        .For -> {
+            for_view: ast_stmt_for(tables, statement)
+            span: for_view.span
+            Val(span)
+        }
+        .While -> {
+            while_view: ast_stmt_while(tables, statement)
+            span: while_view.span
+            Val(span)
+        }
+        .Loop -> {
+            loop_view: ast_stmt_loop(tables, statement)
+            span: loop_view.span
+            Val(span)
+        }
+        .CountedLoop -> {
+            counted_loop_view: ast_stmt_counted_loop(tables, statement)
+            span: counted_loop_view.span
+            Val(span)
+        }
+        .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> None
     }
 }
 
@@ -1985,21 +2352,29 @@ sema_taint_exits_in: fn(state: SemaTaintFlowState, reach: Span) -> Int {
 
 // `if xs.len() != ys.len() { return … }` over two read parameters: from here
 // on the two lists are as long.
-sema_taint_note_guard: fn(state: ^SemaTaintFlowState, statement: Stmt) {
-    if statement == .Switch(subject, arms, else_body, _) {
+sema_taint_note_guard: fn(tables: ASTTables, state: ^SemaTaintFlowState, statement: StmtNode) {
+    if ast_stmt_kind(tables, statement) == .Switch {
+        switch_view: ast_stmt_switch(tables, statement)
+        subject: switch_view.subject
+        arms: switch_view.arms
+        else_body: switch_view.else_body
         if else_body == .Val(_) {
             return
         }
-        if !sema_taint_is_true(subject) || arms.len() != 1 || arms[0].body.len() != 1 {
+        if !sema_taint_is_true(tables, subject) || arms.len() != 1 || arms[0].body.len() != 1 {
             return
         }
-        if arms[0].body[0] == .Return(_, _) {
-            if arms[0].cond == .Binary(op, left, right, _, _) {
+        if ast_stmt_kind(tables, arms[0].body[0]) == .Return {
+            if ast_expr_kind(tables, arms[0].cond) == .Binary {
+                binary_view: ast_expr_binary(tables, arms[0].cond)
+                op: binary_view.op
+                left: binary_view.left
+                right: binary_view.right
                 if op != .Ne {
                     return
                 }
-                first: sema_taint_length_of(left) ?? return
-                second: sema_taint_length_of(right) ?? return
+                first: sema_taint_length_of(tables, left) ?? return
+                second: sema_taint_length_of(tables, right) ?? return
                 if !sema_taint_has(state.tail_lists, first) || !sema_taint_has(state.tail_lists, second) {
                     return
                 }
@@ -2011,72 +2386,105 @@ sema_taint_note_guard: fn(state: ^SemaTaintFlowState, statement: Stmt) {
 }
 
 // `xs` of `xs.len()`.
-sema_taint_length_of: fn(value: Expr) -> String? {
-    if value == .MethodCall(receiver, method, _, _, _, args, _) {
+sema_taint_length_of: fn(tables: ASTTables, value: ExprNode) -> String? {
+    if ast_expr_kind(tables, value) == .MethodCall {
+        method_call_view: ast_expr_method_call(tables, value)
+        receiver: method_call_view.receiver
+        method: method_call_view.method
+        args: method_call_view.args
         if method != "len" || args.len() != 0 { return None }
-        if receiver == .Ident(name, _, _) { return Val(name) }
+        if ast_expr_kind(tables, receiver) == .Ident {
+            ident_view: ast_expr_ident(tables, receiver)
+            name: ident_view.name
+            return Val(name)
+        }
     }
     None
 }
 
 // Whether a statement of the code an early exit skips can run masked.
-sema_taint_tail_stmt: fn(state: ^SemaTaintFlowState, statement: Stmt) -> Bool {
-    if statement == {
-        .Val(binding) -> return binding.pattern == None && !sema_taint_tail_named(state, binding.name) && sema_taint_total_expr(state, binding.init)
-        .Assign(target, op, _, value) -> {
+sema_taint_tail_stmt: fn(tables: ASTTables, state: ^SemaTaintFlowState, statement: StmtNode) -> Bool {
+    if ast_stmt_kind(tables, statement) == {
+        .Val -> {
+            val_view: ast_stmt_val(tables, statement)
+            binding: val_view.binding
+            binding.pattern == None && !sema_taint_tail_named(state, binding.name) && sema_taint_total_expr(tables, state, binding.init)
+        }
+        .Assign -> {
+            assign_view: ast_stmt_assign(tables, statement)
+            target: assign_view.target
+            op: assign_view.op
+            value: assign_view.value
             if target == .Local(name, _) {
                 if sema_taint_tail_named(state, name) { return false }
             } else { return false }
             if op == .Val(operator) {
-                if !sema_taint_total_operator(state, operator, value) { return false }
+                if !sema_taint_total_operator(tables, state, operator, value) { return false }
             }
-            return sema_taint_total_expr(state, value)
+            sema_taint_total_expr(tables, state, value)
         }
-        .Return(value, _) -> {
-            if value == .Val(returned) { return sema_taint_total_expr(state, returned) }
-            return true
+        .Return -> {
+            return_view: ast_stmt_return(tables, statement)
+            value: return_view.value
+            if value == .Val(returned) { return sema_taint_total_expr(tables, state, returned) }
+            true
         }
-        .Expr(value) -> return sema_taint_total_expr(state, value)
-        .Switch(subject, arms, else_body, _) -> {
-            if !sema_taint_is_true(subject) { return false }
+        .Expr -> {
+            expr_view: ast_stmt_expr(tables, statement)
+            value: expr_view.expr
+            sema_taint_total_expr(tables, state, value)
+        }
+        .Switch -> {
+            switch_view: ast_stmt_switch(tables, statement)
+            subject: switch_view.subject
+            arms: switch_view.arms
+            else_body: switch_view.else_body
+            if !sema_taint_is_true(tables, subject) { return false }
             loop arm in arms {
-                if !sema_taint_total_expr(state, arm.cond) || !sema_taint_tail_block(^state, arm.body) {
+                if !sema_taint_total_expr(tables, state, arm.cond) || !sema_taint_tail_block(tables, ^state, arm.body) {
                     return false
                 }
             }
-            if else_body == .Val(body) { return sema_taint_tail_block(^state, body) }
-            return true
+            if else_body == .Val(body) { return sema_taint_tail_block(tables, ^state, body) }
+            true
         }
-        .For(counter, _, var2, kind, body, _, _, _, _) -> {
+        .For -> {
+            for_view: ast_stmt_for(tables, statement)
+            counter: for_view.var
+            var2: for_view.var2
+            kind: for_view.kind
+            body: for_view.body
             if var2 == .Val(_) { return false }
             if sema_taint_tail_named(state, counter) { return false }
             if kind == .Range(start, end, step, exclusive) {
                 if step == .Val(_) { return false }
-                if !sema_taint_total_expr(state, start) || !sema_taint_total_expr(state, end) {
+                if !sema_taint_total_expr(tables, state, start) || !sema_taint_total_expr(tables, state, end) {
                     return false
                 }
                 ^bound: ""
                 if exclusive {
-                    if start == .Int(first, _, _, _, _) {
-                        if first == 0 { bound = sema_taint_length_of(end) ?? "" }
+                    if ast_expr_kind(tables, start) == .Int {
+                        int_view: ast_expr_int(tables, start)
+                        first: int_view.value
+                        if first == 0 { bound = sema_taint_length_of(tables, end) ?? "" }
                     }
                 }
                 held: state.tail_loops.len()
                 state.tail_loops.push(counter.copy())
                 state.tail_loops.push(bound.move())
-                total: sema_taint_tail_block(^state, body)
+                total: sema_taint_tail_block(tables, ^state, body)
                 loop state.tail_loops.len() > held { ^_: state.tail_loops.pop() }
                 return total
             }
-            return false
+            false
         }
-        .While(_, _, _, _, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .Loop(_, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .Unsafe(_, _, _, _) | .Impure(_, _, _, _) | .Reactive(_, _) | .Shield(_, _) | .Defer(_, _) | .Switched(_, _, _) | .Region(_, _, _, _) | .Policy(_, _, _) | .TaskGroup(_, _, _, _, _) | .Layout(_, _, _, _) | .AuthorityScope(_, _, _, _, _) | .ComptimeIf(_, _, _, _, _, _) | .ComptimeSwitch(_, _, _, _) | .ComptimeBlock(_, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .AssumeDet(_, _, _, _) | .Transact(_, _, _, _, _) | .Yield(_, _) | .ScopeMember(_, _, _, _, _, _, _, _) | .DeferClose(_, _) -> return false
+        .While | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> false
     }
 }
 
-sema_taint_tail_block: fn(state: ^SemaTaintFlowState, body: [Stmt]) -> Bool {
+sema_taint_tail_block: fn(tables: ASTTables, state: ^SemaTaintFlowState, body: [StmtNode]) -> Bool {
     loop statement in body {
-        if !sema_taint_tail_stmt(^state, statement) { return false }
+        if !sema_taint_tail_stmt(tables, ^state, statement) { return false }
     }
     true
 }
@@ -2099,11 +2507,14 @@ sema_taint_is_list: fn(ty: Type) -> Bool {
 // `xs[i]` in the code an early exit skips: `i` counts the innermost tail
 // loop of that name, below `xs.len()` or the length of a list proved as
 // long.
-sema_taint_tail_index: fn(state: SemaTaintFlowState, base: Expr, index: Expr) -> Bool {
+sema_taint_tail_index: fn(tables: ASTTables, state: SemaTaintFlowState, base: ExprNode, index: ExprNode) -> Bool {
     if state.tail_any { return true }
-    if base == .Ident(list, _, _) {
+    if ast_expr_kind(tables, base) == .Ident {
+        ident_view: ast_expr_ident(tables, base)
+        list: ident_view.name
         if !sema_taint_has(state.tail_lists, list) { return false }
-        if index == .Ident(counter, _, _) {
+        if ast_expr_kind(tables, index) == .Ident {
+            counter: ast_expr_ident(tables, index).name
             ^at: state.tail_loops.len() - 2
             loop at >= 0 {
                 if state.tail_loops[at] == counter {
@@ -2131,24 +2542,31 @@ sema_taint_same_length: fn(state: SemaTaintFlowState, first: String, second: Str
 // The operator checks of the left-leaning chain `expression` heads, innermost
 // first. The prefix's fixed tag is the chain's value so far, so the chain
 // costs one tags walk per operand.
-sema_taint_check_binary_chain: fn(state: ^SemaTaintFlowState, expression: Expr) {
+sema_taint_check_binary_chain: fn(tables: ASTTables, state: ^SemaTaintFlowState, expression: ExprNode) {
     ^nodes: [Expr]{}
     ^operand: expression
     loop {
-        if operand == .Binary(_, inner_left, _, _, _) {
+        if ast_expr_kind(tables, operand) == .Binary {
+            binary_view: ast_expr_binary(tables, operand)
+            inner_left: binary_view.left
             nodes.push(operand)
             operand = inner_left
         } else { break }
     }
-    ^prefix: sema_taint_fixed_in(^state, operand)
-    ^text: sema_taint_is_str(operand)
+    ^prefix: sema_taint_fixed_in(tables, ^state, operand)
+    ^text: sema_taint_is_str(tables, operand)
     ^index: nodes.len() - 1
     loop index >= 0 {
-        if nodes[index] == .Binary(op, left, right, span, _) {
-            fixed: sema_taint_fixed_in(^state, right)
-            text = text || sema_taint_is_str(right)
+        if ast_expr_kind(tables, nodes[index]) == .Binary {
+            binary_view: ast_expr_binary(tables, nodes[index])
+            op: binary_view.op
+            left: binary_view.left
+            right: binary_view.right
+            span: binary_view.span
+            fixed: sema_taint_fixed_in(tables, ^state, right)
+            text = text || sema_taint_is_str(tables, right)
             sema_taint_check_operator(^state, op, prefix, fixed, text, span)
-            sema_taint_check_struct_compare(^state, op, left, right, span)
+            sema_taint_check_struct_compare(tables, ^state, op, left, right, span)
             if prefix == None { prefix = fixed }
         }
         index -= 1
@@ -2158,12 +2576,12 @@ sema_taint_check_binary_chain: fn(state: ^SemaTaintFlowState, expression: Expr) 
 // E0737 when comparison `op` runs a struct's `equal` or `compare` (the
 // derived ones in Prelude/Derives.jet leave at the first field that differs)
 // and a side carries a fixed tag or its struct type declares one on a field.
-sema_taint_check_struct_compare: fn(state: ^SemaTaintFlowState, op: BinOp, left: Expr, right: Expr, span: Span) {
+sema_taint_check_struct_compare: fn(tables: ASTTables, state: ^SemaTaintFlowState, op: BinOp, left: ExprNode, right: ExprNode, span: Span) {
     if op == {
         .Eq | .Ne | .Lt | .Gt | .Le | .Ge | .Compare -> {}
         .Div | .FloorDiv | .Mod | .Rem | .Shl | .Shr | .Pow | .And | .Or | .Add | .Sub | .Mul | .BitAnd | .BitOr | .BitXor -> return
     }
-    tag_value: sema_taint_struct_fixed(^state, left) ?? sema_taint_struct_fixed(^state, right) ?? return
+    tag_value: sema_taint_struct_fixed(tables, ^state, left) ?? sema_taint_struct_fixed(tables, ^state, right) ?? return
     sema_taint_e0737(^state, tag_value, "a struct comparison (a struct's `==` and `compare` leave at the first field that differs)", span)
 }
 
@@ -2171,10 +2589,10 @@ sema_taint_check_struct_compare: fn(state: ^SemaTaintFlowState, op: BinOp, left:
 // its type declares, else its own. The type is the walked module's, else the
 // first of that name (a Core module's in a Core body, as
 // sema_taint_find_callable).
-sema_taint_struct_fixed: fn(state: ^SemaTaintFlowState, value: Expr) -> String? {
+sema_taint_struct_fixed: fn(tables: ASTTables, state: ^SemaTaintFlowState, value: ExprNode) -> String? {
     if !state.catalog.has_fixed_field {
-        tag_value: sema_taint_fixed_in(^state, value) ?? return None
-        owner: sema_taint_type_of_expr(state, value) ?? return None
+        tag_value: sema_taint_fixed_in(tables, ^state, value) ?? return None
+        owner: sema_taint_type_of_expr(tables, state, value) ?? return None
         ^found: sema_taint_index_row(state.catalog.struct_index, state.frames[state.top].module_identity, owner, "")
         if found == None {
             found = sema_taint_index_first(state.catalog.struct_index, state.frames[state.top].module_identity, owner, "")
@@ -2182,7 +2600,7 @@ sema_taint_struct_fixed: fn(state: ^SemaTaintFlowState, value: Expr) -> String? 
         if found == None { return None }
         return Val(tag_value)
     }
-    owner: sema_taint_type_of_expr(state, value) ?? return None
+    owner: sema_taint_type_of_expr(tables, state, value) ?? return None
     ^found: sema_taint_index_row(state.catalog.struct_index, state.frames[state.top].module_identity, owner, "")
     if found == None {
         found = sema_taint_index_first(state.catalog.struct_index, state.frames[state.top].module_identity, owner, "")
@@ -2194,7 +2612,7 @@ sema_taint_struct_fixed: fn(state: ^SemaTaintFlowState, value: Expr) -> String? 
         if declared != None { return declared }
         at += 1
     }
-    sema_taint_fixed_in(^state, value)
+    sema_taint_fixed_in(tables, ^state, value)
 }
 
 // Whether `ty`, through its tags, lists and options, holds an `Int` or a
@@ -2241,41 +2659,44 @@ sema_taint_check_wide_type: fn(state: ^SemaTaintFlowState, ty: Type, span: Span)
 }
 
 // E0738 for `Int.from_…(x)` or `Float.from_…(x)` of a fixed value.
-sema_taint_check_wide_from: fn(state: ^SemaTaintFlowState, receiver: Expr, method: String, args: [CallArg], span: Span) {
+sema_taint_check_wide_from: fn(tables: ASTTables, state: ^SemaTaintFlowState, receiver: ExprNode, method: String, args: [CallArg], span: Span) {
     if !method.starts_with("from") {
         return
     }
     ^holder: ""
-    if receiver == .Ident(name, _, _) { holder = name }
+    if ast_expr_kind(tables, receiver) == .Ident {
+        ident_view: ast_expr_ident(tables, receiver)
+        holder = ident_view.name
+    }
     if holder != "Int" && holder != "Float" {
         return
     }
     loop argument in args {
-        tag_value: sema_taint_fixed_in(^state, argument.expr) ?? skip
+        tag_value: sema_taint_fixed_in(tables, ^state, argument.expr) ?? skip
         sema_taint_e0738(^state, tag_value, holder, span)
         return
     }
 }
 
 // E0738 for `Int{x}` or `Float{x}` of a fixed value.
-sema_taint_check_wide_literal: fn(state: ^SemaTaintFlowState, head: Type?, value: Expr, span: Span) {
+sema_taint_check_wide_literal: fn(tables: ASTTables, state: ^SemaTaintFlowState, head: Type?, value: ExprNode, span: Span) {
     holder: type_name(head ?? return)
     if holder != "Int" && holder != "Float" {
         return
     }
-    tag_value: sema_taint_fixed_in(^state, value) ?? return
+    tag_value: sema_taint_fixed_in(tables, ^state, value) ?? return
     sema_taint_e0738(^state, tag_value, holder, span)
 }
 
 // E0737 when the size an allocating method takes first carries a fixed tag.
-sema_taint_check_size: fn(state: ^SemaTaintFlowState, method: String, args: [CallArg]) {
+sema_taint_check_size: fn(tables: ASTTables, state: ^SemaTaintFlowState, method: String, args: [CallArg]) {
     if args.len() == 0 {
         return
     }
     if method != "with_capacity" && method != "reserve" && method != "repeat" && method != "resize" {
         return
     }
-    sema_taint_check_steer(^state, args[0].expr, "an allocation size")
+    sema_taint_check_steer(tables, ^state, args[0].expr, "an allocation size")
 }
 
 // Fixed values across calls. A call that passes a fixed value to an
@@ -2356,7 +2777,7 @@ sema_taint_cross_key: fn(module_identity: ModuleID, owner: String, name: String,
 // entered the cycle ends (sema_taint_cycle_paths); until then a call into a
 // key in progress reads "". So a key's path is the same whatever walk,
 // program walk order or thread reaches it first.
-sema_taint_crossing_path: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowState, module_identity: ModuleID, owner: String, callee: Func, index: Int, tag_value: String) -> String {
+sema_taint_crossing_path: fn(tables: ASTTables, graph: SemaRegistrationGraph, state: ^SemaTaintFlowState, module_identity: ModuleID, owner: String, callee: Func, index: Int, tag_value: String) -> String {
     key: sema_taint_cross_key(module_identity, owner, callee.name, index, tag_value)
     if state.crossings.get(key) == .Val(settled) { return settled }
     if state.cycle_paths.get(key) == .Val(found) { return found }
@@ -2369,7 +2790,7 @@ sema_taint_crossing_path: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlow
     state.cross_calls.push(SemaTaintCrossCall{module_identity: module_identity, owner: owner, name: callee.name, index: index, tag_value: tag_value})
     state.cross_lows.push(position)
     state.cross_walks.push(position)
-    path: sema_taint_crossing_walk(graph, ^state, module_identity, owner, callee, index, tag_value)
+    path: sema_taint_crossing_walk(tables, graph, ^state, module_identity, owner, callee, index, tag_value)
     ^_: state.cross_walks.pop()
     low: state.cross_lows[position]
     if low < position {
@@ -2378,7 +2799,7 @@ sema_taint_crossing_path: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlow
         return path
     }
     if state.cross_calls.len() > position + 1 {
-        sema_taint_cycle_paths(graph, ^state, position)
+        sema_taint_cycle_paths(tables, graph, ^state, position)
         return state.crossings.get(key) ?? ""
     }
     // No key its walk reached reached it again, but for a call into itself
@@ -2408,7 +2829,7 @@ sema_taint_cross_reached: fn(state: ^SemaTaintFlowState, position: Int) {
 // reaches steers, its path leads to a key that found its path in an
 // earlier round, and the paths are the same whatever key a walk entered
 // the cycle by.
-sema_taint_cycle_paths: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowState, position: Int) {
+sema_taint_cycle_paths: fn(tables: ASTTables, graph: SemaRegistrationGraph, state: ^SemaTaintFlowState, position: Int) {
     ^calls: [SemaTaintCrossCall]{}
     loop state.cross_calls.len() > position {
         call: state.cross_calls.pop() ?? break
@@ -2427,7 +2848,7 @@ sema_taint_cycle_paths: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowSt
             call: calls[at]
             ^path: ""
             if sema_taint_body_of(graph, call.module_identity, call.owner, call.name) == .Val(callee) {
-                path = sema_taint_crossing_walk(graph, ^state, call.module_identity, call.owner, callee, call.index, call.tag_value)
+                path = sema_taint_crossing_walk(tables, graph, ^state, call.module_identity, call.owner, callee, call.index, call.tag_value)
             }
             if path == "" {
                 left.push(at)
@@ -2454,15 +2875,14 @@ sema_taint_cycle_paths: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowSt
 // on the walk's own state: its path is its first finding that names the
 // tag, else a branch or early return the tag decides; "": none. The
 // findings stay raw (SemaTaintFinding); only the one the path quotes is
-// read as its report would print it.
-sema_taint_crossing_walk: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowState, module_identity: ModuleID, owner: String, callee: Func, index: Int, tag_value: String) -> String {
+// read as its report would print it. `tables` are the walking module's; a
+// callee of another module walks over that module's.
+sema_taint_crossing_walk: fn(tables: ASTTables, graph: SemaRegistrationGraph, state: ^SemaTaintFlowState, module_identity: ModuleID, owner: String, callee: Func, index: Int, tag_value: String) -> String {
     ^walk_scope: state.frames[state.top].scope_at
-    ^walk_tables: state.frames[state.top].tables
+    ^walked_index: -1
     if module_identity.id != state.frames[state.top].module_identity.id {
         walk_scope = sema_taint_scope_row(graph, ^state, module_identity)
-        if sema_registration_module_index(graph, module_identity) == .Val(walked_index) {
-            walk_tables = graph.modules[walked_index].program.tables
-        }
+        walked_index = sema_registration_module_index(graph, module_identity) ?? -1
     }
     ^walk_fixed: sema_taint_fixed_tags(graph, state.catalog, module_identity)
     sema_taint_add(^walk_fixed, tag_value)
@@ -2472,7 +2892,6 @@ sema_taint_crossing_walk: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlow
     }
     state.frames.push(SemaTaintWalkFrame{
         module_identity: module_identity,
-        tables: walk_tables,
         flow: sema_taint_flow_start(),
         scope_at: walk_scope,
         fixed_tags: walk_fixed,
@@ -2487,7 +2906,10 @@ sema_taint_crossing_walk: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlow
         if parameter.name == "self" && owner != "" { type_name_value = Val(owner) }
         sema_taint_bind(^state, parameter.name, tags, type_name_value)
     }
-    sema_taint_check_block(graph, ^state, callee.body)
+    if {
+        walked_index >= 0 -> sema_taint_check_block(graph.modules[walked_index].program.tables, graph, ^state, callee.body)
+        else -> sema_taint_check_block(tables, graph, ^state, callee.body)
+    }
     marker: "`{tag_value}`"
     ^path: ""
     loop (at, finding) in state.frames[state.top].findings {
@@ -2507,7 +2929,7 @@ sema_taint_crossing_walk: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlow
 // parameter `index` of `callee` is steered on in its body; under a crossing
 // walk, its finding. A call from outside Core into Core is checked by
 // sema_taint_core_crossing.
-sema_taint_check_crossing: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowState, module_identity: ModuleID, owner: String, callee: Func, index: Int, tag_value: String, span: Span) {
+sema_taint_check_crossing: fn(tables: ASTTables, graph: SemaRegistrationGraph, state: ^SemaTaintFlowState, module_identity: ModuleID, owner: String, callee: Func, index: Int, tag_value: String, span: Span) {
     if index >= callee.params.len() {
         return
     }
@@ -2519,9 +2941,9 @@ sema_taint_check_crossing: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlo
     }
     ^path: ""
     if module_is_core(module_identity) && !module_is_core(state.frames[state.top].module_identity) {
-        path = sema_taint_core_crossing(graph, ^state, module_identity, owner, callee, index, tag_value)
+        path = sema_taint_core_crossing(tables, graph, ^state, module_identity, owner, callee, index, tag_value)
     } else if callee.body.len() > 0 {
-        path = sema_taint_crossing_path(graph, ^state, module_identity, owner, callee, index, tag_value)
+        path = sema_taint_crossing_path(tables, graph, ^state, module_identity, owner, callee, index, tag_value)
     }
     if path == "" {
         return
@@ -2546,20 +2968,20 @@ sema_taint_check_crossing: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlo
 // or tag of a program's (sema_taint_find_callable, sema_taint_source_tags)
 // and reads no switch coverage report of the program's
 // (sema_taint_open_switches), so neither depends on the program.
-sema_taint_core_crossing: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowState, module_identity: ModuleID, owner: String, callee: Func, index: Int, tag_value: String) -> String {
+sema_taint_core_crossing: fn(tables: ASTTables, graph: SemaRegistrationGraph, state: ^SemaTaintFlowState, module_identity: ModuleID, owner: String, callee: Func, index: Int, tag_value: String) -> String {
     if callee.body.len() == 0 { return "" }
-    sema_taint_crossing_path(graph, ^state, module_identity, owner, callee, index, tag_value)
+    sema_taint_crossing_path(tables, graph, ^state, module_identity, owner, callee, index, tag_value)
 }
 
 // The crossing checks of a call's arguments into `callee`, whose
 // parameter `offset + i` takes positional argument `i` (a labeled argument
 // takes the parameter of its label).
-sema_taint_check_crossings: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowState, module_identity: ModuleID, owner: String, callee: Func, args: [CallArg], offset: Int) {
+sema_taint_check_crossings: fn(tables: ASTTables, graph: SemaRegistrationGraph, state: ^SemaTaintFlowState, module_identity: ModuleID, owner: String, callee: Func, args: [CallArg], offset: Int) {
     loop (position, argument) in args {
         if argument.spread {
             return
         }
-        tag_value: sema_taint_fixed_in(^state, argument.expr) ?? skip
+        tag_value: sema_taint_fixed_in(tables, ^state, argument.expr) ?? skip
         ^index: position + offset
         if argument.label == .Val(label) {
             index = -1
@@ -2571,79 +2993,83 @@ sema_taint_check_crossings: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFl
             }
             if index < 0 { skip }
         }
-        sema_taint_check_crossing(graph, ^state, module_identity, owner, callee, index, tag_value, argument.span)
+        sema_taint_check_crossing(tables, graph, ^state, module_identity, owner, callee, index, tag_value, argument.span)
     }
 }
 
 // E0737 at each fixed argument of a call through a value with no known body.
-sema_taint_refuse_indirect: fn(state: ^SemaTaintFlowState, args: [CallArg]) {
+sema_taint_refuse_indirect: fn(tables: ASTTables, state: ^SemaTaintFlowState, args: [CallArg]) {
     loop argument in args {
-        tag_value: sema_taint_fixed_in(^state, argument.expr) ?? skip
+        tag_value: sema_taint_fixed_in(tables, ^state, argument.expr) ?? skip
         sema_taint_e0737(^state, tag_value, "what an indirect call runs (the value it calls has no known body to check)", argument.span)
     }
 }
 
-sema_taint_any_fixed: fn(state: ^SemaTaintFlowState, args: [CallArg]) -> Bool {
+sema_taint_any_fixed: fn(tables: ASTTables, state: ^SemaTaintFlowState, args: [CallArg]) -> Bool {
     loop argument in args {
-        if sema_taint_fixed_in(^state, argument.expr) != None { return true }
+        if sema_taint_fixed_in(tables, ^state, argument.expr) != None { return true }
     }
     false
 }
 
 // `name(args)`: a function, or a local function value (no known body).
-sema_taint_check_call_crossing: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowState, call: Call) {
-    if !sema_taint_any_fixed(^state, call.args) {
+sema_taint_check_call_crossing: fn(tables: ASTTables, graph: SemaRegistrationGraph, state: ^SemaTaintFlowState, call: Call) {
+    if !sema_taint_any_fixed(tables, ^state, call.args) {
         return
     }
     if sema_taint_bound(state, call.name) {
-        sema_taint_refuse_indirect(^state, call.args)
+        sema_taint_refuse_indirect(tables, ^state, call.args)
         return
     }
     fact: sema_taint_bare_callable(state, call.name) ?? return
     callee: sema_taint_body_of(graph, fact.module_identity, "", fact.name) ?? return
-    sema_taint_check_crossings(graph, ^state, fact.module_identity, "", callee, call.args, 0)
+    sema_taint_check_crossings(tables, graph, ^state, fact.module_identity, "", callee, call.args, 0)
 }
 
 // `callee(args)` on a callee expression: a named function when it names
 // one, else a value with no known body.
-sema_taint_check_value_crossing: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowState, callee: Expr, args: [CallArg]) {
-    if !sema_taint_any_fixed(^state, args) {
+sema_taint_check_value_crossing: fn(tables: ASTTables, graph: SemaRegistrationGraph, state: ^SemaTaintFlowState, callee: ExprNode, args: [CallArg]) {
+    if !sema_taint_any_fixed(tables, ^state, args) {
         return
     }
-    if callee == .Ident(name, _, _) {
+    if ast_expr_kind(tables, callee) == .Ident {
+        ident_view: ast_expr_ident(tables, callee)
+        name: ident_view.name
         if sema_taint_bare_callable(state, name) == .Val(fact) {
             if sema_taint_body_of(graph, fact.module_identity, "", fact.name) == .Val(function) {
-                sema_taint_check_crossings(graph, ^state, fact.module_identity, "", function, args, 0)
+                sema_taint_check_crossings(tables, graph, ^state, fact.module_identity, "", function, args, 0)
                 return
             }
         }
     }
-    sema_taint_refuse_indirect(^state, args)
+    sema_taint_refuse_indirect(tables, ^state, args)
 }
 
 // `receiver.method(args)`: a function of an imported module, or a method
 // of the receiver's declared type, whose `self` takes the receiver.
-sema_taint_check_method_crossing: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowState, receiver: Expr, method: String, args: [CallArg]) {
-    receiver_fixed: sema_taint_fixed_in(^state, receiver)
-    if receiver_fixed == None && !sema_taint_any_fixed(^state, args) {
+sema_taint_check_method_crossing: fn(tables: ASTTables, graph: SemaRegistrationGraph, state: ^SemaTaintFlowState, receiver: ExprNode, method: String, args: [CallArg]) {
+    receiver_fixed: sema_taint_fixed_in(tables, ^state, receiver)
+    if receiver_fixed == None && !sema_taint_any_fixed(tables, ^state, args) {
         return
     }
-    if receiver == .Ident(alias, _, _) {
+    if ast_expr_kind(tables, receiver) == .Ident {
+        ident_view: ast_expr_ident(tables, receiver)
+        alias: ident_view.name
         if !sema_taint_bound(state, alias) {
             target: sema_taint_import_module(graph, state.frames[state.top].module_identity, alias)
             if !module_is_none(target) {
                 function: sema_taint_body_of(graph, target, "", method) ?? return
-                sema_taint_check_crossings(graph, ^state, target, "", function, args, 0)
+                sema_taint_check_crossings(tables, graph, ^state, target, "", function, args, 0)
                 return
             }
         }
     }
-    owner: sema_taint_type_of_expr(state, receiver) ?? return
+    owner: sema_taint_type_of_expr(tables, state, receiver) ?? return
     found: sema_taint_find_callable(state.catalog, state.frames[state.top].module_identity, owner, method)
     if found == None {
         // A function held in a struct field has no known body to check.
         if sema_taint_find_field(state.catalog, state.frames[state.top].module_identity, owner, method) != None {
-            sema_taint_refuse_indirect(^state, args)
+            sema_taint_refuse_indirect(tables, ^state, args)
         }
         return
     }
@@ -2656,10 +3082,10 @@ sema_taint_check_method_crossing: fn(graph: SemaRegistrationGraph, state: ^SemaT
     // check through: a fixed value it takes steers it.
     if function.compiler_generated {
         if receiver_fixed == .Val(tag_value) {
-            sema_taint_e0737(^state, tag_value, "a derived `{method}` (its generated body is not checked for fixed timing)", expr_span(receiver))
+            sema_taint_e0737(^state, tag_value, "a derived `{method}` (its generated body is not checked for fixed timing)", ast_expr_span(tables, receiver))
         }
         loop argument in args {
-            tag_value: sema_taint_fixed_in(^state, argument.expr) ?? skip
+            tag_value: sema_taint_fixed_in(tables, ^state, argument.expr) ?? skip
             sema_taint_e0737(^state, tag_value, "a derived `{method}` (its generated body is not checked for fixed timing)", argument.span)
         }
         return
@@ -2668,10 +3094,10 @@ sema_taint_check_method_crossing: fn(graph: SemaRegistrationGraph, state: ^SemaT
     if function.params.len() > 0 && function.params[0].name == "self" {
         offset = 1
         if receiver_fixed == .Val(tag_value) {
-            sema_taint_check_crossing(graph, ^state, fact.module_identity, owner, function, 0, tag_value, expr_span(receiver))
+            sema_taint_check_crossing(tables, graph, ^state, fact.module_identity, owner, function, 0, tag_value, ast_expr_span(tables, receiver))
         }
     }
-    sema_taint_check_crossings(graph, ^state, fact.module_identity, owner, function, args, offset)
+    sema_taint_check_crossings(tables, graph, ^state, fact.module_identity, owner, function, args, offset)
 }
 
 // Whether the overflow mode `mode` wraps or saturates.
@@ -2680,19 +3106,28 @@ sema_taint_mode_wraps: fn(mode: ArithmeticMode?) -> Bool {
     false
 }
 
-sema_taint_check_expr: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowState, expression: Expr) {
-    if expression == {
-        .MethodCall(receiver, method, method_span, _, _, args, _) -> {
-            destinations: sema_taint_method_destinations(state, receiver, method)
+sema_taint_check_expr: fn(tables: ASTTables, graph: SemaRegistrationGraph, state: ^SemaTaintFlowState, expression: ExprNode) {
+    if ast_expr_kind(tables, expression) == {
+        .MethodCall -> {
+            method_call_view: ast_expr_method_call(tables, expression)
+            receiver: method_call_view.receiver
+            method: method_call_view.method
+            method_span: method_call_view.method_span
+            args: method_call_view.args
+            destinations: sema_taint_method_destinations(tables, state, receiver, method)
             if sema_taint_destinations_can_deny(state.catalog, destinations) {
                 loop argument in args {
-                    tags: sema_taint_tags_of(^state, argument.expr)
+                    tags: sema_taint_tags_of(tables, ^state, argument.expr)
                     denied: sema_taint_denied_tag(graph, state, tags, destinations)
                     if denied != None {
                         tag_value: denied
-                        api: if receiver == {
-                            .Ident(alias, _, _) -> "{alias}.{method}"
-                            .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> method
+                        api: if ast_expr_kind(tables, receiver) == {
+                            .Ident -> {
+                                ident_view: ast_expr_ident(tables, receiver)
+                                alias: ident_view.name.move()
+                                "{alias}.{method}"
+                            }
+                            .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> method
                         }
                         if {
                             tag_value == "Credential" && sema_taint_has(destinations, "Log") -> {
@@ -2706,18 +3141,20 @@ sema_taint_check_expr: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowSta
                     }
                 }
             }
-            sema_taint_check_size(^state, method, args)
-            sema_taint_check_wide_from(^state, receiver, method, args, method_span)
-            sema_taint_check_expr(graph, ^state, receiver)
-            loop argument in args { sema_taint_check_expr(graph, ^state, argument.expr) }
-            sema_taint_check_method_crossing(graph, ^state, receiver, method, args)
+            sema_taint_check_size(tables, ^state, method, args)
+            sema_taint_check_wide_from(tables, ^state, receiver, method, args, method_span)
+            sema_taint_check_expr(tables, graph, ^state, receiver)
+            loop argument in args { sema_taint_check_expr(tables, graph, ^state, argument.expr) }
+            sema_taint_check_method_crossing(tables, graph, ^state, receiver, method, args)
         }
-        .Call(call, _) -> {
+        .Call -> {
+            call_view: ast_expr_call(tables, expression)
+            call: call_view.call
             destinations: sema_taint_call_destinations(state, call.name)
             if sema_taint_destinations_can_deny(state.catalog, destinations) {
                 credential_sink: sema_taint_has(destinations, "Log")
                 loop argument in call.args {
-                    tags: sema_taint_tags_of(^state, argument.expr)
+                    tags: sema_taint_tags_of(tables, ^state, argument.expr)
                     denied: sema_taint_denied_tag(graph, state, tags, destinations)
                     if denied != None {
                         tag_value: denied
@@ -2736,138 +3173,254 @@ sema_taint_check_expr: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowSta
             // `wrapping(a + b)` and `saturating(a + b)` change only their one
             // operator (E1005): the operands' own operators stay checked.
             if (call.name == "wrapping" || call.name == "saturating") && call.args.len() == 1 {
-                if call.args[0].expr == .Binary(op, left, right, span, _) {
+                if ast_expr_kind(tables, call.args[0].expr) == .Binary {
+                    binary_view: ast_expr_binary(tables, call.args[0].expr)
+                    op: binary_view.op
+                    left: binary_view.left
+                    right: binary_view.right
+                    span: binary_view.span
                     wrapped: state.frames[state.top].wrapping
                     state.frames[state.top].wrapping = true
-                    left_fixed: sema_taint_fixed_in(^state, left)
-                    right_fixed: sema_taint_fixed_in(^state, right)
-                    text: sema_taint_is_str(left) || sema_taint_is_str(right)
+                    left_fixed: sema_taint_fixed_in(tables, ^state, left)
+                    right_fixed: sema_taint_fixed_in(tables, ^state, right)
+                    text: sema_taint_is_str(tables, left) || sema_taint_is_str(tables, right)
                     sema_taint_check_operator(^state, op, left_fixed, right_fixed, text, span)
                     state.frames[state.top].wrapping = wrapped
-                    sema_taint_check_expr(graph, ^state, left)
-                    sema_taint_check_expr(graph, ^state, right)
+                    sema_taint_check_expr(tables, graph, ^state, left)
+                    sema_taint_check_expr(tables, graph, ^state, right)
                     return
                 }
             }
-            loop argument in call.args { sema_taint_check_expr(graph, ^state, argument.expr) }
-            sema_taint_check_call_crossing(graph, ^state, call)
+            loop argument in call.args { sema_taint_check_expr(tables, graph, ^state, argument.expr) }
+            sema_taint_check_call_crossing(tables, graph, ^state, call)
         }
-        .CallValue(callee, args, _, _) -> {
-            sema_taint_check_steer(^state, callee, "an indirect call target")
-            sema_taint_check_expr(graph, ^state, callee)
-            loop argument in args { sema_taint_check_expr(graph, ^state, argument.expr) }
-            sema_taint_check_value_crossing(graph, ^state, callee, args)
+        .CallValue -> {
+            call_value_view: ast_expr_call_value(tables, expression)
+            callee: call_value_view.callee
+            args: call_value_view.args
+            sema_taint_check_steer(tables, ^state, callee, "an indirect call target")
+            sema_taint_check_expr(tables, graph, ^state, callee)
+            loop argument in args { sema_taint_check_expr(tables, graph, ^state, argument.expr) }
+            sema_taint_check_value_crossing(tables, graph, ^state, callee, args)
         }
-        .Tainted(inner, _, _, _) -> { sema_taint_check_expr(graph, ^state, inner) }
+        .Tainted -> {
+            tainted_view: ast_expr_tainted(tables, expression)
+            inner: tainted_view.value
+            sema_taint_check_expr(tables, graph, ^state, inner)
+        }
         // A left-leaning chain (`a + b + c …`) costs no stack per operator.
-        .Binary(_, left, right, _, _) -> {
-            sema_taint_check_binary_chain(^state, expression)
-            loop operand in expr_binary_operands(state.frames[state.top].tables, left, right) {
-                sema_taint_check_expr(graph, ^state, operand)
+        .Binary -> {
+            binary_view: ast_expr_binary(tables, expression)
+            left: binary_view.left
+            right: binary_view.right
+            sema_taint_check_binary_chain(tables, ^state, expression)
+            loop operand in expr_binary_operands(tables, left, right) {
+                sema_taint_check_expr(tables, graph, ^state, operand)
             }
         }
-        .CompareChain(operands, _, _, _, _) | .ListLit(operands, _, _) -> {
-            loop value in operands { sema_taint_check_expr(graph, ^state, value) }
+        .CompareChain -> {
+            compare_chain_view: ast_expr_compare_chain(tables, expression)
+            operands: compare_chain_view.operands
+            loop value in operands { sema_taint_check_expr(tables, graph, ^state, value) }
         }
-        .Unary(_, inner, _, _) | .Deref(inner, _, _) | .RawOf(inner, _, _) | .Copy(inner, _, _) | .Place(inner, _, _, _) | .Field(inner, _, _, _) | .Present(inner, _, _) | .Ok(inner, _, _) | .Err(inner, _, _) | .Paren(inner, _, _) | .Spread(inner, _, _) -> {
-            sema_taint_check_expr(graph, ^state, inner)
+        .ListLit -> {
+            list_lit_view: ast_expr_list_lit(tables, expression)
+            operands: list_lit_view.elements
+            loop value in operands { sema_taint_check_expr(tables, graph, ^state, value) }
         }
-        .Try(inner, _, _, note, _, _) -> {
-            sema_taint_check_steer(^state, inner, "a `?` (it branches on whether the value is an error)")
-            sema_taint_check_expr(graph, ^state, inner)
+        .Unary -> {
+            unary_view: ast_expr_unary(tables, expression)
+            inner: unary_view.operand
+            sema_taint_check_expr(tables, graph, ^state, inner)
+        }
+        .Deref -> {
+            deref_view: ast_expr_deref(tables, expression)
+            inner: deref_view.value
+            sema_taint_check_expr(tables, graph, ^state, inner)
+        }
+        .RawOf -> {
+            raw_of_view: ast_expr_raw_of(tables, expression)
+            inner: raw_of_view.value
+            sema_taint_check_expr(tables, graph, ^state, inner)
+        }
+        .Copy -> {
+            copy_view: ast_expr_copy(tables, expression)
+            inner: copy_view.value
+            sema_taint_check_expr(tables, graph, ^state, inner)
+        }
+        .Place -> {
+            place_view: ast_expr_place(tables, expression)
+            inner: place_view.value
+            sema_taint_check_expr(tables, graph, ^state, inner)
+        }
+        .Field -> {
+            field_view: ast_expr_field(tables, expression)
+            inner: field_view.base
+            sema_taint_check_expr(tables, graph, ^state, inner)
+        }
+        .Present -> {
+            present_view: ast_expr_present(tables, expression)
+            inner: present_view.value
+            sema_taint_check_expr(tables, graph, ^state, inner)
+        }
+        .Ok -> {
+            ok_view: ast_expr_ok(tables, expression)
+            inner: ok_view.value
+            sema_taint_check_expr(tables, graph, ^state, inner)
+        }
+        .Err -> {
+            err_view: ast_expr_err(tables, expression)
+            inner: err_view.value
+            sema_taint_check_expr(tables, graph, ^state, inner)
+        }
+        .Paren -> {
+            paren_view: ast_expr_paren(tables, expression)
+            inner: paren_view.value
+            sema_taint_check_expr(tables, graph, ^state, inner)
+        }
+        .Spread -> {
+            spread_view: ast_expr_spread(tables, expression)
+            inner: spread_view.value
+            sema_taint_check_expr(tables, graph, ^state, inner)
+        }
+        .Try -> {
+            try_view: ast_expr_try(tables, expression)
+            inner: try_view.value
+            note: try_view.context
+            sema_taint_check_steer(tables, ^state, inner, "a `?` (it branches on whether the value is an error)")
+            sema_taint_check_expr(tables, graph, ^state, inner)
             if note == {
-                .Val(value) -> { sema_taint_check_expr(graph, ^state, value) }
+                .Val(value) -> { sema_taint_check_expr(tables, graph, ^state, value) }
                 .None -> {}
             }
         }
-        .OptField(base, _, _, _, _, _) -> { sema_taint_check_expr(graph, ^state, base) }
-        .OptMethodCall(receiver, method, method_span, type_args, args, _, _) -> {
-            sema_taint_check_expr(graph, ^state, expr_optional_method_call_as_call(receiver, method, method_span, type_args, args))
+        .OptField -> {
+            opt_field_view: ast_expr_opt_field(tables, expression)
+            base: opt_field_view.base
+            sema_taint_check_expr(tables, graph, ^state, base)
         }
-        .Index(base, index, _, _, _) -> {
-            sema_taint_check_steer(^state, index, "an index (the address it reads)")
-            sema_taint_check_expr(graph, ^state, base)
-            sema_taint_check_expr(graph, ^state, index)
+        .OptMethodCall -> {
+            opt_method_call_view: ast_expr_opt_method_call(tables, expression)
+            receiver: opt_method_call_view.receiver.move()
+            method: opt_method_call_view.method.move()
+            method_span: opt_method_call_view.method_span
+            type_args: opt_method_call_view.type_args.move()
+            args: opt_method_call_view.args.move()
+            ^own: ast_tables_over(tables)
+            sema_taint_check_expr(tables, graph, ^state, expr_optional_method_call_as_call(^own, receiver, method, method_span, type_args, args))
         }
-        .Slice(base, start, end, range, _, _) -> {
-            sema_taint_check_expr(graph, ^state, base)
+        .Index -> {
+            index_view: ast_expr_index(tables, expression)
+            base: index_view.base
+            index: index_view.index
+            sema_taint_check_steer(tables, ^state, index, "an index (the address it reads)")
+            sema_taint_check_expr(tables, graph, ^state, base)
+            sema_taint_check_expr(tables, graph, ^state, index)
+        }
+        .Slice -> {
+            slice_view: ast_expr_slice(tables, expression)
+            base: slice_view.base
+            start: slice_view.start
+            end: slice_view.end
+            range: slice_view.range
+            sema_taint_check_expr(tables, graph, ^state, base)
             if range == {
                 .Val(value) -> {
-                    sema_taint_check_steer(^state, value, "a slice bound")
-                    sema_taint_check_expr(graph, ^state, value)
+                    sema_taint_check_steer(tables, ^state, value, "a slice bound")
+                    sema_taint_check_expr(tables, graph, ^state, value)
                 }
                 .None -> {
-                    sema_taint_check_steer(^state, start, "a slice bound")
-                    sema_taint_check_steer(^state, end, "a slice bound")
-                    sema_taint_check_expr(graph, ^state, start)
-                    sema_taint_check_expr(graph, ^state, end)
+                    sema_taint_check_steer(tables, ^state, start, "a slice bound")
+                    sema_taint_check_steer(tables, ^state, end, "a slice bound")
+                    sema_taint_check_expr(tables, graph, ^state, start)
+                    sema_taint_check_expr(tables, graph, ^state, end)
                 }
             }
         }
-        .Range(start, end, _, _, _) -> {
-            sema_taint_check_expr(graph, ^state, start)
-            sema_taint_check_expr(graph, ^state, end)
+        .Range -> {
+            range_view: ast_expr_range(tables, expression)
+            start: range_view.start
+            end: range_view.end
+            sema_taint_check_expr(tables, graph, ^state, start)
+            sema_taint_check_expr(tables, graph, ^state, end)
         }
-        .MapLit(entries, _, _) -> {
+        .MapLit -> {
+            map_lit_view: ast_expr_map_lit(tables, expression)
+            entries: map_lit_view.entries
             loop entry in entries {
-                sema_taint_check_expr(graph, ^state, entry.key)
-                sema_taint_check_expr(graph, ^state, entry.value)
+                sema_taint_check_expr(tables, graph, ^state, entry.key)
+                sema_taint_check_expr(tables, graph, ^state, entry.value)
             }
         }
-        .TupleLit(fields, _, _, _) -> {
-            loop field in fields { sema_taint_check_expr(graph, ^state, field.value) }
+        .TupleLit -> {
+            tuple_lit_view: ast_expr_tuple_lit(tables, expression)
+            fields: tuple_lit_view.fields
+            loop field in fields { sema_taint_check_expr(tables, graph, ^state, field.value) }
         }
-        .StructLit(_, _, _, _, fields, _, _, _) -> {
-            loop field in fields { sema_taint_check_expr(graph, ^state, field.value) }
+        .StructLit -> {
+            struct_lit_view: ast_expr_struct_lit(tables, expression)
+            fields: struct_lit_view.fields
+            loop field in fields { sema_taint_check_expr(tables, graph, ^state, field.value) }
         }
-        .TypedLit(head, body, span, _) -> {
+        .TypedLit -> {
+            typed_lit_view: ast_expr_typed_lit(tables, expression)
+            head: typed_lit_view.head
+            body: typed_lit_view.body
+            span: typed_lit_view.span
             if body == {
                 .Fields(fields) -> {
-                    loop field in fields { sema_taint_check_expr(graph, ^state, field.value) }
+                    loop field in fields { sema_taint_check_expr(tables, graph, ^state, field.value) }
                 }
                 .Elements(elements) -> {
-                    loop value in elements { sema_taint_check_expr(graph, ^state, value) }
+                    loop value in elements { sema_taint_check_expr(tables, graph, ^state, value) }
                 }
                 .Entries(entries) -> {
                     loop entry in entries {
-                        sema_taint_check_expr(graph, ^state, entry.key)
-                        sema_taint_check_expr(graph, ^state, entry.value)
+                        sema_taint_check_expr(tables, graph, ^state, entry.key)
+                        sema_taint_check_expr(tables, graph, ^state, entry.value)
                     }
                 }
                 .Value(value) -> {
-                    sema_taint_check_wide_literal(^state, head, value, span)
-                    sema_taint_check_expr(graph, ^state, value)
+                    sema_taint_check_wide_literal(tables, ^state, head, value, span)
+                    sema_taint_check_expr(tables, graph, ^state, value)
                 }
                 .ByteText(_) | .Empty -> {}
             }
         }
-        .EnumLit(_, _, _, args, _, _, _) -> {
+        .EnumLit -> {
+            enum_lit_view: ast_expr_enum_lit(tables, expression)
+            args: enum_lit_view.args
             loop argument in args {
                 if argument == {
-                    .Positional(value) -> { sema_taint_check_expr(graph, ^state, value) }
-                    .Named(_, value) -> sema_taint_check_expr(graph, ^state, value)
+                    .Positional(value) -> { sema_taint_check_expr(tables, graph, ^state, value) }
+                    .Named(_, value) -> sema_taint_check_expr(tables, graph, ^state, value)
                 }
             }
         }
-        .Str(parts, _, _) -> {
+        .Str -> {
+            str_view: ast_expr_str(tables, expression)
+            parts: str_view.parts
             loop part in parts {
-                if part == .Interp(value, _) { sema_taint_check_expr(graph, ^state, value) }
+                if part == .Interp(value, _) { sema_taint_check_expr(tables, graph, ^state, value) }
             }
         }
-        .OrFallback(value, fallback, _, _, _) -> {
-            sema_taint_check_steer(^state, value, "a `??` fallback (it branches on whether the value is there)")
-            sema_taint_check_expr(graph, ^state, value)
+        .OrFallback -> {
+            or_fallback_view: ast_expr_or_fallback(tables, expression)
+            value: or_fallback_view.value
+            fallback: or_fallback_view.fallback
+            sema_taint_check_steer(tables, ^state, value, "a `??` fallback (it branches on whether the value is there)")
+            sema_taint_check_expr(tables, graph, ^state, value)
             ^paths: [SemaFlowFacts]{state.frames[state.top].flow.current.copy()}
             if fallback == {
-                .Value(other) -> { sema_taint_check_expr(graph, ^state, other) }
+                .Value(other) -> { sema_taint_check_expr(tables, graph, ^state, other) }
                 .Block(body, tail, _) -> {
-                    sema_taint_check_block(graph, ^state, body)
+                    sema_taint_check_block(tables, graph, ^state, body)
                     if !state.frames[state.top].flow.ended {
-                        if tail == .Val(item) { sema_taint_check_expr(graph, ^state, item) }
+                        if tail == .Val(item) { sema_taint_check_expr(tables, graph, ^state, item) }
                     }
                 }
                 .Return(other, _) -> {
-                    if other == .Val(item) { sema_taint_check_expr(graph, ^state, item) }
+                    if other == .Val(item) { sema_taint_check_expr(tables, graph, ^state, item) }
                     sema_flow_end(^state.frames[state.top].flow)
                 }
                 .Panic(_, _) -> sema_flow_end(^state.frames[state.top].flow)
@@ -2878,45 +3431,65 @@ sema_taint_check_expr: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowSta
             sema_flow_reach(state.frames[state.top].flow, ^paths)
             sema_taint_meet(^state, paths)
         }
-        .PatternTest(subject, _, _, _) -> { sema_taint_check_expr(graph, ^state, subject) }
-        .If(cond, then_body, then_value, else_body, else_value, span, _) -> {
-            test: sema_taint_fixed_in(^state, cond) ?? ""
+        .PatternTest -> {
+            pattern_test_view: ast_expr_pattern_test(tables, expression)
+            subject: pattern_test_view.subject
+            sema_taint_check_expr(tables, graph, ^state, subject)
+        }
+        .If -> {
+            if_view: ast_expr_if(tables, expression)
+            cond: if_view.cond
+            then_body: if_view.then_body
+            then_value: if_view.then_value
+            else_body: if_view.else_body
+            else_value: if_view.else_value
+            span: if_view.span
+            test: sema_taint_fixed_in(tables, ^state, cond) ?? ""
             pushed_under: test != ""
             if pushed_under {
-                total: sema_taint_total_expr(state, expression)
-                sema_taint_mask_branch(^state, test, total, span, expr_span(cond))
+                total: sema_taint_total_expr(tables, state, expression)
+                sema_taint_mask_branch(^state, test, total, span, ast_expr_span(tables, cond))
             }
-            sema_taint_check_expr(graph, ^state, cond)
+            sema_taint_check_expr(tables, graph, ^state, cond)
             if pushed_under { state.frames[state.top].under.push(test) }
             before: state.frames[state.top].flow.current
             ^paths: [SemaFlowFacts]{}
-            sema_taint_check_block(graph, ^state, then_body)
-            if !state.frames[state.top].flow.ended { sema_taint_check_expr(graph, ^state, then_value) }
+            sema_taint_check_block(tables, graph, ^state, then_body)
+            if !state.frames[state.top].flow.ended { sema_taint_check_expr(tables, graph, ^state, then_value) }
             sema_flow_reach(state.frames[state.top].flow, ^paths)
             sema_flow_restore(^state.frames[state.top].flow, before)
-            sema_taint_check_block(graph, ^state, else_body)
-            if !state.frames[state.top].flow.ended { sema_taint_check_expr(graph, ^state, else_value) }
+            sema_taint_check_block(tables, graph, ^state, else_body)
+            if !state.frames[state.top].flow.ended { sema_taint_check_expr(tables, graph, ^state, else_value) }
             sema_flow_reach(state.frames[state.top].flow, ^paths)
             if pushed_under { ^_: state.frames[state.top].under.pop() }
             sema_taint_meet(^state, paths)
         }
-        .PtrFromAddr(_, _, _, addr, _, _) -> { sema_taint_check_expr(graph, ^state, addr) }
-        .Pipe(head, steps, _, _) -> {
-            sema_taint_check_expr(graph, ^state, head)
-            ^received: sema_taint_tags_of(^state, head)
+        .PtrFromAddr -> {
+            ptr_from_addr_view: ast_expr_ptr_from_addr(tables, expression)
+            addr: ptr_from_addr_view.addr
+            sema_taint_check_expr(tables, graph, ^state, addr)
+        }
+        .Pipe -> {
+            pipe_view: ast_expr_pipe(tables, expression)
+            head: pipe_view.head
+            steps: pipe_view.steps
+            sema_taint_check_expr(tables, graph, ^state, head)
+            ^received: sema_taint_tags_of(tables, ^state, head)
             loop step in steps {
                 sema_taint_bind(^state, step.name, received, None)
-                sema_taint_check_expr(graph, ^state, step.value)
-                received = sema_taint_tags_of(^state, step.value)
+                sema_taint_check_expr(tables, graph, ^state, step.value)
+                received = sema_taint_tags_of(tables, ^state, step.value)
             }
         }
-        .Lambda(lambda, _) -> {
+        .Lambda -> {
+            lambda_view: ast_expr_lambda(tables, expression)
+            lambda: lambda_view.lambda
             if lambda.body == {
-                .Expr(value) -> { sema_taint_check_expr(graph, ^state, value) }
-                .Block(body) -> sema_taint_check_block(graph, ^state, body)
+                .Expr(value) -> { sema_taint_check_expr(tables, graph, ^state, value) }
+                .Block(body) -> sema_taint_check_block(tables, graph, ^state, body)
             }
         }
-        .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .MemberSpread(_, _, _, _) | .Ident(_, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .ComptimeName(_, _, _, _) | .TypeValue(_, _, _) -> {}
+        .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .MemberSpread | .Ident | .UnitLit | .Absent | .Todo | .NoElse | .ComptimeName | .TypeValue -> {}
     }
 }
 
@@ -2939,28 +3512,73 @@ sema_taint_pattern_names: fn(pattern: BindPattern) -> [String] {
     names
 }
 
-sema_taint_check_stmt: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowState, statement: Stmt) {
-    if statement == {
-        .Expr(expression) | .Yield(expression, _) | .DeferClose(expression, _) -> {
-            sema_taint_check_expr(graph, ^state, expression)
+// A switch statement, or a comptime switch, on the current path.
+sema_taint_check_switch: fn(tables: ASTTables, graph: SemaRegistrationGraph, state: ^SemaTaintFlowState, subject: ExprNode, arms: [SwitchArm], else_body: [StmtNode]?, span: Span) {
+    sema_taint_check_steer(tables, ^state, subject, "a switch")
+    sema_taint_check_expr(tables, graph, ^state, subject)
+    // A statement `if` is a switch on `true` whose arm conditions
+    // are the branches; an arm value compared with the subject
+    // decides the branch as well.
+    ^tests: sema_taint_mask_arms(tables, ^state, subject, arms, else_body, span)
+    tests.reverse()
+    under: state.frames[state.top].under.len()
+    // copy: the binding owns its `state.frames[state.top].flow.current`; the caller keeps `state`.
+    before: state.frames[state.top].flow.current.copy()
+    ^paths: [SemaFlowFacts]{}
+    loop index in 0..<arms.len() {
+        sema_flow_restore(^state.frames[state.top].flow, before)
+        sema_taint_check_expr(tables, graph, ^state, arms[index].cond)
+        test: tests.pop() ?? ""
+        if test != "" { state.frames[state.top].under.push(test) }
+        sema_taint_check_block(tables, graph, ^state, arms[index].body)
+        sema_flow_reach(state.frames[state.top].flow, ^paths)
+    }
+    if else_body == .Val(body) { sema_taint_walk_path(tables, graph, ^state, before, body, ^paths) }
+    loop state.frames[state.top].under.len() > under { ^_: state.frames[state.top].under.pop() }
+    // Core's own switches are all settled: none is open.
+    exhaustive: if module_is_core(state.frames[state.top].module_identity) { sema_flow_arms_exhaustive(tables, arms, [Span]{}, span) } else { sema_flow_arms_exhaustive(tables, arms, state.open_switches, span) }
+    ^splits: [SemaFlowSplit]{}
+    sema_flow_arms_meet(^state.frames[state.top].flow, before, paths, else_body != None, exhaustive, ^splits)
+}
+
+sema_taint_check_stmt: fn(tables: ASTTables, graph: SemaRegistrationGraph, state: ^SemaTaintFlowState, statement: StmtNode) {
+    if ast_stmt_kind(tables, statement) == {
+        .Expr -> {
+            expr_view: ast_stmt_expr(tables, statement)
+            sema_taint_check_expr(tables, graph, ^state, expr_view.expr)
         }
-        .BreakValue(expression, _) | .BreakLabelValue(_, _, expression, _) -> {
-            sema_taint_check_expr(graph, ^state, expression)
+        .Yield -> {
+            yield_view: ast_stmt_yield(tables, statement)
+            sema_taint_check_expr(tables, graph, ^state, yield_view.value)
         }
-        .Val(binding) -> {
-            sema_taint_check_expr(graph, ^state, binding.init)
-            ^tags: sema_taint_tags_of(^state, binding.init)
+        .DeferClose -> {
+            defer_close_view: ast_stmt_defer_close(tables, statement)
+            sema_taint_check_expr(tables, graph, ^state, defer_close_view.close)
+        }
+        .BreakValue -> {
+            break_value_view: ast_stmt_break_value(tables, statement)
+            sema_taint_check_expr(tables, graph, ^state, break_value_view.value)
+        }
+        .BreakLabelValue -> {
+            break_label_value_view: ast_stmt_break_label_value(tables, statement)
+            sema_taint_check_expr(tables, graph, ^state, break_label_value_view.value)
+        }
+        .Val -> {
+            val_view: ast_stmt_val(tables, statement)
+            binding: val_view.binding
+            sema_taint_check_expr(tables, graph, ^state, binding.init)
+            ^tags: sema_taint_tags_of(tables, ^state, binding.init)
             sema_taint_union(^tags, state.frames[state.top].under)
             ^type_name: String?{None}
             if binding.ty == {
                 .Val(ty) -> {
                     sema_taint_union(^tags, sema_taint_type_tags(ty))
                     module_identity: state.frames[state.top].module_identity
-                    sema_taint_validate_type_tags(graph, ty, module_identity, ^state, binding.ty_span ?? expr_span(binding.init))
-                    sema_taint_check_wide_type(^state, ty, binding.ty_span ?? expr_span(binding.init))
+                    sema_taint_validate_type_tags(graph, ty, module_identity, ^state, binding.ty_span ?? ast_expr_span(tables, binding.init))
+                    sema_taint_check_wide_type(^state, ty, binding.ty_span ?? ast_expr_span(tables, binding.init))
                     type_name = sema_taint_type_name(ty)
                 }
-                .None -> type_name = sema_taint_type_of_expr(state, binding.init)
+                .None -> type_name = sema_taint_type_of_expr(tables, state, binding.init)
             }
             if binding.pattern == {
                 .Val(pattern) -> {
@@ -2973,63 +3591,78 @@ sema_taint_check_stmt: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowSta
                 }
             }
         }
-        .Assign(target, op, op_span, value) -> {
-            sema_taint_check_expr(graph, ^state, value)
+        .Assign -> {
+            assign_view: ast_stmt_assign(tables, statement)
+            target: assign_view.target
+            op: assign_view.op
+            op_span: assign_view.op_span
+            value: assign_view.value
+            sema_taint_check_expr(tables, graph, ^state, value)
             if op == .Val(operator) {
                 held: if target == {
                     .Local(name, _) -> sema_taint_binding_tags(state, name)
-                    .Index(base, _, _, _) | .Field(base, _, _) -> sema_taint_tags_of(^state, base)
+                    .Index(base, _, _, _) | .Field(base, _, _) -> sema_taint_tags_of(tables, ^state, base)
                 }
                 held_fixed: sema_taint_fixed_of(state, held)
-                value_fixed: sema_taint_fixed_in(^state, value)
-                sema_taint_check_operator(^state, operator, held_fixed, value_fixed, sema_taint_is_str(value), op_span)
+                value_fixed: sema_taint_fixed_in(tables, ^state, value)
+                sema_taint_check_operator(^state, operator, held_fixed, value_fixed, sema_taint_is_str(tables, value), op_span)
             }
             if target == {
                 .Local(name, _) -> {
-                    ^tags: sema_taint_tags_of(^state, value)
+                    ^tags: sema_taint_tags_of(tables, ^state, value)
                     sema_taint_union(^tags, state.frames[state.top].under)
                     if op != None { sema_taint_union(^tags, sema_taint_binding_tags(state, name)) }
                     old_type: sema_taint_binding_type(state, name)
                     sema_taint_bind(^state, name, tags, old_type)
                 }
                 .Index(base, index, _, _) -> {
-                    sema_taint_check_steer(^state, index, "an index (the address it writes)")
-                    sema_taint_check_expr(graph, ^state, base)
-                    sema_taint_check_expr(graph, ^state, index)
+                    sema_taint_check_steer(tables, ^state, index, "an index (the address it writes)")
+                    sema_taint_check_expr(tables, graph, ^state, base)
+                    sema_taint_check_expr(tables, graph, ^state, index)
                 }
-                .Field(base, _, _) -> sema_taint_check_expr(graph, ^state, base)
+                .Field(base, _, _) -> sema_taint_check_expr(tables, graph, ^state, base)
             }
         }
-        .Return(value, _) -> {
-            if value == .Val(expression) { sema_taint_check_expr(graph, ^state, expression) }
+        .Return -> {
+            return_view: ast_stmt_return(tables, statement)
+            value: return_view.value
+            if value == .Val(expression) { sema_taint_check_expr(tables, graph, ^state, expression) }
             sema_flow_end(^state.frames[state.top].flow)
         }
-        .While(cond, body, _, _, _) -> {
-            sema_taint_check_steer(^state, cond, "a loop condition")
-            sema_taint_check_expr(graph, ^state, cond)
-            sema_taint_check_loop_body(graph, ^state, body)
+        .While -> {
+            while_view: ast_stmt_while(tables, statement)
+            cond: while_view.cond
+            body: while_view.body
+            sema_taint_check_steer(tables, ^state, cond, "a loop condition")
+            sema_taint_check_expr(tables, graph, ^state, cond)
+            sema_taint_check_loop_body(tables, graph, ^state, body)
         }
-        .For(var, _, var2, kind, body, _, _, _, _) -> {
+        .For -> {
+            for_view: ast_stmt_for(tables, statement)
+            var: for_view.var
+            var2: for_view.var2
+            kind: for_view.kind
+            body: for_view.body
             ^collection_tags: [String]{}
             if kind == {
                 .Range(start, end, step, _) -> {
-                    sema_taint_check_steer(^state, start, "a loop bound")
-                    sema_taint_check_steer(^state, end, "a loop bound")
-                    sema_taint_check_expr(graph, ^state, start)
-                    sema_taint_check_expr(graph, ^state, end)
+                    sema_taint_check_steer(tables, ^state, start, "a loop bound")
+                    sema_taint_check_steer(tables, ^state, end, "a loop bound")
+                    sema_taint_check_expr(tables, graph, ^state, start)
+                    sema_taint_check_expr(tables, graph, ^state, end)
                     if step == {
                         .Val(value) -> {
-                            sema_taint_check_steer(^state, value, "a loop step")
-                            sema_taint_check_expr(graph, ^state, value)
+                            sema_taint_check_steer(tables, ^state, value, "a loop step")
+                            sema_taint_check_expr(tables, graph, ^state, value)
                         }
                         .None -> {}
                     }
                 }
                 .In(collection, step, _) | .InMut(collection, step, _) -> {
-                    sema_taint_check_expr(graph, ^state, collection)
-                    collection_tags = sema_taint_tags_of(^state, collection)
+                    sema_taint_check_expr(tables, graph, ^state, collection)
+                    collection_tags = sema_taint_tags_of(tables, ^state, collection)
                     if step == {
-                        .Val(value) -> { sema_taint_check_expr(graph, ^state, value) }
+                        .Val(value) -> { sema_taint_check_expr(tables, graph, ^state, value) }
                         .None -> {}
                     }
                 }
@@ -3039,102 +3672,153 @@ sema_taint_check_stmt: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowSta
                 .Val(second) -> { sema_taint_bind(^state, second.name, collection_tags, None) }
                 .None -> {}
             }
-            sema_taint_check_loop_body(graph, ^state, body)
+            sema_taint_check_loop_body(tables, graph, ^state, body)
         }
-        .Switch(subject, arms, else_body, span) | .ComptimeSwitch(subject, arms, else_body, span) -> {
-            sema_taint_check_steer(^state, subject, "a switch")
-            sema_taint_check_expr(graph, ^state, subject)
-            // A statement `if` is a switch on `true` whose arm conditions
-            // are the branches; an arm value compared with the subject
-            // decides the branch as well.
-            ^tests: sema_taint_mask_arms(^state, subject, arms, else_body, span)
-            tests.reverse()
-            under: state.frames[state.top].under.len()
-            before: state.frames[state.top].flow.current.copy()
-            ^paths: [SemaFlowFacts]{}
-            loop index in 0..<arms.len() {
-                sema_flow_restore(^state.frames[state.top].flow, before)
-                sema_taint_check_expr(graph, ^state, arms[index].cond)
-                test: tests.pop() ?? ""
-                if test != "" { state.frames[state.top].under.push(test) }
-                sema_taint_check_block(graph, ^state, arms[index].body)
-                sema_flow_reach(state.frames[state.top].flow, ^paths)
-            }
-            if else_body == .Val(body) { sema_taint_walk_path(graph, ^state, before, body, ^paths) }
-            loop state.frames[state.top].under.len() > under { ^_: state.frames[state.top].under.pop() }
-            // Core's own switches are all settled: none is open.
-            exhaustive: if module_is_core(state.frames[state.top].module_identity) { sema_flow_arms_exhaustive(arms, [Span]{}, span) } else { sema_flow_arms_exhaustive(arms, state.open_switches, span) }
-            ^splits: [SemaFlowSplit]{}
-            sema_flow_arms_meet(^state.frames[state.top].flow, before, paths, else_body != None, exhaustive, ^splits)
+        .Switch -> {
+            switch_view: ast_stmt_switch(tables, statement)
+            sema_taint_check_switch(tables, graph, ^state, switch_view.subject, switch_view.arms, switch_view.else_body, switch_view.span)
         }
-        .CountedLoop(init, cond, step, body, _, _, _) -> {
-            sema_taint_check_expr(graph, ^state, init.init)
-            sema_taint_check_steer(^state, cond, "a loop condition")
-            sema_taint_check_expr(graph, ^state, cond)
+        .ComptimeSwitch -> {
+            comptime_switch_view: ast_stmt_comptime_switch(tables, statement)
+            sema_taint_check_switch(tables, graph, ^state, comptime_switch_view.subject, comptime_switch_view.arms, comptime_switch_view.else_body, comptime_switch_view.span)
+        }
+        .CountedLoop -> {
+            counted_loop_view: ast_stmt_counted_loop(tables, statement)
+            init: counted_loop_view.init
+            cond: counted_loop_view.cond
+            step: counted_loop_view.step
+            body: counted_loop_view.body
+            sema_taint_check_expr(tables, graph, ^state, init.init)
+            sema_taint_check_steer(tables, ^state, cond, "a loop condition")
+            sema_taint_check_expr(tables, graph, ^state, cond)
             entered: sema_flow_loop_enter(^state.frames[state.top].flow)
-            sema_taint_check_block(graph, ^state, body)
-            if step == .Val(item) { sema_taint_check_stmt(graph, ^state, item) }
+            sema_taint_check_block(tables, graph, ^state, body)
+            if step == .Val(item) { sema_taint_check_stmt(tables, graph, ^state, item) }
             ^splits: [SemaFlowSplit]{}
             sema_flow_loop_leave(^state.frames[state.top].flow, entered, ^splits)
         }
-        .Loop(body, _, _, _) -> { sema_taint_check_loop_body(graph, ^state, body) }
-        .Unsafe(_, audit_expr, body, _) -> {
+        .Loop -> {
+            loop_view: ast_stmt_loop(tables, statement)
+            sema_taint_check_loop_body(tables, graph, ^state, loop_view.body)
+        }
+        .Unsafe -> {
+            unsafe_view: ast_stmt_unsafe(tables, statement)
+            audit_expr: unsafe_view.audit_expr
+            body: unsafe_view.body
             if audit_expr == {
-                .Val(value) -> { sema_taint_check_expr(graph, ^state, value) }
+                .Val(value) -> { sema_taint_check_expr(tables, graph, ^state, value) }
                 .None -> {}
             }
-            sema_taint_check_block(graph, ^state, body)
+            sema_taint_check_block(tables, graph, ^state, body)
         }
-        .Impure(_, reason_expr, body, _) -> {
+        .Impure -> {
+            impure_view: ast_stmt_impure(tables, statement)
+            reason_expr: impure_view.reason_expr
+            body: impure_view.body
             if reason_expr == {
-                .Val(value) -> { sema_taint_check_expr(graph, ^state, value) }
+                .Val(value) -> { sema_taint_check_expr(tables, graph, ^state, value) }
                 .None -> {}
             }
-            sema_taint_check_block(graph, ^state, body)
+            sema_taint_check_block(tables, graph, ^state, body)
         }
-        .TaskGroup(_, _, args, body, _) -> {
-            if args.stack == .Val(value) { sema_taint_check_expr(graph, ^state, value) }
+        .TaskGroup -> {
+            task_group_view: ast_stmt_task_group(tables, statement)
+            args: task_group_view.args
+            body: task_group_view.body
+            if args.stack == .Val(value) { sema_taint_check_expr(tables, graph, ^state, value) }
             if args.limit == {
-                .Val(value) -> { sema_taint_check_expr(graph, ^state, value) }
+                .Val(value) -> { sema_taint_check_expr(tables, graph, ^state, value) }
                 .None -> {}
             }
-            sema_taint_check_block(graph, ^state, body)
+            sema_taint_check_block(tables, graph, ^state, body)
         }
-        .AssumeDet(_, reason_expr, body, _) -> {
-            sema_taint_check_expr(graph, ^state, reason_expr)
-            sema_taint_check_block(graph, ^state, body)
+        .AssumeDet -> {
+            assume_det_view: ast_stmt_assume_det(tables, statement)
+            reason_expr: assume_det_view.reason_expr
+            body: assume_det_view.body
+            sema_taint_check_expr(tables, graph, ^state, reason_expr)
+            sema_taint_check_block(tables, graph, ^state, body)
         }
-        .ScopeMember(_, _, args, _, body, _, _, _) -> {
-            loop argument in args { sema_taint_check_expr(graph, ^state, argument) }
-            sema_taint_check_block(graph, ^state, body)
+        .ScopeMember -> {
+            scope_member_view: ast_stmt_scope_member(tables, statement)
+            args: scope_member_view.args
+            body: scope_member_view.body
+            loop argument in args { sema_taint_check_expr(tables, graph, ^state, argument) }
+            sema_taint_check_block(tables, graph, ^state, body)
         }
         // An `#Overflow(mode) { … }` block sets the overflow mode of its body.
-        .Policy(declarations, body, _) -> {
+        .Policy -> {
+            policy_view: ast_stmt_policy(tables, statement)
+            declarations: policy_view.declarations
+            body: policy_view.body
             wrapped: state.frames[state.top].wrapping
             if sema_policy_arithmetic_mode(declarations) == .Val(mode) {
                 state.frames[state.top].wrapping = sema_taint_mode_wraps(Val(mode))
             }
-            sema_taint_check_block(graph, ^state, body)
+            sema_taint_check_block(tables, graph, ^state, body)
             state.frames[state.top].wrapping = wrapped
         }
-        .Reactive(body, _) | .Shield(body, _) | .Defer(body, _) | .Switched(_, body, _) | .Region(_, _, body, _) | .Layout(_, _, body, _) | .AuthorityScope(_, _, _, body, _) | .Transact(_, _, body, _, _) | .Live(body, _) -> {
-            sema_taint_check_block(graph, ^state, body)
+        .Reactive -> {
+            reactive_view: ast_stmt_reactive(tables, statement)
+            sema_taint_check_block(tables, graph, ^state, reactive_view.body)
         }
-        .ComptimeIf(cond, _, then_body, else_body, _, _) -> {
-            sema_taint_check_expr(graph, ^state, cond)
+        .Shield -> {
+            shield_view: ast_stmt_shield(tables, statement)
+            sema_taint_check_block(tables, graph, ^state, shield_view.body)
+        }
+        .Defer -> {
+            defer_view: ast_stmt_defer(tables, statement)
+            sema_taint_check_block(tables, graph, ^state, defer_view.body)
+        }
+        .Switched -> {
+            switched_view: ast_stmt_switched(tables, statement)
+            sema_taint_check_block(tables, graph, ^state, switched_view.body)
+        }
+        .Region -> {
+            region_view: ast_stmt_region(tables, statement)
+            sema_taint_check_block(tables, graph, ^state, region_view.body)
+        }
+        .Layout -> {
+            layout_view: ast_stmt_layout(tables, statement)
+            sema_taint_check_block(tables, graph, ^state, layout_view.body)
+        }
+        .AuthorityScope -> {
+            authority_scope_view: ast_stmt_authority_scope(tables, statement)
+            sema_taint_check_block(tables, graph, ^state, authority_scope_view.body)
+        }
+        .Transact -> {
+            transact_view: ast_stmt_transact(tables, statement)
+            sema_taint_check_block(tables, graph, ^state, transact_view.body)
+        }
+        .Live -> {
+            live_view: ast_stmt_live(tables, statement)
+            sema_taint_check_block(tables, graph, ^state, live_view.body)
+        }
+        .ComptimeIf -> {
+            comptime_if_view: ast_stmt_comptime_if(tables, statement)
+            cond: comptime_if_view.cond
+            then_body: comptime_if_view.then_body
+            else_body: comptime_if_view.else_body
+            sema_taint_check_expr(tables, graph, ^state, cond)
             before: state.frames[state.top].flow.current.copy()
             ^paths: [SemaFlowFacts]{}
-            sema_taint_walk_path(graph, ^state, before, then_body, ^paths)
-            if else_body == .Val(body) { sema_taint_walk_path(graph, ^state, before, body, ^paths) }
+            sema_taint_walk_path(tables, graph, ^state, before, then_body, ^paths)
+            if else_body == .Val(body) { sema_taint_walk_path(tables, graph, ^state, before, body, ^paths) }
             ^splits: [SemaFlowSplit]{}
             sema_flow_arms_meet(^state.frames[state.top].flow, before, paths, else_body != None, false, ^splits)
         }
-        .ComptimeBlock(body, _, _) -> { sema_taint_check_block(graph, ^state, body) }
-        .ContextBlock(fields, body, _) -> {
-            loop field in fields { sema_taint_check_expr(graph, ^state, field.value) }
-            sema_taint_check_block(graph, ^state, body)
+        .ComptimeBlock -> {
+            comptime_block_view: ast_stmt_comptime_block(tables, statement)
+            sema_taint_check_block(tables, graph, ^state, comptime_block_view.body)
         }
-        .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> {
+        .ContextBlock -> {
+            context_block_view: ast_stmt_context_block(tables, statement)
+            fields: context_block_view.fields
+            body: context_block_view.body
+            loop field in fields { sema_taint_check_expr(tables, graph, ^state, field.value) }
+            sema_taint_check_block(tables, graph, ^state, body)
+        }
+        .Break | .Continue | .BreakLabel | .ContinueLabel -> {
             sema_flow_leave_loop(^state.frames[state.top].flow)
         }
     }
@@ -3142,10 +3826,10 @@ sema_taint_check_stmt: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowSta
 
 // A block's statements on the current path; nothing after the path leaves
 // its block runs on it.
-sema_taint_check_block: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowState, body: [Stmt]) {
+sema_taint_check_block: fn(tables: ASTTables, graph: SemaRegistrationGraph, state: ^SemaTaintFlowState, body: [StmtNode]) {
     loop statement in body {
         if state.frames[state.top].flow.ended { break }
-        sema_taint_check_stmt(graph, ^state, statement)
+        sema_taint_check_stmt(tables, graph, ^state, statement)
     }
 }
 
@@ -3156,9 +3840,9 @@ sema_taint_flow_start: fn() -> SemaFlowWalk<SemaTaintPlane> {
 
 // Walk one path from `before`; when it falls through to the end of `body`,
 // its store joins `paths`.
-sema_taint_walk_path: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowState, before: SemaFlowFacts, body: [Stmt], paths: ^[SemaFlowFacts]) {
+sema_taint_walk_path: fn(tables: ASTTables, graph: SemaRegistrationGraph, state: ^SemaTaintFlowState, before: SemaFlowFacts, body: [StmtNode], paths: ^[SemaFlowFacts]) {
     sema_flow_restore(^state.frames[state.top].flow, before)
-    sema_taint_check_block(graph, ^state, body)
+    sema_taint_check_block(tables, graph, ^state, body)
     sema_flow_reach(state.frames[state.top].flow, ^paths)
 }
 
@@ -3183,9 +3867,9 @@ sema_taint_meet: fn(state: ^SemaTaintFlowState, paths: ^^[SemaFlowFacts]) {
 }
 
 // A loop's body, met by the one loop rule (sema_flow_loop_leave).
-sema_taint_check_loop_body: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowState, body: [Stmt]) {
+sema_taint_check_loop_body: fn(tables: ASTTables, graph: SemaRegistrationGraph, state: ^SemaTaintFlowState, body: [StmtNode]) {
     entered: sema_flow_loop_enter(^state.frames[state.top].flow)
-    sema_taint_check_block(graph, ^state, body)
+    sema_taint_check_block(tables, graph, ^state, body)
     ^splits: [SemaFlowSplit]{}
     sema_flow_loop_leave(^state.frames[state.top].flow, entered, ^splits)
 }
@@ -3290,7 +3974,7 @@ sema_taint_initial_parameter_bindings: fn(graph: SemaRegistrationGraph, state: ^
 
 // One body's flow from its parameters' tags; its reports, placed in the
 // body's module, join `found` (sema_taint_join_reports settles repeats).
-sema_taint_check_function: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowState, module_index: Int, function: Func, owner: String, found: ^[Diagnostic]) {
+sema_taint_check_function: fn(tables: ASTTables, graph: SemaRegistrationGraph, state: ^SemaTaintFlowState, module_index: Int, function: Func, owner: String, found: ^[Diagnostic]) {
     state.frames[state.top].flow = sema_taint_flow_start()
     state.frames[state.top].diagnostics = [Diagnostic]{}
     state.frames[state.top].wrapping = false
@@ -3305,15 +3989,15 @@ sema_taint_check_function: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlo
     state.frames[state.top].exit_tests = [Span]{}
     state.frames[state.top].exit_tags = [String]{}
     state.frames[state.top].exit_marks = [Int]{}
-    sema_taint_check_block(graph, ^state, function.body)
+    sema_taint_check_block(tables, graph, ^state, function.body)
     if state.frames[state.top].exits.len() > 0 {
         read: [loop parameter in function.params if parameter.convention == .Read && sema_taint_is_list(parameter.ty) { parameter.name.copy() }]
-        sema_taint_settle_exits(^state, function.body, read)
+        sema_taint_settle_exits(tables, ^state, function.body, read)
     }
     sema_taint_finish_body(graph, ^state, module_index, ^found)
 }
 
-sema_taint_check_body: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowState, module_index: Int, body: [Stmt], found: ^[Diagnostic]) {
+sema_taint_check_body: fn(tables: ASTTables, graph: SemaRegistrationGraph, state: ^SemaTaintFlowState, module_index: Int, body: [StmtNode], found: ^[Diagnostic]) {
     state.frames[state.top].flow = sema_taint_flow_start()
     state.frames[state.top].diagnostics = [Diagnostic]{}
     state.frames[state.top].wrapping = false
@@ -3321,8 +4005,8 @@ sema_taint_check_body: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowSta
     state.frames[state.top].exit_tests = [Span]{}
     state.frames[state.top].exit_tags = [String]{}
     state.frames[state.top].exit_marks = [Int]{}
-    sema_taint_check_block(graph, ^state, body)
-    if state.frames[state.top].exits.len() > 0 { sema_taint_settle_exits(^state, body, [String]{}) }
+    sema_taint_check_block(tables, graph, ^state, body)
+    if state.frames[state.top].exits.len() > 0 { sema_taint_settle_exits(tables, ^state, body, [String]{}) }
     sema_taint_finish_body(graph, ^state, module_index, ^found)
 }
 
@@ -3344,13 +4028,12 @@ sema_taint_finish_body: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowSt
 sema_taint_check_module: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowState, module_index: Int, found: ^[Diagnostic]) {
     state.frames[state.top].masked = [Span]{}
     state.frames[state.top].module_identity = graph.modules[module_index].module_identity
-    state.frames[state.top].tables = graph.modules[module_index].program.tables
     state.frames[state.top].scope_at = sema_taint_scope_row(graph, ^state, graph.modules[module_index].module_identity)
     state.frames[state.top].fixed_tags = sema_taint_fixed_tags(graph, state.catalog, state.frames[state.top].module_identity)
     loop item in graph.modules[module_index].program.items {
         if item == {
             .Func(function) -> {
-                sema_taint_check_function(graph, ^state, module_index, function, "", ^found)
+                sema_taint_check_function(graph.modules[module_index].program.tables, graph, ^state, module_index, function, "", ^found)
             }
             .Struct(definition) -> {
                 state.frames[state.top].diagnostics = [Diagnostic]{}
@@ -3359,7 +4042,7 @@ sema_taint_check_module: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowS
                 }
                 sema_taint_finish_body(graph, ^state, module_index, ^found)
                 loop method in definition.methods {
-                    sema_taint_check_function(graph, ^state, module_index, method, definition.name, ^found)
+                    sema_taint_check_function(graph.modules[module_index].program.tables, graph, ^state, module_index, method, definition.name, ^found)
                 }
                 // A derived provider's body (Prelude/Derives.jet) is no authored
                 // code: a fixed value steers it where a derived method is
@@ -3368,23 +4051,23 @@ sema_taint_check_module: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowS
                 loop trait_impl in definition.trait_impls {
                     if trait_impl.compiler_generated { skip }
                     loop method in trait_impl.methods {
-                        sema_taint_check_function(graph, ^state, module_index, method, definition.name, ^found)
+                        sema_taint_check_function(graph.modules[module_index].program.tables, graph, ^state, module_index, method, definition.name, ^found)
                     }
                 }
             }
             .Enum(definition) -> {
                 loop method in definition.methods {
-                    sema_taint_check_function(graph, ^state, module_index, method, definition.name, ^found)
+                    sema_taint_check_function(graph.modules[module_index].program.tables, graph, ^state, module_index, method, definition.name, ^found)
                 }
             }
             .Impl(definition) -> {
                 loop method in definition.methods {
-                    sema_taint_check_function(graph, ^state, module_index, method, definition.type_name, ^found)
+                    sema_taint_check_function(graph.modules[module_index].program.tables, graph, ^state, module_index, method, definition.type_name, ^found)
                 }
             }
-            .Test(test) -> { sema_taint_check_body(graph, ^state, module_index, test.body, ^found) }
+            .Test(test) -> { sema_taint_check_body(graph.modules[module_index].program.tables, graph, ^state, module_index, test.body, ^found) }
             .ErrorConv(definition) -> {
-                sema_taint_check_body(graph, ^state, module_index, definition.body, ^found)
+                sema_taint_check_body(graph.modules[module_index].program.tables, graph, ^state, module_index, definition.body, ^found)
             }
             .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }

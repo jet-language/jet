@@ -8,12 +8,14 @@ use {
         ASTTables,
         CallArg,
         ExprNode,
-        ast_expr,
         ast_visit_body,
-        Item,
         Program,
         Span,
         ModuleID,
+        ast_expr_kind,
+        ast_expr_method_call,
+        ast_expr_call,
+        ast_expr_str,
     ]
     jet_sema.[
         SemaSourceOrigin,
@@ -37,23 +39,23 @@ jet_driver_expand_imported_cli_entry: fn(modules: ^[JetDriverLoadedModule], sour
     if entry < 0 {
         return
     }
-    targets: sema_cli_entry_pending(modules[entry].program.items)
+    targets: sema_cli_entry_pending(modules[entry].program.tables, modules[entry].program.items)
     if targets.len() == 0 {
         return
     }
-    ^imported: [Item]{}
+    // The entry module leaves the list while each needed module's own items
+    // and AST tables expand its program, and goes back to its place after
+    // the last one.
+    ^entry_module: modules.remove(entry, .Slot) ?? return
     loop index in 0..<modules.len() {
-        if index == entry || jet_driver_unit_is_embedded(source_units[modules[index].source_unit_index]) {
+        if jet_driver_unit_is_embedded(source_units[modules[index].source_unit_index]) {
             skip
         }
         if sema_cli_entry_module_needed(targets, modules[index].program.items) {
-            loop item in modules[index].program.items { imported.push(item.copy()) }
+            sema_cli_entry_expand_imported(^entry_module.program, modules[index].program.items, modules[index].program.tables)
         }
     }
-    if imported.len() == 0 {
-        return
-    }
-    sema_cli_entry_expand_imported(^modules[entry].program, imported)
+    modules.insert(entry, entry_module)
 }
 
 // The generated module that holds the entry's `run: fn` once a
@@ -202,19 +204,24 @@ jet_driver_app_route_names: fn(program: Program) -> [String] {
     ^names: [String]{}
     loop item in program.items {
         if item == .Func(function) {
-            ast_visit_body(program.tables, function.body, fn(expression: ExprNode) { jet_driver_note_app_route_name(program.tables, ^names, expression) }, false)
+            ast_visit_body(program.tables, program.tables, function.body, fn(expression: ExprNode) { jet_driver_note_app_route_name(program.tables, ^names, expression) }, false)
         }
     }
-    ast_visit_body(program.tables, program.script_body, fn(expression: ExprNode) { jet_driver_note_app_route_name(program.tables, ^names, expression) }, false)
+    ast_visit_body(program.tables, program.tables, program.script_body, fn(expression: ExprNode) { jet_driver_note_app_route_name(program.tables, ^names, expression) }, false)
     names
 }
 
 jet_driver_note_app_route_name: fn(tables: ASTTables, names: ^[String], expression: ExprNode) {
-    if ast_expr(tables, expression) == .MethodCall(_, method, _, _, _, args, _) {
+    if ast_expr_kind(tables, expression) == .MethodCall {
+        method_call_view: ast_expr_method_call(tables, expression)
+        method: method_call_view.method
+        args: method_call_view.args
         if method != "routes" || args.len() != 1 {
             return
         }
-        if ast_expr(tables, args[0].expr) == .Str(parts, _, _) {
+        if ast_expr_kind(tables, args[0].expr) == .Str {
+            str_view: ast_expr_str(tables, args[0].expr)
+            parts: str_view.parts
             ^text: ""
             loop part in parts {
                 if part == .Lit(value) { text = "{text}{value}" } else {
@@ -354,20 +361,21 @@ jet_driver_app_asset_paths: fn(program: Program) -> [String] {
     ^paths: [String]{}
     loop item in program.items {
         if item == .Func(function) {
-            ast_visit_body(program.tables, function.body, fn(expression: ExprNode) { jet_driver_note_app_asset_path(program.tables, ^paths, expression) }, false)
+            ast_visit_body(program.tables, program.tables, function.body, fn(expression: ExprNode) { jet_driver_note_app_asset_path(program.tables, ^paths, expression) }, false)
         }
     }
-    ast_visit_body(program.tables, program.script_body, fn(expression: ExprNode) { jet_driver_note_app_asset_path(program.tables, ^paths, expression) }, false)
+    ast_visit_body(program.tables, program.tables, program.script_body, fn(expression: ExprNode) { jet_driver_note_app_asset_path(program.tables, ^paths, expression) }, false)
     paths
 }
 
 jet_driver_note_app_asset_path: fn(tables: ASTTables, paths: ^[String], expression: ExprNode) {
-    seen: ast_expr(tables, expression)
-    if seen == .MethodCall(_, method, _, _, _, args, _) {
-        if method == "asset" { jet_driver_note_app_asset_literal(tables, ^paths, args) }
+    if ast_expr_kind(tables, expression) == .MethodCall {
+        method_call_view: ast_expr_method_call(tables, expression)
+        if method_call_view.method == "asset" { jet_driver_note_app_asset_literal(tables, ^paths, method_call_view.args) }
         return
     }
-    if seen == .Call(call, _) {
+    if ast_expr_kind(tables, expression) == .Call {
+        call: ast_expr_call(tables, expression).call
         if call.name == "asset" || call.name.ends_with(".asset") {
             jet_driver_note_app_asset_literal(tables, ^paths, call.args)
         }
@@ -379,7 +387,9 @@ jet_driver_note_app_asset_literal: fn(tables: ASTTables, paths: ^[String], args:
     if args.len() != 1 {
         return
     }
-    if ast_expr(tables, args[0].expr) == .Str(parts, _, _) {
+    if ast_expr_kind(tables, args[0].expr) == .Str {
+        str_view: ast_expr_str(tables, args[0].expr)
+        parts: str_view.parts
         ^text: ""
         loop part in parts {
             if part == .Lit(value) { text = "{text}{value}" } else {

@@ -17,6 +17,12 @@ use jet_foundation.[
     Type,
     AST_EMPTY_CALL_ARG_FLAGS,
     type_name,
+    ASTTables,
+    ExprNode,
+    ast_add_expr_str,
+    ast_over_expr_enum_lit,
+    ast_over_expr_field,
+    ast_over_expr_kind,
 ]
 
 SemaDevtoolsPanelIdentity: struct {
@@ -31,12 +37,12 @@ sema_call_devtools_is_publish: fn(target: SemaCallDirectTarget, program: SemaPro
 
 // The checked publication arguments in Core's source parameter order, or None
 // after reporting why the call is not a gated publication.
-sema_call_devtools_publish_args: fn(args: [CallArg], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> [CallArg]? {
+sema_call_devtools_publish_args: fn(tables: ASTTables, args: [CallArg], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> [CallArg]? {
     if args.len() != 2 || sema_call_devtools_label(args[0]) != "field" || sema_call_devtools_label(args[1]) != "value" {
         check.diagnostics.push(sema_error("E1404", span, "this published value has no gate", "a published value must name itself with `field:` and `value:`", "write `devtools.publish(field: .state_field, value: <expr>)`"))
         return None
     }
-    field: sema_call_devtools_field_name(args[0].expr) ?? {
+    field: sema_call_devtools_field_name(tables, check.tables_own, args[0].expr) ?? {
         check.diagnostics.push(sema_error("E1412", args[0].span, "devtools panel `publish` is invalid", "the `field:` argument must be a leading-dot state field selector", "write `field: .state_field` for a field in the marked panel state"))
         return None
     }
@@ -46,11 +52,15 @@ sema_call_devtools_publish_args: fn(args: [CallArg], span: Span, program: SemaPr
     }
     // copy: the rebuilt call owns its value argument; the source call keeps its own.
     value: args[1].copy()
+    package_arg: sema_call_devtools_text_arg(^check.tables_own, "package", identity.package, span)
+    module_arg: sema_call_devtools_text_arg(^check.tables_own, "module_name", identity.module_name, span)
+    panel_arg: sema_call_devtools_text_arg(^check.tables_own, "panel", identity.panel, span)
+    field_arg: sema_call_devtools_text_arg(^check.tables_own, "field", field, args[0].span)
     [CallArg]{
-        sema_call_devtools_text_arg("package", identity.package, span),
-        sema_call_devtools_text_arg("module_name", identity.module_name, span),
-        sema_call_devtools_text_arg("panel", identity.panel, span),
-        sema_call_devtools_text_arg("field", field, args[0].span),
+        package_arg,
+        module_arg,
+        panel_arg,
+        field_arg,
         value,
     }
 }
@@ -62,21 +72,29 @@ sema_call_devtools_label: fn(argument: CallArg) -> String {
 
 // A lower-case `.field` parses as a bare member chain, an upper-case one as a
 // leading-dot enum literal without payload.
-sema_call_devtools_field_name: fn(expr: Expr) -> String? {
-    if expr == .Field(base, member, _, _) {
-        if sema_expr_is_bare_subject(base) { return Val(member) }
+sema_call_devtools_field_name: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> String? {
+    if ast_over_expr_kind(tables, own, expr) == .Field {
+        field_view: ast_over_expr_field(tables, own, expr)
+        base: field_view.base
+        member: field_view.member
+        if sema_expr_is_bare_subject(tables, own, base) { return Val(member) }
         return None
     }
-    if expr == .EnumLit(type_name, variant, _, payload, leading_dot, _, _) {
+    if ast_over_expr_kind(tables, own, expr) == .EnumLit {
+        enum_lit_view: ast_over_expr_enum_lit(tables, own, expr)
+        type_name: enum_lit_view.type_name
+        variant: enum_lit_view.variant
+        payload: enum_lit_view.args
+        leading_dot: enum_lit_view.leading_dot
         if leading_dot && type_name == "" && payload.len() == 0 { return Val(variant) }
     }
     None
 }
 
-sema_call_devtools_text_arg: fn(label: String, text: String, span: Span) -> CallArg {
+sema_call_devtools_text_arg: fn(tables: ^ASTTables, label: String, text: String, span: Span) -> CallArg {
     CallArg{
         convention: AccessConvention.Read,
-        expr: Expr.Str{parts: [StrPart]{StrPart.Lit{text: text}}, span: span, id: AST_NODE_GENERATED},
+        expr: ast_add_expr_str(^tables, [StrPart]{StrPart.Lit{text: text}}, span, AST_NODE_GENERATED),
         span: span,
         flags: AST_EMPTY_CALL_ARG_FLAGS,
         label: Val(CallLabel{name: label, span: span}),

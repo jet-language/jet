@@ -76,7 +76,6 @@ use {
         codable_marker,
         codable_published,
         diagnostic_from_registry,
-        expr_span,
         diagnostic_with_edit,
         diagnostic_with_structured_edit,
         effect_scope_argument_valid,
@@ -94,6 +93,26 @@ use {
         type_failure_inferred_mark,
         type_name,
         type_structural_head_names,
+        ASTTables,
+        ExprNode,
+        StmtNode,
+        ast_expr_ident,
+        ast_expr_kind,
+        ast_expr_span,
+        ast_stmt_kind,
+        ast_stmt_val,
+        ExprIdentView,
+        ExprStrView,
+        ast_expr_field,
+        ast_expr_int,
+        ast_expr_str,
+        ast_stmt_expr,
+        ast_add_expr_unit,
+        ast_add_pattern_variant,
+        ast_add_stmt_expr,
+        ast_over_expr_field,
+        ast_over_expr_ident,
+        ast_over_expr_kind,
     ]
     jet_lexer.[
         TOKEN_BANG,
@@ -720,7 +739,7 @@ parser_check_empty_marker_parens: fn(state: ^JetParserState, name: String, paren
     state.diagnostics.push(diagnostic_with_structured_edit(diagnostic, TextEdit{span: parens, new_text: ""}))
 }
 
-parser_marker_first_expr: fn(marker: Marker) -> Expr? {
+parser_marker_first_expr: fn(marker: Marker) -> ExprNode? {
     if marker.args.len() == 0 { return None }
     if marker.args[0] == {
         .Expr(value) -> Val(value)
@@ -1328,7 +1347,8 @@ parser_parse_function: fn(state: ^JetParserState, modifiers: ParsedItemModifiers
                     bindings.push(PatSlot.Bind{name: param.name, span: param.name_span})
                 }
             }
-            head_pattern = Val(Pattern.Variant{variant: parser_value(state, variant), bindings: bindings, leading_dot: false, span: Span{start: variant.span.start, end: pattern_end}})
+            variant_variant: parser_value(state, variant)
+            head_pattern = Val(ast_add_pattern_variant(^state.ast[0], variant_variant, bindings, false, Span{start: variant.span.start, end: pattern_end}))
         }
         else -> { params = parser_parse_param_list(^state) }
     }
@@ -1378,7 +1398,7 @@ parser_parse_function: fn(state: ^JetParserState, modifiers: ParsedItemModifiers
         }
     } ?? false
     service_import: loop applied in modifiers.markers {
-        if parser_marker_spells_service_import(applied) && parser_marker_hook(state, applied) != None {
+        if parser_marker_spells_service_import(state.ast[0], state.ast[0], applied) && parser_marker_hook(state, applied) != None {
             break true
         }
     } ?? false
@@ -1423,7 +1443,7 @@ parser_parse_function: fn(state: ^JetParserState, modifiers: ParsedItemModifiers
                 }
                 value: parser_parse_expression(^state, 1, 0)
                 parser_finish_statement(^state)
-                retired_body = Val(Stmt.Expr{expr: value.expr})
+                retired_body = Val(ast_add_stmt_expr(^state.ast[0], value.expr.move()))
             }
         }
     }
@@ -1515,29 +1535,34 @@ parser_parse_function: fn(state: ^JetParserState, modifiers: ParsedItemModifiers
 // with the `c` argument, whatever it resolves to. Declared infallible: it is
 // called inside the `guest_import` loop expression, which would otherwise carry
 // its failure into the parser.
-parser_marker_spells_c_guest_import: fn(marker: Marker) -> Bool {
+parser_marker_spells_c_guest_import: fn(tables: ASTTables, marker: Marker) -> Bool {
     hook: marker_hook_of_declaration(marker.name) ?? return false
     if marker.negated || hook != MarkerHook.Import { return false }
     first: parser_marker_first_expr(marker) ?? return false
-    if first == .Ident(name, _, _) { return name == "c" }
+    if ast_expr_kind(tables, first) == .Ident {
+        ident_view: ast_expr_ident(tables, first)
+        return ident_view.name == "c"
+    }
     false
 }
 
 // A written `#Import(c)` that reaches the Import hook (parser_marker_hook).
 parser_marker_is_c_guest_import: fn(state: JetParserState, marker: Marker) -> Bool {
-    parser_marker_spells_c_guest_import(marker) && parser_marker_hook(state, marker) != None
+    parser_marker_spells_c_guest_import(state.ast[0], marker) && parser_marker_hook(state, marker) != None
 }
 
 // The import of one compiler or build service, `#Import(jet.compiler, symbol:
 // "…")` or `#Import(jet.build, symbol: "…")`: Core's declaration of an
 // operation the host answers by its symbol, written with no body.
-parser_marker_spells_service_import: fn(marker: Marker) -> Bool {
+parser_marker_spells_service_import: fn(tables: ASTTables, own: ASTTables, marker: Marker) -> Bool {
     hook: marker_hook_of_declaration(marker.name) ?? return false
     if marker.negated || hook != MarkerHook.Import { return false }
     first: parser_marker_first_expr(marker) ?? return false
-    if first == .Field(base, member, _, _) {
-        if base == .Ident(root, _, _) {
-            return root == "jet" && (member == "compiler" || member == "build")
+    if ast_over_expr_kind(tables, own, first) == .Field {
+        field_view: ast_over_expr_field(tables, own, first)
+        if ast_over_expr_kind(tables, own, field_view.base) == .Ident {
+            base_view: ast_over_expr_ident(tables, own, field_view.base)
+            return base_view.name == "jet" && (field_view.member == "compiler" || field_view.member == "build")
         }
     }
     false
@@ -1551,9 +1576,9 @@ parser_marker_shapes_body: fn(state: JetParserState, marker: Marker) -> Bool {
 
 // The same two as written, for readers that see markers without their file
 // (marker placement edits).
-parser_marker_spells_body_shape: fn(marker: Marker) -> Bool {
+parser_marker_spells_body_shape: fn(tables: ASTTables, marker: Marker) -> Bool {
     hook: marker_hook_of_declaration(marker.name) ?? return false
-    hook == MarkerHook.FFI || parser_marker_spells_c_guest_import(marker)
+    hook == MarkerHook.FFI || parser_marker_spells_c_guest_import(tables, marker)
 }
 
 // A body-shaping line inside that body comes too late to shape it and is
@@ -1562,7 +1587,8 @@ parser_drop_body_shaping_lines: fn(state: ^JetParserState, markers: [Marker]) ->
     ^kept: [Marker]{}
     loop marker in markers {
         if marker.inside && parser_marker_shapes_body(state, marker) {
-            parser_add_error_code(^state, "E0355", marker.span, "`#{marker.name}: …` cannot be written inside the body it shapes", "`#{marker.name}` decides how the function's body is read, so it must be known before the body starts", "write `#{parser_marker_above_text(marker)}` above the function")
+            above: parser_marker_above_text(state.ast[0], marker)
+            parser_add_error_code(^state, "E0355", marker.span, "`#{marker.name}: …` cannot be written inside the body it shapes", "`#{marker.name}` decides how the function's body is read, so it must be known before the body starts", "write `#{above}` above the function")
             skip
         }
         kept.push(marker.copy())
@@ -1577,7 +1603,9 @@ parser_bind_guest_import_symbol: fn(state: ^JetParserState, func: ^Func) {
     ^symbol: ""
     ^error_span: func.span
     if func.body.len() == 1 {
-        if func.body[0] == .Expr(value) && value == .Str(parts, span, _) {
+        if ast_stmt_kind(state.ast[0], func.body[0]) == .Expr && parser_str_view(state.ast[0], ast_stmt_expr(state.ast[0], func.body[0]).expr) == .Val(written) {
+            parts: written.parts
+            span: written.span
             error_span = span
             if parts.len() == 1 {
                 if parts[0] == .Lit(text) { symbol = text }
@@ -1602,13 +1630,14 @@ parser_bind_guest_import_symbol: fn(state: ^JetParserState, func: ^Func) {
 // the declaration by that symbol, so the declaration has no Jet body.
 parser_bind_service_import_symbol: fn(state: ^JetParserState, func: ^Func, has_body: Bool) {
     loop index in 0..<func.markers.len() {
-        if !parser_marker_spells_service_import(func.markers[index]) { skip }
+        if !parser_marker_spells_service_import(state.ast[0], state.ast[0], func.markers[index]) { skip }
         ^symbol: ""
         loop arg_index in 0..<func.markers[index].args.len() {
             if arg_index >= func.markers[index].arg_labels.len() { break }
             label: func.markers[index].arg_labels[arg_index] ?? skip
             if label.name != "symbol" { skip }
-            if func.markers[index].args[arg_index] == .Expr(value) && value == .Str(parts, _, _) {
+            if func.markers[index].args[arg_index] == .Expr(value) && parser_str_view(state.ast[0], value) == .Val(written) {
+                parts: written.parts
                 if parts.len() == 1 && parts[0] == .Lit(text) { symbol = text }
             }
         }
@@ -1625,11 +1654,13 @@ parser_bind_service_import_symbol: fn(state: ^JetParserState, func: ^Func, has_b
 // The symbol a parsed service import names, from the marker's compile-time
 // fact (parser_bind_service_import_symbol), and its provider: `jet.build`
 // or `jet.compiler`. None for any other function.
-parser_service_import: fn(function: Func) -> {provider: String, symbol: String}? {
+parser_service_import: fn(tables: ASTTables, function: Func) -> {provider: String, symbol: String}? {
     loop marker in function.markers {
-        if !parser_marker_spells_service_import(marker) { skip }
+        if !parser_marker_spells_service_import(tables, tables, marker) { skip }
         first: parser_marker_first_expr(marker) ?? return None
-        if first == .Field(_, member, _, _) && marker.ct == .Val(value) {
+        if ast_expr_kind(tables, first) == .Field && marker.ct == .Val(value) {
+            field_view: ast_expr_field(tables, first)
+            member: field_view.member
             if value == .Str(symbol) && symbol != "" {
                 return Val({provider: "jet.{member}", symbol: symbol})
             }
@@ -1643,15 +1674,35 @@ parser_service_import: fn(function: Func) -> {provider: String, symbol: String}?
 // fact. A missing or empty value is an invalid declaration (E3212 above), never
 // an import. Sema and the Jetpack bridge read the binding through this one
 // reader; only the application that reached the Import hook carries the fact.
-parser_guest_import_symbol: fn(function: Func) -> String? {
+parser_guest_import_symbol: fn(tables: ASTTables, function: Func) -> String? {
     loop marker in function.markers {
-        if !parser_marker_spells_c_guest_import(marker) { skip }
+        if !parser_marker_spells_c_guest_import(tables, marker) { skip }
         if marker.ct == .Val(value) {
             if value == .Str(symbol) && symbol != "" { return Val(symbol) }
         }
         return None
     }
     None
+}
+
+// The string literal `value` is, or None for any other expression.
+parser_str_view: fn(tables: ASTTables, value: ExprNode) -> ExprStrView? {
+    if ast_expr_kind(tables, value) != .Str { return None }
+    Val(ast_expr_str(tables, value))
+}
+
+// The bare word `value` is, or None for any other expression.
+parser_ident_view: fn(tables: ASTTables, own: ASTTables, value: ExprNode) -> ExprIdentView? {
+    if ast_over_expr_kind(tables, own, value) != .Ident { return None }
+    Val(ast_over_expr_ident(tables, own, value))
+}
+
+// The number the integer literal `value` writes, or None for any other
+// expression.
+parser_int_literal: fn(tables: ASTTables, value: ExprNode) -> Int? {
+    if ast_expr_kind(tables, value) != .Int { return None }
+    int_view: ast_expr_int(tables, value)
+    Val(int_view.value)
 }
 
 ParsedFuncEffects: struct {
@@ -2012,7 +2063,10 @@ parser_parse_inline_foreign_body: fn(state: ^JetParserState, markers: [Marker]) 
     ^lang_span: ffi.span
     bound: parser_marker_bindings(ffi, [String]{"language"}) ?? [Expr?]{}
     if bound.len() == 1 && bound[0] == .Val(argument) {
-        if argument == .Ident(name, span, _) {
+        if ast_expr_kind(state.ast[0], argument) == .Ident {
+            ident_view: ast_expr_ident(state.ast[0], argument)
+            name: ident_view.name.move()
+            span: ident_view.span
             lang = name
             lang_span = span
         }
@@ -2189,7 +2243,7 @@ parser_apply_function_markers: fn(state: ^JetParserState, func: ^Func, markers: 
                 func.is_unsafe = true
                 func.unsafe_span = Val(marker.span)
                 first: parser_marker_first_expr(marker)
-                if first == .Val(reason) { func.unsafe_reason = parser_expr_literal_string(reason) }
+                if first == .Val(reason) { func.unsafe_reason = parser_expr_literal_string(state.ast[0], reason) }
                 if parser_unsafe_obligation_policy(^state, marker, PolicyScope.Function, func.span) == .Val(declaration) {
                     state.block_policy_declarations.push(declaration)
                 }
@@ -2213,7 +2267,7 @@ parser_apply_function_markers: fn(state: ^JetParserState, func: ^Func, markers: 
             // `#Export(c)` is the native Library export sema reads.
             .Export -> {
                 if marker.args.len() == 1 && marker.args[0] == .Expr(written) {
-                    if written == .Ident(name, _, _) && name == "wasm" {
+                    if parser_ident_view(state.ast[0], state.ast[0], written) == .Val(word) && word.name == "wasm" {
                         func.web_marker = Val(WebPartitionMarker.WasmExport)
                     }
                 }
@@ -2221,8 +2275,8 @@ parser_apply_function_markers: fn(state: ^JetParserState, func: ^Func, markers: 
             // `#Scrub(Tag)` names the one fact tag removed.
             .Scrub -> {
                 if parser_marker_bindings(marker, [String]{"tag"}) == .Val(values) {
-                    if values[0] == .Val(written) && written == .Ident(name, _, _) {
-                        func.scrub_tag = Val(name)
+                    if values[0] == .Val(written) && parser_ident_view(state.ast[0], state.ast[0], written) == .Val(word) {
+                        func.scrub_tag = Val(word.name)
                     }
                 }
             }
@@ -2237,7 +2291,7 @@ parser_apply_function_markers: fn(state: ^JetParserState, func: ^Func, markers: 
                 }
                 if mode == {
                     .Val(value) -> {
-                        variant: parser_marker_enum_variant(value)
+                        variant: parser_marker_enum_variant(state.ast[0], value)
                         if {
                             variant == "Always" -> func.is_inline_always = true
                             variant == "Hint" || variant == "Never" -> {
@@ -2257,7 +2311,7 @@ parser_apply_function_markers: fn(state: ^JetParserState, func: ^Func, markers: 
             // form declares function-scoped policies targeting the function.
             .Policy -> {
                 if {
-                    parser_callable_policy_marker(marker) -> {
+                    parser_callable_policy_marker(state.ast[0], marker) -> {
                         if callable_policy_seen {
                             parser_add_fatal_code(^state, "E0355", marker.span, "a function can have only one `#Policy` callable chain", "the declaration marker supplies one default chain; a call-site `apply(...)` supplies replacements", "merge the policies into one `#Policy(...)` marker")
                             return
@@ -2277,7 +2331,7 @@ parser_apply_function_markers: fn(state: ^JetParserState, func: ^Func, markers: 
                 }
                 meta: parser_meta_attr_from_marker(^state, marker) ?? return
                 loop field in meta.fields {
-                    if field == .Maturity(value, span) && parser_maturity_tag(value) == .Val(maturity) {
+                    if field == .Maturity(value, span) && parser_maturity_tag(state.ast[0], value) == .Val(maturity) {
                         func.maturity = Val(maturity)
                         func.maturity_span = Val(span)
                         break
@@ -2294,7 +2348,7 @@ parser_apply_function_markers: fn(state: ^JetParserState, func: ^Func, markers: 
                 }
                 values: parser_marker_bindings(marker, [String]{"mode"}) ?? [Expr?]{None}
                 if {
-                    values[0] == .Val(mode) && parser_marker_enum_variant(mode) == "parallel" -> {
+                    values[0] == .Val(mode) && parser_marker_enum_variant(state.ast[0], mode) == "parallel" -> {
                         func.kernel = Val(KernelMarker{mode: KernelMode.Parallel, span: marker.span, proof: None})
                     }
                     else -> {
@@ -2306,8 +2360,8 @@ parser_apply_function_markers: fn(state: ^JetParserState, func: ^Func, markers: 
             .Undo -> {
                 values: parser_marker_bindings(marker, [String]{"inverse"}) ?? [Expr?]{None}
                 if {
-                    values[0] == .Val(written) && written == .Ident(inverse, span, _) -> {
-                        func.undo = Val(NamedSpan{name: inverse, span: span})
+                    values[0] == .Val(written) && parser_ident_view(state.ast[0], state.ast[0], written) == .Val(word) -> {
+                        func.undo = Val(NamedSpan{name: word.name, span: word.span})
                     }
                     else -> {
                         parser_marker_shape_fatal(^state, marker)
@@ -2328,7 +2382,7 @@ parser_apply_function_markers: fn(state: ^JetParserState, func: ^Func, markers: 
                 }
                 values: parser_marker_bindings(marker, [String]{"depth"}) ?? [Expr?]{None}
                 ^depth: -1
-                if values[0] == .Val(written) && written == .Int(value, _, _, _, _) { depth = value }
+                if values[0] == .Val(written) && parser_int_literal(state.ast[0], written) == .Val(value) { depth = value }
                 if depth < 0 {
                     parser_marker_shape_fatal(^state, marker)
                     return
@@ -2370,7 +2424,7 @@ parser_function_web_partition: fn(state: ^JetParserState, marker: Marker) -> Web
         parser_marker_shape_fatal(^state, marker)
         return None
     }
-    name: parser_marker_target_path(target) ?? {
+    name: parser_marker_target_path(state.ast[0], target) ?? {
         parser_marker_shape_fatal(^state, marker)
         return None
     }
@@ -2381,12 +2435,12 @@ parser_function_web_partition: fn(state: ^JetParserState, marker: Marker) -> Web
         segments.len() > 1 && segments[0] == "OS" -> {
             os: segments[1..<segments.len()].join(".")
             if target_os_named(os) == None {
-                parser_add_fatal_code(^state, "E0003", expr_span(target), "`#Target(OS.{os})` is not a known OS", "OS targets are {target_os_gates()}", "write `#Target(OS.Linux)` or another OS of the list")
+                parser_add_fatal_code(^state, "E0003", ast_expr_span(state.ast[0], target), "`#Target(OS.{os})` is not a known OS", "OS targets are {target_os_gates()}", "write `#Target(OS.Linux)` or another OS of the list")
                 return None
             }
         }
         name != "Web" -> {
-            parser_add_fatal_code(^state, "E0003", expr_span(target), "`#Target({name})` is not a known web partition", "web targets are `Wasm` (compute), `JS` (DOM/view), `Web` (default CLI backend), or `OS.Linux`/`OS.MacOS`/`OS.Windows` (native platform gating)", "write `#Target(Wasm)`, `#Target(JS)`, `#Target(Web)`, or `#Target(OS.{{Linux|MacOS|Windows}})`")
+            parser_add_fatal_code(^state, "E0003", ast_expr_span(state.ast[0], target), "`#Target({name})` is not a known web partition", "web targets are `Wasm` (compute), `JS` (DOM/view), `Web` (default CLI backend), or `OS.Linux`/`OS.MacOS`/`OS.Windows` (native platform gating)", "write `#Target(Wasm)`, `#Target(JS)`, `#Target(Web)`, or `#Target(OS.{{Linux|MacOS|Windows}})`")
             return None
         }
     }
@@ -2407,10 +2461,10 @@ parser_contract_clause: fn(state: ^JetParserState, marker: Marker) -> ContractCl
         ^required: false
         loop index in marker.required {
             if marker.args[index] == .Expr(value) {
-                if expr_span(value).start == expr_span(condition).start { required = true }
+                if ast_expr_span(state.ast[0], value).start == ast_expr_span(state.ast[0], condition).start { required = true }
             }
         }
-        return Val(ContractClause{cond: condition, message_expr: message, message_span: expr_span(message), span: marker.span, required: required})
+        return Val(ContractClause{cond: condition, message_expr: message, message_span: ast_expr_span(state.ast[0], message), span: marker.span, required: required})
     }
     parser_marker_shape_error(^state, marker)
     None
@@ -2564,8 +2618,8 @@ parser_parse_struct: fn(state: ^JetParserState, modifiers: ParsedItemModifiers) 
 // counts the same as the markers above.
 parser_apply_struct_markers: fn(state: ^JetParserState, value: ^StructDef, markers: ^^[Marker], grouped: Bool) {
     value.layout = parser_layout_marker_fact(^state, markers, grouped, false)
-    value.layout_span = parser_layout_marker_span(markers, grouped, value.layout)
-    value.layout_alignment_span = if value.layout != None { parser_layout_alignment_span(markers) } else { None }
+    value.layout_span = parser_layout_marker_span(state.ast[0], markers, grouped, value.layout)
+    value.layout_alignment_span = if value.layout != None { parser_layout_alignment_span(state.ast[0], markers) } else { None }
     parser_apply_struct_type_markers(state, ^value, markers)
 }
 
@@ -2806,7 +2860,7 @@ parser_parse_variant_entry: fn(state: ^JetParserState, prefix: String, value: ^E
         parser_bump(^state)
         expression: parser_parse_expression(^state, 1, 0)
         discriminant_expr = Val(expression.expr)
-        if expression.expr == .Int(number, _, _, _, _) { discriminant = Val(number) }
+        if parser_int_literal(state.ast[0], expression.expr) == .Val(number) { discriminant = Val(number) }
     }
     if parser_current_kind(^state) != TOKEN_LBRACE {
         value.variants.push(Variant{name: path, name_span: name.span, payload: payload, discriminant: discriminant, discriminant_expr: discriminant_expr, serde_markers: markers})
@@ -3029,13 +3083,15 @@ parser_parse_const: fn(state: ^JetParserState, modifiers: ParsedItemModifiers) -
     parser_expect(^state, TOKEN_COLON, "`:` after a constant name")
     binding_name: parser_value(state, name_token)
     ^prepared: false
-    ^parsed_value: ParsedExpr{expr: Expr.Unit{span: start.span, id: parser_node_id(^state)}, span: start.span}
+    unit_id: parser_node_id(^state)
+    ^parsed_value: ParsedExpr{expr: ast_add_expr_unit(^state.ast[0], start.span, unit_id), span: start.span}
     if {
         parser_prep_verb_ahead(^state, 0, TOKEN_LBRACE) -> {
             head: parser_bump(^state)
             block: parser_parse_value_block(^state, 0, true)
             span: parser_cover(head.span, block.span)
-            parsed_value = ParsedExpr{expr: Expr.Unit{span: span, id: parser_node_id(^state)}, span: span}
+            unit_id_2: parser_node_id(^state)
+            parsed_value = ParsedExpr{expr: ast_add_expr_unit(^state.ast[0], span, unit_id_2), span: span}
             if {
                 block.statements.len() == 0 && block.tail == .Val(tail) -> {
                     prepared = true
@@ -3098,7 +3154,7 @@ parser_check_step_limit: fn(state: ^JetParserState, markers: [Marker]) {
         if !parser_marker_is_hook(state, marker, MarkerHook.StepLimit) { skip }
         values: parser_marker_bindings(marker, [String]{"steps"}) ?? [Expr?]{None}
         ^steps: -1
-        if values[0] == .Val(written) && written == .Int(value, _, _, _, _) { steps = value }
+        if values[0] == .Val(written) && parser_int_literal(state.ast[0], written) == .Val(value) { steps = value }
         if steps < 0 {
             parser_marker_shape_fatal(^state, marker)
             return
@@ -3138,13 +3194,15 @@ parser_module_binding_ahead: fn(state: ^JetParserState) -> Bool {
 // The module constant or variable a parsed file-scope binding declares, spanning
 // `start` through `end`. A line that is not one named binding stays a script
 // statement (None), which sema reports as top-level executable code.
-parser_module_binding_item: fn(statement: Stmt, start: Span, end: Int) -> Item? {
-    definition: parser_module_binding_def(statement, start, end) ?? return None
+parser_module_binding_item: fn(tables: ASTTables, statement: StmtNode, start: Span, end: Int) -> Item? {
+    definition: parser_module_binding_def(tables, statement, start, end) ?? return None
     Val(Item.Const{value: definition})
 }
 
-parser_module_binding_def: fn(statement: Stmt, start: Span, end: Int) -> ConstDef? {
-    if statement == .Val(binding) {
+parser_module_binding_def: fn(tables: ASTTables, statement: StmtNode, start: Span, end: Int) -> ConstDef? {
+    if ast_stmt_kind(tables, statement) == .Val {
+        val_view: ast_stmt_val(tables, statement)
+        binding: val_view.binding
         if binding.pattern != None || binding.name == "" { return None }
         ^definition: ast_const(binding.name, binding.name_span, Span{start: start.start, end: end}, binding.init)
         definition.meta = binding.meta
@@ -3172,7 +3230,7 @@ parser_parse_persist_binding: fn(state: ^JetParserState) -> Item? {
     hash: parser_bump(^state)
     marker: parser_bump(^state)
     statement: parser_parse_binding_statement(^state)
-    ^definition: parser_module_binding_def(statement, hash.span, parser_previous_end(state)) ?? return None
+    ^definition: parser_module_binding_def(state.ast[0], statement, hash.span, parser_previous_end(state)) ?? return None
     definition.is_persist = true
     definition.persist_span = Val(parser_cover(hash.span, marker.span))
     Val(Item.Const{value: definition})
@@ -3777,7 +3835,7 @@ parser_impl_os_target: fn(state: JetParserState, markers: [Marker]) -> String? {
             skip
         }
         if marker.args[0] == .Expr(value) {
-            if parser_marker_target_path(value) == .Val(path) {
+            if parser_marker_target_path(state.ast[0], value) == .Val(path) {
                 if path.starts_with("OS.") && target_os_named(path.slice(3, path.len())) == .Val(os) {
                     return Val(target_os_key(os))
                 }

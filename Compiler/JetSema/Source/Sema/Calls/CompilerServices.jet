@@ -9,13 +9,14 @@ use jet_foundation.[
     CallArg,
     Diagnostic,
     EffectRowEntry,
-    Expr,
     ParamZone,
     Span,
     Type,
     ir_host_value_leaf,
     symbol_key_leaf,
     type_written_head,
+    ExprNode,
+    ASTTables,
 ]
 
 // A `core.compiler` query result or one of its records. The compiler answers
@@ -287,8 +288,8 @@ sema_call_compiler_value_method_type: fn(owner: String, method: String) -> Type?
     None
 }
 
-sema_call_try_compiler_value_method: fn(
-    receiver: Expr,
+sema_call_try_compiler_value_method: fn(tables: ASTTables, 
+    receiver: ExprNode,
     receiver_value: TExpr,
     method: String,
     args: [CallArg],
@@ -301,8 +302,8 @@ sema_call_try_compiler_value_method: fn(
     owner: sema_call_compiler_value_owner(receiver_value.ty) ?? return SemaMethodSpecialCheck{handled: false, value: None}
     expected_args: sema_call_compiler_value_expected_args(owner, method) ?? return SemaMethodSpecialCheck{handled: false, value: None}
     if args.len() != expected_args {
-        loop argument in args { ^_: sema_check_expression(argument.expr, None, program, environment, ^check) }
-        if !sema_ownership_check_call_receiver(program, environment, ^check, receiver, AccessConvention.Read, span) {
+        loop argument in args { ^_: sema_check_expression(tables, argument.expr, None, program, environment, ^check) }
+        if !sema_ownership_check_call_receiver(tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
         check.diagnostics.push(sema_error("E0104", span, "`{owner}.{method}` expects {expected_args} argument{if expected_args == 1 { "" } else { "s" }}, got {args.len()}", "compiler query values expose fixed read-only projections", "call the compiler value method with its declared arguments"))
@@ -315,14 +316,14 @@ sema_call_try_compiler_value_method: fn(
     ^checked_args: args
     ^typed_values: [TExpr]{}
     if expected_args > 0 {
-        binding: sema_call_bind_args("{owner}.{method}", params, ^checked_args, span, ^check.diagnostics) ?? {
-            loop argument in checked_args { ^_: sema_check_expression(argument.expr, None, program, environment, ^check) }
+        binding: sema_call_bind_args(tables, check.tables_own, "{owner}.{method}", params, ^checked_args, span, ^check.diagnostics) ?? {
+            loop argument in checked_args { ^_: sema_check_expression(tables, argument.expr, None, program, environment, ^check) }
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
-        typed: sema_call_typecheck_bound_arguments("{owner}.{method}", params, None, false, binding, ^checked_args, program, environment, ^check, span, true) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+        typed: sema_call_typecheck_bound_arguments(tables, "{owner}.{method}", params, None, false, binding, ^checked_args, program, environment, ^check, span, true) ?? return SemaMethodSpecialCheck{handled: true, value: None}
         typed_values = typed.values
     }
-    ownership: sema_ownership_check_method_call(program, environment, ^check, "{owner}.{method}", receiver, AccessConvention.Read, params, ^checked_args, span)
+    ownership: sema_ownership_check_method_call(tables, program, environment, ^check, "{owner}.{method}", receiver, AccessConvention.Read, params, ^checked_args, span)
     if !ownership.accepted || !ownership.complete {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }

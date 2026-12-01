@@ -33,8 +33,6 @@ use jet_foundation.[
     UnitRatio,
     AST_EMPTY_CALL_ARG_FLAGS,
     expr_is_map_slot_or,
-    expr_source_span,
-    expr_span,
     is_compute_tensor_family,
     measure_expression,
     measure_literal_value,
@@ -51,6 +49,35 @@ use jet_foundation.[
     module_is_core,
     type_is_string_view_element,
     type_written_head,
+    ASTTables,
+    ExprNode,
+    ast_add_expr_call,
+    ast_add_expr_field,
+    ast_add_expr_method_call,
+    ast_add_expr_or_fallback,
+    ast_add_expr_str,
+    ast_over_expr_bool,
+    ast_over_expr_call,
+    ast_over_expr_char,
+    ast_over_expr_enum_lit,
+    ast_over_expr_err,
+    ast_over_expr_field,
+    ast_over_expr_ident,
+    ast_over_expr_int,
+    ast_over_expr_kind,
+    ast_over_expr_list_lit,
+    ast_over_expr_member_spread,
+    ast_over_expr_ok,
+    ast_over_expr_paren,
+    ast_over_expr_present,
+    ast_over_expr_source_span,
+    ast_over_expr_span,
+    ast_over_expr_spread,
+    ast_over_expr_str,
+    ast_over_expr_struct_lit,
+    ast_over_expr_tainted,
+    ast_over_expr_typed_lit,
+    ast_over_expr_unary,
 ]
 
 sema_expression_unit_literal_type_name: fn(name: String) -> String {
@@ -243,54 +270,90 @@ SemaExpressionListCheckedParts: struct {
     element_types: [Type],
 }
 
-sema_expression_list_element_needs_expected_type: fn(element: Expr) -> Bool {
-    if element == {
-        .StructLit(_, _, _, _, _, inferred, _, _) -> inferred
-        .TypedLit(head, _, _, _) -> head == None
-        .Paren(inner, _, _) -> sema_expression_list_element_needs_expected_type(inner)
-        .Unary(op, inner, _, _) -> op == UnOp.Neg && sema_expression_list_element_needs_expected_type(inner)
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
+sema_expression_list_element_needs_expected_type: fn(tables: ASTTables, own: ASTTables, element: ExprNode) -> Bool {
+    if ast_over_expr_kind(tables, own, element) == {
+        .StructLit -> {
+            struct_lit_view: ast_over_expr_struct_lit(tables, own, element)
+            inferred: struct_lit_view.inferred
+            inferred
+        }
+        .TypedLit -> {
+            typed_lit_view: ast_over_expr_typed_lit(tables, own, element)
+            head: typed_lit_view.head
+            head == None
+        }
+        .Paren -> {
+            paren_view: ast_over_expr_paren(tables, own, element)
+            inner: paren_view.value
+            sema_expression_list_element_needs_expected_type(tables, own, inner)
+        }
+        .Unary -> {
+            unary_view: ast_over_expr_unary(tables, own, element)
+            op: unary_view.op
+            inner: unary_view.operand
+            op == UnOp.Neg && sema_expression_list_element_needs_expected_type(tables, own, inner)
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
     }
 }
 
-sema_expression_list_element_is_inferred_struct: fn(element: Expr) -> Bool {
-    if element == {
-        .StructLit(_, _, _, _, _, inferred, _, _) -> inferred
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
+sema_expression_list_element_is_inferred_struct: fn(tables: ASTTables, own: ASTTables, element: ExprNode) -> Bool {
+    if ast_over_expr_kind(tables, own, element) == {
+        .StructLit -> {
+            struct_lit_view: ast_over_expr_struct_lit(tables, own, element)
+            inferred: struct_lit_view.inferred
+            inferred
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
     }
 }
 
 // `[{x: 1}, {x: 2}]`: a headless item with record fields is a record.
-sema_expression_list_element_is_record: fn(element: Expr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
-    if element == .StructLit(_, _, _, as_trait, fields, inferred, _, _) {
-        return inferred && as_trait == None && sema_expression_brace_record(fields, None, program, environment, check)
+sema_expression_list_element_is_record: fn(tables: ASTTables, element: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+    if ast_over_expr_kind(tables, check.tables_own, element) == .StructLit {
+        struct_lit_view: ast_over_expr_struct_lit(tables, check.tables_own, element)
+        as_trait: struct_lit_view.as_trait
+        fields: struct_lit_view.fields
+        inferred: struct_lit_view.inferred
+        return inferred && as_trait == None && sema_expression_brace_record(tables, fields, None, program, environment, check)
     }
     false
 }
 
 // `[["41"], [], ["x"]]`: an empty item takes its type from a sibling.
-sema_expression_list_element_is_empty_list: fn(element: Expr) -> Bool {
-    if element == {
-        .ListLit(elements, _, _) -> elements.len() == 0
-        .Paren(inner, _, _) -> sema_expression_list_element_is_empty_list(inner)
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
+sema_expression_list_element_is_empty_list: fn(tables: ASTTables, own: ASTTables, element: ExprNode) -> Bool {
+    if ast_over_expr_kind(tables, own, element) == {
+        .ListLit -> {
+            list_lit_view: ast_over_expr_list_lit(tables, own, element)
+            elements: list_lit_view.elements
+            elements.len() == 0
+        }
+        .Paren -> {
+            paren_view: ast_over_expr_paren(tables, own, element)
+            inner: paren_view.value
+            sema_expression_list_element_is_empty_list(tables, own, inner)
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
     }
 }
 
-sema_expression_list_mark_owned_value: fn(value: Expr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
-    if value == {
-        .Ident(name, span, _) -> {
+sema_expression_list_mark_owned_value: fn(tables: ASTTables, value: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+    if ast_over_expr_kind(tables, check.tables_own, value) == {
+        .Ident -> {
+            ident_view: ast_over_expr_ident(tables, check.tables_own, value)
+            name: ident_view.name
+            span: ident_view.span
             binding_index: sema_scope_resolve_index_at(check.scopes, name, span) ?? return true
             binding: check.scopes.bindings[binding_index]
             if binding.symbol.kind != SymbolKind.Local { return true }
             // A share site copies; the source stays usable.
             if sema_ownership_is_share_site(check.state, span) { return true }
-            if sema_ownership_report_invalidated_view(check.state, value, check.scopes, span, ^check.diagnostics) {
+            if sema_ownership_report_invalidated_view(tables, check.tables_own, check.state, value, check.scopes, span, ^check.diagnostics) {
                 return false
             }
-            places: sema_ownership_places_from_expr_in_state(value, check.scopes, check.state)
+            places: sema_ownership_places_from_expr_in_state(tables, check.tables_own, value, check.scopes, check.state)
             if places.len() == 0 { return true }
-            if sema_ownership_report_own_place_moved(^check.state, value, check.scopes, ^check.diagnostics) {
+            if sema_ownership_report_own_place_moved(tables, check.tables_own, ^check.state, value, check.scopes, ^check.diagnostics) {
                 return false
             }
             loop place in places {
@@ -298,31 +361,55 @@ sema_expression_list_mark_owned_value: fn(value: Expr, program: SemaProgramTable
                     sema_ownership_report_moved(^check.state, origin, place, span, ^check.diagnostics)
                     return false
                 }
-                if sema_ownership_active_view_conflict_for_expr(^check.state, place, AccessConvention.Move, value, check.scopes) {
+                if sema_ownership_active_view_conflict_for_expr(tables, check.tables_own, ^check.state, place, AccessConvention.Move, value, check.scopes) {
                     check.diagnostics.push(sema_ownership_diag_live_reference(sema_ownership_place_name(place), span))
                     return false
                 }
                 // A view binding carries its own loan into the list
                 // (sema_ownership_carrier_loan_exempt), so `[first, second]`
                 // over disjoint windows moves both views.
-                if sema_ownership_active_loan_conflict_for_expr(^check.state, place, AccessConvention.Move, value, check.scopes) != None {
+                if sema_ownership_active_loan_conflict_for_expr(tables, check.tables_own, ^check.state, place, AccessConvention.Move, value, check.scopes) != None {
                     check.diagnostics.push(sema_ownership_diag_live_reference(sema_ownership_place_name(place), span))
                     return false
                 }
             }
             if !sema_copy_is_copy(binding.symbol.ty ?? Type.Named{name: "Unit"}, environment, program, check.context.generic_params) {
-                origin: sema_ownership_move_origin(value, binding.symbol.ty ?? Type.Named{name: "Unit"}, "the list literal", true, check.scopes.copies_explicit)
-                sema_ownership_record_moved_places(^check.state, value, places, check.scopes, true, origin)
+                origin: sema_ownership_move_origin(tables, check.tables_own, value, binding.symbol.ty ?? Type.Named{name: "Unit"}, "the list literal", true, check.scopes.copies_explicit)
+                sema_ownership_record_moved_places(tables, check.tables_own, ^check.state, value, places, check.scopes, true, origin)
                 loop place in places {
-                    if !sema_ownership_note_place_reference(^check.state, value, place, span, check.scopes, AccessConvention.Move) {
+                    if !sema_ownership_note_place_reference(tables, check.tables_own, ^check.state, value, place, span, check.scopes, AccessConvention.Move) {
                         return false
                     }
                 }
             }
             true
         }
-        .Paren(inner, _, _) | .Present(inner, _, _) | .Ok(inner, _, _) | .Err(inner, _, _) | .Tainted(inner, _, _, _) -> sema_expression_list_mark_owned_value(inner, program, environment, ^check)
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> true
+        .Paren -> {
+            paren_view: ast_over_expr_paren(tables, check.tables_own, value)
+            inner: paren_view.value
+            sema_expression_list_mark_owned_value(tables, inner, program, environment, ^check)
+        }
+        .Present -> {
+            present_view: ast_over_expr_present(tables, check.tables_own, value)
+            inner: present_view.value
+            sema_expression_list_mark_owned_value(tables, inner, program, environment, ^check)
+        }
+        .Ok -> {
+            ok_view: ast_over_expr_ok(tables, check.tables_own, value)
+            inner: ok_view.value
+            sema_expression_list_mark_owned_value(tables, inner, program, environment, ^check)
+        }
+        .Err -> {
+            err_view: ast_over_expr_err(tables, check.tables_own, value)
+            inner: err_view.value
+            sema_expression_list_mark_owned_value(tables, inner, program, environment, ^check)
+        }
+        .Tainted -> {
+            tainted_view: ast_over_expr_tainted(tables, check.tables_own, value)
+            inner: tainted_view.value
+            sema_expression_list_mark_owned_value(tables, inner, program, environment, ^check)
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Absent | .Todo | .NoElse | .PatternTest | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> true
     }
 }
 
@@ -366,33 +453,36 @@ sema_expression_list_item_mismatch: fn(required: Type, offered: Type, span: Span
 // The item's own check rejected it against the element type with the generic
 // E0108 at the item; that report becomes the list item's E0112, with the
 // item's own type inferred without the element type as a target.
-sema_expression_list_item_replace_mismatch: fn(required: Type, element: Expr, diagnostic_start: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
-    element_span: expr_span(element)
+sema_expression_list_item_replace_mismatch: fn(tables: ASTTables, required: Type, element: ExprNode, diagnostic_start: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+    element_span: ast_over_expr_span(tables, check.tables_own, element)
     mismatch_index: sema_value_mismatch_index(check.diagnostics, diagnostic_start, element_span) ?? return
     ^probe_diagnostics: [Diagnostic]{}
-    offered: sema_probe_expression(element, None, program, environment, ^check, ^probe_diagnostics) ?? return
+    offered: sema_probe_expression(tables, element, None, program, environment, ^check, ^probe_diagnostics) ?? return
     check.diagnostics[mismatch_index] = sema_expression_list_item_mismatch(required, offered.ty, element_span, program, environment, check)
 }
 
-sema_expression_list_elements: fn(elements: [Expr], expected_element: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaExpressionListCheckedParts? {
+sema_expression_list_elements: fn(tables: ASTTables, elements: [ExprNode], expected_element: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaExpressionListCheckedParts? {
     ^checked_parts: [TListSpreadPart?]{}
     ^element_types: [Type?]{}
     ^deferred: [Int]{}
     ^index: 0
     loop index < elements.len() {
         element: elements[index]
-        if expected_element == None && (sema_expression_list_element_needs_expected_type(element) || sema_expression_list_element_is_empty_list(element)) {
+        if expected_element == None && (sema_expression_list_element_needs_expected_type(tables, check.tables_own, element) || sema_expression_list_element_is_empty_list(tables, check.tables_own, element)) {
             checked_parts.push(None)
             element_types.push(None)
             deferred.push(index)
             index += 1
             skip
         }
-        if element == {
-            .Spread(value, spread_span, _) -> {
-                checked: sema_check_expression(value, None, program, environment, ^check) ?? return None
-                if !sema_copy_site_check_guard_owned(checked, program, environment, ^check, false) { return None }
-                if !sema_expression_list_mark_owned_value(value, program, environment, ^check) { return None }
+        if ast_over_expr_kind(tables, check.tables_own, element) == {
+            .Spread -> {
+                spread_view: ast_over_expr_spread(tables, check.tables_own, element)
+                value: spread_view.value.move()
+                spread_span: spread_view.span
+                checked: sema_check_expression(tables, value, None, program, environment, ^check) ?? return None
+                if !sema_copy_site_check_guard_owned(tables, checked, program, environment, ^check, false) { return None }
+                if !sema_expression_list_mark_owned_value(tables, value, program, environment, ^check) { return None }
                 normalized: sema_expr_expected_type(sema_expr_unwrap_tag(checked.ty), environment, program)
                 spread_element: if normalized == {
                     .List(inner) -> inner
@@ -411,24 +501,24 @@ sema_expression_list_elements: fn(elements: [Expr], expected_element: Type?, pro
                 checked_parts.push(Val(TListSpreadPart.Spread{value: checked}))
                 element_types.push(Val(spread_element))
             }
-            .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {
+            .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {
                 checked_start: check.diagnostics.len()
-                checked: if expected_element != None { sema_check_expression(element, expected_element, program, environment, ^check) } else { sema_check_expression(element, None, program, environment, ^check) }
+                checked: if expected_element != None { sema_check_expression(tables, element, expected_element, program, environment, ^check) } else { sema_check_expression(tables, element, None, program, environment, ^check) }
                 value: checked ?? {
                     if expected_element == .Val(required) {
-                        sema_expression_list_item_replace_mismatch(required, element, checked_start, program, environment, ^check)
+                        sema_expression_list_item_replace_mismatch(tables, required, element, checked_start, program, environment, ^check)
                     }
                     return None
                 }
-                if !sema_copy_site_check_guard_owned(value, program, environment, ^check, false) { return None }
-                if !sema_copy_site_refuse_borrowed_copy(element, "the list literal", program, environment, ^check) {
+                if !sema_copy_site_check_guard_owned(tables, value, program, environment, ^check, false) { return None }
+                if !sema_copy_site_refuse_borrowed_copy(tables, element, "the list literal", program, environment, ^check) {
                     return None
                 }
-                if !sema_expression_list_mark_owned_value(element, program, environment, ^check) { return None }
+                if !sema_expression_list_mark_owned_value(tables, element, program, environment, ^check) { return None }
                 if expected_element == .Val(required) {
                     compatible: sema_expr_expected_assignable(required, value.ty, environment, program) ?? return None
                     if !compatible {
-                        check.diagnostics.push(sema_expression_list_item_mismatch(required, value.ty, expr_span(element), program, environment, check))
+                        check.diagnostics.push(sema_expression_list_item_mismatch(required, value.ty, ast_over_expr_span(tables, check.tables_own, element), program, environment, check))
                         return None
                     }
                 }
@@ -451,20 +541,20 @@ sema_expression_list_elements: fn(elements: [Expr], expected_element: Type?, pro
                 element: elements[deferred_index]
                 // No sibling names a type, so an inferred struct item has
                 // none; the first record item names the list's record type.
-                record: sema_expression_list_element_is_inferred_struct(element) && sema_expression_list_element_is_record(element, program, environment, check)
-                if sema_expression_list_element_is_inferred_struct(element) && !(record && first == None) {
+                record: sema_expression_list_element_is_inferred_struct(tables, check.tables_own, element) && sema_expression_list_element_is_record(tables, element, program, environment, check)
+                if sema_expression_list_element_is_inferred_struct(tables, check.tables_own, element) && !(record && first == None) {
                     if !record {
-                        check.diagnostics.push(sema_error("E0119", expr_span(element), "`{{ … }}` needs a known struct type here", "the inferred construction form requires an expected type from the surrounding context (binding annotation, return type, etc.)", "name the type at the value, e.g. `x: Point{{x: 1, y: 2}}`, or inside a list `[Point{{ … }}, {{ … }}]`"))
+                        check.diagnostics.push(sema_error("E0119", ast_over_expr_span(tables, check.tables_own, element), "`{{ … }}` needs a known struct type here", "the inferred construction form requires an expected type from the surrounding context (binding annotation, return type, etc.)", "name the type at the value, e.g. `x: Point{{x: 1, y: 2}}`, or inside a list `[Point{{ … }}, {{ … }}]`"))
                     }
                     skip
                 }
-                checked: sema_check_expression(element, None, program, environment, ^check)
+                checked: sema_check_expression(tables, element, None, program, environment, ^check)
                 if checked == .Val(value) {
-                    if !sema_copy_site_check_guard_owned(value, program, environment, ^check, false) { return None }
-                    if !sema_copy_site_refuse_borrowed_copy(element, "the list literal", program, environment, ^check) {
+                    if !sema_copy_site_check_guard_owned(tables, value, program, environment, ^check, false) { return None }
+                    if !sema_copy_site_refuse_borrowed_copy(tables, element, "the list literal", program, environment, ^check) {
                         return None
                     }
-                    if !sema_expression_list_mark_owned_value(element, program, environment, ^check) { return None }
+                    if !sema_expression_list_mark_owned_value(tables, element, program, environment, ^check) { return None }
                     checked_parts[deferred_index] = Val(TListSpreadPart.Element{value: value})
                     element_types[deferred_index] = Val(value.ty)
                     if first == None { first = Val(value.ty) }
@@ -475,12 +565,12 @@ sema_expression_list_elements: fn(elements: [Expr], expected_element: Type?, pro
         loop deferred_index in deferred {
             if checked_parts[deferred_index] != None { skip }
             element: elements[deferred_index]
-            value: sema_check_expression(element, Val(first_type), program, environment, ^check) ?? return None
-            if !sema_copy_site_check_guard_owned(value, program, environment, ^check, false) { return None }
-            if !sema_copy_site_refuse_borrowed_copy(element, "the list literal", program, environment, ^check) {
+            value: sema_check_expression(tables, element, Val(first_type), program, environment, ^check) ?? return None
+            if !sema_copy_site_check_guard_owned(tables, value, program, environment, ^check, false) { return None }
+            if !sema_copy_site_refuse_borrowed_copy(tables, element, "the list literal", program, environment, ^check) {
                 return None
             }
-            if !sema_expression_list_mark_owned_value(element, program, environment, ^check) { return None }
+            if !sema_expression_list_mark_owned_value(tables, element, program, environment, ^check) { return None }
             checked_parts[deferred_index] = Val(TListSpreadPart.Element{value: value})
             element_types[deferred_index] = Val(value.ty)
         }
@@ -498,7 +588,7 @@ sema_expression_list_elements: fn(elements: [Expr], expected_element: Type?, pro
             source_part: checked_parts[part_index] ?? skip
             if source_part == {
                 .Spread(_) -> {
-                    sema_expression_list_inference_error(item_type, inferred_element, part_index, expr_span(elements[part_index]), ^check.diagnostics)
+                    sema_expression_list_inference_error(item_type, inferred_element, part_index, ast_over_expr_span(tables, check.tables_own, elements[part_index]), ^check.diagnostics)
                     inference_failed = true
                 }
                 .Element(value) -> {
@@ -507,8 +597,8 @@ sema_expression_list_elements: fn(elements: [Expr], expected_element: Type?, pro
                     can_widen: sema_expr_numeric_widening_to(item_type, inferred_element) != None
                     if {
                         can_widen -> {
-                            line: sema_source_line_at(environment.source_segments, expr_span(elements[part_index])) ?? 0
-                            converted: sema_expr_numeric_literal_conversion(value, inferred_element, expr_span(elements[part_index]), line, ^check.diagnostics) ?? return None
+                            line: sema_source_line_at(environment.source_segments, ast_over_expr_span(tables, check.tables_own, elements[part_index])) ?? 0
+                            converted: sema_expr_numeric_literal_conversion(value, inferred_element, ast_over_expr_span(tables, check.tables_own, elements[part_index]), line, ^check.diagnostics) ?? return None
                             checked_parts[part_index] = Val(TListSpreadPart.Element{value: converted})
                             element_types[part_index] = Val(inferred_element)
                         }
@@ -518,7 +608,7 @@ sema_expression_list_elements: fn(elements: [Expr], expected_element: Type?, pro
                             element_types[part_index] = Val(inferred_element)
                         }
                         else -> {
-                            sema_expression_list_inference_error(item_type, inferred_element, part_index, expr_span(elements[part_index]), ^check.diagnostics)
+                            sema_expression_list_inference_error(item_type, inferred_element, part_index, ast_over_expr_span(tables, check.tables_own, elements[part_index]), ^check.diagnostics)
                             inference_failed = true
                         }
                     }
@@ -543,21 +633,26 @@ sema_expression_list_elements: fn(elements: [Expr], expected_element: Type?, pro
     Val(SemaExpressionListCheckedParts{parts: parts, element_types: resolved_types})
 }
 
-sema_expression_member_spread_fields: fn(base: Expr, members: [ExprMember], span: Span) -> [Expr] {
-    fields: [loop member in members { Expr.Field{base: base, member: member.name, span: Span{start: span.start, end: member.span.end}, id: AST_NODE_GENERATED} }]
+sema_expression_member_spread_fields: fn(base: ExprNode, members: [ExprMember], span: Span, check: ^SemaBodyCheck) -> [ExprNode] {
+    // copy: every field the spread names reads the same base, and the members keep their names.
+    fields: [loop member in members { ast_add_expr_field(^check.tables_own, base.copy(), member.name.move(), Span{start: span.start, end: member.span.end}, AST_NODE_GENERATED) }]
     fields
 }
 
-sema_expression_list_member_spreads: fn(elements: [Expr]) -> [Expr] {
+sema_expression_list_member_spreads: fn(tables: ASTTables, elements: [ExprNode], check: ^SemaBodyCheck) -> [ExprNode] {
     ^expanded: [Expr]{}
     loop element in elements {
-        if element == {
-            .MemberSpread(base, members, span, _) -> {
-                loop field in sema_expression_member_spread_fields(base, members, span) {
+        if ast_over_expr_kind(tables, check.tables_own, element) == {
+            .MemberSpread -> {
+                member_spread_view: ast_over_expr_member_spread(tables, check.tables_own, element)
+                base: member_spread_view.base.move()
+                members: member_spread_view.members.move()
+                span: member_spread_view.span
+                loop field in sema_expression_member_spread_fields(base, members, span, ^check) {
                     expanded.push(field)
                 }
             }
-            .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {
+            .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {
                 expanded.push(element.copy())
             }
         }
@@ -565,12 +660,12 @@ sema_expression_list_member_spreads: fn(elements: [Expr]) -> [Expr] {
     expanded
 }
 
-sema_expression_list: fn(expr: Expr, elements: [Expr], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_expression_list: fn(tables: ASTTables, elements: [ExprNode], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     ^has_spread: false
     loop element in elements {
-        if element == {
-            .Spread(_, _, _) -> has_spread = true
-            .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
+        if ast_over_expr_kind(tables, check.tables_own, element) == {
+            .Spread -> has_spread = true
+            .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
         }
     }
     ^expected_element: Type?{None}
@@ -616,7 +711,7 @@ sema_expression_list: fn(expr: Expr, elements: [Expr], span: Span, expected: Typ
             // context makes it an empty map.
             .Map(_, _, _) -> {
                 if elements.len() == 0 {
-                    return sema_expression_map(Expr.MapLit{entries: [ExprPair]{}, span: span, id: AST_NODE_GENERATED}, [ExprPair]{}, span, Val(normalized), program, environment, ^check)
+                    return sema_expression_map(tables, [ExprPair]{}, span, Val(normalized), program, environment, ^check)
                 }
             }
             .Int | .Float | .Bool | .String | .Char | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
@@ -633,11 +728,11 @@ sema_expression_list: fn(expr: Expr, elements: [Expr], span: Span, expected: Typ
         .None -> false
     }
     if mutable_view_elements {
-        loop element_span in sema_ownership_list_view_element_spans(elements) {
+        loop element_span in sema_ownership_list_view_element_spans(tables, check.tables_own, elements) {
             check.state.deferred_view_opens.push(element_span)
         }
     }
-    checked_elements: sema_expression_list_elements(elements, expected_element, program, environment, ^check)
+    checked_elements: sema_expression_list_elements(tables, elements, expected_element, program, environment, ^check)
     loop check.state.deferred_view_opens.len() > deferred_before {
         ^_: check.state.deferred_view_opens.pop()
     }
@@ -650,7 +745,7 @@ sema_expression_list: fn(expr: Expr, elements: [Expr], span: Span, expected: Typ
         result_ty = Val(Type.List{element: checked.element_types[0]})
     }
     if !has_spread {
-        sema_ownership_check_list_view_element_aliases(^check, elements, expected_element ?? checked.element_types[0])
+        sema_ownership_check_list_view_element_aliases(tables, ^check, elements, expected_element ?? checked.element_types[0])
     }
     ty: result_ty ?? Type.List{element: Type.Named{name: "Unit"}}
     if has_spread {
@@ -700,7 +795,7 @@ sema_expression_runtime_measure_name: fn(measure: Measure, scopes: SemaScopeTabl
     }
 }
 
-sema_expression_map: fn(expr: Expr, entries: [ExprPair], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_expression_map: fn(tables: ASTTables, entries: [ExprPair], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     ^expected_key: Type?{None}
     ^expected_value: Type?{None}
     ^result_ty: Type?{None}
@@ -719,8 +814,8 @@ sema_expression_map: fn(expr: Expr, entries: [ExprPair], span: Span, expected: T
                 expected_key = Val(key)
                 expected_value = Val(value)
                 result_ty = Val(normalized)
-                if entries.len() == 0 && !sema_type_map_key_eligible(environment, program, key) {
-                    check.diagnostics.push(sema_type_map_key_refusal(environment, program, key, "`{type_name(key)}` can't be a map key type", key_span ?? span))
+                if entries.len() == 0 && !sema_type_map_key_eligible(tables, check.tables_own, environment, program, key) {
+                    check.diagnostics.push(sema_type_map_key_refusal(tables, check.tables_own, environment, program, key, "`{type_name(key)}` can't be a map key type", key_span ?? span))
                 }
             }
             .Int | .Float | .Bool | .String | .Char | .List(_) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
@@ -742,14 +837,14 @@ sema_expression_map: fn(expr: Expr, entries: [ExprPair], span: Span, expected: T
     ^first_at: [Int?]{None}
     ^position: 0
     loop entry in entries {
-        key: if expected_key != None { sema_check_expression(entry.key, expected_key, program, environment, ^check) } else { sema_check_expression(entry.key, None, program, environment, ^check) }
-        value: if expected_value != None { sema_check_expression(entry.value, expected_value, program, environment, ^check) } else { sema_check_expression(entry.value, None, program, environment, ^check) }
+        key: if expected_key != None { sema_check_expression(tables, entry.key, expected_key, program, environment, ^check) } else { sema_check_expression(tables, entry.key, None, program, environment, ^check) }
+        value: if expected_value != None { sema_check_expression(tables, entry.value, expected_value, program, environment, ^check) } else { sema_check_expression(tables, entry.value, None, program, environment, ^check) }
         checked_key: key ?? return None
         checked_value: value ?? return None
-        if !sema_copy_site_check_guard_owned(checked_key, program, environment, ^check, false) { return None }
-        if !sema_copy_site_check_guard_owned(checked_value, program, environment, ^check, false) { return None }
-        if !sema_type_map_key_eligible(environment, program, checked_key.ty) {
-            check.diagnostics.push(sema_type_map_key_refusal(environment, program, checked_key.ty, "`{type_name(checked_key.ty)}` can't be a map key", expr_span(entry.key)))
+        if !sema_copy_site_check_guard_owned(tables, checked_key, program, environment, ^check, false) { return None }
+        if !sema_copy_site_check_guard_owned(tables, checked_value, program, environment, ^check, false) { return None }
+        if !sema_type_map_key_eligible(tables, check.tables_own, environment, program, checked_key.ty) {
+            check.diagnostics.push(sema_type_map_key_refusal(tables, check.tables_own, environment, program, checked_key.ty, "`{type_name(checked_key.ty)}` can't be a map key", ast_over_expr_span(tables, check.tables_own, entry.key)))
         }
         if expected_key == .Val(key_ty) {
             compatible_key: sema_expr_expected_assignable(key_ty, checked_key.ty, environment, program) ?? return None
@@ -762,14 +857,14 @@ sema_expression_map: fn(expr: Expr, entries: [ExprPair], span: Span, expected: T
         if {
             inferred_key == None -> inferred_key = Val(checked_key.ty)
             !type_identity_equal(inferred_key ?? checked_key.ty, checked_key.ty) -> {
-                check.diagnostics.push(sema_error("E0108", expr_span(entry.key), "map keys need one common type", "all entries in a map share one key type", "use keys of the same type"))
+                check.diagnostics.push(sema_error("E0108", ast_over_expr_span(tables, check.tables_own, entry.key), "map keys need one common type", "all entries in a map share one key type", "use keys of the same type"))
                 return None
             }
         }
         if {
             inferred_value == None -> inferred_value = Val(checked_value.ty)
             !type_identity_equal(inferred_value ?? checked_value.ty, checked_value.ty) -> {
-                check.diagnostics.push(sema_error("E0108", expr_span(entry.value), "map values need one common type", "all entries in a map share one value type", "use values of the same type"))
+                check.diagnostics.push(sema_error("E0108", ast_over_expr_span(tables, check.tables_own, entry.value), "map values need one common type", "all entries in a map share one value type", "use values of the same type"))
                 return None
             }
         }
@@ -778,7 +873,7 @@ sema_expression_map: fn(expr: Expr, entries: [ExprPair], span: Span, expected: T
             if id == first_at.len() { first_at.push(None) }
             if first_at[id] == {
                 .Val(first) -> {
-                    check.diagnostics.push(sema_map_duplicate_key(entries[first].key, entry.key, same))
+                    check.diagnostics.push(sema_map_duplicate_key(tables, check.tables_own, entries[first].key, entry.key, same))
                 }
                 .None -> first_at[id] = Val(position)
             }
@@ -787,7 +882,7 @@ sema_expression_map: fn(expr: Expr, entries: [ExprPair], span: Span, expected: T
         position += 1
     }
     if result_ty == None {
-        result_ty = Val(Type.Map{key: inferred_key ?? Type.Int, key_span: Val(expr_span(entries[0].key)), value: inferred_value ?? Type.Int})
+        result_ty = Val(Type.Map{key: inferred_key ?? Type.Int, key_span: Val(ast_over_expr_span(tables, check.tables_own, entries[0].key)), value: inferred_value ?? Type.Int})
     }
     ty: result_ty ?? Type.Map{key: Type.Int, key_span: None, value: Type.Int}
     sema_expr_expected_owned(sema_tree_node(ty, TExprKind.Map{entries: lowered}, span), expected, environment, program, ^check.diagnostics)
@@ -868,31 +963,40 @@ sema_map_written_value: fn(value: TComptimeValue) -> String? {
 
 // E0508: entry `second` of a map literal writes the key entry `first` wrote.
 // Both spans cover the key as written, so `Level.Low` spans its owner too.
-sema_map_duplicate_key: fn(first: Expr, second: Expr, same: String) -> Diagnostic {
-    written: sema_map_key_text(second)
+sema_map_duplicate_key: fn(tables: ASTTables, own: ASTTables, first: ExprNode, second: ExprNode, same: String) -> Diagnostic {
+    written: sema_map_key_text(tables, own, second)
     key: if written == "" { same } else { written }
-    ^diagnostic: sema_error("E0508", expr_source_span(second), "This map literal writes the key `{key}` twice", "A map holds one value per key, so one of the two values would be lost without a word.", "Delete one of the two entries; to replace a value on purpose, assign it after the literal, as in `stats[\"level\"] = 99`.")
-    diagnostic.labels.push(DiagnosticLabel{span: expr_source_span(first), message: "first written here"})
+    ^diagnostic: sema_error("E0508", ast_over_expr_source_span(tables, own, second), "This map literal writes the key `{key}` twice", "A map holds one value per key, so one of the two values would be lost without a word.", "Delete one of the two entries; to replace a value on purpose, assign it after the literal, as in `stats[\"level\"] = 99`.")
+    diagnostic.labels.push(DiagnosticLabel{span: ast_over_expr_source_span(tables, own, first), message: "first written here"})
     diagnostic
 }
 
 // A key as the source writes it, or "" for a form it doesn't spell back.
-sema_map_key_text: fn(key: Expr) -> String {
-    if key == .Paren(value, _, _) { return sema_map_key_text(value) }
-    if key == .Int(value, _, _, raw, _) { return raw ?? "{value}" }
-    if key == .Bool(value, _, _) { return "{value}" }
-    if key == .Char(value, _, _) { return "'{value}'" }
-    if key == .Ident(name, _, _) { return name }
-    if key == .EnumLit(owner, variant, _, _, leading_dot, _, _) {
+sema_map_key_text: fn(tables: ASTTables, own: ASTTables, key: ExprNode) -> String {
+    if ast_over_expr_kind(tables, own, key) == .Paren { return sema_map_key_text(tables, own, ast_over_expr_paren(tables, own, key).value) }
+    if ast_over_expr_kind(tables, own, key) == .Int { return ast_over_expr_int(tables, own, key).raw ?? "{ast_over_expr_int(tables, own, key).value}" }
+    if ast_over_expr_kind(tables, own, key) == .Bool { return "{ast_over_expr_bool(tables, own, key).value}" }
+    if ast_over_expr_kind(tables, own, key) == .Char { return "'{ast_over_expr_char(tables, own, key).value}'" }
+    if ast_over_expr_kind(tables, own, key) == .Ident { return ast_over_expr_ident(tables, own, key).name }
+    if ast_over_expr_kind(tables, own, key) == .EnumLit {
+        enum_lit_view: ast_over_expr_enum_lit(tables, own, key)
+        owner: enum_lit_view.type_name
+        variant: enum_lit_view.variant
+        leading_dot: enum_lit_view.leading_dot
         if leading_dot { return ".{variant}" }
         return "{owner}.{variant}"
     }
-    if key == .Field(base, member, _, _) {
-        owner: sema_map_key_text(base)
+    if ast_over_expr_kind(tables, own, key) == .Field {
+        field_view: ast_over_expr_field(tables, own, key)
+        base: field_view.base
+        member: field_view.member
+        owner: sema_map_key_text(tables, own, base)
         if owner == "" { return "" }
         return "{owner}.{member}"
     }
-    if key == .Str(parts, _, _) {
+    if ast_over_expr_kind(tables, own, key) == .Str {
+        str_view: ast_over_expr_str(tables, own, key)
+        parts: str_view.parts
         ^text: ""
         loop part in parts {
             if part == {
@@ -905,7 +1009,7 @@ sema_map_key_text: fn(key: Expr) -> String {
     ""
 }
 
-sema_expression_tuple: fn(fields: [TupleField], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_expression_tuple: fn(tables: ASTTables, fields: [TupleField], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     ^expected_fields: [TypeTupleField]?{None}
     if expected == .Val(expected_ty) {
         normalized: sema_expr_unwrap_tag(expected_ty)
@@ -941,9 +1045,9 @@ sema_expression_tuple: fn(fields: [TupleField], span: Span, expected: Type?, pro
                 return None
             }
         }
-        value: sema_check_expression(field.value, field_expected, program, environment, ^check) ?? return None
-        if !sema_copy_site_check_guard_owned(value, program, environment, ^check, false) { return None }
-        if !sema_copy_site_refuse_borrowed_copy(field.value, "the tuple literal", program, environment, ^check) { return None }
+        value: sema_check_expression(tables, field.value, field_expected, program, environment, ^check) ?? return None
+        if !sema_copy_site_check_guard_owned(tables, value, program, environment, ^check, false) { return None }
+        if !sema_copy_site_refuse_borrowed_copy(tables, field.value, "the tuple literal", program, environment, ^check) { return None }
         if field_expected == .Val(field_ty) {
             compatible: sema_expr_expected_assignable(field_ty, value.ty, environment, program) ?? return None
             if !compatible { return None }
@@ -983,20 +1087,20 @@ sema_expression_tuple: fn(fields: [TupleField], span: Span, expected: Type?, pro
     sema_expr_expected_owned(sema_tree_node(Type.Tuple{fields: types}, TExprKind.Tuple{values: values}, span), expected, environment, program, ^check.diagnostics)
 }
 
-sema_expression_range: fn(start: Expr, end: Expr, exclusive: Bool, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    lhs: sema_check_expression(start, None, program, environment, ^check) ?? return None
-    rhs: sema_check_expression(end, None, program, environment, ^check) ?? return None
+sema_expression_range: fn(tables: ASTTables, start: ExprNode, end: ExprNode, exclusive: Bool, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    lhs: sema_check_expression(tables, start, None, program, environment, ^check) ?? return None
+    rhs: sema_check_expression(tables, end, None, program, environment, ^check) ?? return None
     if !sema_expr_is_integer(lhs.ty) {
-        check.diagnostics.push(sema_error("E0505", expr_span(start), "range bounds must be Int", "a Range stores whole-number start and end bounds", "use Int values on both sides of the range"))
+        check.diagnostics.push(sema_error("E0505", ast_over_expr_span(tables, check.tables_own, start), "range bounds must be Int", "a Range stores whole-number start and end bounds", "use Int values on both sides of the range"))
         return None
     }
     if !sema_expr_is_integer(rhs.ty) {
-        check.diagnostics.push(sema_error("E0505", expr_span(end), "range bounds must be Int", "a Range stores whole-number start and end bounds", "use Int values on both sides of the range"))
+        check.diagnostics.push(sema_error("E0505", ast_over_expr_span(tables, check.tables_own, end), "range bounds must be Int", "a Range stores whole-number start and end bounds", "use Int values on both sides of the range"))
         return None
     }
     // A stored range or slice with written ends in the
     // wrong order is E0170; computed ends stay empty at run time.
-    if sema_range_backward_diagnostic(start, end, None, exclusive, false) == .Val(backward) {
+    if sema_range_backward_diagnostic(tables, check.tables_own, start, end, None, exclusive, false) == .Val(backward) {
         check.diagnostics.push(backward)
     }
     value: sema_tree_node(Type.Named{name: "Range"}, TExprKind.Range{start: lhs, end: rhs, exclusive: exclusive}, span)
@@ -1036,12 +1140,12 @@ sema_expression_char: fn(text: String, span: Span, expected: Type?, program: Sem
 // the key is missing. The index is the key and the starting value as one
 // pair (TIndexKind.MapOr), so every walk of the node reaches both; the
 // lowering finds the key once and runs `start` only on a miss.
-sema_expression_map_slot: fn(base: Expr, key: Expr, start: Expr, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    checked_base: sema_check_expression(base, None, program, environment, ^check) ?? return None
+sema_expression_map_slot: fn(tables: ASTTables, base: ExprNode, key: ExprNode, start: ExprNode, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    checked_base: sema_check_expression(tables, base, None, program, environment, ^check) ?? return None
     map_ty: sema_expr_unwrap_tag(checked_base.ty)
     if map_ty == .Map(key_ty, _, value_ty) {
-        checked_key: sema_check_expression(key, Val(key_ty), program, environment, ^check) ?? return None
-        checked_start: sema_check_expression(start, Val(value_ty), program, environment, ^check) ?? return None
+        checked_key: sema_check_expression(tables, key, Val(key_ty), program, environment, ^check) ?? return None
+        checked_start: sema_check_expression(tables, start, Val(value_ty), program, environment, ^check) ?? return None
         owned_start: sema_expr_expected_owned(checked_start, Val(value_ty), environment, program, ^check.diagnostics) ?? return None
         pair_ty: Type.Tuple{fields: [TypeTupleField]{TypeTupleField{name: "key", ty: key_ty}, TypeTupleField{name: "start", ty: value_ty}}}
         pair: sema_tree_node(pair_ty, TExprKind.Tuple{values: [TExpr]{checked_key, owned_start}}, span)
@@ -1052,31 +1156,33 @@ sema_expression_map_slot: fn(base: Expr, key: Expr, start: Expr, span: Span, exp
     None
 }
 
-sema_expression_index: fn(base: Expr, index: Expr, ast_kind: IndexKind, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    sema_expression_index_inner(base, index, ast_kind, true, span, expected, program, environment, ^check)
+sema_expression_index: fn(tables: ASTTables, base: ExprNode, index: ExprNode, ast_kind: IndexKind, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    sema_expression_index_inner(tables, base, index, ast_kind, true, span, expected, program, environment, ^check)
 }
 
-sema_expression_index_for_write: fn(base: Expr, index: Expr, ast_kind: IndexKind, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    sema_expression_index_inner(base, index, ast_kind, false, span, expected, program, environment, ^check)
+sema_expression_index_for_write: fn(tables: ASTTables, base: ExprNode, index: ExprNode, ast_kind: IndexKind, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    sema_expression_index_inner(tables, base, index, ast_kind, false, span, expected, program, environment, ^check)
 }
 
-sema_expression_index_inner: fn(base: Expr, index: Expr, ast_kind: IndexKind, read_only: Bool, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_expression_index_inner: fn(tables: ASTTables, base: ExprNode, index: ExprNode, ast_kind: IndexKind, read_only: Bool, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     // A Link index is only the `?` of a `link?.field` write target, which
     // sema_stmt_check_link_assignment checks as the `if` it means.
     if ast_kind == IndexKind.Link {
         sema_check_unsupported(^check.context, "the `?` write step at offset {span.start} outside an assignment target")
         return None
     }
-    if index == .Call(call, _) {
+    if ast_over_expr_kind(tables, check.tables_own, index) == .Call {
+        call_view: ast_over_expr_call(tables, check.tables_own, index)
+        call: call_view.call
         if expr_is_map_slot_or(call) {
-            return sema_expression_map_slot(base, call.args[0].expr, call.args[1].expr, span, expected, program, environment, ^check)
+            return sema_expression_map_slot(tables, base, call.args[0].expr, call.args[1].expr, span, expected, program, environment, ^check)
         }
     }
-    ^checked_base: sema_check_expression(base, None, program, environment, ^check) ?? return None
+    ^checked_base: sema_check_expression(tables, base, None, program, environment, ^check) ?? return None
     ^base_ty: sema_expr_unwrap_tag(checked_base.ty)
     // Direct `u[.address.city]` selector indexing lowers to `u.address.city`.
     if read_only {
-        kp_sel: sema_key_path_index_selector_read(base, base_ty, index, span, expected, program, environment, ^check)
+        kp_sel: sema_key_path_index_selector_read(tables, base, base_ty, index, span, expected, program, environment, ^check)
         if kp_sel.handled { return kp_sel.value }
     }
     index_expected: if base_ty == {
@@ -1091,7 +1197,7 @@ sema_expression_index_inner: fn(base: Expr, index: Expr, ast_kind: IndexKind, re
     // (`i`, `U8{1}`) keeps its own type when it is a stored `Range` (a window
     // selection, classified below) or a sized integer (every integer indexes);
     // any other such index meets `Int` as before.
-    named_position: sema_expression_index_self_typed(index) && index_expected == (Val(Type.Int))
+    named_position: sema_expression_index_self_typed(tables, check.tables_own, index) && index_expected == (Val(Type.Int))
     borrows_map_string_key: read_only && index_expected == (Val(Type.String))
     hint: if named_position { Type?{None} } else { index_expected }
     index_start: check.diagnostics.len()
@@ -1104,20 +1210,20 @@ sema_expression_index_inner: fn(base: Expr, index: Expr, ast_kind: IndexKind, re
         check.context.borrow_ctx = false
         check.context.allow_string_view_read = false
     }
-    checked_index_opt: sema_check_expression(index, hint, program, environment, ^check)
+    checked_index_opt: sema_check_expression(tables, index, hint, program, environment, ^check)
     check.context.borrow_ctx = previous_borrow
     check.context.allow_string_view_read = previous_view_read
     inferred_index: checked_index_opt ?? {
-        if sema_value_mismatch_index(check.diagnostics, index_start, expr_span(index)) != None {
+        if sema_value_mismatch_index(check.diagnostics, index_start, ast_over_expr_span(tables, check.tables_own, index)) != None {
             ^probe_diagnostics: [Diagnostic]{}
-            if sema_probe_expression(index, None, program, environment, ^check, ^probe_diagnostics) == .Val(offered) {
-                sema_expression_index_replace_mismatch(base_ty, offered.ty, expr_span(index), index_start, ^check.diagnostics)
+            if sema_probe_expression(tables, index, None, program, environment, ^check, ^probe_diagnostics) == .Val(offered) {
+                sema_expression_index_replace_mismatch(base_ty, offered.ty, ast_over_expr_span(tables, check.tables_own, index), index_start, ^check.diagnostics)
             }
         }
         return None
     }
     if read_only {
-        kp_read: sema_key_path_index_read(base, base_ty, index, inferred_index.ty, span, expected, program, environment, ^check)
+        kp_read: sema_key_path_index_read(tables, base, base_ty, index, inferred_index.ty, span, expected, program, environment, ^check)
         if kp_read.handled { return kp_read.value }
     }
     // A `distinct Int(lo..hi)` position on a `[T#N]` indexes by its raw Int,
@@ -1134,7 +1240,7 @@ sema_expression_index_inner: fn(base: Expr, index: Expr, ast_kind: IndexKind, re
     named_mismatch: named_position && distinct_range == None && inferred_index.ty != (Type.Named{name: "Range"}) && !sema_expr_is_integer(inferred_index.ty)
     named_ty: inferred_index.ty
     ^checked_index: if named_mismatch { sema_expr_expected(inferred_index, index_expected, environment, program, ^check.diagnostics) ?? {
-        sema_expression_index_replace_mismatch(base_ty, named_ty, expr_span(index), index_start, ^check.diagnostics)
+        sema_expression_index_replace_mismatch(base_ty, named_ty, ast_over_expr_span(tables, check.tables_own, index), index_start, ^check.diagnostics)
         return None
     } } else { inferred_index }
     if distinct_range != None {
@@ -1147,13 +1253,13 @@ sema_expression_index_inner: fn(base: Expr, index: Expr, ast_kind: IndexKind, re
         checked_index = sema_expr_numeric_conversion(checked_index, Type.Int, checked_index.span, line) ?? return None
     }
     if ast_kind == IndexKind.Get {
-        return sema_expression_get_place(base_ty, checked_base, checked_index, expr_span(index), span, program, environment, ^check)
+        return sema_expression_get_place(base_ty, checked_base, checked_index, ast_over_expr_span(tables, check.tables_own, index), span, program, environment, ^check)
     }
     // `tree[key]` / `tree[i]` on a `Dyn` reads an object member or array
     // position as a checked Dyn.
     if sema_dyn_is_type(sema_expr_expected_type(base_ty, environment, program)) {
-        site: "{sema_dyn_site(base)}[{sema_dyn_site(index)}]"
-        operation: sema_dyn_index_operation(checked_index.ty, site, span, expr_span(index), program, environment, ^check) ?? return None
+        site: "{sema_dyn_site(tables, check.tables_own, base)}[{sema_dyn_site(tables, check.tables_own, index)}]"
+        operation: sema_dyn_index_operation(checked_index.ty, site, span, ast_over_expr_span(tables, check.tables_own, index), program, environment, ^check) ?? return None
         value: sema_tree_node(sema_dyn_type(), TExprKind.HandleMethod{receiver: checked_base, operation: operation, args: [TExpr]{checked_index}}, span)
         return sema_expr_expected_owned(value, expected, environment, program, ^check.diagnostics)
     }
@@ -1161,7 +1267,7 @@ sema_expression_index_inner: fn(base: Expr, index: Expr, ast_kind: IndexKind, re
     // erases only the length fact. Reuse Slice for read/write window typing.
     if checked_index.ty == (Type.Named{name: "Range"}) {
         if is_compute_tensor_family(base_ty) {
-            window: sema_call_compute_tensor_window(base, checked_base, checked_index, span, program, environment, ^check) ?? return None
+            window: sema_call_compute_tensor_window(tables, base, checked_base, checked_index, span, program, environment, ^check) ?? return None
             return sema_expr_expected_owned(window, expected, environment, program, ^check.diagnostics)
         }
         element: if base_ty == {
@@ -1183,20 +1289,22 @@ sema_expression_index_inner: fn(base: Expr, index: Expr, ast_kind: IndexKind, re
     // Tensor brackets are first-axis Range windows only (core-library.md
     // "Tensor bracket write windows"); a scalar index has no one-axis result.
     if is_compute_tensor_family(base_ty) {
-        check.diagnostics.push(sema_error("E0505", expr_span(index), "Tensor indexes must be Range, not {sema_type_show(checked_index.ty)}", "Tensor brackets select a first-axis window with an inclusive or exclusive Range", "use `tensor[start..end]` or `tensor[window]`"))
+        check.diagnostics.push(sema_error("E0505", ast_over_expr_span(tables, check.tables_own, index), "Tensor indexes must be Range, not {sema_type_show(checked_index.ty)}", "Tensor brackets select a first-axis window with an inclusive or exclusive Range", "use `tensor[start..end]` or `tensor[window]`"))
         return None
     }
     // `v[i]` on a Core SIMD lane type reads its `lanes` fixed array,
     // so the read is the fixed-list index; a written literal must name a lane.
     if sema_call_math_lane_name(base_ty) == .Val(lane) {
         lanes: sema_call_math_arity(lane)
-        if index == .Int(number, _, _, _, _) {
+        if ast_over_expr_kind(tables, check.tables_own, index) == .Int {
+            int_view: ast_over_expr_int(tables, check.tables_own, index)
+            number: int_view.value
             if number < 0 || number >= lanes {
-                check.diagnostics.push(sema_error("E0965", expr_span(index), "lane {number} is out of range for `{lane}` ({lanes} lanes)", "the valid lanes for `{lane}` are 0 through {lanes - 1}", "use a lane index between 0 and {lanes - 1}"))
+                check.diagnostics.push(sema_error("E0965", ast_over_expr_span(tables, check.tables_own, index), "lane {number} is out of range for `{lane}` ({lanes} lanes)", "the valid lanes for `{lane}` are 0 through {lanes - 1}", "use a lane index between 0 and {lanes - 1}"))
                 return None
             }
         }
-        lane_array: sema_expression_field_checked(checked_base, "lanes", span, None, environment, program, ^check.scopes, ^check.context, ^check.diagnostics) ?? return None
+        lane_array: sema_expression_field_checked(tables, check.tables_own, checked_base, "lanes", span, None, environment, program, ^check.scopes, ^check.context, ^check.diagnostics) ?? return None
         base_ty = lane_array.ty
         checked_base = lane_array
     }
@@ -1210,7 +1318,7 @@ sema_expression_index_inner: fn(base: Expr, index: Expr, ast_kind: IndexKind, re
                     result_ty = Val(Type.List{element: element})
                 }
                 else -> {
-                    if !sema_expression_integer_index(checked_index, expr_span(index), ^check.diagnostics) {
+                    if !sema_expression_integer_index(checked_index, ast_over_expr_span(tables, check.tables_own, index), ^check.diagnostics) {
                         return None
                     }
                     result_ty = Val(element)
@@ -1218,7 +1326,7 @@ sema_expression_index_inner: fn(base: Expr, index: Expr, ast_kind: IndexKind, re
             }
         }
         .FixedList(element, len) -> {
-            if !sema_expression_integer_index(checked_index, expr_span(index), ^check.diagnostics) {
+            if !sema_expression_integer_index(checked_index, ast_over_expr_span(tables, check.tables_own, index), ^check.diagnostics) {
                 return None
             }
             // `[T#N]` with `N` a number parameter in scope (`Inline: struct<N:
@@ -1226,30 +1334,30 @@ sema_expression_index_inner: fn(base: Expr, index: Expr, ast_kind: IndexKind, re
             // runtime bounds check that IR builds per instance.
             if len == .Symbol(_, name) && sema_expression_number_param(check.context.generic_params, name) {
                 if index_bounds == .Val(bounds) && bounds.lo < 0 {
-                    check.diagnostics.push(sema_error("E0965", expr_span(index), "index {bounds.lo} is out of range for a fixed-size list", "the valid indexes for `[T#{name}]` are 0 through {name}-1", "use an index of 0 or more"))
+                    check.diagnostics.push(sema_error("E0965", ast_over_expr_span(tables, check.tables_own, index), "index {bounds.lo} is out of range for a fixed-size list", "the valid indexes for `[T#{name}]` are 0 through {name}-1", "use an index of 0 or more"))
                     return None
                 }
                 resolved_kind = IndexKind.List
             } else {
                 length: measure_literal_value(len) ?? {
-                    check.diagnostics.push(sema_error("E0965", expr_span(index), "a fixed-list length is not a checked integer measure", "fixed indexing needs a concrete list length", "use a literal fixed-list length"))
+                    check.diagnostics.push(sema_error("E0965", ast_over_expr_span(tables, check.tables_own, index), "a fixed-list length is not a checked integer measure", "fixed indexing needs a concrete list length", "use a literal fixed-list length"))
                     return None
                 }
                 if index_bounds == {
                     .Val(bounds) -> {
                         if bounds.lo < 0 || bounds.hi >= length {
-                            check.diagnostics.push(sema_error("E0965", expr_span(index), "index {if bounds.lo < 0 { bounds.lo } else { bounds.hi }} is out of range for a fixed-size list of {length} elements", "the valid indexes for `[T#N]` are 0 through N-1", "use an index between 0 and {length - 1}"))
+                            check.diagnostics.push(sema_error("E0965", ast_over_expr_span(tables, check.tables_own, index), "index {if bounds.lo < 0 { bounds.lo } else { bounds.hi }} is out of range for a fixed-size list of {length} elements", "the valid indexes for `[T#N]` are 0 through N-1", "use an index between 0 and {length - 1}"))
                             return None
                         }
                         resolved_kind = IndexKind.FixedListProof
                         // The claim is the whole `base[index]`, as the source shows it.
-                        check.context.index_proofs.push(TIndexProof{span: Span{start: expr_span(base).start, end: span.end}, lo: bounds.lo, hi: bounds.hi, len: length})
+                        check.context.index_proofs.push(TIndexProof{span: Span{start: ast_over_expr_span(tables, check.tables_own, base).start, end: span.end}, lo: bounds.lo, hi: bounds.hi, len: length})
                     }
                     .None -> {
                         resolved_kind = if ast_kind == IndexKind.FixedListProof { IndexKind.FixedListProof } else { IndexKind.List }
                         if derived_range == .Val(range) && range.lo >= 0 && range.hi < length {
                             resolved_kind = IndexKind.FixedListProof
-                            check.context.index_proofs.push(TIndexProof{span: Span{start: expr_span(base).start, end: span.end}, lo: range.lo, hi: range.hi, len: length})
+                            check.context.index_proofs.push(TIndexProof{span: Span{start: ast_over_expr_span(tables, check.tables_own, base).start, end: span.end}, lo: range.lo, hi: range.hi, len: length})
                         }
                     }
                 }
@@ -1272,7 +1380,7 @@ sema_expression_index_inner: fn(base: Expr, index: Expr, ast_kind: IndexKind, re
                         return sema_expr_expected_owned(subrange, expected, environment, program, ^check.diagnostics)
                     }
                 }
-                if !sema_expression_integer_index(checked_index, expr_span(index), ^check.diagnostics) {
+                if !sema_expression_integer_index(checked_index, ast_over_expr_span(tables, check.tables_own, index), ^check.diagnostics) {
                     return None
                 }
                 resolved_kind = IndexKind.List
@@ -1283,7 +1391,7 @@ sema_expression_index_inner: fn(base: Expr, index: Expr, ast_kind: IndexKind, re
             if slots_parts(base_ty) == .Val(store) {
                 id_type: Type.Apply{name: "ID", args: [Type]{store.element}}
                 if !type_identity_equal(checked_index.ty, id_type) {
-                    check.diagnostics.push(sema_error("E0112", expr_span(index), "`Slots` indexes need a matching `ID<T>`, not {sema_type_show(checked_index.ty)}", "a slot is only reached through the `ID<T>` its own `.add()` returned", "index with the `ID<T>` handle from `.add(...)`"))
+                    check.diagnostics.push(sema_error("E0112", ast_over_expr_span(tables, check.tables_own, index), "`Slots` indexes need a matching `ID<T>`, not {sema_type_show(checked_index.ty)}", "a slot is only reached through the `ID<T>` its own `.add()` returned", "index with the `ID<T>` handle from `.add(...)`"))
                     return None
                 }
                 location: sema_expression_panic_location(environment, program, check.scopes, span)
@@ -1294,7 +1402,7 @@ sema_expression_index_inner: fn(base: Expr, index: Expr, ast_kind: IndexKind, re
             // assignment place, writes) the row its own `Row<T>` names: the
             // table's row list indexed by the handle's 4-byte slot.
             if args.len() == 1 && sema_expression_rows_type(name, "Rows", program, environment, ^check) {
-                return sema_expression_rows_index(checked_base, checked_index, args[0], expr_span(index), span, expected, program, environment, ^check)
+                return sema_expression_rows_index(tables, checked_base, checked_index, args[0], ast_over_expr_span(tables, check.tables_own, index), span, expected, program, environment, ^check)
             }
         }
         .String -> {
@@ -1306,8 +1414,12 @@ sema_expression_index_inner: fn(base: Expr, index: Expr, ast_kind: IndexKind, re
     // A type with an `Index` impl reads `base[key]` as its `get(key)`, and a
     // key it has no value for stops the program like a missing map key.
     if result_ty == None && sema_expression_index_hook(program, environment, check, base_ty, OWNED_ROLE_INDEX) {
-        read: Expr.OrFallback{value: sema_expression_index_hook_call(base, sema_expression_index_hook_method(OWNED_ROLE_INDEX), [Expr]{index}, span), fallback: OrFallback.Value{value: Expr.Call{call: Call{name: "panic", name_span: span, type_args: [Type]{}, args: [CallArg]{sema_expression_index_hook_arg(Expr.Str{parts: [StrPart]{StrPart.Lit{text: "index miss"}}, span: span, id: AST_NODE_GENERATED})}}, id: AST_NODE_GENERATED}}, is_option: false, span: span, id: AST_NODE_GENERATED}
-        return sema_check_expression(read, expected, program, environment, ^check)
+        // copy: the index read keeps its base; the hook call owns its receiver.
+        hook_read: sema_expression_index_hook_call(tables, base.copy(), sema_expression_index_hook_method(OWNED_ROLE_INDEX), [Expr]{index}, span, ^check)
+        miss_text: ast_add_expr_str(^check.tables_own, [StrPart]{StrPart.Lit{text: "index miss"}}, span, AST_NODE_GENERATED)
+        panic_call: ast_add_expr_call(^check.tables_own, Call{name: "panic", name_span: span, type_args: [Type]{}, args: [CallArg]{sema_expression_index_hook_arg(tables, check.tables_own, miss_text)}}, AST_NODE_GENERATED)
+        read: ast_add_expr_or_fallback(^check.tables_own, hook_read, OrFallback.Value{value: panic_call}, false, span, AST_NODE_GENERATED)
+        return sema_check_expression(tables, read, expected, program, environment, ^check)
     }
     if result_ty == None {
         // An iterator has no positions: it yields its items once, in order.
@@ -1441,21 +1553,25 @@ sema_expression_index_hook_method: fn(role: String) -> String {
 }
 
 // `receiver.method(args…)`, a generated hook call.
-sema_expression_index_hook_call: fn(receiver: Expr, method: String, args: [Expr], span: Span) -> Expr {
-    call_args: [loop value in args { sema_expression_index_hook_arg(value) }]
-    Expr.MethodCall{receiver: receiver, method: method, method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: call_args, id: AST_NODE_GENERATED}
+sema_expression_index_hook_call: fn(tables: ASTTables, receiver: ^^ExprNode, method: ^^String, args: [ExprNode], span: Span, check: ^SemaBodyCheck) -> ExprNode {
+    call_args: [loop value in args { sema_expression_index_hook_arg(tables, check.tables_own, value) }]
+    ast_add_expr_method_call(^check.tables_own, receiver, method, span, [Type]{}, [Type]{}, call_args, AST_NODE_GENERATED)
 }
 
-sema_expression_index_hook_arg: fn(value: Expr) -> CallArg {
-    CallArg{convention: AccessConvention.Read, expr: value, span: expr_span(value), flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
+sema_expression_index_hook_arg: fn(tables: ASTTables, own: ASTTables, value: ExprNode) -> CallArg {
+    CallArg{convention: AccessConvention.Read, expr: value, span: ast_over_expr_span(tables, own, value), flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
 }
 
 // An index whose type is its own: a name or a literal that writes its type.
-sema_expression_index_self_typed: fn(index: Expr) -> Bool {
-    if index == {
-        .Ident(_, _, _) | .StructLit(_, _, _, _, _, _, _, _) -> true
-        .TypedLit(head, _, _, _) -> head != None
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
+sema_expression_index_self_typed: fn(tables: ASTTables, own: ASTTables, index: ExprNode) -> Bool {
+    if ast_over_expr_kind(tables, own, index) == {
+        .Ident | .StructLit -> true
+        .TypedLit -> {
+            typed_lit_view: ast_over_expr_typed_lit(tables, own, index)
+            head: typed_lit_view.head
+            head != None
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
     }
 }
 
@@ -1475,7 +1591,7 @@ sema_expression_rows_type: fn(name: String, kind: String, program: SemaProgramTa
 
 // `table[row]` on a `Rows<T>` (`element` is T): the table's row list indexed
 // by the handle's slot. A handle of another row type is E0112.
-sema_expression_rows_index: fn(table: TExpr, row: TExpr, element: Type, row_span: Span, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_expression_rows_index: fn(tables: ASTTables, table: TExpr, row: TExpr, element: Type, row_span: Span, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     ^handle: Type?{None}
     if sema_expr_unwrap_tag(row.ty) == .Apply(row_name, row_args) {
         if row_args.len() == 1 && sema_expression_rows_type(row_name, "Row", program, environment, ^check) {
@@ -1484,8 +1600,8 @@ sema_expression_rows_index: fn(table: TExpr, row: TExpr, element: Type, row_span
     }
     if handle == .Val(handled) {
         if type_identity_equal(handled, element) {
-            rows: sema_expression_field_checked(table, "__rows", span, None, environment, program, ^check.scopes, ^check.context, ^check.diagnostics) ?? return None
-            slot: sema_expression_field_checked(row, "__slot", row_span, None, environment, program, ^check.scopes, ^check.context, ^check.diagnostics) ?? return None
+            rows: sema_expression_field_checked(tables, check.tables_own, table, "__rows", span, None, environment, program, ^check.scopes, ^check.context, ^check.diagnostics) ?? return None
+            slot: sema_expression_field_checked(tables, check.tables_own, row, "__slot", row_span, None, environment, program, ^check.scopes, ^check.context, ^check.diagnostics) ?? return None
             position: sema_expr_numeric_conversion(slot, Type.Int, row_span, sema_source_line_at(environment.source_segments, row_span) ?? 0) ?? return None
             kind: sema_expression_index_kind(IndexKind.List, rows.ty)
             value: sema_tree_node(element, TExprKind.Index{base: rows, index: position, kind: kind, access: AccessConvention.Read, checked_call: None, location: sema_expression_panic_location(environment, program, check.scopes, span)}, span)
@@ -1498,12 +1614,12 @@ sema_expression_rows_index: fn(table: TExpr, row: TExpr, element: Type, row_span
     None
 }
 
-sema_expression_slice: fn(base: Expr, start: Expr, end: Expr, range: Expr?, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    checked_base: sema_check_expression(base, None, program, environment, ^check) ?? return None
+sema_expression_slice: fn(tables: ASTTables, base: ExprNode, start: ExprNode, end: ExprNode, range: ExprNode?, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    checked_base: sema_check_expression(tables, base, None, program, environment, ^check) ?? return None
     if is_compute_tensor_family(checked_base.ty) && range == .Val(tensor_range) {
-        range_checked: sema_check_expression(tensor_range, Val(Type.Named{name: "Range"}), program, environment, ^check) ?? return None
+        range_checked: sema_check_expression(tables, tensor_range, Val(Type.Named{name: "Range"}), program, environment, ^check) ?? return None
         if range_checked.ty != (Type.Named{name: "Range"}) { return None }
-        window: sema_call_compute_tensor_window(base, checked_base, range_checked, span, program, environment, ^check) ?? return None
+        window: sema_call_compute_tensor_window(tables, base, checked_base, range_checked, span, program, environment, ^check) ?? return None
         return sema_expr_expected(window, expected, environment, program, ^check.diagnostics)
     }
     // L0501: an owned slice taken inside a loop copies on every pass; a `View`
@@ -1517,7 +1633,7 @@ sema_expression_slice: fn(base: Expr, start: Expr, end: Expr, range: Expr?, span
     ^checked_end: TExpr?{None}
     if range == {
         .Val(range_expr) -> {
-            range_checked: sema_check_expression(range_expr, Val(Type.Named{name: "Range"}), program, environment, ^check) ?? return None
+            range_checked: sema_check_expression(tables, range_expr, Val(Type.Named{name: "Range"}), program, environment, ^check) ?? return None
             if range_checked.ty != (Type.Named{name: "Range"}) { return None }
             range_value = Val(range_checked)
             if sema_expr_unwrap_tag(checked_base.ty) == {
@@ -1530,8 +1646,8 @@ sema_expression_slice: fn(base: Expr, start: Expr, end: Expr, range: Expr?, span
             }
         }
         .None -> {
-            start_checked: sema_check_expression(start, Val(Type.Int), program, environment, ^check) ?? return None
-            end_checked: sema_check_expression(end, Val(Type.Int), program, environment, ^check) ?? return None
+            start_checked: sema_check_expression(tables, start, Val(Type.Int), program, environment, ^check) ?? return None
+            end_checked: sema_check_expression(tables, end, Val(Type.Int), program, environment, ^check) ?? return None
             if !sema_expr_is_integer(start_checked.ty) || !sema_expr_is_integer(end_checked.ty) {
                 return None
             }

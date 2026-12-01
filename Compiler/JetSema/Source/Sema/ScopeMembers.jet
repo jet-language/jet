@@ -2,7 +2,6 @@ use jet_foundation.[
     ASTTables,
     CORE_FORMAT_NAMES,
     Diagnostic,
-    Expr,
     ExprNode,
     Item,
     MARKER_RENAME,
@@ -11,13 +10,42 @@ use jet_foundation.[
     MarkerDeclParam,
     Program,
     Span,
-    Stmt,
     TAppliedRule,
     TAppliedRuleArgumentMenu,
     TAppliedRuleCatalog,
     Type,
-    ast_expr,
     ast_visit_statement,
+    StmtNode,
+    ast_expr_call,
+    ast_expr_bool,
+    ast_expr_enum_lit,
+    ast_expr_field,
+    ast_expr_ident,
+    ast_expr_kind,
+    ast_expr_list_lit,
+    ast_expr_method_call,
+    ast_expr_paren,
+    ast_expr_str,
+    ast_stmt_assume_det,
+    ast_stmt_authority_scope,
+    ast_stmt_comptime_block,
+    ast_stmt_context_block,
+    ast_stmt_counted_loop,
+    ast_stmt_for,
+    ast_stmt_impure,
+    ast_stmt_kind,
+    ast_stmt_layout,
+    ast_stmt_live,
+    ast_stmt_loop,
+    ast_stmt_policy,
+    ast_stmt_reactive,
+    ast_stmt_region,
+    ast_stmt_scope_member,
+    ast_stmt_switch,
+    ast_stmt_task_group,
+    ast_stmt_transact,
+    ast_stmt_unsafe,
+    ast_stmt_while,
 ]
 
 SemaScopeMembersMarkerRule: struct {
@@ -67,53 +95,49 @@ sema_scope_members_append_name: fn(values: ^[String], name: String) {
     values.push(name.copy())
 }
 
-sema_scope_members_site_name: fn(value: Expr) -> String? {
-    if value == {
-        .Ident(name, _, _) -> {
-            if name.starts_with(".") { return Val(name.slice(1, name.len())) }
-            return Val(name)
-        }
-        .Field(_, name, _, _) -> return Val(name)
-        .EnumLit(_, name, _, _, _, _, _) -> return Val(name)
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> return None
+sema_scope_members_site_name: fn(tables: ASTTables, value: ExprNode) -> String? {
+    kind: ast_expr_kind(tables, value)
+    if kind == .Ident {
+        name: ast_expr_ident(tables, value).name
+        if name.starts_with(".") { return Val(name.slice(1, name.len())) }
+        return Val(name)
     }
+    if kind == .Field { return Val(ast_expr_field(tables, value).member) }
+    if kind == .EnumLit { return Val(ast_expr_enum_lit(tables, value).variant) }
+    None
 }
 
 sema_scope_members_site_is_known: fn(name: String) -> Bool {
     name == "Package" || name == "File" || name == "Module" || name == "Function" || name == "Method" || name == "Block" || name == "Statement" || name == "Expression" || name == "Type" || name == "Impl" || name == "Trait" || name == "Declaration" || name == "Constant" || name == "Field" || name == "Variant" || name == "Parameter" || name == "Test" || name == "Operation" || name == "Text" || name == "Arm" || name == "TypeUse" || name == "FunctionType"
 }
 
-sema_scope_members_declared_sites: fn(declaration: MarkerDecl) -> [String]? {
+// The `$sites` a marker declaration names; `tables` are the AST tables of the
+// module that declares it.
+sema_scope_members_declared_sites: fn(tables: ASTTables, declaration: MarkerDecl) -> [String]? {
     ^found: false
     loop parameter_index in 0..<declaration.params.len() {
         if declaration.params[parameter_index].name != "$sites" { skip }
         found = true
         value: declaration.params[parameter_index].value ?? return None
-        if value == {
-            .ListLit(values, _, _) -> {
-                ^sites: [String]{}
-                loop item in values {
-                    site: sema_scope_members_site_name(item) ?? return None
-                    if !sema_scope_members_site_is_known(site) { return None }
-                    sema_scope_members_append_name(^sites, site)
-                }
-                return Val(sites)
-            }
-            .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> return None
+        if ast_expr_kind(tables, value) != .ListLit { return None }
+        ^sites: [String]{}
+        loop item in ast_expr_list_lit(tables, value).elements {
+            site: sema_scope_members_site_name(tables, item) ?? return None
+            if !sema_scope_members_site_is_known(site) { return None }
+            sema_scope_members_append_name(^sites, site)
         }
+        return Val(sites)
     }
     if found { return None }
     None
 }
 
-sema_scope_members_declared_repeatable: fn(declaration: MarkerDecl) -> Bool? {
+sema_scope_members_declared_repeatable: fn(tables: ASTTables, declaration: MarkerDecl) -> Bool? {
     loop parameter_index in 0..<declaration.params.len() {
         if declaration.params[parameter_index].name != "$repeatable" { skip }
         value: declaration.params[parameter_index].value ?? return None
-        if value == {
-            .Bool(repeatable, _, _) -> return Val(repeatable)
-            .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> return None
-        }
+        if ast_expr_kind(tables, value) != .Bool { return None }
+        return Val(ast_expr_bool(tables, value).value)
     }
     Val(false)
 }
@@ -126,11 +150,13 @@ sema_scope_members_first_parameter_is_type: fn(declaration: MarkerDecl) -> Bool 
     false
 }
 
-sema_scope_members_registry_add_declaration: fn(registry: ^SemaScopeMembersMarkerRegistry, declaration: MarkerDecl) -> Bool {
-    sema_scope_members_registry_add_identity(^registry, declaration, None, None)
+sema_scope_members_registry_add_declaration: fn(registry: ^SemaScopeMembersMarkerRegistry, tables: ASTTables, declaration: MarkerDecl) -> Bool {
+    sema_scope_members_registry_add_identity(^registry, tables, declaration, None, None)
 }
 
-sema_scope_members_registry_add_identity: fn(registry: ^SemaScopeMembersMarkerRegistry, declaration: MarkerDecl, identity: ModuleID?, span: Span?) -> Bool {
+// Registers `declaration`, read through `tables`, the AST tables of the
+// module that declares it.
+sema_scope_members_registry_add_identity: fn(registry: ^SemaScopeMembersMarkerRegistry, tables: ASTTables, declaration: MarkerDecl, identity: ModuleID?, span: Span?) -> Bool {
     loop existing in registry.marker_rules {
         if existing.name == declaration.name && existing.declaration_module == identity && existing.declaration_span == span {
             return identity != None
@@ -152,8 +178,8 @@ sema_scope_members_registry_add_identity: fn(registry: ^SemaScopeMembersMarkerRe
         sema_scope_members_append_name(^registry.known_marker_names, declaration.name)
         return true
     }
-    sites: sema_scope_members_declared_sites(declaration) ?? return false
-    repeatable: sema_scope_members_declared_repeatable(declaration) ?? return false
+    sites: sema_scope_members_declared_sites(tables, declaration) ?? return false
+    repeatable: sema_scope_members_declared_repeatable(tables, declaration) ?? return false
     registry.marker_rules.push(
         SemaScopeMembersMarkerRule{
             name: declaration.name,
@@ -179,7 +205,7 @@ sema_scope_members_registry_add_identity: fn(registry: ^SemaScopeMembersMarkerRe
 
 sema_scope_members_registry_add_program: fn(registry: ^SemaScopeMembersMarkerRegistry, program: Program) -> Bool {
     loop declaration in sema_marker_module_declarations(program.items, "", false) {
-        if !sema_scope_members_registry_add_declaration(^registry, declaration) { return false }
+        if !sema_scope_members_registry_add_declaration(^registry, program.tables, declaration) { return false }
     }
     true
 }
@@ -231,8 +257,8 @@ sema_scope_members_build_marker_registry: fn(graph: SemaRegistrationGraph, modul
         }
     }
     if !current_module_found { return None }
-    loop declaration in sema_marker_module_visible_declarations(graph, module_identity) {
-        if !sema_scope_members_registry_add_declaration(^registry, declaration) { return None }
+    loop row in sema_marker_module_visible_declarations(graph, module_identity) {
+        if !sema_scope_members_registry_add_declaration(^registry, graph.modules[row.module_index].program.tables, row.declaration) { return None }
     }
     // A group's members may have the same written name as caller-local rows.
     // Their canonical identity selects the declaration, never that name.
@@ -242,8 +268,9 @@ sema_scope_members_build_marker_registry: fn(graph: SemaRegistrationGraph, modul
         if marker.declaration_module == None { skip }
         resolved: sema_marker_module_resolve_application(graph, module_identity, marker)
         ^declaration: resolved.declaration ?? skip
+        declaring_index: sema_registration_module_index(graph, resolved.declaring_module_identity) ?? return None
         declaration.name = marker.name
-        if !sema_scope_members_registry_add_identity(^registry, declaration, marker.declaration_module, marker.declaration_span) {
+        if !sema_scope_members_registry_add_identity(^registry, graph.modules[declaring_index].program.tables, declaration, marker.declaration_module, marker.declaration_span) {
             return None
         }
     }
@@ -264,7 +291,8 @@ sema_scope_members_add_format_names: fn(names: ^[String], graph: SemaRegistratio
                 loop block in definition.trait_impls {
                     if block.trait_name != "Format" { skip }
                     loop constant in block.constants {
-                        if constant.name == "name" && constant.value == .Str(parts, _, _) {
+                        if constant.name == "name" && ast_expr_kind(row.program.tables, constant.value) == .Str {
+                            parts: ast_expr_str(row.program.tables, constant.value).parts
                             if parts.len() == 1 && parts[0] == .Lit(text) {
                                 sema_scope_members_append_name(^names, text)
                             }
@@ -327,30 +355,30 @@ sema_scope_members_check: fn(tables: ASTTables, items: [Item], has_scope_member:
     if !has_scope_member { return diagnostics }
     loop item in items {
         if item == {
-            .Test(test) -> { sema_scope_members_check_marker_body("Test", test.body, ^diagnostics) }
-            .Func(function) -> { sema_scope_members_walk(function.body, false, ^diagnostics) }
+            .Test(test) -> { sema_scope_members_check_marker_body(tables, "Test", test.body, ^diagnostics) }
+            .Func(function) -> { sema_scope_members_walk(tables, function.body, false, ^diagnostics) }
             .Impl(implementation) -> {
                 loop method in implementation.methods {
-                    sema_scope_members_walk(method.body, false, ^diagnostics)
+                    sema_scope_members_walk(tables, method.body, false, ^diagnostics)
                 }
             }
             .Struct(definition) -> {
                 loop method in definition.methods {
-                    sema_scope_members_walk(method.body, false, ^diagnostics)
+                    sema_scope_members_walk(tables, method.body, false, ^diagnostics)
                 }
                 loop implementation in definition.trait_impls {
                     loop method in implementation.methods {
-                        sema_scope_members_walk(method.body, false, ^diagnostics)
+                        sema_scope_members_walk(tables, method.body, false, ^diagnostics)
                     }
                 }
             }
             .Enum(definition) -> {
                 loop method in definition.methods {
-                    sema_scope_members_walk(method.body, false, ^diagnostics)
+                    sema_scope_members_walk(tables, method.body, false, ^diagnostics)
                 }
                 loop implementation in definition.trait_impls {
                     loop method in implementation.methods {
-                        sema_scope_members_walk(method.body, false, ^diagnostics)
+                        sema_scope_members_walk(tables, method.body, false, ^diagnostics)
                     }
                 }
             }
@@ -368,7 +396,7 @@ sema_scope_members_check_assertionless_tests: fn(tables: ASTTables, items: [Item
         if item == .Test(test) {
             ^found: false
             loop statement in test.body {
-                ast_visit_statement(tables, statement, fn(expression: ExprNode) { sema_scope_members_note_assertion(tables, ^found, expression) }, true)
+                ast_visit_statement(tables, tables, statement, fn(expression: ExprNode) { sema_scope_members_note_assertion(tables, ^found, expression) }, true)
             }
             if !found {
                 diagnostics.push(sema_lint("L2901", test.span, "This #Test block has no assertions.", "A test with no assertions cannot find bugs because it always passes.", "Add at least one assertion, or remove the test if it only exercises compilation."))
@@ -378,36 +406,54 @@ sema_scope_members_check_assertionless_tests: fn(tables: ASTTables, items: [Item
 }
 
 sema_scope_members_note_assertion: fn(tables: ASTTables, found: ^Bool, expression: ExprNode) {
-    if ast_expr(tables, expression) == {
-        .Call(call, _) -> {
+    if ast_expr_kind(tables, expression) == {
+        .Call -> {
+            call_view: ast_expr_call(tables, expression)
+            call: call_view.call
             if call.name == "assert" || call.name == "assert_eq" { found = true }
         }
-        .MethodCall(receiver, method, _, _, _, _, _) -> {
-            if method == "snapshot" && sema_scope_members_is_expect_call(receiver) { found = true }
+        .MethodCall -> {
+            method_call_view: ast_expr_method_call(tables, expression)
+            receiver: method_call_view.receiver
+            method: method_call_view.method
+            if method == "snapshot" && sema_scope_members_is_expect_call(tables, receiver) { found = true }
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
     }
 }
 
-sema_scope_members_is_expect_call: fn(expression: Expr) -> Bool {
-    if expression == {
-        .Call(call, _) -> call.name == "expect"
-        .Paren(inner, _, _) -> sema_scope_members_is_expect_call(inner)
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
+sema_scope_members_is_expect_call: fn(tables: ASTTables, expression: ExprNode) -> Bool {
+    if ast_expr_kind(tables, expression) == {
+        .Call -> {
+            call_view: ast_expr_call(tables, expression)
+            call: call_view.call
+            call.name == "expect"
+        }
+        .Paren -> {
+            paren_view: ast_expr_paren(tables, expression)
+            inner: paren_view.value
+            sema_scope_members_is_expect_call(tables, inner)
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
     }
 }
 
 // Each direct-child member is validated against the marker's vocabulary;
 // anything deeper is nested.
-sema_scope_members_check_marker_body: fn(marker: String, body: [Stmt], diagnostics: ^[Diagnostic]) {
+sema_scope_members_check_marker_body: fn(tables: ASTTables, marker: String, body: [StmtNode], diagnostics: ^[Diagnostic]) {
     loop (index, statement) in body {
-        if statement == .ScopeMember(name, _, _, _, member_body, dsl, dot_span, _) {
+        if ast_stmt_kind(tables, statement) == .ScopeMember {
+            scope_member_view: ast_stmt_scope_member(tables, statement)
+            name: scope_member_view.name.move()
+            member_body: scope_member_view.body.move()
+            dsl: scope_member_view.dsl
+            dot_span: scope_member_view.dot_span
             if dsl { skip }
             sema_scope_members_validate_member(marker, name, index == 0, dot_span, ^diagnostics)
-            sema_scope_members_walk(member_body, true, ^diagnostics)
+            sema_scope_members_walk(tables, member_body, true, ^diagnostics)
             skip
         }
-        sema_scope_members_walk_children(statement, true, ^diagnostics)
+        sema_scope_members_walk_children(tables, statement, true, ^diagnostics)
     }
 }
 
@@ -438,31 +484,126 @@ sema_scope_members_validate_member: fn(marker: String, name: String, is_first: B
 
 // Nested dot members (nested = true, E0618) or all of them (E0615): every dot
 // member anywhere in `body`, through control blocks and member bodies.
-sema_scope_members_walk: fn(body: [Stmt], nested: Bool, diagnostics: ^[Diagnostic]) {
+sema_scope_members_walk: fn(tables: ASTTables, body: [StmtNode], nested: Bool, diagnostics: ^[Diagnostic]) {
     loop statement in body {
-        if statement == .ScopeMember(name, _, _, _, member_body, dsl, dot_span, _) {
+        if ast_stmt_kind(tables, statement) == .ScopeMember {
+            scope_member_view: ast_stmt_scope_member(tables, statement)
+            name: scope_member_view.name.move()
+            member_body: scope_member_view.body.move()
+            dsl: scope_member_view.dsl
+            dot_span: scope_member_view.dot_span
             if !dsl {
                 diagnostic: if nested { sema_error("E0618", dot_span, "scope members can't be nested", "each `.{name}`-style member is a top-level region of the block; nesting one inside another member or a control block has no meaning", "move `.{name} {{ … }}` out to the top level of the block") } else { sema_error("E0615", dot_span, "`.{name}` only works inside a marker block that declares it", "a leading-dot member statement resolves against the enclosing applied rule's vocabulary — here there is no such block", "move it inside a `#Test(\"…\") {{ … }}` block, or write an ordinary statement") }
                 diagnostics.push(diagnostic)
             }
-            sema_scope_members_walk(member_body, nested, ^diagnostics)
+            sema_scope_members_walk(tables, member_body, nested, ^diagnostics)
             skip
         }
-        sema_scope_members_walk_children(statement, nested, ^diagnostics)
+        sema_scope_members_walk_children(tables, statement, nested, ^diagnostics)
     }
 }
 
 // Walks every statement block a statement carries, in place (arms in order,
 // then the else body).
-sema_scope_members_walk_children: fn(statement: Stmt, nested: Bool, diagnostics: ^[Diagnostic]) {
-    if statement == {
-        .Switch(_, arms, else_body, _) -> {
-            loop arm in arms { sema_scope_members_walk(arm.body, nested, ^diagnostics) }
-            if else_body == .Val(body) { sema_scope_members_walk(body, nested, ^diagnostics) }
+sema_scope_members_walk_children: fn(tables: ASTTables, statement: StmtNode, nested: Bool, diagnostics: ^[Diagnostic]) {
+    if ast_stmt_kind(tables, statement) == {
+        .Switch -> {
+            switch_view: ast_stmt_switch(tables, statement)
+            arms: switch_view.arms
+            else_body: switch_view.else_body
+            loop arm in arms { sema_scope_members_walk(tables, arm.body, nested, ^diagnostics) }
+            if else_body == .Val(body) { sema_scope_members_walk(tables, body, nested, ^diagnostics) }
         }
-        .While(_, body, _, _, _) | .For(_, _, _, _, body, _, _, _, _) | .Loop(body, _, _, _) | .CountedLoop(_, _, _, body, _, _, _) | .Unsafe(_, _, body, _) | .Impure(_, _, body, _) | .Reactive(body, _) | .Region(_, _, body, _) | .Policy(_, body, _) | .TaskGroup(_, _, _, body, _) | .Layout(_, _, body, _) | .AuthorityScope(_, _, _, body, _) | .ComptimeBlock(body, _, _) | .ContextBlock(_, body, _) | .Live(body, _) | .AssumeDet(_, _, body, _) | .Transact(_, _, body, _, _) | .ScopeMember(_, _, _, _, body, _, _, _) -> {
-            sema_scope_members_walk(body, nested, ^diagnostics)
+        .While -> {
+            while_view: ast_stmt_while(tables, statement)
+            body: while_view.body
+            sema_scope_members_walk(tables, body, nested, ^diagnostics)
         }
-        .Expr(_) | .Val(_) | .Assign(_, _, _, _) | .Return(_, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .Shield(_, _) | .Defer(_, _) | .Switched(_, _, _) | .ComptimeIf(_, _, _, _, _, _) | .ComptimeSwitch(_, _, _, _) | .Yield(_, _) | .DeferClose(_, _) -> {}
+        .For -> {
+            for_view: ast_stmt_for(tables, statement)
+            body: for_view.body
+            sema_scope_members_walk(tables, body, nested, ^diagnostics)
+        }
+        .Loop -> {
+            loop_view: ast_stmt_loop(tables, statement)
+            body: loop_view.body
+            sema_scope_members_walk(tables, body, nested, ^diagnostics)
+        }
+        .CountedLoop -> {
+            counted_loop_view: ast_stmt_counted_loop(tables, statement)
+            body: counted_loop_view.body
+            sema_scope_members_walk(tables, body, nested, ^diagnostics)
+        }
+        .Unsafe -> {
+            unsafe_view: ast_stmt_unsafe(tables, statement)
+            body: unsafe_view.body
+            sema_scope_members_walk(tables, body, nested, ^diagnostics)
+        }
+        .Impure -> {
+            impure_view: ast_stmt_impure(tables, statement)
+            body: impure_view.body
+            sema_scope_members_walk(tables, body, nested, ^diagnostics)
+        }
+        .Reactive -> {
+            reactive_view: ast_stmt_reactive(tables, statement)
+            body: reactive_view.body
+            sema_scope_members_walk(tables, body, nested, ^diagnostics)
+        }
+        .Region -> {
+            region_view: ast_stmt_region(tables, statement)
+            body: region_view.body
+            sema_scope_members_walk(tables, body, nested, ^diagnostics)
+        }
+        .Policy -> {
+            policy_view: ast_stmt_policy(tables, statement)
+            body: policy_view.body
+            sema_scope_members_walk(tables, body, nested, ^diagnostics)
+        }
+        .TaskGroup -> {
+            task_group_view: ast_stmt_task_group(tables, statement)
+            body: task_group_view.body
+            sema_scope_members_walk(tables, body, nested, ^diagnostics)
+        }
+        .Layout -> {
+            layout_view: ast_stmt_layout(tables, statement)
+            body: layout_view.body
+            sema_scope_members_walk(tables, body, nested, ^diagnostics)
+        }
+        .AuthorityScope -> {
+            authority_scope_view: ast_stmt_authority_scope(tables, statement)
+            body: authority_scope_view.body
+            sema_scope_members_walk(tables, body, nested, ^diagnostics)
+        }
+        .ComptimeBlock -> {
+            comptime_block_view: ast_stmt_comptime_block(tables, statement)
+            body: comptime_block_view.body
+            sema_scope_members_walk(tables, body, nested, ^diagnostics)
+        }
+        .ContextBlock -> {
+            context_block_view: ast_stmt_context_block(tables, statement)
+            body: context_block_view.body
+            sema_scope_members_walk(tables, body, nested, ^diagnostics)
+        }
+        .Live -> {
+            live_view: ast_stmt_live(tables, statement)
+            body: live_view.body
+            sema_scope_members_walk(tables, body, nested, ^diagnostics)
+        }
+        .AssumeDet -> {
+            assume_det_view: ast_stmt_assume_det(tables, statement)
+            body: assume_det_view.body
+            sema_scope_members_walk(tables, body, nested, ^diagnostics)
+        }
+        .Transact -> {
+            transact_view: ast_stmt_transact(tables, statement)
+            body: transact_view.body
+            sema_scope_members_walk(tables, body, nested, ^diagnostics)
+        }
+        .ScopeMember -> {
+            scope_member_view: ast_stmt_scope_member(tables, statement)
+            body: scope_member_view.body
+            sema_scope_members_walk(tables, body, nested, ^diagnostics)
+        }
+        .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Shield | .Defer | .Switched | .ComptimeIf | .ComptimeSwitch | .Yield | .DeferClose -> {}
     }
 }
