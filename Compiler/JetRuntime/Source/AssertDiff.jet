@@ -139,7 +139,7 @@ rt_assert_diagram: fn(line: I64, count: I64, cols: I64, texts: I64) -> I64 {
         row -= I64{1}
     }
     jet_rt_free_8(buf, buf_bytes)
-    rt_text_finish(builder)
+    builder
 }
 
 assert_diff_push_quoted_slice: fn(builder: I64, data_value: I64, start: I64, length: I64) {
@@ -347,8 +347,9 @@ assert_diff_unified_push_line: fn(builder: I64, prefix_byte: I64, data_value: I6
 }
 
 // Single-source bounded unified LCS diff used by `core.testing` and `JetTestKit`,
-// sharing `assert_diff_compute_lcs` and `assert_diff_line_eq` with `jet_rt_assert_diff_text`.
-#Export(c) jet_rt_unified_diff: fn(path: I64, expected: I64, actual: I64) -> I64 {
+// sharing `assert_diff_compute_lcs` and `assert_diff_line_eq` with `jet_rt_assert_diff_text`;
+// the diff is the String value at `out`.
+#Export(c) jet_rt_unified_diff_into: fn(out: I64, path: I64, expected: I64, actual: I64) {
     e_data: rt_text_data(expected)
     e_len: rt_text_len(expected)
     a_data: rt_text_data(actual)
@@ -357,7 +358,10 @@ assert_diff_unified_push_line: fn(builder: I64, prefix_byte: I64, data_value: I6
     a_cap: assert_diff_line_slots(a_data, a_len)
     meta_bytes: ((e_cap + a_cap) * I64{2} + I64{4}) * I64{8}
     meta: jet_rt_alloc_8(meta_bytes)
-    if (meta == I64{0}) { return rt_static_text("") }
+    if (meta == I64{0}) {
+        rt_text_put_inline(out, I64{0}, I64{0})
+        return
+    }
     e_starts: meta
     e_lens: wrapping(meta + e_cap * I64{8})
     a_starts: wrapping(meta + e_cap * I64{16})
@@ -374,7 +378,8 @@ assert_diff_unified_push_line: fn(builder: I64, prefix_byte: I64, data_value: I6
     dp: assert_diff_compute_lcs(e_data, e_starts, e_lens, en, a_data, a_starts, a_lens, an)
     if (dp == I64{0}) {
         jet_rt_free_8(meta, meta_bytes)
-        return rt_static_text("")
+        rt_text_put_inline(out, I64{0}, I64{0})
+        return
     }
     builder: jet_rt_string_builder_new()
     assert_diff_unified_push_str(builder, rt_static_text("--- expected "), used_addr, trunc_addr)
@@ -394,9 +399,8 @@ assert_diff_unified_push_line: fn(builder: I64, prefix_byte: I64, data_value: I6
     jet_rt_string_builder_push(hdr, rt_static_text(" +1,"))
     rt_text_push_number(hdr, an)
     jet_rt_string_builder_push(hdr, rt_static_text(" @@\n"))
-    hdr_str: rt_text_finish(hdr)
-    assert_diff_unified_push_str(builder, hdr_str, used_addr, trunc_addr)
-    jet_rt_string_drop(hdr_str)
+    assert_diff_unified_push_str(builder, hdr, used_addr, trunc_addr)
+    jet_rt_string_drop(hdr)
     cols: an + I64{1}
     ^row: I64{0}
     ^col: I64{0}
@@ -415,7 +419,7 @@ assert_diff_unified_push_line: fn(builder: I64, prefix_byte: I64, data_value: I6
     }
     jet_rt_free_8(dp, (en + I64{1}) * (an + I64{1}) * I64{8})
     jet_rt_free_8(meta, meta_bytes)
-    rt_text_finish(builder)
+    rt_text_settle(out, builder)
 }
 
 // Structural text diff for `assert_eq`: `left` is `got`, `right` is `expected`,

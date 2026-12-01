@@ -647,21 +647,23 @@ game_pairs_line: fn(target: I64, label: I64, left: I64, right: I64, joiner: I64)
     }
 }
 
-// Runs the checked frame budget: the transcript header, then per issued frame
-// its replayed input, every callback in registration order with the frame lent,
-// and the frame line; the transcript hash closes a run with an explicit
-// `frames` budget. `replay` and `backend` are Option boxes (null when absent),
-// `frames` an Option<Int> word. An observed run relays each callback's wall
-// time and each frame's thread CPU to its live snapshot (ObserveLive.jet
+// Runs the checked frame budget and writes its transcript, as the String
+// value at `transcript`: the header, then per issued frame its replayed input,
+// every callback in registration order with the frame lent, and the frame
+// line; the transcript hash closes a run with an explicit `frames` budget.
+// `replay` and `backend` are Option boxes (null when absent), `frames` an
+// Option<Int> word. An observed run relays each callback's wall time and each
+// frame's thread CPU to its live snapshot (ObserveLive.jet
 // observe_game_record), a callback by the code address its closure box holds at
 // 8 and that code's function line (game_callback_name).
-#Export(c) jet_game_run: fn(scene: I64, replay: I64, backend: I64, frames: I64) -> I64 {
+#Export(c) jet_game_run_into: fn(transcript: I64, scene: I64, replay: I64, backend: I64, frames: I64) {
     requested: frames != GAME_OPTION_INT_NONE
     count: if requested { jet_int_owned_to_i64(frames) } else { I64{0} }
     if (requested && count <= I64{0}) {
         message: rt_static_text("`game.run` frame budget must be positive")
         jet_rt_panic_message(rt_text_data(message), rt_text_len(message))
-        return I64{0}
+        rt_text_put_inline(transcript, I64{0}, I64{0})
+        return
     }
     plan: if (backend == I64{0}) { jet_game_backend_headless() } else { jet_rt_handle_clone_jet_game_backend(game_word(backend)) }
     if requested {
@@ -767,7 +769,7 @@ game_pairs_line: fn(target: I64, label: I64, left: I64, right: I64, joiner: I64)
         game_line(out, rt_static_text("transcript_hash:"))
         game_push_hex(out, hash)
     }
-    out
+    rt_text_settle(transcript, out)
 }
 
 // The function line (Fault.jet trace_address_text: `function\tfile\tline\n`)
