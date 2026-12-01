@@ -1,5 +1,5 @@
 // 2: canonical published-schema wire snapshot.
-use jet_foundation.[StructDef, Type, foundation_byte_text, type_name]
+use jet_foundation.[NameTable, StructDef, Type, foundation_byte_text, name_column, name_column_get, name_column_set, name_column_table, type_name]
 use textparse: core.text.parse
 
 SNAPSHOT_VERSION: U32{1}
@@ -73,6 +73,29 @@ SchemaSnapshot: struct {
         published_version: published ?? return Err(SchemaSnapshotError{message: "missing published_version"})
         Ok(SchemaSnapshot{schema_version: version, type_name: type_name_value, published_version: published_version, squashed_before: before, fields: fields})
     }
+}
+
+// The published snapshots a check compares against, by the type name each
+// is cached under: `rows` binds a name to its row of `snapshots`.
+SchemaSnapshots: struct {
+    names: NameTable{name_column_table()},
+    rows: [Int]{name_column()},
+    snapshots: [SchemaSnapshot]{[SchemaSnapshot]{}},
+}
+
+// Caches `snapshot` under `name`, in place of one cached there before.
+sema_schema_snapshots_put: fn(set: ^SchemaSnapshots, name: String, snapshot: ^^SchemaSnapshot) {
+    if name_column_get(set.names, set.rows, name) == .Val(row) {
+        set.snapshots[row] = snapshot.move()
+        return
+    }
+    name_column_set(^set.names, ^set.rows, name, set.snapshots.len())
+    set.snapshots.push(snapshot.move())
+}
+
+sema_schema_snapshots_get: fn(set: SchemaSnapshots, name: String) -> SchemaSnapshot? {
+    row: name_column_get(set.names, set.rows, name) ?? return None
+    Val(set.snapshots[row])
 }
 
 snapshot_from_struct: fn(definition: StructDef, version: String) -> SchemaSnapshot {

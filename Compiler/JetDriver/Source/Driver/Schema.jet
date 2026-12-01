@@ -2,8 +2,8 @@
 use {
     schema_files: core.files
     schema_sys: core.sys
-    jet_sema.[SchemaSnapshot, SchemaSnapshotError, SemaRegistrationGraph, SemaGraphResult, check_schema_migrations, sema_check_schema_migration_graph, sema_schema_published, sema_program_tables_snapshot]
-    jet_foundation.[Diagnostic, ENV_JET_SCHEMA_CACHE_DIR, Item, type_name]
+    jet_sema.[SchemaSnapshot, SchemaSnapshotError, SchemaSnapshots, SemaGraphResult, SemaRegistrationGraph, check_schema_migrations, sema_check_schema_migration_graph, sema_program_tables_snapshot, sema_schema_published, sema_schema_snapshots_put]
+    jet_foundation.[Diagnostic, ENV_JET_SCHEMA_CACHE_DIR, Item, name_column, name_column_get, name_column_set, name_column_sorted, name_column_table, type_name]
 }
 
 // Only the schema inputs the populated checker actually reads. An absent,
@@ -23,7 +23,7 @@ JetDriverSchemaRead: struct {
 }
 
 JetDriverSchemaIngress: enum {
-    Supplied(snapshots: [String:SchemaSnapshot]),
+    Supplied(snapshots: SchemaSnapshots),
     Cache(root: String, reads: [JetDriverSchemaRead]),
 }
 
@@ -68,15 +68,15 @@ load_snapshot: fn(root: String, type_name_value: String) -[Env, FS]> SchemaSnaps
 
 // Key by the filename, not the embedded type label: that is what load_snapshot
 // does, including when a hand-edited snapshot's label does not match its name.
-jet_driver_load_schema_snapshots: fn(root: String) -[Env, FS]> [String:SchemaSnapshot] {
+jet_driver_load_schema_snapshots: fn(root: String) -[Env, FS]> SchemaSnapshots {
     cache: schema_cache_dir(root)
-    names: schema_files.listdir(cache) !! return [String:SchemaSnapshot]{}
-    ^snapshots: [String:SchemaSnapshot]{}
+    ^snapshots: SchemaSnapshots{}
+    names: schema_files.listdir(cache) !! return snapshots
     loop name in names {
         if !name.ends_with(".snapshot") { skip }
         raw: schema_files.read(schema_files.join(cache, name)) !! skip
         parsed: SchemaSnapshot.parse(raw) !! skip
-        snapshots[name.slice(0, name.len() - 9)] = parsed
+        sema_schema_snapshots_put(^snapshots, name.slice(0, name.len() - 9), parsed)
     }
     snapshots
 }
@@ -86,17 +86,15 @@ load_all_snapshots: fn(root: String) -[Env, FS]> [SchemaSnapshot] {
     ^result: [SchemaSnapshot]{}
     // Stable insertion order sorted by type name. Directory order is
     // irrelevant unless two snapshots advertise the same type name.
-    ^keys: [String]{}
-    loop (key, _) in snapshots { keys.push(key) }
-    keys.sort()
-    loop key in keys {
-        result.push(snapshots[key])
+    loop cached in name_column_sorted(snapshots.names, snapshots.rows) {
+        row: cached.local
+        result.push(snapshots.snapshots[row])
         ^index: result.len() - 1
-        loop index > 0 && result[index - 1].type_name > snapshots[key].type_name {
+        loop index > 0 && result[index - 1].type_name > snapshots.snapshots[row].type_name {
             result[index] = result[index - 1]
             index -= 1
         }
-        result[index] = snapshots[key]
+        result[index] = snapshots.snapshots[row]
     }
     result
 }
@@ -111,7 +109,7 @@ save_snapshot: fn(root: String, snapshot: SchemaSnapshot) -[FS]> SchemaSnapshotE
 
 // Advisory load-only bundle items, deliberately NOT a full build's populated
 // registry. The loader's failure is handled by caller.
-jet_driver_schema_pending_breaks: fn(modules: [[Item]], snapshots: [String:SchemaSnapshot]) -> [String] {
+jet_driver_schema_pending_breaks: fn(modules: [[Item]], snapshots: SchemaSnapshots) -> [String] {
     ^names: [String]{}
     program: sema_program_tables_snapshot()
     loop items in modules {
@@ -140,16 +138,20 @@ jet_driver_check_schema_migrations: fn(request: JetDriverCompileRequest, registr
         return JetDriverSchemaCheckResult{registration: checked_schema.registration.move(), diagnostics: checked_schema.diagnostics.move(), ingress: ingress}
     }
     root: jet_driver_entry_root_path(request.authorized_sources)
-    ^snapshots: [String:SchemaSnapshot]{}
-    ^seen: [String:Bool]{}
+    ^snapshots: SchemaSnapshots{}
+    ^seen_names: name_column_table()
+    ^seen_rows: name_column()
     ^reads: [JetDriverSchemaRead]{}
     loop module_row in registration.modules {
         loop item in module_row.program.items {
             if item == .Struct(definition) {
-                if !sema_schema_published(definition) || seen.get(definition.name) != None { skip }
-                seen[definition.name] = true
+                if !sema_schema_published(definition) || name_column_get(seen_names, seen_rows, definition.name) != None { skip }
+                name_column_set(^seen_names, ^seen_rows, definition.name, 0)
                 read: jet_driver_read_schema_dependency(root, definition.name)
-                if read.outcome == .Parsed(_, snapshot) { snapshots[definition.name] = snapshot }
+                if read.outcome == .Parsed(_, snapshot) {
+                    // copy: a retained read keeps its own snapshot
+                    sema_schema_snapshots_put(^snapshots, definition.name, snapshot.copy())
+                }
                 if retain_inputs { reads.push(read) }
             }
         }

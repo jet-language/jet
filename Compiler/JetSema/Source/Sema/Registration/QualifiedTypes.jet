@@ -10,14 +10,19 @@
 // name) carries types that resolve in whichever module checks a use of it.
 use jet_foundation.[
     CompilerThreads,
+    ModuleID,
+    NameTable,
     Symbol,
     Type,
     compiler_threads_admit,
     compiler_threads_heaviest_first,
     compiler_threads_slot_taken,
-    type_identity_equal,
-    ModuleID,
     module_is_core,
+    name_column,
+    name_column_get,
+    name_column_set,
+    name_column_table,
+    type_identity_equal,
 ]
 
 // Every module's keys, then its rewritten types,
@@ -38,8 +43,8 @@ sema_registration_canonicalize_qualified_types: fn(graph: ^^SemaRegistrationGrap
     }
     workers: compiler_threads_admit(threads, rows.len(), work, SEMA_QUALIFIED_MIN_BYTES_PER_THREAD, 0, 0)
     keyed: sema_graph_scan(sema_graph_scan_new(owned, [SemaGraphModuleResult]{}, rows, compiler_threads_heaviest_first(weights)), workers)!
-    ^jobs: SemaQualifiedJobs{keys: [[String:Type]]{}}
-    loop _ in 0..<count { jobs.keys.push([String:Type]{}) }
+    ^jobs: SemaQualifiedJobs{keys: [SemaQualifiedKeys]{}}
+    loop _ in 0..<count { jobs.keys.push(SemaQualifiedKeys{}) }
     ^found_keys: sema_registration_qualified_take(keyed.found)
     loop found_keys.len() > 0 {
         found: found_keys.pop() ?? break
@@ -64,13 +69,21 @@ SEMA_QUALIFIED_MIN_BYTES_PER_THREAD: 262144
 // What a module's qualified scan reads besides the graph: every graph
 // module's keys.
 SemaQualifiedJobs: struct {
-    keys: [[String:Type]],
+    keys: [SemaQualifiedKeys],
+}
+
+// A module's written type names and what each resolves to: `rows` binds a
+// name to its place in `types`.
+SemaQualifiedKeys: struct {
+    names: NameTable{name_column_table()},
+    rows: [Int]{name_column()},
+    types: [Type]{[Type]{}},
 }
 
 // One module's qualified scan: its keys, or its rewritten types, one slot
 // per type the rewrite reads (None keeps the slot's own type).
 SemaQualifiedFound: struct {
-    keys: [String:Type]?,
+    keys: SemaQualifiedKeys?,
     types: [Type?],
 }
 
@@ -198,7 +211,7 @@ sema_registration_qualified_next: fn(slots: ^[Type?]) -> Type? { slots.pop() ?? 
 // resolution). A bare name keys only a user package's type: Core types keep
 // their spelling, as does a name some generic parameter or associated type
 // of the module spells, which means that parameter where it is written.
-sema_registration_module_qualified_keys: fn(graph: SemaRegistrationGraph, module_index: Int) -> [String:Type] {
+sema_registration_module_qualified_keys: fn(graph: SemaRegistrationGraph, module_index: Int) -> SemaQualifiedKeys {
     ^names: [String]{}
     loop function in graph.modules[module_index].functions {
         sema_registration_function_qualified_names(function, ^names)
@@ -214,7 +227,7 @@ sema_registration_module_qualified_keys: fn(graph: SemaRegistrationGraph, module
     loop symbol in graph.modules[module_index].symbols {
         if symbol.ty == .Val(ty) { sema_registration_type_qualified_names(ty, ^names) }
     }
-    ^keys: [String:Type]{}
+    ^keys: SemaQualifiedKeys{}
     identity: graph.modules[module_index].module_identity
     loop name in names {
         if sema_registration_canonical_spelling(graph, name) { skip }
@@ -223,9 +236,17 @@ sema_registration_module_qualified_keys: fn(graph: SemaRegistrationGraph, module
         }
         written: Type.Named{name: name}
         resolved: sema_type_resolve_declared(graph, written, identity)
-        if !type_identity_equal(resolved, written) { keys[name] = resolved }
+        if !type_identity_equal(resolved, written) && name_column_get(keys.names, keys.rows, name) == None {
+            name_column_set(^keys.names, ^keys.rows, name, keys.types.len())
+            keys.types.push(resolved)
+        }
     }
     keys
+}
+
+// The type module keys resolve `name` to, if they key it.
+sema_registration_qualified_key: fn(keys: SemaQualifiedKeys, name: String) -> Type? {
+    Val(keys.types[name_column_get(keys.names, keys.rows, name) ?? return None])
 }
 
 // Whether `name` is a canonical key, `{module identity}.{Name}` of a module
@@ -289,13 +310,13 @@ sema_registration_function_qualified_names: fn(function: SemaRegistrationFunctio
 }
 
 // `ty` with `keys`, or None when it writes no name they key.
-sema_registration_canonical_type: fn(ty: Type, keys: [String:Type]) -> Type? {
-    if keys.len() == 0 { return None }
+sema_registration_canonical_type: fn(ty: Type, keys: SemaQualifiedKeys) -> Type? {
+    if keys.types.len() == 0 { return None }
     ^names: [String]{}
     sema_registration_type_qualified_names(ty, ^names)
     ^found: [String]{}
     actuals: [loop name in names {
-        resolved: keys.get(name) ?? skip
+        resolved: sema_registration_qualified_key(keys, name) ?? skip
         found.push(name)
         resolved
     }]
@@ -308,7 +329,7 @@ sema_registration_canonical_type: fn(ty: Type, keys: [String:Type]) -> Type? {
 // Rewrites each alias-qualified generic head (`alias.Name<T>`, #6410) in `ty`
 // in place to the key its `Named` spelling resolves to; the arguments are
 // already canonical.
-sema_registration_canonical_heads: fn(ty: ^Type, keys: [String:Type]) {
+sema_registration_canonical_heads: fn(ty: ^Type, keys: SemaQualifiedKeys) {
     if ty.in_place() == {
         .List(inner) -> sema_registration_canonical_heads(^inner, keys)
         .Map(key, _, value) -> {
@@ -327,7 +348,7 @@ sema_registration_canonical_heads: fn(ty: ^Type, keys: [String:Type]) {
         }
         .Apply(name, args) -> {
             loop index in 0..<args.len() { sema_registration_canonical_heads(^args[index], keys) }
-            if keys.get(name) == .Val(resolved) {
+            if sema_registration_qualified_key(keys, name) == .Val(resolved) {
                 if resolved == .Named(key) { name = key.copy() }
             }
         }

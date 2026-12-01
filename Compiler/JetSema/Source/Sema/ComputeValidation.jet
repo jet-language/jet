@@ -3,7 +3,12 @@
 // the separate proof obligations that graph edges cannot express.
 use jet_foundation.[
     Diagnostic,
+    NameTable,
     Span,
+    name_column,
+    name_column_get,
+    name_column_set,
+    name_column_table,
 ]
 
 SemaComputeCallFact: struct {
@@ -52,9 +57,13 @@ SemaComputePosition: struct {
     row_index: Int,
 }
 
+// Each function key's first checked function and first compute facts:
+// `function_rows` and `fact_rows` bind a key to its place in `positions`.
 SemaComputeIndex: struct {
-    functions: [String:SemaComputePosition],
-    facts: [String:SemaComputePosition],
+    keys: NameTable{name_column_table()},
+    function_rows: [Int]{name_column()},
+    fact_rows: [Int]{name_column()},
+    positions: [SemaComputePosition]{[SemaComputePosition]{}},
 }
 
 SemaComputeValidationWork: struct {
@@ -66,22 +75,20 @@ SemaComputeValidationWork: struct {
 }
 
 sema_compute_index: fn(modules: [SemaGraphModuleResult], work: ^SemaComputeValidationWork) -> SemaComputeIndex {
-    ^index: SemaComputeIndex{functions: [String:SemaComputePosition]{}, facts: [String:SemaComputePosition]{}}
+    ^index: SemaComputeIndex{}
     loop (module_position, module_row) in modules {
         loop (row, function) in module_row.functions {
             if work.counting { work.indexed_functions += 1 }
-            if index.functions.get(function.key) == .Val(_) {
-
-            } else {
-                index.functions[function.key] = SemaComputePosition{module_index: module_position, row_index: row}
+            if name_column_get(index.keys, index.function_rows, function.key) == None {
+                name_column_set(^index.keys, ^index.function_rows, function.key, index.positions.len())
+                index.positions.push(SemaComputePosition{module_index: module_position, row_index: row})
             }
         }
         loop (row, fact) in module_row.compute_facts {
             if work.counting { work.indexed_facts += 1 }
-            if index.facts.get(fact.function_key) == .Val(_) {
-
-            } else {
-                index.facts[fact.function_key] = SemaComputePosition{module_index: module_position, row_index: row}
+            if name_column_get(index.keys, index.fact_rows, fact.function_key) == None {
+                name_column_set(^index.keys, ^index.fact_rows, fact.function_key, index.positions.len())
+                index.positions.push(SemaComputePosition{module_index: module_position, row_index: row})
             }
         }
     }
@@ -121,12 +128,12 @@ sema_compute_effects_have_root: fn(effects: [String], root: String) -> Bool {
 
 sema_compute_function_position: fn(index: SemaComputeIndex, function_key: String, work: ^SemaComputeValidationWork) -> SemaComputePosition? {
     if work.counting { work.function_queries += 1 }
-    index.functions.get(function_key)
+    Val(index.positions[name_column_get(index.keys, index.function_rows, function_key) ?? return None])
 }
 
 sema_compute_function_facts_position: fn(index: SemaComputeIndex, function_key: String, work: ^SemaComputeValidationWork) -> SemaComputePosition? {
     if work.counting { work.fact_queries += 1 }
-    index.facts.get(function_key)
+    Val(index.positions[name_column_get(index.keys, index.fact_rows, function_key) ?? return None])
 }
 
 sema_compute_panic_memo: fn(memo: [SemaComputePanicMemo], function_key: String) -> Bool? {

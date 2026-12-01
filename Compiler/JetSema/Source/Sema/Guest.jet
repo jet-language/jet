@@ -10,6 +10,7 @@ use {
         JetLibScalar,
         Marker,
         MarkerHook,
+        NameTable,
         Param,
         Span,
         TFailureCarrier,
@@ -24,6 +25,10 @@ use {
         ir_native_provider_handle_row,
         ir_runtime_handle_row,
         module_is_core,
+        name_column,
+        name_column_get,
+        name_column_set,
+        name_column_table,
         runtime_c_export,
         runtime_only_read,
         type_is_failure_inferred_mark,
@@ -180,10 +185,17 @@ sema_guest_import_bridge_compatible: fn(function: Func) -> Bool {
     if function.return_type == .Val(returned) { sema_guest_import_bridge_value(returned) } else { true }
 }
 
+// The type names a Library signature check is inside of: `rows` binds a
+// name to 0 while its shape is being checked.
+SemaGuestSeen: struct {
+    names: NameTable{name_column_table()},
+    rows: [Int]{name_column()},
+}
+
 // Native Library rich values use the canonical byte carrier; named records and
 // enums are admitted only when every nested payload has a closed, checked
 // shape.
-sema_guest_library_component_type: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, ty: Type, seen: ^[String:Bool]) -> Bool {
+sema_guest_library_component_type: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, ty: Type, seen: ^SemaGuestSeen) -> Bool {
     if ty == {
         .Int | .Float | .Bool | .String | .Char | .IntN(_, _) | .Float32 -> true
         .List(inner) | .Option(inner) | .FixedList(inner, _) | .InlineRange(inner, _, _) | .Tagged(_, inner) -> sema_guest_library_component_type(graph, module_identity, inner, ^seen)
@@ -196,11 +208,11 @@ sema_guest_library_component_type: fn(graph: SemaRegistrationGraph, module_ident
 
 // The `Type.Named` arm: a registered struct, enum, distinct or alias whose
 // every nested payload is itself a closed shape; a recursive name is not.
-sema_guest_library_component_named: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, ty: Type, name: String, seen: ^[String:Bool]) -> Bool {
-    if seen.get(name) == .Val(seen_before) && seen_before { return false }
+sema_guest_library_component_named: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, ty: Type, name: String, seen: ^SemaGuestSeen) -> Bool {
+    if name_column_get(seen.names, seen.rows, name) != None { return false }
     row: sema_type_resolve_nominal_row(graph, ty, module_identity) ?? return false
     owner: graph.modules[row.module_index].module_identity
-    seen[name] = true
+    name_column_set(^seen.names, ^seen.rows, name, 0)
     ^safe: false
     if graph.modules[row.module_index].nominals[row.row].source == .SourceAST(item) {
         if item == {
@@ -240,13 +252,13 @@ sema_guest_library_component_named: fn(graph: SemaRegistrationGraph, module_iden
             .Func(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
-    seen[name] = false
+    name_column_set(^seen.names, ^seen.rows, name, -1)
     safe
 }
 
 sema_guest_library_component_signature: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, function: Func) -> Bool {
     return_type: function.return_type ?? return false
-    ^seen: [String:Bool]{}
+    ^seen: SemaGuestSeen{}
     if !sema_guest_library_component_type(graph, module_identity, return_type, ^seen) { return false }
     loop parameter_index in 0..<function.params.len() {
         if !sema_guest_library_component_type(graph, module_identity, function.params[parameter_index].ty, ^seen) {
@@ -256,14 +268,25 @@ sema_guest_library_component_signature: fn(graph: SemaRegistrationGraph, module_
     true
 }
 
+// The bundle-wide guest namespace: `rows` binds a native symbol to its row
+// of `descriptions`, the last owner recorded for it.
+SemaGuestSymbols: struct {
+    names: NameTable{name_column_table()},
+    rows: [Int]{name_column()},
+    descriptions: [String]{[String]{}},
+}
+
 // One native symbol in the bundle-wide guest namespace (E1341 on a second
 // owner).
-sema_guest_record_symbol: fn(symbols: ^[String:String], symbol: String, owner: String, kind: String, name: String, span: Span?, diagnostics: ^[Diagnostic]) {
+sema_guest_record_symbol: fn(symbols: ^SemaGuestSymbols, symbol: String, owner: String, kind: String, name: String, span: Span?, diagnostics: ^[Diagnostic]) {
     description: "{kind} `{name}` in module `{owner}`"
-    if symbols.get(symbol) == .Val(previous) {
-        diagnostics.push(sema_error_optional("E1341", span, "{previous} and {description} use the same C symbol `{symbol}`", "the native guest call surface must map every imported, exported, and generated C symbol unambiguously before codegen", "rename one declaration or its native symbol string"))
+    if name_column_get(symbols.names, symbols.rows, symbol) == .Val(row) {
+        diagnostics.push(sema_error_optional("E1341", span, "{symbols.descriptions[row]} and {description} use the same C symbol `{symbol}`", "the native guest call surface must map every imported, exported, and generated C symbol unambiguously before codegen", "rename one declaration or its native symbol string"))
+        symbols.descriptions[row] = description
+        return
     }
-    symbols[symbol] = description
+    name_column_set(^symbols.names, ^symbols.rows, symbol, symbols.descriptions.len())
+    symbols.descriptions.push(description)
 }
 
 // A Jet runtime export (RUNTIME_C_EXPORTS) is the runtime's own internals,
@@ -539,7 +562,7 @@ sema_guest_check_surfaces: fn(graph: ^SemaRegistrationGraph) {
             sema_registration_push_graph_diagnostic(^graph, module_index, diagnostic)
         }
     }
-    ^symbols: [String:String]{}
+    ^symbols: SemaGuestSymbols{}
     ^has_text_export: false
     loop module_index in 0..<graph.modules.len() {
         ^diagnostics: [Diagnostic]{}

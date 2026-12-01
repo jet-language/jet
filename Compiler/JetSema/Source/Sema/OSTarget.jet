@@ -7,10 +7,40 @@
 //   takes or returns a value of a type whose impl is OS-gated. The check reads
 //   signatures only, as the web partition's ABI check does; a `#build.target.os`
 //   dispatch arm that constructs the type is folded before this runs.
-use jet_foundation.[Diagnostic, Func, Span, TTargetOS, WebBucket, target_os_name, target_os_parse]
+use jet_foundation.[
+    Diagnostic,
+    Func,
+    NameTable,
+    Span,
+    TTargetOS,
+    WebBucket,
+    name_column,
+    name_column_get,
+    name_column_set,
+    name_column_table,
+    target_os_name,
+    target_os_parse,
+]
+
+// Each OS-gated type's gate: `rows` binds a type name to its row of
+// `targets`, the last gate written for it.
+SemaOSGates: struct {
+    names: NameTable{name_column_table()},
+    rows: [Int]{name_column()},
+    targets: [TTargetOS]{[TTargetOS]{}},
+}
+
+sema_os_gate_set: fn(gates: ^SemaOSGates, type_name: String, target: ^^TTargetOS) {
+    if name_column_get(gates.names, gates.rows, type_name) == .Val(row) {
+        gates.targets[row] = target.move()
+        return
+    }
+    name_column_set(^gates.names, ^gates.rows, type_name, gates.targets.len())
+    gates.targets.push(target.move())
+}
 
 sema_os_target_check: fn(graph: SemaRegistrationGraph, diagnostics: ^[Diagnostic]) {
-    ^gate_of_type: [String:TTargetOS]{}
+    ^gate_of_type: SemaOSGates{}
     loop graph_module in graph.modules {
         ^found: [Diagnostic]{}
         loop item in graph_module.program.items {
@@ -20,14 +50,14 @@ sema_os_target_check: fn(graph: SemaRegistrationGraph, diagnostics: ^[Diagnostic
                     target: target_os_parse(os) ?? skip
                     label: if implementation.trait_name == .Val(trait_name) { "{implementation.type_name}.{trait_name}" } else { implementation.type_name }
                     sema_os_target_mixed_axis(graph_module.program.web_target_ceiling, target, label, implementation.type_span, ^found)
-                    gate_of_type[implementation.type_name] = target
+                    sema_os_gate_set(^gate_of_type, implementation.type_name, target)
                 }
                 .Struct(definition) -> {
                     loop block in definition.trait_impls {
                         os: block.os_target ?? skip
                         target: target_os_parse(os) ?? skip
                         sema_os_target_mixed_axis(graph_module.program.web_target_ceiling, target, "{definition.name}.{block.trait_name}", block.trait_span, ^found)
-                        gate_of_type[definition.name] = target
+                        sema_os_gate_set(^gate_of_type, definition.name, target)
                     }
                 }
                 .Enum(definition) -> {
@@ -35,7 +65,7 @@ sema_os_target_check: fn(graph: SemaRegistrationGraph, diagnostics: ^[Diagnostic
                         os: block.os_target ?? skip
                         target: target_os_parse(os) ?? skip
                         sema_os_target_mixed_axis(graph_module.program.web_target_ceiling, target, "{definition.name}.{block.trait_name}", block.trait_span, ^found)
-                        gate_of_type[definition.name] = target
+                        sema_os_gate_set(^gate_of_type, definition.name, target)
                     }
                 }
                 .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
@@ -43,7 +73,7 @@ sema_os_target_check: fn(graph: SemaRegistrationGraph, diagnostics: ^[Diagnostic
         }
         sema_effect_publish_diagnostics(^diagnostics, graph_module.source_segments, found)
     }
-    if gate_of_type.len() == 0 {
+    if gate_of_type.targets.len() == 0 {
         return
     }
     loop graph_module in graph.modules {
@@ -103,7 +133,7 @@ sema_os_target_mixed_axis: fn(ceiling: WebBucket?, target: TTargetOS, item: Stri
 // type, so a method's receiver does not flag its own impl's siblings. Derived
 // methods (`equal`, `compare`, ...) are the compiler's, never the user's
 // ungated use.
-sema_os_target_signature: fn(function: Func, own_gate: String?, gate_of_type: [String:TTargetOS], found: ^[Diagnostic]) {
+sema_os_target_signature: fn(function: Func, own_gate: String?, gate_of_type: SemaOSGates, found: ^[Diagnostic]) {
     if function.compiler_generated {
         return
     }
@@ -118,11 +148,11 @@ sema_os_target_signature: fn(function: Func, own_gate: String?, gate_of_type: [S
     }
 }
 
-sema_os_target_flag: fn(function: Func, own_gate: String?, type_name: String, gate_of_type: [String:TTargetOS], found: ^[Diagnostic]) {
+sema_os_target_flag: fn(function: Func, own_gate: String?, type_name: String, gate_of_type: SemaOSGates, found: ^[Diagnostic]) {
     if type_name == "" {
         return
     }
-    target: gate_of_type.get(type_name) ?? return
+    target: gate_of_type.targets[name_column_get(gate_of_type.names, gate_of_type.rows, type_name) ?? return]
     if own_gate == .Val(gate) {
         if target_os_parse(gate) == .Val(own_target) && own_target == target {
             return

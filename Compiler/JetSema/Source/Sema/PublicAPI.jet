@@ -9,6 +9,7 @@ use jet_foundation.[
     access_sigil,
     ast_comptime_generated_path,
     CallContractRow,
+    CLIInputSchema,
     compute_shape_dimensions,
     dimension_identity,
     EnumDef,
@@ -21,6 +22,10 @@ use jet_foundation.[
     ModuleCap,
     Name,
     NameTable,
+    name_column,
+    name_column_get,
+    name_column_set,
+    name_column_table,
     name_empty,
     name_find,
     name_index,
@@ -65,19 +70,33 @@ sema_public_api_order: fn(left: PublicAPIItem, right: PublicAPIItem) -> Ordering
 // One module's rows, its names under `prefix` (`""` for the package's entry
 // module, `"geometry."` for its `geometry` module).
 sema_public_api_items: fn(items: [Item], functions: [FnBody], prefix: String, rows: ^[PublicAPIItem]) {
-    ^modules: [String:Bool]{}
+    ^modules: SemaPublicAPIModules{}
     sema_public_api_modules(items, "", true, ^modules)
     sema_public_api_scope(items, functions, prefix, modules, sema_public_api_spellings_none(), ^rows)
 }
 
-// Every inline module path under `items` (dotted from the file), and whether
+// A file's inline module paths (dotted from the file), each with whether
 // dependents can reach it: every module on the path is public and named.
-sema_public_api_modules: fn(items: [Item], parent: String, reachable: Bool, modules: ^[String:Bool]) {
+// `rows` binds a path to its row of `paths` and `reachable`.
+SemaPublicAPIModules: struct {
+    names: NameTable{name_column_table()},
+    rows: [Int]{name_column()},
+    paths: [String]{[String]{}},
+    reachable: [Bool]{[Bool]{}},
+}
+
+sema_public_api_modules: fn(items: [Item], parent: String, reachable: Bool, modules: ^SemaPublicAPIModules) {
     loop item in items {
         if item == .CodeModule(module_value) {
             path: if parent == "" { module_value.name.copy() } else { "{parent}.{module_value.name}" }
             public: reachable && module_value.is_pub && sema_public_api_named(module_value.name)
-            modules[path] = public
+            if name_column_get(modules.names, modules.rows, path) == .Val(row) {
+                modules.reachable[row] = public
+            } else {
+                name_column_set(^modules.names, ^modules.rows, path, modules.paths.len())
+                modules.paths.push(path.copy())
+                modules.reachable.push(public)
+            }
             if module_value.body == .Val(body) {
                 sema_public_api_modules(body, path, public, ^modules)
             }
@@ -85,10 +104,15 @@ sema_public_api_modules: fn(items: [Item], parent: String, reachable: Bool, modu
     }
 }
 
+// Whether `path` is an inline module of the file dependents can reach.
+sema_public_api_module_reachable: fn(modules: SemaPublicAPIModules, path: String) -> Bool {
+    if name_column_get(modules.names, modules.rows, path) == .Val(row) { modules.reachable[row] } else { false }
+}
+
 // The rows of `items` where `inherited` spells the types an enclosing scope
 // can name (sema_public_api_spellings) and `modules` holds the file's inline
 // module paths (sema_public_api_modules).
-sema_public_api_scope: fn(items: [Item], functions: [FnBody], prefix: String, modules: [String:Bool], inherited: SemaPublicAPISpellings, rows: ^[PublicAPIItem]) {
+sema_public_api_scope: fn(items: [Item], functions: [FnBody], prefix: String, modules: SemaPublicAPIModules, inherited: SemaPublicAPISpellings, rows: ^[PublicAPIItem]) {
     spellings: sema_public_api_spellings(items, modules, inherited)
     loop item in items {
         if item == {
@@ -163,7 +187,7 @@ sema_public_api_scope: fn(items: [Item], functions: [FnBody], prefix: String, mo
                 if module_value.body == .Val(body) {
                     if module_value.is_pub {
                         sema_public_api_cap(module_value.cap, path, ^rows)
-                        sema_public_api_scope(body, functions, "{path}.", [String:Bool]{}, spellings, ^rows)
+                        sema_public_api_scope(body, functions, "{path}.", SemaPublicAPIModules{}, spellings, ^rows)
                     }
                 } else {
                     // `#FX(…) name: module` over a file module: that file's
@@ -187,26 +211,26 @@ sema_public_api_named: fn(name: String) -> Bool { !name.starts_with("_") }
 // `__jet_<path>` and a member type under its module's type prefix
 // (`bench.Report` -> `M5BenchReport`); each reads back as its source path,
 // published only when its module is reachable.
-sema_public_api_row_name: fn(name: String, prefix: String, modules: [String:Bool]) -> String? {
-    if modules.len() > 0 { return sema_public_api_lifted_name(name, prefix, modules) }
+sema_public_api_row_name: fn(name: String, prefix: String, modules: SemaPublicAPIModules) -> String? {
+    if modules.paths.len() > 0 { return sema_public_api_lifted_name(name, prefix, modules) }
     if sema_public_api_named(name) { Val("{prefix}{name}") } else { None }
 }
 
-sema_public_api_lifted_name: fn(name: String, prefix: String, modules: [String:Bool]) -> String? {
+sema_public_api_lifted_name: fn(name: String, prefix: String, modules: SemaPublicAPIModules) -> String? {
     if name.starts_with("__jet_") {
         decoded: sema_inline_decode_generated_suffix(String.from_bytes(name.bytes()[6..<name.bytes().len()]) !! "") ?? return None
         if !decoded.contains(".") || ast_comptime_generated_path(decoded) != name { return None }
         ^segments: decoded.split(".").to_list()
         leaf: segments.pop() ?? return None
         module_path: segments.join(".")
-        if modules.get(module_path) == Val(true) && sema_public_api_named(leaf) {
+        if sema_public_api_module_reachable(modules, module_path) && sema_public_api_named(leaf) {
             return Val("{prefix}{decoded}")
         }
         return None
     }
     ^owner: ""
     ^owner_prefix: ""
-    loop (path, _) in modules {
+    loop path in modules.paths {
         type_prefix: sema_inline_type_prefix(sema_inline_type_alias(path))
         if type_prefix.len() > owner_prefix.len() && name.len() > type_prefix.len() && name.starts_with(type_prefix) {
             owner = path.copy()
@@ -218,7 +242,7 @@ sema_public_api_lifted_name: fn(name: String, prefix: String, modules: [String:B
         return None
     }
     member: String.from_bytes(name.bytes()[owner_prefix.bytes().len()..<name.bytes().len()]) !! return None
-    if modules.get(owner) == Val(true) && sema_public_api_named(member) {
+    if sema_public_api_module_reachable(modules, owner) && sema_public_api_named(member) {
         return Val("{prefix}{owner}.{member}")
     }
     None
@@ -261,7 +285,7 @@ sema_public_api_spelled: fn(spellings: SemaPublicAPISpellings, name: String) -> 
 // same name shadows the prelude member and keeps its
 // bare name, its own family row carrying its identity. A type an inline
 // module's lowering lifted reads as its source path (`bench.Report`).
-sema_public_api_spellings: fn(items: [Item], modules: [String:Bool], inherited: SemaPublicAPISpellings) -> SemaPublicAPISpellings {
+sema_public_api_spellings: fn(items: [Item], modules: SemaPublicAPIModules, inherited: SemaPublicAPISpellings) -> SemaPublicAPISpellings {
     ^local: name_table_sized(items.len() + 2)
     loop item in items {
         if item == {
@@ -288,7 +312,7 @@ sema_public_api_spellings: fn(items: [Item], modules: [String:Bool], inherited: 
             sema_public_api_respell(^units, name, name_text(inherited.texts, spelled))
         }
     }
-    if modules.len() > 0 {
+    if modules.paths.len() > 0 {
         loop id in 1..<local.texts.len() {
             name: local.texts[id]
             spelled: sema_public_api_lifted_name(name, "", modules) ?? skip
@@ -538,19 +562,11 @@ sema_public_api_cap: fn(cap: ModuleCap?, name: String, rows: ^[PublicAPIItem]) {
 // `[positional N]`: declaration order is part of the command interface
 // (spec.md "Field mapping"), the binding the checked CLISchema records.
 sema_public_api_struct: fn(definition: StructDef, functions: [FnBody], name: ^^String, units: SemaPublicAPISpellings, rows: ^[PublicAPIItem]) {
-    ^positions: [String:String]{}
     ^cli: false
     loop derive_item in definition.derives {
         if derive_item.name == "CLI" { cli = true }
     }
-    if cli {
-        ^cli_fields: sema_cli_schema_fields(definition)
-        cli_fields.reverse()
-        loop cli_fields.len() > 0 {
-            input: cli_fields.pop() ?? break
-            if input.positional == .Val(at) { positions[input.field] = " [positional {at}]" }
-        }
-    }
+    cli_fields: if cli { sema_cli_schema_fields(definition) } else { [CLIInputSchema]{} }
     ^hidden: false
     loop field in definition.fields {
         if !field.is_pub || !sema_public_api_named(field.name) {
@@ -558,7 +574,10 @@ sema_public_api_struct: fn(definition: StructDef, functions: [FnBody], name: ^^S
             skip
         }
         default: if field.default != None { " = _" } else { "" }
-        positional: positions.get(field.name) ?? ""
+        ^positional: ""
+        loop input in cli_fields {
+            if input.field == field.name && input.positional == .Val(at) { positional = " [positional {at}]" }
+        }
         rows.push(PublicAPIItem{kind: "field", name: "{name}.{field.name}", signature: "field {name}.{field.name}: {sema_public_api_type(field.ty, units)}{default}{positional}"})
     }
     sealed: if hidden { " {{ .. }}" } else { "" }

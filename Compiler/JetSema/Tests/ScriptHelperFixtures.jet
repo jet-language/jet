@@ -52,13 +52,30 @@ script_helper_probe: fn(source: String) -> ScriptHelperProbe {
     ScriptHelperProbe{stage: stage, names: names}
 }
 
-script_helper_types: fn(source: String) -> [String:SemaScriptVariable] {
-    probe: script_helper_probe(source)
-    sema_script_entry_local_types(probe.stage, probe.names)
+ScriptHelperTypes: struct {
+    names: [String],
+    variables: [SemaScriptVariable?],
 }
 
-script_helper_variable: fn(variables: [String:SemaScriptVariable], name: String) -> SemaScriptVariable {
-    variables.get(name) ?? panic("the probe gave `{name}` no row")
+script_helper_types: fn(source: String) -> ScriptHelperTypes {
+    probe: script_helper_probe(source)
+    variables: sema_script_entry_local_types(probe.stage, probe.names)
+    ScriptHelperTypes{names: probe.names, variables: variables}
+}
+
+script_helper_variable: fn(types: ScriptHelperTypes, name: String) -> SemaScriptVariable {
+    loop (row, candidate) in types.names {
+        if candidate == name { return types.variables[row] ?? panic("the probe did not type `{name}`") }
+    }
+    panic("`{name}` is no script variable")
+}
+
+script_helper_typed: fn(types: ScriptHelperTypes) -> Int {
+    ^typed: 0
+    loop variable in types.variables {
+        if variable != None { typed += 1 }
+    }
+    typed
 }
 
 #Test("script variables take the types the script's statements give them") {
@@ -74,7 +91,7 @@ note("pear")
 print("done: {count}")
 `,
     )
-    assert_eq(counted.len(), 2)
+    assert_eq(script_helper_typed(counted), 2)
     assert(script_helper_variable(counted, "limit").ty == Type.Int, "`limit: 3` is an Int")
     assert(!script_helper_variable(counted, "limit").mutable, "`limit: 3` is fixed")
     assert(script_helper_variable(counted, "count").ty == Type.Int, "`^count: 0` is an Int")
@@ -118,15 +135,13 @@ own: fn(*, count: ^Int) {
 }
 `,
     )
-    ^candidates: [String:[String]]{}
-    candidates["note"] = [String]{"count", "words"}
-    candidates["show"] = [String]{"count", "words"}
-    candidates["own"] = [String]{"count"}
-    written: sema_script_helper_writes(probe.stage, candidates)
-    noted: written.get("note") ?? panic("`note` was not checked")
+    functions: [String]{"note", "show", "own"}
+    candidates: [[String]]{[String]{"count", "words"}, [String]{"count", "words"}, [String]{"count"}}
+    written: sema_script_helper_writes(probe.stage, functions, candidates)
+    noted: written[0] ?? panic("`note` was not checked")
     assert(noted.len() == 2 && noted.contains("count") && noted.contains("words"), "`count += 1` and `words.push` write")
-    shown: written.get("show") ?? panic("`show` was not checked")
+    shown: written[1] ?? panic("`show` was not checked")
     assert(shown.len() == 0, "reads write nothing")
-    owned: written.get("own") ?? panic("`own` was not checked")
+    owned: written[2] ?? panic("`own` was not checked")
     assert(owned.len() == 0, "a write to a local copy is not a write to the parameter")
 }

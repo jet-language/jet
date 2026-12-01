@@ -3,7 +3,7 @@
 // types the script's own statements give them, which only a check of the
 // generated `run: fn` (sema_script_entry) knows, and a parameter is `^` when
 // a check of the function's body finds it written.
-use jet_foundation.[AST_NODE_GENERATED, ASTTables, AccessConvention, BodyTree, DIAGNOSTIC_ERROR, DeclID, Diagnostic, Expr, ExprNode, FnBody, Func, Interner, Item, ModuleID, Span, Symbol, SymbolKind, TEffectSpan, TFuncKind, TLocal, TTypeDef, TypeKind, Type, ast_expr, ast_visit_body, body_node, body_stmt, body_tree_remap_types, body_type_id, checked_builtin_mutates_receiver, compiler_transfer_rows, decl_table_add, decl_table_index, delta_has_rows, diagnostic_with_label, interner_merge_delta, module_text, symbol_is_local, symbol_key_text, symbol_local_keys_text, type_kind]
+use jet_foundation.[AST_NODE_GENERATED, ASTTables, AccessConvention, BodyTree, DIAGNOSTIC_ERROR, DeclID, Diagnostic, Expr, ExprNode, FnBody, Func, Interner, Item, ModuleID, Span, Symbol, SymbolKind, TEffectSpan, TFuncKind, TLocal, TTypeDef, TypeKind, Type, ast_expr, ast_visit_body, body_node, body_stmt, body_tree_remap_types, body_type_id, checked_builtin_mutates_receiver, compiler_transfer_rows, decl_table_add, decl_table_index, delta_has_rows, diagnostic_with_label, interner_merge_delta, module_text, name_column, name_column_get, name_column_set_first, name_column_table, symbol_is_local, symbol_key_text, symbol_local_keys_text, type_kind]
 
 // A script variable as the script's own statements bind it: its checked type,
 // and whether it is a changeable binding a function may change.
@@ -21,31 +21,33 @@ SemaScriptProbe: struct {
     scopes: SemaScopeTable,
 }
 
-// Each script variable in `names` that the entry's top-level statements bind,
-// from one check of the entry's generated `run: fn` against the declaration
-// pass `stage`. The check's reports are dropped: a call to a function whose
-// extra parameters aren't written yet is refused there, and the real check
-// reports it. A name whose binding didn't check has no row. `stage` is the
-// probe's own and is used up.
-sema_script_entry_local_types: fn(stage: ^^SemaComptimeDeclarationStage, names: [String]) -> [String:SemaScriptVariable] {
-    ^found: [String:SemaScriptVariable]{}
+// For each script variable in `names`, by its row there, how the entry's
+// top-level statements bind it, from one check of the entry's generated
+// `run: fn` against the declaration pass `stage`. The check's reports are
+// dropped: a call to a function whose extra parameters aren't written yet is
+// refused there, and the real check reports it. A name whose binding didn't
+// check has None. `stage` is the probe's own and is used up.
+sema_script_entry_local_types: fn(stage: ^^SemaComptimeDeclarationStage, names: [String]) -> [SemaScriptVariable?] {
+    ^found: [loop _ in names { SemaScriptVariable?{None} }]
     ^probe: sema_script_probe_open(stage) ?? return found
     function: sema_script_probe_check(^probe, "run") ?? return found
     sema_script_entry_bound_types(function, names, ^found)
     found
 }
 
-// For each function of the entry named in `candidates`, the extra parameters
-// among its candidates that its checked body writes itself. The declaration
-// pass `stage` registers each candidate as `^`, so a write checks; one the
-// body only reads becomes a read parameter. A parameter a call passes on to
-// another script function's parameter is not written here: the caller
-// chains the callee's writes. `stage` is used up.
-sema_script_helper_writes: fn(stage: ^^SemaComptimeDeclarationStage, candidates: [String:[String]]) -> [String:[String]] {
-    ^written: [String:[String]]{}
+// For each script function `functions[row]` with candidates in
+// `candidates[row]`, the extra parameters among them that its checked body
+// writes itself; None for a function with no candidates or whose check
+// failed. The declaration pass `stage` registers each candidate as `^`, so a
+// write checks; one the body only reads becomes a read parameter. A
+// parameter a call passes on to another script function's parameter is not
+// written here: the caller chains the callee's writes. `stage` is used up.
+sema_script_helper_writes: fn(stage: ^^SemaComptimeDeclarationStage, functions: [String], candidates: [[String]]) -> [[String]?] {
+    ^written: [loop _ in functions { [String]?{None} }]
     ^probe: sema_script_probe_open(stage) ?? return written
-    loop (helper, names) in candidates {
-        function: sema_script_probe_check(^probe, helper) ?? skip
+    loop (row, names) in candidates {
+        if names.len() == 0 { skip }
+        function: sema_script_probe_check(^probe, functions[row]) ?? skip
         passed: sema_script_passed_on(function.tree)
         ^writes: [String]{}
         loop parameter in function.params {
@@ -54,7 +56,7 @@ sema_script_helper_writes: fn(stage: ^^SemaComptimeDeclarationStage, candidates:
                 writes.push(parameter.name)
             }
         }
-        written[helper] = writes
+        written[row] = Val(writes)
     }
     written
 }
@@ -448,12 +450,16 @@ sema_script_entry_function_item: fn(items: [Item], name: String) -> Int? {
     None
 }
 
-// Each top-level binding of `function` named in `names`.
-sema_script_entry_bound_types: fn(function: FnBody, names: [String], found: ^[String:SemaScriptVariable]) {
+// Each top-level binding of `function` named in `names`, at its name's row
+// in `found`; a later binding of a name replaces an earlier one.
+sema_script_entry_bound_types: fn(function: FnBody, names: [String], found: ^[SemaScriptVariable?]) {
+    ^table: name_column_table()
+    ^rows: name_column()
+    loop (row, name) in names { name_column_set_first(^table, ^rows, name, row) }
     loop index in function.body {
         if body_stmt(function.tree, index) == .Let(local, _, _, _) {
-            if names.contains(local.name) {
-                found[local.name] = SemaScriptVariable{ty: local.ty, mutable: local.mutable}
+            if name_column_get(table, rows, local.name) == .Val(row) {
+                found[row] = Val(SemaScriptVariable{ty: local.ty, mutable: local.mutable})
             }
         }
     }

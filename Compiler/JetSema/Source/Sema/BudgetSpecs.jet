@@ -13,6 +13,8 @@ use jet_foundation.[
     ExprField,
     Item,
     ModuleDecl,
+    NamedSpan,
+    NameTable,
     PERF_BUDGET_METRICS,
     PERF_BUDGET_PERCENTILES,
     PERF_BUDGET_PROFILES,
@@ -24,6 +26,11 @@ use jet_foundation.[
     expr_binary_operands,
     expr_span,
     foundation_byte_text,
+    name_column,
+    name_column_get,
+    name_column_set,
+    name_column_sorted,
+    name_column_table,
     type_name,
 ]
 
@@ -49,7 +56,7 @@ BudgetSpec: struct {
     // workload map.
     compile_workload: CompileWorkloadFact?,
     span: Span,
-    field_spans: [String:Span],
+    field_spans: [NamedSpan],
 }
 
 CompileWorkloadFact: struct {
@@ -117,8 +124,9 @@ BudgetAttachmentCatalog: struct {
     tests: [String],
 }
 
-// One written Budget field: its value and the span of its name.
+// One written Budget field: its name, value and the span of its name.
 BudgetFieldEntry: struct {
+    name: String,
     value: Expr,
     span: Span,
 }
@@ -153,31 +161,31 @@ BudgetLocatedDiagnostic: struct {
 // budget reads its attachments, so only its modules are walked for them.
 sema_budget_graph_findings: fn(graph: SemaRegistrationGraph, specs: ^[LocatedBudgetSpec]) -> [BudgetLocatedDiagnostic] {
     ^findings: [BudgetLocatedDiagnostic]{}
-    ^packages: [String]{}
-    ^group_specs: [String:[LocatedBudgetSpec]]{}
+    // Each package with a budget: `group_rows` binds it to its row of `groups`.
+    ^group_names: name_column_table()
+    ^group_rows: name_column()
+    ^groups: [[LocatedBudgetSpec]]{}
     loop (module_index, row) in graph.modules {
         ^module_diagnostics: [Diagnostic]{}
         module_specs: sema_budget_elaborate_items(row.program.items, ^module_diagnostics)
         loop diagnostic in module_diagnostics {
             findings.push(BudgetLocatedDiagnostic{module_index: module_index, diagnostic: diagnostic})
         }
-        package: row.package_identity
-        if !packages.contains(package) {
-            packages.push(package.copy())
-            group_specs[package] = [LocatedBudgetSpec]{}
-        }
         if module_specs.len() == 0 { skip }
-        ^grouped: group_specs.get(package) ?? [LocatedBudgetSpec]{}
+        package: row.package_identity
+        if name_column_get(group_names, group_rows, package) == None {
+            name_column_set(^group_names, ^group_rows, package, groups.len())
+            groups.push([LocatedBudgetSpec]{})
+        }
+        group: name_column_get(group_names, group_rows, package) ?? skip
         loop spec in module_specs {
-            grouped.push(LocatedBudgetSpec{spec: spec.copy(), module_index: module_index})
+            groups[group].push(LocatedBudgetSpec{spec: spec.copy(), module_index: module_index})
             specs.push(LocatedBudgetSpec{spec: spec, module_index: module_index})
         }
-        group_specs[package] = grouped
     }
-    packages.sort()
-    loop package in packages {
-        grouped: group_specs.get(package) ?? [LocatedBudgetSpec]{}
-        if grouped.len() == 0 { skip }
+    loop entry in name_column_sorted(group_names, group_rows) {
+        package: entry.key
+        grouped: groups[entry.local]
         ^catalog: sema_budget_empty_catalog()
         loop row in graph.modules {
             if row.package_identity == package {
@@ -352,7 +360,10 @@ sema_budget_validate_resolution: fn(specs: [LocatedBudgetSpec], catalog: BudgetA
 }
 
 sema_budget_unresolved: fn(spec: BudgetSpec, attachment: String, why: String, fix: String) -> Diagnostic {
-    span: spec.field_spans.get(attachment) ?? spec.span
+    ^span: spec.span
+    loop field in spec.field_spans {
+        if field.name == attachment { span = field.span }
+    }
     sema_error("E2905", span, "performance budget {spec.name} cannot resolve {attachment}", why, fix)
 }
 
@@ -436,33 +447,33 @@ sema_budget_fail: fn(diagnostic: Diagnostic) -> BudgetSpecError {
     BudgetSpecError{diagnostics: [Diagnostic]{diagnostic}}
 }
 
-sema_budget_elaborate: fn(role: String, entry: BudgetDecl, workloads: [String:CompileWorkloadFact]) -> BudgetSpec BudgetSpecError! {
+sema_budget_elaborate: fn(role: String, entry: BudgetDecl, workloads: SemaBudgetWorkloads) -> BudgetSpec BudgetSpecError! {
     span: entry.span
-    ^map: [String:BudgetFieldEntry]{}
-    ^field_spans: [String:Span]{}
+    ^fields: [BudgetFieldEntry]{}
+    ^field_spans: [NamedSpan]{}
     loop field in entry.fields {
         if !BUDGET_SPEC_FIELDS.contains(field.name) {
             return Err(sema_budget_fail(sema_budget_invalid("entry", "`{field.name}` is not a Budget field", "use one of: {BUDGET_SPEC_FIELDS.join(", ")}", field.name_span)))
         }
-        if map.get(field.name) != None {
+        if sema_budget_field(fields, field.name) != None {
             return Err(sema_budget_fail(sema_budget_invalid("entry", "`{field.name}` is written more than once", "keep one value for this field", field.name_span)))
         }
-        map[field.name] = BudgetFieldEntry{value: field.value, span: field.name_span}
-        field_spans[field.name] = field.name_span
+        fields.push(BudgetFieldEntry{name: field.name.copy(), value: field.value, span: field.name_span})
+        field_spans.push(NamedSpan{name: field.name.copy(), span: field.name_span})
     }
-    name_entry: sema_budget_required(map, "name", span)!
+    name_entry: sema_budget_required(fields, "name", span)!
     name: sema_budget_string_value(name_entry.value) ?? return Err(sema_budget_fail(sema_budget_invalid("entry", "`name` must be constant quoted text", "write `name: \"lowercase-kebab-name\"`", expr_span(name_entry.value))))
     if name == "" {
         return Err(sema_budget_fail(sema_budget_invalid("entry", "`name` cannot be empty", "give this budget a stable name", expr_span(name_entry.value))))
     }
-    metric_expr: sema_budget_required(map, "metric", span)!.value
+    metric_expr: sema_budget_required(fields, "metric", span)!.value
     metric_pair: sema_budget_closed_metric(name, metric_expr)!
     metric: metric_pair.metric
     metric_variant: metric_pair.variant
-    limit_expr: sema_budget_required(map, "limit", span)!.value
+    limit_expr: sema_budget_required(fields, "limit", span)!.value
     limit: sema_budget_enum_variant(limit_expr) ?? return Err(sema_budget_fail(sema_budget_invalid(name, "`limit` must be a typed comparison limit", "use `.AtMost(value)`, `.AtLeast(value)`, `.RegressionAtMost(percent)`, or `.ImprovementAtLeast(percent)`", expr_span(limit_expr))))
     deterministic: metric_variant == "BinarySize" || metric_variant == "ArtifactSize" || metric_variant == "GeneratedUnsafe" || metric_variant == "PublicApiItems" || metric_variant == "DependencyCount" || metric_variant == "EffectCount"
-    comparison_fact: if map.get("comparison") == {
+    comparison_fact: if sema_budget_field(fields, "comparison") == {
         .Val(written) -> sema_budget_closed_comparison(name, written.value)!
         .None -> if deterministic { BudgetComparisonFact{kind: "Absolute", baseline: None} } else { BudgetComparisonFact{kind: "", baseline: None} }
     }
@@ -487,11 +498,11 @@ sema_budget_elaborate: fn(role: String, entry: BudgetDecl, workloads: [String:Co
         return Err(sema_budget_fail(sema_budget_invalid(name, "statistical metrics cannot use `.Absolute`", "use `.AbsoluteFrom(baseline)` or `.RelativeTo(baseline)`", expr_span(metric_expr))))
     }
     limit_fact: sema_budget_normalize_limit(name, metric_variant, limit, limit_expr)!
-    scope: if map.get("scope") == {
+    scope: if sema_budget_field(fields, "scope") == {
         .Val(written) -> sema_budget_closed_scope(name, written.value)!
         .None -> "Package"
     }
-    provider_written: map.get("provider")
+    provider_written: sema_budget_field(fields, "provider")
     ^provider: ""
     if provider_written == .Val(written) {
         provider = sema_budget_closed_provider(name, written.value)!
@@ -512,7 +523,7 @@ sema_budget_elaborate: fn(role: String, entry: BudgetDecl, workloads: [String:Co
             compile_workload = Val(CompileWorkloadFact{mode: identity, name: None, target: target, patch: None})
         } else if identity.starts_with("Edit(") && identity.ends_with(")") {
             workload_name: foundation_byte_text(identity.bytes(), 5, identity.bytes().len() - 1)
-            workload: workloads.get(workload_name) ?? return Err(sema_budget_fail(sema_budget_invalid(name, "compile edit workload `{workload_name}` is not declared", "add the named `CompilerWorkload.Edit` entry to `compile_workloads`", provider_span)))
+            workload: sema_budget_workload(workloads, workload_name) ?? return Err(sema_budget_fail(sema_budget_invalid(name, "compile edit workload `{workload_name}` is not declared", "add the named `CompilerWorkload.Edit` entry to `compile_workloads`", provider_span)))
             if workload.target != target {
                 return Err(sema_budget_fail(sema_budget_invalid(name, "compile edit workload `{workload_name}` targets `{workload.target}` but the budget scope targets `{target}`", "make the workload target and `.Target(...)` scope name identical", provider_span)))
             }
@@ -521,12 +532,12 @@ sema_budget_elaborate: fn(role: String, entry: BudgetDecl, workloads: [String:Co
             return Err(sema_budget_fail(sema_budget_invalid(name, "`CompilerProbe` has an unsupported workload value", "use `.Clean`, `.NoChange`, or `.Edit(\"declared_workload\")`", provider_span)))
         }
     }
-    applicability: if map.get("applies") == {
+    applicability: if sema_budget_field(fields, "applies") == {
         .Val(written) -> sema_budget_parse_applicability(name, written.value)!
         .None -> BudgetApplicability{targets: BudgetAxis.Current, profiles: BudgetAxis.Current}
     }
     ^enforcement: "Fail"
-    if map.get("enforcement") == .Val(written) {
+    if sema_budget_field(fields, "enforcement") == .Val(written) {
         variant_name: sema_budget_enum_variant(written.value) ?? ""
         if variant_name == "Fail" { enforcement = "Fail" } else if variant_name == "Warn" && !deterministic {
             enforcement = "Warn"
@@ -689,8 +700,10 @@ sema_budget_validate_scope_provider_pair: fn(name: String, metric: String, scope
     }
 }
 
-sema_budget_compile_workload_catalog: fn(role: String, declarations: [CompileWorkloadDecl], diagnostics: ^[Diagnostic]) -> [String:CompileWorkloadFact] {
-    ^catalog: [String:CompileWorkloadFact]{}
+// The role's compile workloads, one row per name; a repeated name is
+// reported and its last declaration kept.
+sema_budget_compile_workload_catalog: fn(role: String, declarations: [CompileWorkloadDecl], diagnostics: ^[Diagnostic]) -> SemaBudgetWorkloads {
+    ^catalog: SemaBudgetWorkloads{}
     loop declaration in declarations {
         target_value: sema_budget_string_value(declaration.target)
         if target_value == None || !sema_budget_snake_or_kebab(target_value ?? "") {
@@ -707,10 +720,13 @@ sema_budget_compile_workload_catalog: fn(role: String, declarations: [CompileWor
             diagnostics.push(sema_budget_invalid(role, "compile workload name `{declaration.name}` is not lowercase snake_case", "name workloads with lowercase words joined by underscores", declaration.name_span))
             skip
         }
-        duplicate: catalog.get(declaration.name) != None
-        catalog[declaration.name] = CompileWorkloadFact{mode: "Edit", name: Val(declaration.name), target: target, patch: patch_value}
-        if duplicate {
+        workload: CompileWorkloadFact{mode: "Edit", name: Val(declaration.name), target: target, patch: patch_value}
+        if name_column_get(catalog.names, catalog.rows, declaration.name) == .Val(row) {
+            catalog.facts[row] = workload
             diagnostics.push(sema_budget_invalid(role, "compile workload `{declaration.name}` is declared more than once", "keep one declaration for each workload name", declaration.name_span))
+        } else {
+            name_column_set(^catalog.names, ^catalog.rows, declaration.name, catalog.facts.len())
+            catalog.facts.push(workload)
         }
     }
     catalog
@@ -898,8 +914,27 @@ sema_budget_canonical_triple: fn(value: String) -> Bool {
     true
 }
 
-sema_budget_required: fn(map: [String:BudgetFieldEntry], field: String, span: Span) -> BudgetFieldEntry BudgetSpecError! {
-    entry: map.get(field) ?? return Err(sema_budget_fail(sema_budget_invalid("entry", "every Budget requires `{field}`", "add `{field}: ...`", span)))
+sema_budget_field: fn(fields: [BudgetFieldEntry], name: String) -> BudgetFieldEntry? {
+    loop field in fields {
+        if field.name == name { return Val(field) }
+    }
+    None
+}
+
+// A role's compile workloads: `rows` binds a workload name to its row of
+// `facts`.
+SemaBudgetWorkloads: struct {
+    names: NameTable{name_column_table()},
+    rows: [Int]{name_column()},
+    facts: [CompileWorkloadFact]{[CompileWorkloadFact]{}},
+}
+
+sema_budget_workload: fn(workloads: SemaBudgetWorkloads, name: String) -> CompileWorkloadFact? {
+    Val(workloads.facts[name_column_get(workloads.names, workloads.rows, name) ?? return None])
+}
+
+sema_budget_required: fn(fields: [BudgetFieldEntry], field: String, span: Span) -> BudgetFieldEntry BudgetSpecError! {
+    entry: sema_budget_field(fields, field) ?? return Err(sema_budget_fail(sema_budget_invalid("entry", "every Budget requires `{field}`", "add `{field}: ...`", span)))
     Ok(entry)
 }
 

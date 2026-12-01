@@ -1,7 +1,7 @@
 // 2: E0910 diff, independent of I/O. None is the status command's deliberately
 // empty advisory registry; builds supply the canonical populated scope
 // environment after type registration.
-use jet_foundation.[Diagnostic, Item, Span, StructDef, Type, owned_trait_conversion, type_name, TTypeDef]
+use jet_foundation.[Diagnostic, Item, Span, StructDef, TTypeDef, Type, name_column, name_column_get, name_column_set, name_column_table, owned_trait_conversion, type_name]
 
 sema_schema_published: fn(definition: StructDef) -> Bool { definition.is_published_schema }
 
@@ -38,9 +38,13 @@ sema_schema_decodable: fn(ty: Type, environment: SemaScopeEnvironment?, program:
     }
 }
 
-check_schema_migrations: fn(items: [Item], snapshots: [String:SchemaSnapshot], environment: SemaScopeEnvironment?, program: SemaProgramTables) -> [Diagnostic] {
+check_schema_migrations: fn(items: [Item], snapshots: SchemaSnapshots, environment: SemaScopeEnvironment?, program: SemaProgramTables) -> [Diagnostic] {
     ^diagnostics: [Diagnostic]{}
-    ^migration_items: [String:[Int]]{}
+    // The rows of each record's migration items: `migrated_rows` binds a
+    // record name to its list in `migrated`.
+    ^migrated_names: name_column_table()
+    ^migrated_rows: name_column()
+    ^migrated: [[Int]]{}
     ^conversions: [{from_ty: String, to_ty: String}]{}
     // A checked program holds each accepted top-level conversion into a
     // failure domain as its lowered routine (sema_error_conversion_items); a
@@ -50,9 +54,13 @@ check_schema_migrations: fn(items: [Item], snapshots: [String:SchemaSnapshot], e
     loop (item_index, item) in items {
         if item == {
             .Migration(migration) -> {
-                ^indices: migration_items.get(migration.type_name) ?? [Int]{}
-                indices.push(item_index)
-                migration_items[migration.type_name] = indices.move()
+                if name_column_get(migrated_names, migrated_rows, migration.type_name) == {
+                    .Val(row) -> migrated[row].push(item_index)
+                    .None -> {
+                        name_column_set(^migrated_names, ^migrated_rows, migration.type_name, migrated.len())
+                        migrated.push([Int]{item_index})
+                    }
+                }
             }
             .ErrorConv(conversion) -> {
                 conversions.push({from_ty: conversion.from_ty, to_ty: conversion.to_ty})
@@ -85,16 +93,20 @@ check_schema_migrations: fn(items: [Item], snapshots: [String:SchemaSnapshot], e
     loop item in items {
         if item == .Struct(definition) {
             if !sema_schema_published(definition) { skip }
-            baseline: snapshots.get(definition.name) ?? skip
+            baseline: sema_schema_snapshots_get(snapshots, definition.name) ?? skip
             span: definition.published_schema_span ?? definition.name_span
-            ^current: [String:String]{}
-            ^old: [String:String]{}
+            ^current: [SnapshotField]{}
             loop field in definition.fields {
                 if sema_serde_items_is_wire_field(field.name) { skip }
-                current[field.name] = type_name(field.ty)
+                // copy: the definition keeps its field's name
+                current.push(SnapshotField{name: field.name.copy(), ty: type_name(field.ty)})
             }
-            loop field in baseline.fields { old[field.name] = field.ty }
-            indices: migration_items.get(definition.name) ?? [Int]{}
+            old: baseline.fields
+            ^indices: [Int]{}
+            if name_column_get(migrated_names, migrated_rows, definition.name) == .Val(row) {
+                // copy: a record declared twice reads the same rows again
+                indices = migrated[row].copy()
+            }
             name: definition.name
             loop migration_index in indices {
                 if items[migration_index] == .Migration(migration) {
@@ -102,10 +114,10 @@ check_schema_migrations: fn(items: [Item], snapshots: [String:SchemaSnapshot], e
                         if operation == {
                             .Remove(field, _) -> {
                                 if {
-                                    current.get(field) != None -> {
+                                    sema_schema_field_type(current, field) != None -> {
                                         diagnostics.push(sema_schema_remove_present(name, field, span))
                                     }
-                                    old.get(field) == None -> {
+                                    sema_schema_field_type(old, field) == None -> {
                                         diagnostics.push(sema_schema_unknown(name, field, "remove", span))
                                     }
                                 }
@@ -113,10 +125,10 @@ check_schema_migrations: fn(items: [Item], snapshots: [String:SchemaSnapshot], e
                             .Add(field, _, ty, _, _, _, _) -> {
                                 declared: type_name(ty)
                                 if {
-                                    old.get(field) != None -> {
+                                    sema_schema_field_type(old, field) != None -> {
                                         diagnostics.push(sema_schema_add_old(name, field, span))
                                     }
-                                    current.get(field) == .Val(actual) -> {
+                                    sema_schema_field_type(current, field) == .Val(actual) -> {
                                         if {
                                             actual != declared -> {
                                                 diagnostics.push(sema_schema_add_mismatch(name, field, declared, actual, span))
@@ -134,8 +146,8 @@ check_schema_migrations: fn(items: [Item], snapshots: [String:SchemaSnapshot], e
                                 }
                             }
                             .Change(field, _, from, _, to, _, _, _, _) -> {
-                                old_type: old.get(field)
-                                new_type: current.get(field)
+                                old_type: sema_schema_field_type(old, field)
+                                new_type: sema_schema_field_type(current, field)
                                 if {
                                     old_type == .Val(old_ty) -> {
                                         if {
@@ -162,14 +174,14 @@ check_schema_migrations: fn(items: [Item], snapshots: [String:SchemaSnapshot], e
                 }
             }
             loop field in baseline.fields {
-                if current.get(field.name) != None { skip }
+                if sema_schema_field_type(current, field.name) != None { skip }
                 ^bridged: false
                 loop migration_index in indices {
                     if items[migration_index] == .Migration(migration) {
                         loop operation in migration.ops {
                             if operation == {
                                 .Rename(from, _, to, _) -> {
-                                    if current.get(to) == .Val(actual) {
+                                    if sema_schema_field_type(current, to) == .Val(actual) {
                                         if from == field.name && actual == field.ty { bridged = true }
                                     }
                                 }
@@ -186,7 +198,7 @@ check_schema_migrations: fn(items: [Item], snapshots: [String:SchemaSnapshot], e
                 }
             }
             loop field in definition.fields {
-                old_ty: old.get(field.name) ?? skip
+                old_ty: sema_schema_field_type(old, field.name) ?? skip
                 new_ty: type_name(field.ty)
                 if old_ty == new_ty { skip }
                 ^converter: Bool?{None}
@@ -224,7 +236,7 @@ check_schema_migrations: fn(items: [Item], snapshots: [String:SchemaSnapshot], e
             }
             loop field in definition.fields {
                 if sema_serde_items_is_wire_field(field.name) { skip }
-                if old.get(field.name) != None { skip }
+                if sema_schema_field_type(old, field.name) != None { skip }
                 ^supplied: false
                 loop migration_index in indices {
                     if items[migration_index] == .Migration(migration) {
@@ -246,6 +258,16 @@ check_schema_migrations: fn(items: [Item], snapshots: [String:SchemaSnapshot], e
         }
     }
     diagnostics
+}
+
+// The type of field `name` among `fields`, a record's shape; the last field
+// of that name answers.
+sema_schema_field_type: fn(fields: [SnapshotField], name: String) -> String? {
+    ^found: String?{None}
+    loop field in fields {
+        if field.name == name { found = Val(field.ty) }
+    }
+    found
 }
 
 sema_schema_dropped: fn(name: String, field: String, version: String, span: Span) -> Diagnostic {
@@ -296,7 +318,7 @@ sema_schema_enter_registered_module: fn(environment: ^SemaScopeEnvironment?, pro
     }
 }
 
-sema_schema_check_registered_module: fn(environment: SemaScopeEnvironment?, program: SemaProgramTables, module_index: Int, snapshots: [String:SchemaSnapshot], diagnostics: ^[Diagnostic]) {
+sema_schema_check_registered_module: fn(environment: SemaScopeEnvironment?, program: SemaProgramTables, module_index: Int, snapshots: SchemaSnapshots, diagnostics: ^[Diagnostic]) {
     graph: program.registration_graph
     start: diagnostics.len()
     loop diagnostic in check_schema_migrations(graph.modules[module_index].program.items, snapshots, environment, program) {
@@ -307,8 +329,8 @@ sema_schema_check_registered_module: fn(environment: SemaScopeEnvironment?, prog
 
 // Module entry borrows the schema pass's one program graph; it only replaces
 // the selected scope facts and never takes fields from either borrowed owner.
-sema_check_schema_migration_graph: fn(registration: ^^SemaRegistrationGraph, checked: SemaGraphResult, snapshots: [String:SchemaSnapshot]) -> {registration: SemaRegistrationGraph, diagnostics: [Diagnostic]} {
-    if snapshots.len() == 0 {
+sema_check_schema_migration_graph: fn(registration: ^^SemaRegistrationGraph, checked: SemaGraphResult, snapshots: SchemaSnapshots) -> {registration: SemaRegistrationGraph, diagnostics: [Diagnostic]} {
+    if snapshots.snapshots.len() == 0 {
         return {diagnostics: [Diagnostic]{}, registration: registration.move()}
     }
     module_count: registration.modules.len()

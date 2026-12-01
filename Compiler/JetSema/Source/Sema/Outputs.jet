@@ -1,7 +1,37 @@
 // 2: checked Output links and tool selection, ported. Resolve against the
 // existing registration graph; collect owned facts before publishing so no
 // graph read survives a write.
-use jet_foundation.[ConstDef, Diagnostic, EnumLitArg, Expr, ExprMember, Item, ModuleID, OutputCallableAuthority, OutputKind, OutputParam, ResolvedOutput, Span, Symbol, SymbolKind, TGenericParam, Type, diagnostic_from_registry, expr_span, failure_contract_of_function, module_text, symbol_find, symbol_key_text, symbol_none]
+use jet_foundation.[
+    ConstDef,
+    Diagnostic,
+    EnumLitArg,
+    Expr,
+    ExprMember,
+    Item,
+    ModuleID,
+    NameTable,
+    OutputCallableAuthority,
+    OutputKind,
+    OutputParam,
+    ResolvedOutput,
+    Span,
+    Symbol,
+    SymbolKind,
+    TGenericParam,
+    Type,
+    diagnostic_from_registry,
+    expr_span,
+    failure_contract_of_function,
+    module_text,
+    name_column,
+    name_column_get,
+    name_column_set,
+    name_column_set_first,
+    name_column_table,
+    symbol_find,
+    symbol_key_text,
+    symbol_none,
+]
 
 SemaOutputIntent: enum {
     Check,
@@ -70,22 +100,33 @@ sema_output_runnable: fn(kind: OutputKind) -> Bool {
     kind == OutputKind.Executable || kind == OutputKind.Service || kind == OutputKind.Check
 }
 
+// An Output payload's field labels, each bound to its argument position.
 // Store positions, not copies of the argument expressions or their payloads.
-sema_output_fields: fn(args: [EnumLitArg], span: Span, diagnostics: ^[Diagnostic]) -> [String:Int]? {
-    ^fields: [String:Int]{}
+SemaOutputFields: struct {
+    names: NameTable{name_column_table()},
+    rows: [Int]{name_column()},
+}
+
+sema_output_fields: fn(args: [EnumLitArg], span: Span, diagnostics: ^[Diagnostic]) -> SemaOutputFields? {
+    ^fields: SemaOutputFields{}
     loop (index, arg) in args {
         if arg == .Named(label, value) {
-            if fields.get(label) != None {
+            if name_column_get(fields.names, fields.rows, label) != None {
                 diagnostics.push(sema_output_error(expr_span(value), "Output field `{label}` is written twice", "one Output field has one checked value", "remove one `{label}:` field"))
                 return None
             }
-            fields[label] = index
+            name_column_set(^fields.names, ^fields.rows, label, index)
         } else {
             diagnostics.push(sema_output_error(span, "an Output payload uses named fields", "Output facts need stable field names for checking and inspection", "write `.Executable.{{ name: \"app\", entry: run }}`"))
             return None
         }
     }
     Val(fields.move())
+}
+
+// The argument position of the Output field `label`, if it is written.
+sema_output_field_index: fn(fields: SemaOutputFields, label: String) -> Int? {
+    name_column_get(fields.names, fields.rows, label)
 }
 
 sema_output_field: fn(args: [EnumLitArg], index: Int) -> Expr? {
@@ -476,7 +517,7 @@ sema_output_resolve: fn(graph: ^SemaRegistrationGraph, intent: SemaOutputIntent,
                         skip
                     }
                     fields: sema_output_fields(args, span, ^diagnostics) ?? skip
-                    name_index: fields.get("name") ?? {
+                    name_index: sema_output_field_index(fields, "name") ?? {
                         diagnostics.push(sema_output_error(span, "Output is missing `name:`", "every Output has one stable user-facing name", "add `name: \"...\"`"))
                         skip
                     }
@@ -486,7 +527,7 @@ sema_output_resolve: fn(graph: ^SemaRegistrationGraph, intent: SemaOutputIntent,
                         skip
                     }
                     if !sema_output_runnable(kind) {
-                        if fields.get("entry") == .Val(entry_index) {
+                        if sema_output_field_index(fields, "entry") == .Val(entry_index) {
                             entry: sema_output_field(args, entry_index) ?? skip
                             kind_name: sema_output_kind_name(kind)
                             diagnostics.push(sema_output_error(expr_span(entry), "{kind_name} Output is not runnable", "only Executable, Service, and Check link to functions", "remove `entry:` from this Output"))
@@ -503,7 +544,7 @@ sema_output_resolve: fn(graph: ^SemaRegistrationGraph, intent: SemaOutputIntent,
                         }
                     }
                     if invalid_field { skip }
-                    entry_index: fields.get("entry") ?? {
+                    entry_index: sema_output_field_index(fields, "entry") ?? {
                         kind_name: sema_output_kind_name(kind)
                         diagnostics.push(sema_output_error(span, "{kind_name} Output is missing `entry:`", "every runnable Output links to one checked function", "add `entry: function_name`"))
                         skip
@@ -684,29 +725,33 @@ sema_output_run_contract_fix: fn(function: SemaRegistrationFunction) -> String {
     "declare the entry as `run: fn()` or `run: fn() IOError!`"
 }
 
+// A module's checked functions by key, each bound to its first row; filled
+// once, when an Output first references the module.
+SemaOutputFunctionRows: struct {
+    names: NameTable{name_column_table()},
+    rows: [Int]{name_column()},
+    indexed: Bool{false},
+}
+
 // Every checked Output carries the same solved callable row. Index only
 // modules actually referenced by an Output; keep functions and their bodies
 // borrowed while publishing the settled callable contract.
-sema_output_fact_with_solved_effects: fn(output: ^^ResolvedOutput, graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], rows: ^[[String:Int]], indexed: ^[Bool]) -> ResolvedOutput {
+sema_output_fact_with_solved_effects: fn(output: ^^ResolvedOutput, graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], rows: ^[SemaOutputFunctionRows]) -> ResolvedOutput {
     ^fact: output.move()
     fact.effects = [String]{}
     if fact.module_id < 0 || fact.module_id >= modules.len() { return fact }
     if rows.len() == 0 {
-        loop _ in 0..<modules.len() {
-            rows.push([String:Int]{})
-            indexed.push(false)
-        }
+        loop _ in 0..<modules.len() { rows.push(SemaOutputFunctionRows{}) }
     }
     target: fact.module_id
-    if !indexed[target] {
+    if !rows[target].indexed {
         loop function_index in 0..<modules[target].functions.len() {
-            key: modules[target].functions[function_index].key
-            if rows[target].get(key) == None { rows[target][key] = function_index }
+            name_column_set_first(^rows[target].names, ^rows[target].rows, modules[target].functions[function_index].key, function_index)
         }
-        indexed[target] = true
+        rows[target].indexed = true
     }
     key: symbol_key_text(SymbolKind.Function, module_text(graph.module_table, modules[target].module_identity), "", fact.semantic_name)
-    function_index: rows[target].get(key) ?? return fact
+    function_index: name_column_get(rows[target].names, rows[target].rows, key) ?? return fact
     target_id: symbol_find(graph.symbols, key) ?? return fact
     ^declaration_span: Span?{None}
     loop declared_index in 0..<graph.modules[target].functions.len() {
@@ -728,15 +773,14 @@ sema_output_publish_solved_effects: fn(graph: ^SemaRegistrationGraph, modules: ^
     // Every published Output contributes its authenticated callable reference.
     // No Output means no function index or additional whole-AST projection.
     if graph.output_name_references.len() == 0 { return [ResolvedOutput]{} }
-    ^rows: [[String:Int]]{}
-    ^indexed: [Bool]{}
+    ^rows: [SemaOutputFunctionRows]{}
     ^outputs: [ResolvedOutput]{}
     loop module_index in 0..<modules.len() {
         loop constant_index in 0..<modules[module_index].constants.len() {
             // copy: `output` is a payload view of the constant's resolved output, and the slot is
             // rewritten with the solved fact on the next lines. Jet has no consuming match to move
             // it out.
-            updated: if modules[module_index].constants[constant_index].declaration.resolved_output == .Val(output) { sema_output_fact_with_solved_effects(output.copy(), graph, modules, ^rows, ^indexed) } else {
+            updated: if modules[module_index].constants[constant_index].declaration.resolved_output == .Val(output) { sema_output_fact_with_solved_effects(output.copy(), graph, modules, ^rows) } else {
                 skip
             }
             // copy: the solved Output is stored twice: in the returned list here and back on the
@@ -749,7 +793,7 @@ sema_output_publish_solved_effects: fn(graph: ^SemaRegistrationGraph, modules: ^
         loop constant_index in 0..<graph.modules[module_index].constants.len() {
             // copy: `output` is a payload view of the registered constant's resolved output, which
             // is rewritten with the solved fact next. Jet has no consuming match to move it out.
-            updated: if graph.modules[module_index].constants[constant_index].declaration.resolved_output == .Val(output) { sema_output_fact_with_solved_effects(output.copy(), graph, modules, ^rows, ^indexed) } else {
+            updated: if graph.modules[module_index].constants[constant_index].declaration.resolved_output == .Val(output) { sema_output_fact_with_solved_effects(output.copy(), graph, modules, ^rows) } else {
                 skip
             }
             graph.modules[module_index].constants[constant_index].declaration.resolved_output = Val(updated.move())
@@ -760,7 +804,7 @@ sema_output_publish_solved_effects: fn(graph: ^SemaRegistrationGraph, modules: ^
                 if definition.resolved_output == .Val(output) {
                     // copy: `output` is a payload view inside the program item's definition, and
                     // that item is rewritten below. Jet has no consuming match to move it out.
-                    updated_output: sema_output_fact_with_solved_effects(output.copy(), graph, modules, ^rows, ^indexed)
+                    updated_output: sema_output_fact_with_solved_effects(output.copy(), graph, modules, ^rows)
                     // copy: `definition` is a read view of the graph item, and the slot is
                     // rewritten with the owned definition below. Jet has no writable binding for an
                     // enum payload.

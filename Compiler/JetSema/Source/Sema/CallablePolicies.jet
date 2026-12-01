@@ -1,6 +1,6 @@
 // Checked package settings become ordinary wrapper
 // functions and the existing TFnValueKind.Policy carrier. No backend policy.
-use jet_foundation.[ASTTables, AccessConvention, Call, Diagnostic, Expr, ExprNode, Func, Item, MARKER_ALLOW, MARKER_CONTEXT_KEY, MARKER_HTML, MARKER_NO_PRELUDE, MARKER_POLICY, MARKER_STEP_LIMIT, MARKER_TARGET, NamedSpan, Param, ParamZone, Program, RuleSite, Span, SymbolID, SymbolKind, TCapture, Type, UserPolicyDecl, ast_expr, ast_func, ast_visit_statement, symbol_key_text]
+use jet_foundation.[ASTTables, AccessConvention, Call, Diagnostic, Expr, ExprNode, Func, Item, MARKER_ALLOW, MARKER_CONTEXT_KEY, MARKER_HTML, MARKER_NO_PRELUDE, MARKER_POLICY, MARKER_STEP_LIMIT, MARKER_TARGET, NameTable, NamedSpan, Param, ParamZone, Program, RuleSite, Span, SymbolID, SymbolKind, TCapture, Type, UserPolicyDecl, ast_expr, ast_func, ast_visit_statement, name_column, name_column_get, name_column_set, name_column_table, name_find, name_intern, symbol_key_text]
 
 sema_policy_builtin: fn(name: String) -> Bool {
     name == "cache" || name == "retry" || name == "trace" || name == "registration" || name == "route"
@@ -31,32 +31,39 @@ sema_policy_calls: fn(function: Func) -> [Call] {
 }
 
 // The policies each function is applied with, by name, each at its first
-// written use (a `#Policy(...)` argument or an `apply(policy(...), f)` site).
-sema_policy_note_use: fn(names: ^[NamedSpan], name: String, span: Span) {
-    loop known in names {
-        if known.name == name {
-            return
-        }
-    }
-    names.push(NamedSpan{name: name, span: span})
-}
-
+// written use (a `#Policy(...)` argument or an `apply(policy(...), f)` site):
+// `rows` binds a function's name to its list in `names`.
 SemaPolicyUses: struct {
-    uses: [String:[NamedSpan]],
+    keys: NameTable{name_column_table()},
+    rows: [Int]{name_column()},
+    names: [[NamedSpan]]{[[NamedSpan]]{}},
 
     visit: fn(^self, tables: ASTTables, expression: ExprNode) {
         if ast_expr(tables, expression) == .Call(call, _) && call.name == "apply" && call.args.len() > 0 {
             if call.args[call.args.len() - 1].expr == .Ident(target, _, _) {
-                ^names: self.uses.get(target) ?? [NamedSpan]{}
                 loop index in 0..<(call.args.len() - 1) {
                     if call.args[index].expr == .Call(policy, _) && !sema_policy_builtin(policy.name) {
-                        sema_policy_note_use(^names, policy.name, policy.name_span)
+                        sema_policy_note_use(^self, target, policy.name, policy.name_span)
                     }
                 }
-                self.uses[target] = names
             }
         }
     }
+}
+
+// Notes that `target` is applied with policy `name`, first written at `span`.
+sema_policy_note_use: fn(uses: ^SemaPolicyUses, target: String, name: String, span: Span) {
+    row: name_column_get(uses.keys, uses.rows, target) ?? {
+        name_column_set(^uses.keys, ^uses.rows, target, uses.names.len())
+        uses.names.push([NamedSpan]{})
+        uses.names.len() - 1
+    }
+    loop known in uses.names[row] {
+        if known.name == name {
+            return
+        }
+    }
+    uses.names[row].push(NamedSpan{name: name, span: span})
 }
 
 // Registration runs this after inline-module lifting, before signature and
@@ -68,25 +75,21 @@ sema_policy_materialize: fn(program: ^Program, declarations: [UserPolicyDecl], m
 
 // The policy wrappers `items` call for; each item is read in place.
 sema_policy_wrappers: fn(tables: ASTTables, items: [Item], declarations: [UserPolicyDecl], module_identity: String, source_file: String, origin: SemaSourceOrigin, segments: [SemaSourceSegment], diagnostics: ^[Diagnostic]) -> [Item] {
-    ^uses: [String:[NamedSpan]]{}
+    ^uses: SemaPolicyUses{}
     loop item in items {
         if item == .Func(function) {
             loop call in sema_policy_calls(function) {
-                ^names: uses.get(function.name) ?? [NamedSpan]{}
-                sema_policy_note_use(^names, call.name, call.name_span)
-                uses[function.name] = names
+                sema_policy_note_use(^uses, function.name, call.name, call.name_span)
             }
-            ^visitor: SemaPolicyUses{uses: uses.move()}
             loop statement in function.body {
-                ast_visit_statement(tables, statement, fn(expression: ExprNode) { visitor.visit(tables, expression) }, true)
+                ast_visit_statement(tables, statement, fn(expression: ExprNode) { uses.visit(tables, expression) }, true)
             }
-            uses = visitor.uses.move()
         }
     }
     ^generated: [Item]{}
     loop item in items {
         if item == .Func(target) {
-            names: uses.get(target.name) ?? skip
+            names: uses.names[name_column_get(uses.keys, uses.rows, target.name) ?? skip]
             signature: sema_function_symbol_type(target, false, symbol_key_text(SymbolKind.Function, module_identity, "", target.name), source_file, origin, segments)
             loop used in names {
                 name: used.name
@@ -124,17 +127,17 @@ sema_policy_wrappers: fn(tables: ASTTables, items: [Item], declarations: [UserPo
 
 sema_policy_declarations_checked: fn(input: [UserPolicyDecl], diagnostics: ^[Diagnostic]) -> [UserPolicyDecl] {
     ^declarations: [UserPolicyDecl]{}
-    ^names: [String:Bool]{}
+    ^names: name_column_table(input.len())
     loop declaration in input {
         if sema_policy_builtin(declaration.name) {
             diagnostics.push(sema_error("E0105", declaration.name_span, "policy setting `{declaration.name}` redeclares a compiler-owned setting", "built-in callable policies and package settings share one nominal vocabulary", "choose a different policy setting name"))
             skip
         }
-        if names.get(declaration.name) != None {
+        if name_find(names, declaration.name) != None {
             diagnostics.push(sema_error("E0105", declaration.name_span, "policy `{declaration.name}` is declared more than once in this package", "one package-owned policy name must resolve to one checked wrapper", "rename or remove one of the policy declarations"))
             skip
         }
-        names[declaration.name] = true
+        ^_: name_intern(^names, declaration.name)
         declarations.push(declaration.copy())
     }
     declarations

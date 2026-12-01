@@ -18,6 +18,7 @@ use jet_foundation.[
     ImplConstValue,
     ImplDef,
     Item,
+    NameTable,
     NamedType,
     Param,
     PlaceAccess,
@@ -34,6 +35,9 @@ use jet_foundation.[
     core_record_field_is_core_only,
     core_source_is_validate,
     module_is_core,
+    name_column_table,
+    name_find,
+    name_intern,
 ]
 
 // The rule statement's name (Syntax `VALIDATE_CHECK_FN`).
@@ -64,8 +68,7 @@ sema_validate_blocks: fn(tables: ASTTables, items: ^[Item], diagnostics: ^[Diagn
 }
 
 sema_validate_impl: fn(tables: ASTTables, definition: StructDef, diagnostics: ^[Diagnostic]) -> ImplDef? {
-    ^fields: [String:Bool]{}
-    loop field in definition.fields { fields[field.name] = true }
+    fields: sema_validate_field_names(definition)
     ^rules: [SemaValidateRule]{}
     ^valid: true
     loop statement in definition.validate_block {
@@ -77,9 +80,17 @@ sema_validate_impl: fn(tables: ASTTables, definition: StructDef, diagnostics: ^[
     Val(sema_validate_build(tables, definition, rules, definition.validate_span ?? definition.name_span))
 }
 
+// The struct's field names: the set a rule's `at:` and bare names are tested
+// against.
+sema_validate_field_names: fn(definition: StructDef) -> NameTable {
+    ^fields: name_column_table(definition.fields.len())
+    loop field in definition.fields { ^_: name_intern(^fields, field.name) }
+    fields
+}
+
 // `check(condition, at: field, message)` with a bare sibling field after `at:`.
 // A malformed rule reports its one problem and gives None.
-sema_validate_rule: fn(statement: Stmt, fields: [String:Bool], diagnostics: ^[Diagnostic]) -> SemaValidateRule? {
+sema_validate_rule: fn(statement: Stmt, fields: NameTable, diagnostics: ^[Diagnostic]) -> SemaValidateRule? {
     if statement == .Expr(expression) {
         if expression == .Call(call, _) {
             if call.name != SEMA_VALIDATE_CHECK || call.args.len() != 3 {
@@ -96,7 +107,7 @@ sema_validate_rule: fn(statement: Stmt, fields: [String:Bool], diagnostics: ^[Di
                 return sema_validate_refuse(sema_validate_e0353(call.args[2].span), ^diagnostics)
             }
             if call.args[1].expr == .Ident(name, name_span, _) {
-                if fields.get(name) == None {
+                if name_find(fields, name) == None {
                     return sema_validate_refuse(sema_validate_e0354(name, name_span), ^diagnostics)
                 }
                 return Val(SemaValidateRule{cond: call.args[0].expr.copy(), field: name.copy(), message: call.args[2].expr.copy()})
@@ -125,8 +136,7 @@ sema_validate_e0354: fn(name: String, span: Span) -> Diagnostic {
 // so the rules and messages read exactly those fields and `value` stays the
 // parameter after the block.
 sema_validate_build: fn(tables: ASTTables, definition: StructDef, rules: [SemaValidateRule], span: Span) -> ImplDef {
-    ^fields: [String:Bool]{}
-    loop field in definition.fields { fields[field.name] = true }
+    fields: sema_validate_field_names(definition)
     referenced: sema_validate_referenced_fields(tables, rules, fields)
     ^checks: [Stmt]{}
     loop name in referenced {
@@ -162,7 +172,7 @@ sema_validate_build: fn(tables: ASTTables, definition: StructDef, rules: [SemaVa
 
 // The struct fields the rules' conditions and messages name, in order of
 // first reference.
-sema_validate_referenced_fields: fn(tables: ASTTables, rules: [SemaValidateRule], fields: [String:Bool]) -> [String] {
+sema_validate_referenced_fields: fn(tables: ASTTables, rules: [SemaValidateRule], fields: NameTable) -> [String] {
     ^found: [String]{}
     // Each visit is written at its call, where it takes the visitor's effect row.
     loop rule in rules {
@@ -172,9 +182,9 @@ sema_validate_referenced_fields: fn(tables: ASTTables, rules: [SemaValidateRule]
     found
 }
 
-sema_validate_note_name: fn(tables: ASTTables, fields: [String:Bool], found: ^[String], expression: ExprNode) -[Mem.Alloc]> {
+sema_validate_note_name: fn(tables: ASTTables, fields: NameTable, found: ^[String], expression: ExprNode) -[Mem.Alloc]> {
     if ast_expr(tables, expression) == .Ident(name, _, _) {
-        if fields.get(name) == None || found.contains(name) {
+        if name_find(fields, name) == None || found.contains(name) {
             return
         }
         found.push(name)

@@ -23,7 +23,7 @@ use {
         jet_driver_source_query,
     ]
     jet_cli.[jet_cli_checked_semindex, jet_cli_driver_request]
-    jet_sema.[SchemaSnapshot, SemaForeignProviderInput, SnapshotField]
+    jet_sema.[SchemaSnapshot, SchemaSnapshots, SemaForeignProviderInput, SnapshotField, sema_schema_snapshots_get, sema_schema_snapshots_put]
     jet_foundation.[DeepChecks, Diagnostic, Item, Span, TComptimeValue]
     jet_eval.[jet_eval_default_config]
     jet_parser.[parse_source]
@@ -48,7 +48,7 @@ seams_request: fn(source: String, mode: JetDriverCompileMode) -> JetDriverCompil
         entry_path: "/seams-fixture/main.jet",
     }
     ^request: jet_cli_driver_request(snapshot, [JetDriverCoreSource]{}, Val(1), mode)
-    request.schema_snapshots = Val([String:SchemaSnapshot]{})
+    request.schema_snapshots = Val(SchemaSnapshots{})
     request
 }
 
@@ -228,7 +228,10 @@ seams_checked_projection: fn() Err! {
     // Build's E0910 uses the populated semantic graph, not advisory status.
     ^schema: seams_request("#Codable(published) Account: struct {{\n    name: String,\n    verified: Bool,\n}}\nrun: fn() {{ }}", JetDriverCompileMode.Doc)
     baseline: SchemaSnapshot{schema_version: U32{1}, type_name: "Account", published_version: "1.0.0", squashed_before: None, fields: [SnapshotField]{SnapshotField{name: "name", ty: "String"}}}
-    schema.schema_snapshots = Val([String:SchemaSnapshot]{"Account": baseline})
+    ^baselines: SchemaSnapshots{}
+    // copy: the ingress assertion below compares the supplied snapshot with `baseline`
+    sema_schema_snapshots_put(^baselines, "Account", baseline.copy())
+    schema.schema_snapshots = Val(baselines)
     breaking: jet_driver_compile(schema)!
     ^schema_error: false
     loop diagnostic in breaking.diagnostics {
@@ -236,18 +239,18 @@ seams_checked_projection: fn() Err! {
     }
     seams_require(schema_error && !breaking.complete, "schema fails in the checker")
     ^schema_check: seams_request("#Codable(published) Account: struct {{\n    name: String,\n    verified: Bool,\n}}\nserve: fn() {{ }}", JetDriverCompileMode.Program)
-    schema_check.schema_snapshots = Val([String:SchemaSnapshot]{"Account": baseline})
+    schema_check.schema_snapshots = Val(baselines)
     schema_retained: jet_driver_checked_projection(schema_check)!
     seams_require(!schema_retained.compile.complete && schema_retained.source_modules.len() == 0, "retained schema failure is still a checker failure")
     ingress: schema_retained.schema_ingress ?? panic("supplied schema input was discarded")
     if ingress == {
         .Supplied(snapshots) -> {
-            seams_require(snapshots.get("Account") == Val((baseline)), "supplied schema map remains a distinct actual input")
+            seams_require(sema_schema_snapshots_get(snapshots, "Account") == Val((baseline)), "supplied schema map remains a distinct actual input")
         }
         .Cache(_, _) -> panic("supplied schema map was confused with a disk cache read")
     }
     parsed: parse_source("#Codable(published) Account: struct {{\n    name: String,\n    verified: Bool,\n}}".bytes())
-    pending: jet_driver_schema_pending_breaks([[Item]{parsed.program.items[0]}], [String:SchemaSnapshot]{"Account": baseline})
+    pending: jet_driver_schema_pending_breaks([[Item]{parsed.program.items[0]}], baselines)
     seams_require(pending == ([String]{"Account"}), "status reuses advisory sema diff")
 }
 
