@@ -3028,7 +3028,10 @@ statement `link?.path.method(args)` through a `Shared.Weak<T>` link edits as
 a `?.` write does: `kid.parent?.tags.push(tag)` is
 `if kid.parent.upgrade() == .Val(p) { p.tags.push(tag) }`, its arguments
 skipped with it when the target is gone (L0209 points at one that does
-work). See
+work). A method that changes its receiver, called through `?.` on any other
+optional, would change a copy of the payload, and is refused (E0178) as a
+write is: `names?.push("ada")` on a `^` binding gets the fix
+`if names.in_place() == .Val(item) { item.push("ada") }`. See
 [`SharedOptionalHandles.jet`](../../Examples/Memory/Shared/SharedOptionalHandles.jet).
 
 ```jet
