@@ -2813,15 +2813,16 @@ SemaCodecWant: struct {
 // gets every requirement a check records, met before or not
 // (sema_demand_capture_open).
 SemaCodecDemand: struct {
+    tx: Sender<SemaCodecWant>,
+    rx: Receiver<SemaCodecWant>,
     names: NameTable,
     present: [Int:Bool],
     order: [SemaCodecWant],
-    capturing: Bool{false},
-    captured: [SemaCodecWant]{[SemaCodecWant]{}},
 }
 
 sema_codec_demand_new: fn() -> SemaCodecDemand {
-    SemaCodecDemand{names: name_table_sized(16), present: [Int:Bool]{}, order: [SemaCodecWant]{}}
+    { sender: tx, receiver: rx }: channel<SemaCodecWant>()
+    SemaCodecDemand{tx: tx, rx: rx, names: name_table_sized(16), present: [Int:Bool]{}, order: [SemaCodecWant]{}}
 }
 
 // The generated codec methods by symbol key, so a checked call and a codec
@@ -2848,7 +2849,7 @@ sema_codec_demand_type: fn(graph: SemaRegistrationGraph, trait_name: String, ty:
     }
     ^names: [String]{}
     sema_codec_type_names(ty, ^names)
-    if names.len() > 0 { sema_codec_demand_add(graph.codec_demand, trait_name, names) }
+    if names.len() > 0 { sema_codec_demand_add(graph.codec_demand[0], trait_name, names) }
 }
 
 // The nominal leaf names inside `ty`: the type itself, its type arguments,
@@ -2900,28 +2901,35 @@ sema_serde_graph_codecs: fn(graph: SemaRegistrationGraph, items: [Item]) -> Sema
 
 // Records that `trait_name` (Encode or Decode) is met at each of
 // `type_names`.
-sema_codec_demand_add: fn(demand: Shared<SemaCodecDemand>, trait_name: String, type_names: [String]) {
-    permit: demand.guard_edit()
-    loop type_name_value in type_names { sema_codec_demand_record(^permit.value, trait_name, type_name_value) }
+sema_codec_demand_add: fn(demand: SemaCodecDemand, trait_name: String, type_names: [String]) {
+    loop type_name_value in type_names {
+        if demand.tx.try_send(SemaCodecWant{trait_name: "{trait_name}", type_name: "{type_name_value}"}) == .Err(_) {}
+    }
 }
 
-// Records that `trait_name` is met at `type_name`: captured while
-// `capturing`, and queued for the next codec wave unless it stands already.
+// Records that `trait_name` is met at `type_name`: queued for the next codec
+// wave unless it stands already.
 sema_codec_demand_record: fn(demand: ^SemaCodecDemand, trait_name: String, type_name_value: String) {
-    if demand.capturing {
-        demand.captured.push(SemaCodecWant{trait_name: trait_name, type_name: type_name_value})
-    }
     slot: name_pair_slot(^demand.names, trait_name, type_name_value)
     if demand.present.get(slot) ?? false {
         return
     }
     demand.present[slot] = true
-    demand.order.push(SemaCodecWant{trait_name: trait_name, type_name: type_name_value})
+    demand.order.push(SemaCodecWant{trait_name: "{trait_name}", type_name: "{type_name_value}"})
 }
 
-sema_codec_demand_take: fn(demand: Shared<SemaCodecDemand>) -> [SemaCodecWant] {
-    permit: demand.guard_edit()
-    compiler_take_rows<SemaCodecWant>(^permit.value.order)
+sema_codec_demand_flush: fn(demand: ^SemaCodecDemand) {
+    loop {
+        if demand.rx.try_receive() == {
+            .Val(want) -> { sema_codec_demand_record(^demand, want.trait_name, want.type_name) }
+            .None -> { break }
+        }
+    }
+}
+
+sema_codec_demand_take: fn(demand: ^SemaCodecDemand) -> [SemaCodecWant] {
+    sema_codec_demand_flush(^demand)
+    compiler_take_rows<SemaCodecWant>(^demand.order)
 }
 
 // A checked call reaches a codec: a generated codec method itself, or an
@@ -2935,8 +2943,7 @@ sema_codec_demand_call: fn(program: SemaProgramTables, callee: SymbolID?, value:
     if callee == .Val(id) {
         if graph.codec_method_rows.get(id.id) == .Val(found) {
             trait_name: graph.modules[found.module_index].impls[found.row].trait_name ?? return
-            permit: graph.codec_demand.guard_edit()
-            sema_codec_demand_record(^permit.value, trait_name, graph.modules[found.module_index].impls[found.row].target_type_name)
+            if graph.codec_demand[0].tx.try_send(SemaCodecWant{trait_name: "{trait_name}", type_name: "{graph.modules[found.module_index].impls[found.row].target_type_name}"}) == .Err(_) {}
             return
         }
     }
@@ -3021,7 +3028,7 @@ sema_codec_fill_demanded: fn(graph: ^SemaRegistrationGraph, trail: ^SemaGraphTra
     ^positions: [SemaCodecItemKey:Int]{}
     ^indexed: [Int:Bool]{}
     loop {
-        wants: sema_codec_demand_take(graph.codec_demand)
+        wants: sema_codec_demand_take(^graph.codec_demand[0])
         if wants.len() == 0 { break }
         loop want in wants {
             trait_name: want.trait_name
@@ -3039,7 +3046,7 @@ sema_codec_fill_demanded: fn(graph: ^SemaRegistrationGraph, trail: ^SemaGraphTra
                 declaration: sema_codec_position(position_names, positions, module_index, type_name_value, "") ?? skip
                 generated: sema_serde_items_codec_body(^graph.modules[module_index].program.tables, graph.modules[module_index].program.items, declaration, trait_name, graph.modules[module_index].impls[row].declaration.span) ?? skip
                 sema_codec_set_body(^graph, module_index, row, generated, sema_codec_position(position_names, positions, module_index, type_name_value, trait_name))
-                trail.entries.push(SemaGraphUndo.CodecBody{module_index: module_index, row: row})
+                trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.CodecBody, a: module_index, b: row})
                 if !modules.contains(module_index) { modules.push(module_index) }
                 wave[sema_codec_wave_slot(module_index, row)] = true
                 loop ty in generated.wire { sema_codec_demand_type(graph, trait_name, ty) }
@@ -3132,10 +3139,9 @@ sema_codec_undo_body: fn(graph: ^SemaRegistrationGraph, module_index: Int, row: 
     position: sema_codec_impl_position(graph.modules[module_index].program.items, graph.modules[module_index].impls[row].target_type_name, graph.modules[module_index].impls[row].trait_name)
     sema_codec_set_body(^graph, module_index, row, SemaSerdeCodecBody{body: [Stmt]{}, read: [Stmt]{}, wire: [Type]{}}, position)
     trait_name: graph.modules[module_index].impls[row].trait_name ?? return
-    demand: graph.codec_demand
-    permit: demand.guard_edit()
-    slot: name_pair_find_slot(permit.value.names, trait_name, graph.modules[module_index].impls[row].target_type_name) ?? return
-    if permit.value.present.get(slot) != None { permit.value.present[slot] = false }
+    sema_codec_demand_flush(^graph.codec_demand[0])
+    slot: name_pair_find_slot(graph.codec_demand[0].names, trait_name, graph.modules[module_index].impls[row].target_type_name) ?? return
+    if graph.codec_demand[0].present.get(slot) != None { graph.codec_demand[0].present[slot] = false }
 }
 
 // Demand-checked derives. A compiler-owned module (the Prelude error module,
@@ -3174,11 +3180,18 @@ sema_derive_index_methods: fn(graph: ^SemaRegistrationGraph) {
     graph.derive_type_methods = types.move()
 }
 
-sema_derive_demand_add: fn(demand: Shared<SemaDeriveDemand>, keys: [String]) {
-    permit: demand.guard_edit()
+sema_derive_demand_add: fn(demand: SemaDeriveDemand, keys: [String]) {
     loop key in keys {
-        if permit.value.capturing { permit.value.captured.push(key.copy()) }
-        ^_: name_intern(^permit.value.keys, key)
+        if demand.tx.try_send("{key}") == .Err(_) {}
+    }
+}
+
+sema_derive_demand_flush: fn(demand: ^SemaDeriveDemand) {
+    loop {
+        if demand.rx.try_receive() == {
+            .Val(key) -> { ^_: name_intern(^demand.keys, key) }
+            .None -> { break }
+        }
     }
 }
 
@@ -3195,33 +3208,74 @@ SemaDemandCapture: struct {
     derived: [String],
 }
 
-// Starts recording what the graph's checks demand; the comptime function
-// checks run one at a time, so captures never nest.
-sema_demand_capture_open: fn(graph: SemaRegistrationGraph) {
-    _: sema_codec_demand_capture_take(graph, true)
-    _: sema_derive_demand_capture_take(graph, true)
+// Starts recording what the graph's checks demand by draining any pending
+// channel items into the returned prior capture; the comptime function checks
+// run one at a time, so captures never nest.
+sema_demand_capture_open: fn(graph: SemaRegistrationGraph) -> SemaDemandCapture {
+    ^codecs: [SemaCodecWant]{}
+    loop {
+        if graph.codec_demand[0].rx.try_receive() == {
+            .Val(want) -> { codecs.push(want) }
+            .None -> { break }
+        }
+    }
+    ^derived: [String]{}
+    loop {
+        if graph.derive_demand[0].rx.try_receive() == {
+            .Val(key) -> { derived.push(key) }
+            .None -> { break }
+        }
+    }
+    SemaDemandCapture{codecs: codecs.move(), derived: derived.move()}
 }
 
-// Stops recording and returns what the checks since
-// sema_demand_capture_open demanded.
-sema_demand_capture_close: fn(graph: SemaRegistrationGraph) -> SemaDemandCapture {
-    SemaDemandCapture{codecs: sema_codec_demand_capture_take(graph, false), derived: sema_derive_demand_capture_take(graph, false)}
+// Stops recording, restores `prior` plus the captured items onto the graph's
+// demand channels, and returns what the checks since sema_demand_capture_open
+// demanded.
+sema_demand_capture_close: fn(graph: SemaRegistrationGraph, prior: ^^SemaDemandCapture) -> SemaDemandCapture {
+    ^captured_codecs: [SemaCodecWant]{}
+    loop {
+        if graph.codec_demand[0].rx.try_receive() == {
+            .Val(want) -> { captured_codecs.push(want) }
+            .None -> { break }
+        }
+    }
+    ^captured_derived: [String]{}
+    loop {
+        if graph.derive_demand[0].rx.try_receive() == {
+            .Val(key) -> { captured_derived.push(key) }
+            .None -> { break }
+        }
+    }
+    held: prior.move()
+    loop want in held.codecs {
+        if graph.codec_demand[0].tx.try_send(SemaCodecWant{trait_name: "{want.trait_name}", type_name: "{want.type_name}"}) == .Err(_) {}
+    }
+    loop want in captured_codecs {
+        if graph.codec_demand[0].tx.try_send(SemaCodecWant{trait_name: "{want.trait_name}", type_name: "{want.type_name}"}) == .Err(_) {}
+    }
+    loop key in held.derived {
+        if graph.derive_demand[0].tx.try_send("{key}") == .Err(_) {}
+    }
+    loop key in captured_derived {
+        if graph.derive_demand[0].tx.try_send("{key}") == .Err(_) {}
+    }
+    SemaDemandCapture{codecs: captured_codecs.move(), derived: captured_derived.move()}
 }
 
 // Records a reused check's demand (`codecs`, `derived`) again.
 sema_demand_capture_replay: fn(graph: SemaRegistrationGraph, codecs: [SemaCodecWant], derived: [String]) {
     if codecs.len() > 0 {
-        permit: graph.codec_demand.guard_edit()
         loop want in codecs {
-            sema_codec_demand_record(^permit.value, want.trait_name, want.type_name)
+            if graph.codec_demand[0].tx.try_send(SemaCodecWant{trait_name: "{want.trait_name}", type_name: "{want.type_name}"}) == .Err(_) {}
         }
     }
-    if derived.len() > 0 { sema_derive_demand_add(graph.derive_demand, derived) }
+    if derived.len() > 0 { sema_derive_demand_add(graph.derive_demand[0], derived) }
 }
 
 // Drains all recorded codec and derive demand from a thread-local graph copy
-// and clears its dedupe maps so a later module on the same worker records
-// fresh demand without interfering with inner per-function captures.
+// and deduplicates it so a later module on the same worker records fresh
+// demand without interfering with inner per-function captures.
 sema_demand_drain: fn(graph: SemaRegistrationGraph) -> SemaDemandCapture {
     codecs: sema_codec_demand_drain(graph)
     derived: sema_derive_demand_drain(graph)
@@ -3229,34 +3283,37 @@ sema_demand_drain: fn(graph: SemaRegistrationGraph) -> SemaDemandCapture {
 }
 
 sema_codec_demand_drain: fn(graph: SemaRegistrationGraph) -> [SemaCodecWant] {
-    ^permit: graph.codec_demand.guard_edit()
-    keys: compiler_take_rows<SemaCodecWant>(^permit.value.order)
-    permit.value.names = name_table_sized(16)
-    permit.value.present = [Int:Bool]{}
-    keys
+    ^names: name_table_sized(16)
+    ^present: [Int:Bool]{}
+    ^order: [SemaCodecWant]{}
+    loop {
+        if graph.codec_demand[0].rx.try_receive() == {
+            .Val(want) -> {
+                slot: name_pair_slot(^names, want.trait_name, want.type_name)
+                if !(present.get(slot) ?? false) {
+                    present[slot] = true
+                    order.push(want)
+                }
+            }
+            .None -> { break }
+        }
+    }
+    order
 }
 
 // The derived method keys recorded since the last drain, in key order.
 sema_derive_demand_drain: fn(graph: SemaRegistrationGraph) -> [String] {
-    ^permit: graph.derive_demand.guard_edit()
-    texts: compiler_take_rows<String>(^permit.value.keys.texts)
-    permit.value.keys = name_table_sized(16)
+    ^table: name_table_sized(16)
+    loop {
+        if graph.derive_demand[0].rx.try_receive() == {
+            .Val(key) -> { ^_: name_intern(^table, key) }
+            .None -> { break }
+        }
+    }
     ^keys: [String]{}
-    loop at in 1..<texts.len() { keys.push(texts[at]) }
+    loop at in 1..<table.texts.len() { keys.push("{table.texts[at]}") }
     keys.sort()
     keys
-}
-
-sema_codec_demand_capture_take: fn(graph: SemaRegistrationGraph, capturing: Bool) -> [SemaCodecWant] {
-    ^permit: graph.codec_demand.guard_edit()
-    permit.value.capturing = capturing
-    compiler_take_rows<SemaCodecWant>(^permit.value.captured)
-}
-
-sema_derive_demand_capture_take: fn(graph: SemaRegistrationGraph, capturing: Bool) -> [String] {
-    ^permit: graph.derive_demand.guard_edit()
-    permit.value.capturing = capturing
-    compiler_take_rows<String>(^permit.value.captured)
 }
 
 // A checked call names a demand-checked derived method.
@@ -3269,7 +3326,7 @@ sema_derive_demand_call: fn(program: SemaProgramTables, callee: SymbolID?) {
     if graph.derive_method_rows.get(id.id) == None {
         return
     }
-    sema_derive_demand_add(graph.derive_demand, [String]{symbol_table_key(graph.symbols, id)})
+    sema_derive_demand_add(graph.derive_demand[0], [String]{symbol_table_key(graph.symbols, id)})
 }
 
 // An Equatable or Comparable bound is met at `ty`: every nominal inside it
@@ -3284,24 +3341,27 @@ sema_derive_demand_type: fn(graph: SemaRegistrationGraph, ty: Type) {
         leaf: name_find(graph.derive_type_methods.leaves, name) ?? skip
         keys: graph.derive_type_methods.keys[name_index(leaf)]
         if keys.len() == 0 { skip }
-        sema_derive_demand_add(graph.derive_demand, keys)
+        sema_derive_demand_add(graph.derive_demand[0], keys)
     }
 }
 
 // The demanded derived methods, in key order.
-sema_derive_demand_keys: fn(demand: Shared<SemaDeriveDemand>) -> [String] {
-    permit: demand.guard_edit()
-    ^keys: [loop at in 1..<name_count(permit.value.keys) { permit.value.keys.texts[at].copy() }]
+sema_derive_demand_keys: fn(demand: ^SemaDeriveDemand) -> [String] {
+    sema_derive_demand_flush(^demand)
+    ^keys: [loop at in 1..<name_count(demand.keys) { "{demand.keys.texts[at]}" }]
     keys.sort()
     keys
 }
 
 // Forgets every demand, so a later pass over the same graph demands afresh.
-sema_derive_demand_reset: fn(demand: Shared<SemaDeriveDemand>) {
-    permit: demand.guard_edit()
-    permit.value.keys = name_table_sized(16)
+sema_derive_demand_reset: fn(demand: ^SemaDeriveDemand) {
+    loop {
+        if demand.rx.try_receive() == .None { break }
+    }
+    demand.keys = name_table_sized(16)
 }
 
 sema_derive_demand_new: fn() -> SemaDeriveDemand {
-    SemaDeriveDemand{keys: name_table_sized(16)}
+    { sender: tx, receiver: rx }: channel<String>()
+    SemaDeriveDemand{tx: tx, rx: rx, keys: name_table_sized(16)}
 }

@@ -930,11 +930,16 @@ SemaRegistrationHostHooks: struct {
     // compile's census of them (CoreBodies.jet sema_core_bodies_unread).
     core_bodies: SemaCoreBodies?{None},
     core_bodies_records: SemaCoreBodiesRecords?{None},
-    core_bodies_loaded: [Bool]{[Bool]{}},
-    core_bodies_read: Int{0},
-    core_bodies_reader: BodyCodecIn{BodyCodecIn{at: 0, end: 0, failed: false, symbols: [SymbolID]{}, decls: [DeclID]{}, modules: [ModuleID]{}}},
-    core_bodies_ahead: [U32:SemaCoreBodyAhead?]{[U32:SemaCoreBodyAhead?]{}},
-    core_bodies_unread: [String]{[String]{}},
+}
+
+// Per-compile mutable cache and census for Core body loading (CoreBodies.jet),
+// owned by the compile stage so `SemaRegistrationHostHooks` stays read-only.
+SemaCoreBodiesCache: struct {
+    loaded: [Bool]{[Bool]{}},
+    read: Int{0},
+    reader: BodyCodecIn{BodyCodecIn{at: 0, end: 0, failed: false, symbols: [SymbolID]{}, decls: [DeclID]{}, modules: [ModuleID]{}}},
+    ahead: [U32:SemaCoreBodyAhead?]{[U32:SemaCoreBodyAhead?]{}},
+    unread: [String]{[String]{}},
 }
 
 // The folded build snapshot the driver seeds before checking. Sema folds
@@ -1037,11 +1042,20 @@ sema_build_facts_settings_at: fn(facts: SemaBuildFacts, row: Int) -> [SemaBuildS
 // those scope tables; it counts only when the graph's `counting` is set, so
 // an uncounted lookup costs one flag test. Each count is one atomic add under
 // a shared read permit, so threads that count don't wait for each other.
+SemaLookupDelta: struct {
+    kind: U8,
+    compares: Int{0},
+}
+
 SemaLookupCounters: struct {
-    module_lookups: Atomic<Int>,
-    name_lookups: Atomic<Int>,
-    scope_lookups: Atomic<Int>,
-    scope_compares: Atomic<Int>,
+    tx: Sender<SemaLookupDelta>?{None},
+    rx: Receiver<SemaLookupDelta>?{None},
+}
+
+sema_lookup_counters_new: fn(counting: Bool) -> SemaLookupCounters {
+    if !counting { return SemaLookupCounters{} }
+    { sender: tx, receiver: rx }: channel<SemaLookupDelta>()
+    SemaLookupCounters{tx: Val(tx), rx: Val(rx)}
 }
 
 // The counts of a SemaLookupCounters at one moment, with the modules'
@@ -1104,7 +1118,7 @@ SemaRegistrationGraph: struct {
     // Output alias and callable references come from the same checked graph
     // resolution as their facts; finalization publishes them with body refs.
     output_name_references: [SemaNameReferenceFact]{[SemaNameReferenceFact]{}},
-    lookup_counters: Shared<SemaLookupCounters>,
+    lookup_counters: SemaLookupCounters,
     counting: Bool,
     internal_problem: String?,
     diagnostics: [Diagnostic],
@@ -1292,7 +1306,7 @@ SemaRegistrationGraph: struct {
     // nested wire fields), and `codec_wave_rows` (sema_codec_wave_slot) names
     // the impls whose bodies the current codec wave checks (sema_codec_waves).
     codec_method_rows: [U32:SemaRegistrationRowRef]{[U32:SemaRegistrationRowRef]{}},
-    codec_demand: Shared<SemaCodecDemand>,
+    codec_demand: [SemaCodecDemand],
     codec_wave_rows: [Int:Bool]{[Int:Bool]{}},
     // Demand-checked derives (sema_derive_index_methods): the derived
     // `equal`/`compare` methods of compiler-owned modules (the Prelude error
@@ -1305,7 +1319,7 @@ SemaRegistrationGraph: struct {
     // every method a wave of this finalization checked.
     derive_method_rows: [U32:SemaDeriveMethodRow]{[U32:SemaDeriveMethodRow]{}},
     derive_type_methods: SemaDeriveTypeMethods{SemaDeriveTypeMethods{leaves: NameTable{bytes: [U8]{}, ends: [Int]{0}, texts: [String]{""}, hashes: [Int]{0}, slots: [Int]{0, 0}, mask: 1}, keys: [[String]]{[String]{}}}},
-    derive_demand: Shared<SemaDeriveDemand>,
+    derive_demand: [SemaDeriveDemand],
     derive_wave_rows: [U32:Bool]{[U32:Bool]{}},
     derive_checked: [U32:Bool]{[U32:Bool]{}},
     // Demand-checked Core bodies (sema_core_demand_index): a Core module's
@@ -1380,7 +1394,7 @@ sema_registration_graph_snapshot: fn() -> SemaRegistrationGraph {
         core_builtin_owner_facts: [SemaRegistrationCoreBuiltinOwnerFact]{},
         imports: [SemaRegistrationImport]{},
         unit_facts: [SemaRegistrationUnitFact]{},
-        lookup_counters: Shared{SemaLookupCounters{module_lookups: 0, name_lookups: 0, scope_lookups: 0, scope_compares: 0}},
+        lookup_counters: SemaLookupCounters{},
         counting: false,
         internal_problem: None,
         diagnostics: [Diagnostic]{},
@@ -1388,8 +1402,8 @@ sema_registration_graph_snapshot: fn() -> SemaRegistrationGraph {
         nominal_row_buckets: [[SemaRegistrationRowRef]]{[SemaRegistrationRowRef]{}},
         impl_row_buckets: [[SemaRegistrationRowRef]]{[SemaRegistrationRowRef]{}},
         nominal_symbol_rows: [U32:SemaRegistrationRowRef]{},
-        codec_demand: Shared{sema_codec_demand_new()},
-        derive_demand: Shared{sema_derive_demand_new()},
+        codec_demand: [SemaCodecDemand]{sema_codec_demand_new()},
+        derive_demand: [SemaDeriveDemand]{sema_derive_demand_new()},
         interner: interner(),
         mode: SemaTablesMode.Snapshot,
     }
@@ -1433,13 +1447,12 @@ SemaDeriveMethodRow: struct {
     method: Int,
 }
 
-// The derived method keys a check reached (sema_derive_demand_add); while
-// `capturing`, `captured` also gets each key a check records
-// (sema_demand_capture_open).
+// The derived method keys a check reached (sema_derive_demand_add); queued
+// through `tx`/`rx` and flushed into `keys` at wave or snapshot time.
 SemaDeriveDemand: struct {
+    tx: Sender<String>,
+    rx: Receiver<String>,
     keys: NameTable,
-    capturing: Bool{false},
-    captured: [String]{[String]{}},
 }
 
 // Each owner's leaf name in `leaves`, and by its id the keys of its derived
@@ -5919,9 +5932,9 @@ sema_registration_package_settled: fn(graph: SemaRegistrationGraph, module_id: M
 // `by_identity`: the row of module `module_id`, None when it has none.
 sema_registration_module_index: fn(graph: SemaRegistrationGraph, module_id: ModuleID) -> Int? {
     if graph.counting {
-        counters: graph.lookup_counters
-        permit: counters.guard_read()
-        _: permit.value.module_lookups.add(1)
+        if graph.lookup_counters.tx == .Val(tx) {
+            if tx.try_send(SemaLookupDelta{kind: 1}) == .Err(_) {}
+        }
     }
     position: module_index(module_id)
     if position >= graph.module_rows.len() || graph.module_rows[position] < 0 { return None }
@@ -5944,9 +5957,16 @@ sema_registration_module_id: fn(graph: SemaRegistrationGraph, identity: String) 
 // The graph's lookup counts so far (SemaLookupCounters), and its modules'
 // template imports and expansions.
 sema_registration_lookup_counts: fn(graph: SemaRegistrationGraph) -> SemaLookupCounts {
-    counters: graph.lookup_counters
-    permit: counters.guard_read()
-    ^counts: SemaLookupCounts{module_lookups: permit.value.module_lookups.load(), name_lookups: permit.value.name_lookups.load(), scope_lookups: permit.value.scope_lookups.load(), scope_compares: permit.value.scope_compares.load()}
+    ^counts: SemaLookupCounts{module_lookups: 0, name_lookups: 0, scope_lookups: 0, scope_compares: 0}
+    if graph.lookup_counters.rx == .Val(rx) {
+        loop {
+            delta: rx.try_receive() ?? break
+            if delta.kind == 1 { counts.module_lookups += 1 } else if delta.kind == 2 { counts.name_lookups += 1 } else if delta.kind == 3 {
+                counts.scope_lookups += 1
+                counts.scope_compares += delta.compares
+            }
+        }
+    }
     loop module_row in graph.modules {
         counts.template_imports += module_row.derive_imports.templates.len() + module_row.template_imports
         counts.template_expansions += module_row.derive_imports.expansions + module_row.template_expansions
@@ -6702,7 +6722,13 @@ sema_registration_compiler_builtin_row_hashed: fn(graph: SemaRegistrationGraph, 
 // (`capture_derives`) records each Core module's derive expansion; a
 // compile whose host lends that check's bodies file (`derive_hooks`) takes
 // the records in place of expanding (CoreBodies.jet sema_core_derives_attach).
-sema_registration_prepare_graph: fn(inputs: ^^[SemaRegistrationModuleInput], edges: [SemaRegistrationImportEdge], package_identity: String, entry_module_identity: ModuleID, canonical_effect_module_identity: ModuleID, module_table: ^^ModuleTable, foreign_providers: [SemaForeignProviderInput], target_machine: TargetMachine, build_facts: SemaBuildFacts, counting: Bool, threads: CompilerThreads, derive_hooks: SemaHostHookAccess?{None}, capture_derives: Bool{false}, core_marker_laws: Bool{false}, compilation_names: ^^NameTable?{None}) -> SemaRegistrationGraph Err! {
+sema_registration_prepare_graph: fn(inputs: ^^[SemaRegistrationModuleInput], edges: [SemaRegistrationImportEdge], package_identity: String, entry_module_identity: ModuleID, canonical_effect_module_identity: ModuleID, module_table: ^^ModuleTable, foreign_providers: [SemaForeignProviderInput], target_machine: TargetMachine, build_facts: SemaBuildFacts, counting: Bool, threads: CompilerThreads, capture_derives: Bool{false}, core_marker_laws: Bool{false}, compilation_names: ^^NameTable?{None}) -> SemaRegistrationGraph Err! {
+    no_hooks: SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable}
+    ^no_cache: SemaCoreBodiesCache{}
+    sema_registration_prepare_graph_with_hooks(inputs, edges, package_identity, entry_module_identity, canonical_effect_module_identity, module_table, foreign_providers, target_machine, build_facts, counting, threads, no_hooks, ^no_cache, attach_derives: false, capture_derives: capture_derives, core_marker_laws: core_marker_laws, compilation_names: compilation_names)!
+}
+
+sema_registration_prepare_graph_with_hooks: fn(inputs: ^^[SemaRegistrationModuleInput], edges: [SemaRegistrationImportEdge], package_identity: String, entry_module_identity: ModuleID, canonical_effect_module_identity: ModuleID, module_table: ^^ModuleTable, foreign_providers: [SemaForeignProviderInput], target_machine: TargetMachine, build_facts: SemaBuildFacts, counting: Bool, threads: CompilerThreads, derive_hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache, attach_derives: Bool{true}, capture_derives: Bool{false}, core_marker_laws: Bool{false}, compilation_names: ^^NameTable?{None}) -> SemaRegistrationGraph Err! {
     ^modules: [SemaRegistrationModule]{}
     ^diagnostics: [Diagnostic]{}
     // The original Prelude error declarations join the graph first, as their
@@ -6713,7 +6739,7 @@ sema_registration_prepare_graph: fn(inputs: ^^[SemaRegistrationModuleInput], edg
     ^prepared_inputs: inputs.move()
     ^table: module_table.move()
     sema_registration_retain_original_error_module(^prepared_inputs, ^table, ^diagnostics)
-    sema_core_derives_attach(^prepared_inputs, table, derive_hooks, capture_derives)
+    sema_core_derives_attach(^prepared_inputs, table, derive_hooks, ^core_cache, attach_derives, capture_derives)
     units_names: SEMA_UNITS_CATALOG_NAMES
     units_mentions: sema_units_scan_mentions(^prepared_inputs, canonical_effect_module_identity, units_names, threads)!
     // An input that mentions no catalog unit takes no family.
@@ -6862,7 +6888,7 @@ sema_registration_prepare_graph: fn(inputs: ^^[SemaRegistrationModuleInput], edg
     }
     init_names: compilation_names.move()
     graph_interner: if init_names == .Val(loaded_names) { interner_with_names(loaded_names.move()) } else { interner() }
-    ^graph: SemaRegistrationGraph{package_identity: package_identity, entry_module_identity: entry_module_identity, canonical_effect_module_identity: canonical_effect_module_identity, target_machine: target_machine, build_facts: build_facts, modules: modules, module_table: table.move(), module_rows: module_rows, symbols: symbol_table_of(symbol_ranges), edges: edges, foreign_providers: foreign_providers, core_builtin_owner_facts: sema_registration_core_builtin_owner_facts(), imports: [SemaRegistrationImport]{}, unit_facts: [SemaRegistrationUnitFact]{}, lookup_counters: Shared{SemaLookupCounters{module_lookups: 0, name_lookups: 0, scope_lookups: 0, scope_compares: 0}}, counting: counting, internal_problem: None, diagnostics: diagnostics, complete: diagnostics.len() == 0, nominal_row_buckets: [[SemaRegistrationRowRef]]{[SemaRegistrationRowRef]{}}, impl_row_buckets: [[SemaRegistrationRowRef]]{[SemaRegistrationRowRef]{}}, nominal_symbol_rows: [U32:SemaRegistrationRowRef]{}, codec_demand: Shared{sema_codec_demand_new()}, derive_demand: Shared{sema_derive_demand_new()}, interner: graph_interner.move()}
+    ^graph: SemaRegistrationGraph{package_identity: package_identity, entry_module_identity: entry_module_identity, canonical_effect_module_identity: canonical_effect_module_identity, target_machine: target_machine, build_facts: build_facts, modules: modules, module_table: table.move(), module_rows: module_rows, symbols: symbol_table_of(symbol_ranges), edges: edges, foreign_providers: foreign_providers, core_builtin_owner_facts: sema_registration_core_builtin_owner_facts(), imports: [SemaRegistrationImport]{}, unit_facts: [SemaRegistrationUnitFact]{}, lookup_counters: sema_lookup_counters_new(counting), counting: counting, internal_problem: None, diagnostics: diagnostics, complete: diagnostics.len() == 0, nominal_row_buckets: [[SemaRegistrationRowRef]]{[SemaRegistrationRowRef]{}}, impl_row_buckets: [[SemaRegistrationRowRef]]{[SemaRegistrationRowRef]{}}, nominal_symbol_rows: [U32:SemaRegistrationRowRef]{}, codec_demand: [SemaCodecDemand]{sema_codec_demand_new()}, derive_demand: [SemaDeriveDemand]{sema_derive_demand_new()}, interner: graph_interner.move()}
     graph.core_marker_laws = core_marker_laws
     sema_registration_index_all_nominal_rows(^graph)
     sema_registration_index_source_impls(^graph)
@@ -7487,9 +7513,9 @@ sema_registration_lookup_name_at: fn(graph: SemaRegistrationGraph, module_index_
 // `name_text_hash(name)`.
 sema_registration_lookup_name_hashed: fn(graph: SemaRegistrationGraph, module_index_value: Int, module_identity: ModuleID, name: String, hash: Int) -> SemaRegistrationResolvedSymbol? {
     if graph.counting {
-        counters: graph.lookup_counters
-        permit: counters.guard_read()
-        _: permit.value.name_lookups.add(1)
+        if graph.lookup_counters.tx == .Val(tx) {
+            if tx.try_send(SemaLookupDelta{kind: 2}) == .Err(_) {}
+        }
     }
     // The module is passed as a place to a read parameter: binding it here
     // copied the whole module (its program and tables) on every lookup.
@@ -7619,7 +7645,7 @@ sema_registration_apply_graph_module_rows: fn(graph: SemaRegistrationGraph, modu
     // The table's name resolutions count into the graph's counters while it
     // counts (SemaLookupCounters).
     if graph.counting {
-        scopes.lookup_counters = Val(SemaScopeLookupCounters{counters: graph.lookup_counters})
+        scopes.lookup_counters = SemaScopeLookupCounters{tx: graph.lookup_counters.tx}
     }
     sema_scope_seed_unit_policy(^scopes, graph, module_identity)
     if !sema_scope_add_compiler_builtin(^scopes, graph) { complete = false }

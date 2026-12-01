@@ -44,14 +44,12 @@ JetDriverDevAdapter: struct {
     calls: Sender<JetDriverDevCall>,
 
     impl JetEvalBuildHostAdapter {
-        clone_adapter: fn(self) -[]> JetEvalBuildHostAdapter {
-            JetDriverDevAdapter{calls: self.calls}
-        }
-
-        build_call: fn(self, member: String, args: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String) -[FS.Read, Net, Time.Wait]> JetEvalBuildReply? {
+        build_call: fn(^self, member: String, args: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String) -[FS.Read, Net, Time.Wait]> JetEvalBuildReply? {
             // The dev adapter records configuration only.
             jet_driver_dev_host_call(self.calls, member, args)
         }
+
+        finish_adapter: fn(^self) -[]> {}
     }
 }
 
@@ -61,13 +59,13 @@ jet_driver_dev_host_call: fn(calls: Sender<JetDriverDevCall>, member: String, ar
     value: jet_driver_build_session_input(args[1]) ?? return None
     call: if {
         method == "watch" -> {
-            if value.move() == .Text(path) { JetDriverDevCall{setting: .Watch, text: path, port: 0} } else { return None }
+            if value.kind == .Text { JetDriverDevCall{setting: .Watch, text: value.text.move(), port: 0} } else { return None }
         }
         method == "serve" -> {
-            if value == .Int(port) { JetDriverDevCall{setting: .Serve, text: "", port: port} } else { return None }
+            if value.kind == .Int { JetDriverDevCall{setting: .Serve, text: "", port: value.number} } else { return None }
         }
         method == "reload" -> {
-            if value.move() == .Text(mode) { JetDriverDevCall{setting: .Reload, text: mode, port: 0} } else { return None }
+            if value.kind == .Text { JetDriverDevCall{setting: .Reload, text: value.text.move(), port: 0} } else { return None }
         }
         else -> return None
     }
@@ -126,7 +124,7 @@ jet_driver_query_dev_config: fn(owned_request: ^^JetDriverCompileRequest) -> Jet
     // holds `Meta.Host`; any other refused effect inside `#Impure` is E3411.
     config.host_held = sources.host_held
     config.build_host_adapter = Val(JetDriverDevAdapter{calls: calls})
-    run: jet_driver_invocation_run(inputs, [TComptimeValue]{TComptimeValue.Struct{type_name: "Dev", fields: []}}, config, Span{start: 0, end: 0})
+    run: jet_driver_invocation_run(inputs, [TComptimeValue]{TComptimeValue.Struct{type_name: "Dev", fields: []}}, ^config, Span{start: 0, end: 0})
     ^errors: compiled.diagnostics.move()
     evaluated: run.result.move() ?? return jet_driver_dev_query_failed(errors, run.problem.move())
     if evaluated.error.move() == .Val(error) { errors.push(error.diagnostic.move()) }

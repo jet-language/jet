@@ -27,18 +27,18 @@ build_session_add_run: fn(state: ^BuildSessionState, args: [BuildSessionValue], 
         inputs.push(file.path.copy())
     }
     action: BuildSessionAction{name: name, inputs: inputs, outputs: [String]{}, kept: [String]{}, folders: [Int]{}, programs: [BuildSessionProgram]{}, argv: [String]{file.path}, caps: caps, toolchain: 0, probes: probes, signing: None, tool: tool, start: start, end: end, site: build_session_site(state, start)}
-    if action.name.trim() == "" { return build_session_error_fail(state, .EmptyActionName) }
+    if action.name.trim() == "" { return build_session_error_fail(state, BuildSessionError{kind: BuildSessionErrorKind.EmptyActionName}) }
     if state.actions.len() >= 100000 {
         return build_session_fail(state, "action graph exceeds 100000 actions")
     }
     loop old in state.actions {
         if old.name == action.name {
-            return build_session_error_fail(state, BuildSessionError.DuplicateActionName{value: action.name})
+            return build_session_error_fail(state, BuildSessionError{kind: BuildSessionErrorKind.DuplicateActionName, first: action.name})
         }
     }
     id: state.actions.len()
     state.actions.push(action)
-    BuildSessionReply.Value{value: BuildSessionValue.Handle{type_name: "BuildStepHandle", session: state.id, id: id}}
+    BuildSessionReply{kind: BuildSessionReplyKind.Value, value: BuildSessionValue{kind: BuildSessionValueKind.Handle, text: "BuildStepHandle", number: state.id, extra: id}}
 }
 
 // A step written as a value, core.build's `BuildAction` (args: its name, its
@@ -59,28 +59,24 @@ build_session_add_action: fn(state: ^BuildSessionState, args: [BuildSessionValue
     if run.len() == 0 {
         return build_session_fail(state, "step `{name}` runs no command; name its program first in `run`")
     }
-    probe: build_session_add_probe(^state, [BuildSessionValue]{BuildSessionValue.Text{value: name}, BuildSessionValue.Text{value: "find_program"}, BuildSessionValue.Text{value: run[0]}}, true)
-    found: if probe == .Value(value) { build_session_found(^state, BuildSessionCall{args: [BuildSessionValue]{value}}) } else {
-        return probe
-    }
-    step: if found == .Value(value) { build_session_add_run(^state, [BuildSessionValue]{BuildSessionValue.Text{value: name}, value, args[4]}, start, end) } else {
-        return found
-    }
-    handle: if step == .Value(value) { value } else {
-        return step
-    }
-    step_id: build_session_handle(state, handle, "BuildStepHandle") ?? return build_session_fail(state, "the step does not belong to this build")
+    probe: build_session_add_probe(^state, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: name}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "find_program"}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: run[0]}}, true)
+    if probe.kind != .Value { return probe }
+    found: build_session_found(^state, BuildSessionCall{args: [BuildSessionValue]{probe.value.move()}})
+    if found.kind != .Value { return found }
+    step: build_session_add_run(^state, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: name}, found.value.move(), args[4]}, start, end)
+    if step.kind != .Value { return step }
+    step_id: build_session_handle(state, step.value, "BuildStepHandle") ?? return build_session_fail(state, "the step does not belong to this build")
     loop arg in run.slice(1, run.len()) {
         reply: build_session_step_arg_text(^state, step_id, arg)
-        if reply != .Value(value: .Unit) { return reply }
+        if reply.kind != .Value || reply.value.kind != .Unit { return reply }
     }
     loop path in inputs {
         reply: build_session_step_read_path(^state, step_id, path, "")
-        if reply != .Value(value: .Unit) { return reply }
+        if reply.kind != .Value || reply.value.kind != .Unit { return reply }
     }
     loop path in outputs {
         reply: build_session_step_write_path(^state, step_id, path, "", false)
-        if reply != .Value(value: .Unit) { return reply }
+        if reply.kind != .Value || reply.value.kind != .Unit { return reply }
     }
     step
 }
@@ -181,7 +177,7 @@ build_session_source_key: fn(state: ^BuildSessionState, call: BuildSessionCall) 
     args: call.args
     if args.len() != 1 { return build_session_fail(state, "`b.source_key` takes no arguments") }
     key: build_session_text(args, 0) ?? return build_session_fail(state, "`b.source_key` lost the source key of its toolchain tree")
-    BuildSessionReply.Value{value: BuildSessionValue.Text{value: key}}
+    BuildSessionReply{kind: BuildSessionReplyKind.Value, value: BuildSessionValue{kind: BuildSessionValueKind.Text, text: key}}
 }
 
 // Where a step finds the files of the packages package.jet lists, copied
@@ -275,7 +271,7 @@ build_session_dependency_folder: fn(name: String, root: String, path: String) ->
 build_session_new_file: fn(state: ^BuildSessionState, file: ^^BuildSessionFile) -> BuildSessionReply {
     id: state.files.len()
     state.files.push(file.move())
-    BuildSessionReply.Value{value: BuildSessionValue.Handle{type_name: "BuildFile", session: state.id, id: id}}
+    BuildSessionReply{kind: BuildSessionReplyKind.Value, value: BuildSessionValue{kind: BuildSessionValueKind.Handle, text: "BuildFile", number: state.id, extra: id}}
 }
 
 // `file.path()`: the package-relative path of a file a step makes or reads;
@@ -292,7 +288,7 @@ build_session_file_path: fn(state: ^BuildSessionState, call: BuildSessionCall) -
         return build_session_fail(state, "`b.jet()` has no path until the build runs; pass it to a step, as its tool or with `.file(b.jet())`")
     }
     path: if file.kind == "package" { "{BUILD_SESSION_DEPS_DIR}/{file.path}" } else { file.path }
-    BuildSessionReply.Value{value: BuildSessionValue.Text{value: path}}
+    BuildSessionReply{kind: BuildSessionReplyKind.Value, value: BuildSessionValue{kind: BuildSessionValueKind.Text, text: path}}
 }
 
 // The calls on a `b.run` step (args: the step, then the call's values). A
@@ -341,7 +337,7 @@ build_session_step_read_path: fn(state: ^BuildSessionState, id: Int, path: Strin
     build_session_append_unique(^step.inputs, path)
     if passed { step.argv.push("{flag}{path}") }
     state.actions[id] = step
-    BuildSessionReply.Value{value: BuildSessionValue.Unit}
+    BuildSessionReply{kind: BuildSessionReplyKind.Value, value: BuildSessionValue{kind: BuildSessionValueKind.Unit}}
 }
 
 // `.output(path, flag:, kept:)`: a file the step makes, passed as an
@@ -374,18 +370,18 @@ build_session_step_write_path: fn(state: ^BuildSessionState, id: Int, path: ^^St
         return build_session_fail(state, "step `{step.name}` keeps `{path}` in git, and nothing under `.jet/` is ever committed; keep a file outside `.jet/`, or drop `kept: true`")
     }
     if build_session_contains_string(step.outputs, path) {
-        return build_session_error_fail(state, BuildSessionError.DuplicateActionOutput{action: step.name, output: path})
+        return build_session_error_fail(state, BuildSessionError{kind: BuildSessionErrorKind.DuplicateActionOutput, first: step.name, second: path})
     }
     loop generated in state.generated {
         if generated.path == path {
-            return build_session_error_fail(state, BuildSessionError.GeneratedModuleCycle{name: generated.name, path: path})
+            return build_session_error_fail(state, BuildSessionError{kind: BuildSessionErrorKind.GeneratedModuleCycle, first: generated.name, second: path})
         }
     }
     step.outputs.push(path.copy())
     if kept { step.kept.push(path.copy()) }
     if !passed {
         state.actions[id] = step
-        return BuildSessionReply.Value{value: BuildSessionValue.Unit}
+        return BuildSessionReply{kind: BuildSessionReplyKind.Value, value: BuildSessionValue{kind: BuildSessionValueKind.Unit}}
     }
     step.argv.push("{flag}{path}")
     state.actions[id] = step
@@ -398,7 +394,7 @@ build_session_step_file: fn(state: ^BuildSessionState, call: BuildSessionCall) -
     id: build_session_step_id(state, args) ?? return build_session_step_refused(state, args)
     ^step: state.actions[id]
     flag: build_session_text(args, 2) ?? ""
-    unit: BuildSessionReply.Value{value: BuildSessionValue.Unit}
+    unit: BuildSessionReply{kind: BuildSessionReplyKind.Value, value: BuildSessionValue{kind: BuildSessionValueKind.Unit}}
     file_id: build_session_handle(state, args[1], "BuildFile") ?? return build_session_fail(state, "the file does not belong to this build")
     file: state.files[file_id]
     if file.kind == "found" {
@@ -463,11 +459,11 @@ build_session_step_arg: fn(state: ^BuildSessionState, call: BuildSessionCall) ->
 build_session_step_arg_text: fn(state: ^BuildSessionState, id: Int, text: ^^String) -> BuildSessionReply {
     ^step: state.actions[id]
     if text.trim() == "" {
-        return build_session_error_fail(state, BuildSessionError.EmptyActionArgv{value: step.name})
+        return build_session_error_fail(state, BuildSessionError{kind: BuildSessionErrorKind.EmptyActionArgv, first: step.name})
     }
     step.argv.push(text.move())
     state.actions[id] = step
-    BuildSessionReply.Value{value: BuildSessionValue.Unit}
+    BuildSessionReply{kind: BuildSessionReplyKind.Value, value: BuildSessionValue{kind: BuildSessionValueKind.Unit}}
 }
 
 // `.timeout(limit)`: the limit's nanoseconds (Duration.ns).
@@ -475,7 +471,7 @@ build_session_step_timeout: fn(state: ^BuildSessionState, call: BuildSessionCall
     args: call.args
     id: build_session_step_id(state, args) ?? return build_session_step_refused(state, args)
     ^step: state.actions[id]
-    ns: if args.len() > 1 && args[1] == .Int(value) { value } else {
+    ns: if args.len() > 1 && args[1].kind == .Int { args[1].number } else {
         return build_session_fail(state, "`.timeout` takes a Duration")
     }
     if ns < 1_000_000 || ns % 1_000_000 != 0 {
@@ -483,7 +479,7 @@ build_session_step_timeout: fn(state: ^BuildSessionState, call: BuildSessionCall
     }
     step.timeout_ms = Val(ns /% 1_000_000)
     state.actions[id] = step
-    BuildSessionReply.Value{value: BuildSessionValue.Unit}
+    BuildSessionReply{kind: BuildSessionReplyKind.Value, value: BuildSessionValue{kind: BuildSessionValueKind.Unit}}
 }
 
 // `.toolchain(t)`: the toolchain the step runs on.
@@ -495,7 +491,7 @@ build_session_step_toolchain: fn(state: ^BuildSessionState, call: BuildSessionCa
     }
     step.toolchain = build_session_handle(state, call.args[1], "BuildToolchain") ?? return build_session_fail(state, "the step's toolchain does not belong to this build")
     state.actions[id] = step
-    BuildSessionReply.Value{value: BuildSessionValue.Unit}
+    BuildSessionReply{kind: BuildSessionReplyKind.Value, value: BuildSessionValue{kind: BuildSessionValueKind.Unit}}
 }
 
 // `.sign(identity)`: the identity that signs what the step makes.
@@ -504,14 +500,14 @@ build_session_step_sign: fn(state: ^BuildSessionState, call: BuildSessionCall) -
     ^step: state.actions[id]
     step.signing = Val(build_session_handle(state, call.args[1], "BuildSigningIdentity") ?? return build_session_fail(state, "the step's signing identity does not belong to this build"))
     state.actions[id] = step
-    BuildSessionReply.Value{value: BuildSessionValue.Unit}
+    BuildSessionReply{kind: BuildSessionReplyKind.Value, value: BuildSessionValue{kind: BuildSessionValueKind.Unit}}
 }
 
 // The `kept:` value of an output call: the Bool after its path and its
 // optional `flag:` text; false when the call doesn't give one.
 build_session_kept: fn(args: [BuildSessionValue]) -> Bool {
     loop index in 2..<args.len() {
-        if args[index] == .Bool(value) { return value }
+        if args[index].kind == .Bool { return args[index].flag }
     }
     false
 }
@@ -531,14 +527,14 @@ build_session_add_target: fn(state: ^BuildSessionState, method: String, kind: St
     ^deps: [Int]{}
     ^probes: [Int]{}
     ^toolchain: 0
-    signing: if args.len() >= 7 && args[6] != .Unit { Val(build_session_handle(state, args[6], "BuildSigningIdentity") ?? return build_session_fail(state, "target signing identity does not belong to this build")) } else { None }
+    signing: if args.len() >= 7 && args[6].kind != .Unit { Val(build_session_handle(state, args[6], "BuildSigningIdentity") ?? return build_session_fail(state, "target signing identity does not belong to this build")) } else { None }
     if args.len() >= 4 {
         deps = build_session_handles(state, args, 3, "BuildTarget") ?? return build_session_fail(state, "target dependencies do not belong to this build")
     }
     if args.len() >= 5 {
         probes = build_session_handles(state, args, 4, "BuildProbe") ?? return build_session_fail(state, "target probes do not belong to this build")
     }
-    if args.len() >= 6 && args[5] != .Unit {
+    if args.len() >= 6 && args[5].kind != .Unit {
         toolchain = build_session_handle(state, args[5], "BuildToolchain") ?? return build_session_fail(state, "target toolchain does not belong to this build")
     }
     ^settings: [BuildSettingOverride]{}
@@ -548,28 +544,28 @@ build_session_add_target: fn(state: ^BuildSessionState, method: String, kind: St
         value: build_session_setting_text(args[at + 1]) ?? return build_session_fail(state, "setting `{key}` of `b.{method}` must be a Bool, Int, Char, String or enum case")
         settings.push(BuildSettingOverride{name: key, value: value})
     }
-    build_session_insert_target(^state, BuildSessionTarget{name: name, kind: kind, sources: sources, inputs: [String]{}, outputs: [String]{}, actions: actions, deps: deps, probes: probes, toolchain: toolchain, signing: signing, plugin: None, start: state.start, end: state.end, settings: settings})
+    build_session_insert_target(^state, BuildSessionTarget{name: name, kind: "{kind}", sources: sources, inputs: [String]{}, outputs: [String]{}, actions: actions, deps: deps, probes: probes, toolchain: toolchain, signing: signing, plugin: None, start: state.start, end: state.end, settings: settings})
 }
 
 // A setting's value as the text the package's settings fold reads, as it
 // reads a profile's (JetSema sema_fact_build_setting_literal): quoted text
 // and characters with `\` escapes, a bare Bool or Int, and `.Case`.
 build_session_setting_text: fn(value: BuildSessionValue) -> String? {
-    if value == {
-        .Text(text) -> Val("\"{text.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
-        .Bool(flag) -> Val(if flag { "true" } else { "false" })
-        .Int(number) -> Val("{number}")
-        .Char(ch) -> Val(if ch == '\\' || ch == '\'' { "'\\{ch}'" } else { "'{ch}'" })
-        .Enum(variant) -> Val(".{variant}")
-        .Unit | .List(_) | .Handle(_, _, _) | .Span(_, _, _) -> None
+    if value.kind == {
+        .Text -> Val("\"{value.text.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
+        .Bool -> Val(if value.flag { "true" } else { "false" })
+        .Int -> Val("{value.number}")
+        .Char -> Val(if value.ch == '\\' || value.ch == '\'' { "'\\{value.ch}'" } else { "'{value.ch}'" })
+        .Enum -> Val(".{value.text}")
+        .Unit | .List | .Handle | .Span -> None
     }
 }
 
 build_session_insert_target: fn(state: ^BuildSessionState, target: ^^BuildSessionTarget) -> BuildSessionReply {
-    if target.name.trim() == "" { return build_session_error_fail(state, .EmptyTargetName) }
+    if target.name.trim() == "" { return build_session_error_fail(state, BuildSessionError{kind: BuildSessionErrorKind.EmptyTargetName}) }
     loop old in state.targets {
         if old.name == target.name {
-            return build_session_error_fail(state, BuildSessionError.DuplicateTargetName{value: target.name})
+            return build_session_error_fail(state, BuildSessionError{kind: BuildSessionErrorKind.DuplicateTargetName, first: target.name})
         }
     }
     loop path in target.sources {
@@ -589,29 +585,29 @@ build_session_insert_target: fn(state: ^BuildSessionState, target: ^^BuildSessio
     }
     loop action in target.actions {
         if action < 0 || action >= state.actions.len() {
-            return build_session_error_fail(state, BuildSessionError.UnknownAction{id: action})
+            return build_session_error_fail(state, BuildSessionError{kind: BuildSessionErrorKind.UnknownAction, number: action})
         }
     }
     loop dep in target.deps {
         if dep < 0 || dep >= state.targets.len() {
-            return build_session_error_fail(state, BuildSessionError.UnknownTarget{id: dep})
+            return build_session_error_fail(state, BuildSessionError{kind: BuildSessionErrorKind.UnknownTarget, number: dep})
         }
     }
     loop probe in target.probes {
         if probe < 0 || probe >= state.probes.len() {
-            return build_session_error_fail(state, BuildSessionError.UnknownProbe{id: probe})
+            return build_session_error_fail(state, BuildSessionError{kind: BuildSessionErrorKind.UnknownProbe, number: probe})
         }
     }
     if target.toolchain < 0 || target.toolchain >= state.toolchains.len() {
-        return build_session_error_fail(state, BuildSessionError.UnknownToolchain{id: target.toolchain})
+        return build_session_error_fail(state, BuildSessionError{kind: BuildSessionErrorKind.UnknownToolchain, number: target.toolchain})
     }
     if target.signing != None {
         id: target.signing ?? -1
         if id < 0 || id >= state.signing.len() {
-            return build_session_error_fail(state, BuildSessionError.UnknownSigningIdentity{id: id})
+            return build_session_error_fail(state, BuildSessionError{kind: BuildSessionErrorKind.UnknownSigningIdentity, number: id})
         }
     }
     id: state.targets.len()
     state.targets.push(target.move())
-    BuildSessionReply.Value{value: BuildSessionValue.Handle{type_name: "BuildTarget", session: state.id, id: id}}
+    BuildSessionReply{kind: BuildSessionReplyKind.Value, value: BuildSessionValue{kind: BuildSessionValueKind.Handle, text: "BuildTarget", number: state.id, extra: id}}
 }

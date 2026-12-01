@@ -157,25 +157,30 @@ sema_local_splice_demanded: fn(into: SemaLocalSpliceInto) -> Bool {
 // The codec demand (graph.codec_demand) and the derive demand
 // (graph.derive_demand) a run of checks records into.
 SemaLocalSpliceDemand: struct {
-    codecs: Shared<SemaCodecDemand>,
-    derived: Shared<SemaDeriveDemand>,
+    codecs: SemaCodecDemand,
+    derived: SemaDeriveDemand,
 }
 
 sema_local_splice_demand_empty: fn() -> SemaLocalSpliceDemand {
-    SemaLocalSpliceDemand{codecs: Shared{sema_codec_demand_new()}, derived: Shared{sema_derive_demand_new()}}
+    SemaLocalSpliceDemand{codecs: sema_codec_demand_new(), derived: sema_derive_demand_new()}
 }
 
 // A demand that starts as `graph`'s holds now and is recorded apart from
 // it: what a finalization of `graph` starts from, for a later finalization
 // to start from too (the driver's JET_RECHECK_VERIFY of landed values).
-sema_local_splice_demand_snapshot: fn(graph: SemaRegistrationGraph) -> SemaLocalSpliceDemand {
-    codecs: graph.codec_demand.guard_read()
-    derived: graph.derive_demand.guard_read()
+sema_local_splice_demand_snapshot: fn(graph: ^SemaRegistrationGraph) -> SemaLocalSpliceDemand {
+    sema_codec_demand_flush(^graph.codec_demand[0])
+    sema_derive_demand_flush(^graph.derive_demand[0])
     // copy: the snapshot is recorded into apart from the graph's demand.
-    ^codec_keys: codecs.value.copy()
-    codec_keys.capturing = false
-    codec_keys.captured = [SemaCodecWant]{}
-    SemaLocalSpliceDemand{codecs: Shared{codec_keys}, derived: Shared{SemaDeriveDemand{keys: derived.value.keys.copy()}}}
+    ^codec_keys: graph.codec_demand[0].copy()
+    { sender: codec_tx, receiver: codec_rx }: channel<SemaCodecWant>()
+    codec_keys.tx = codec_tx
+    codec_keys.rx = codec_rx
+    { sender: derive_tx, receiver: derive_rx }: channel<String>()
+    SemaLocalSpliceDemand{
+        codecs: codec_keys.move(),
+        derived: SemaDeriveDemand{tx: derive_tx, rx: derive_rx, keys: graph.derive_demand[0].keys.copy()},
+    }
 }
 
 // Makes `next` the demand the graph's checks record into and returns the
@@ -183,20 +188,21 @@ sema_local_splice_demand_snapshot: fn(graph: SemaRegistrationGraph) -> SemaLocal
 // the demand the finalization already met included.
 sema_local_splice_demand_swap: fn(graph: ^SemaRegistrationGraph, next: ^^SemaLocalSpliceDemand) -> SemaLocalSpliceDemand {
     incoming: next.move()
-    held: SemaLocalSpliceDemand{codecs: graph.codec_demand, derived: graph.derive_demand}
-    graph.codec_demand = incoming.codecs.move()
-    graph.derive_demand = incoming.derived.move()
-    held
+    held_codecs: graph.codec_demand.pop() ?? sema_codec_demand_new()
+    held_derived: graph.derive_demand.pop() ?? sema_derive_demand_new()
+    graph.codec_demand.push(incoming.codecs.move())
+    graph.derive_demand.push(incoming.derived.move())
+    SemaLocalSpliceDemand{codecs: held_codecs.move(), derived: held_derived.move()}
 }
 
 // Whether two owner checks demanded the same codecs and derived methods.
-sema_local_splice_same_demand: fn(before: SemaLocalSpliceDemand, after: SemaLocalSpliceDemand) -> Bool {
-    before_codecs: before.codecs.guard_read()
-    after_codecs: after.codecs.guard_read()
-    if !sema_local_splice_same_codecs(before_codecs.value, after_codecs.value) { return false }
-    before_derived: before.derived.guard_read()
-    after_derived: after.derived.guard_read()
-    sema_local_splice_same_names(before_derived.value.keys, after_derived.value.keys)
+sema_local_splice_same_demand: fn(before: ^SemaLocalSpliceDemand, after: ^SemaLocalSpliceDemand) -> Bool {
+    sema_codec_demand_flush(^before.codecs)
+    sema_codec_demand_flush(^after.codecs)
+    if !sema_local_splice_same_codecs(before.codecs, after.codecs) { return false }
+    sema_derive_demand_flush(^before.derived)
+    sema_derive_demand_flush(^after.derived)
+    sema_local_splice_same_names(before.derived.keys, after.derived.keys)
 }
 
 // Whether two codec demands stand for the same requirements.
@@ -876,7 +882,8 @@ sema_local_value_splice: fn(
     earlier_functions: [SemaComptimeFunctionResult],
     values: [SemaComptimeItemValue],
     comptime_functions: [SemaComptimeFunctionResult],
-    host_hooks: Shared<SemaRegistrationHostHooks>,
+    host_hooks: SemaRegistrationHostHooks,
+    core_cache: ^SemaCoreBodiesCache,
     threads: CompilerThreads,
     trace_sink: CompilerTraceSink?,
 ) -> SemaLocalValueSplice Err! {
@@ -897,7 +904,7 @@ sema_local_value_splice: fn(
         return sema_local_splice_none(graph)
     }
     ^facts: [SemaPassFacts]{}
-    splice: sema_local_splice_owners(graph, ^trail, ^finalized.modules, landed_keys, SemaLocalSpliceInto.Finalized, earlier_values, earlier_functions, values, comptime_functions, host_hooks, threads, trace_sink, ^facts)!
+    splice: sema_local_splice_owners(graph, ^trail, ^finalized.modules, landed_keys, SemaLocalSpliceInto.Finalized, earlier_values, earlier_functions, values, comptime_functions, host_hooks, ^core_cache, threads, trace_sink, ^facts)!
     if splice.spliced {
         ^aside: sema_local_splice_aside()
         sema_local_splice_unlanded(^finalized.comptime_body_sources, splice.valued, ^aside.sources)
@@ -950,7 +957,8 @@ sema_local_value_land: fn(
     earlier_functions: [SemaComptimeFunctionResult],
     values: [SemaComptimeItemValue],
     comptime_functions: [SemaComptimeFunctionResult],
-    host_hooks: Shared<SemaRegistrationHostHooks>,
+    host_hooks: SemaRegistrationHostHooks,
+    core_cache: ^SemaCoreBodiesCache,
     threads: CompilerThreads,
     trace_sink: CompilerTraceSink?,
     carried: ^[SemaPassFacts],
@@ -966,7 +974,7 @@ sema_local_value_land: fn(
         sema_local_splice_refused(trace_sink, "binding_failed", sema_comptime_key_set_len(landed_keys))
         return sema_local_splice_none(graph)
     }
-    sema_local_splice_owners(graph, ^trail, ^modules, landed_keys, into, earlier_values, earlier_functions, values, comptime_functions, host_hooks, threads, trace_sink, ^carried)!
+    sema_local_splice_owners(graph, ^trail, ^modules, landed_keys, into, earlier_values, earlier_functions, values, comptime_functions, host_hooks, ^core_cache, threads, trace_sink, ^carried)!
 }
 
 // Checks the owner functions of the landed sites (`landed`, by module and
@@ -986,7 +994,8 @@ sema_local_splice_owners: fn(
     earlier_functions: [SemaComptimeFunctionResult],
     values: [SemaComptimeItemValue],
     comptime_functions: [SemaComptimeFunctionResult],
-    host_hooks: Shared<SemaRegistrationHostHooks>,
+    host_hooks: SemaRegistrationHostHooks,
+    core_cache: ^SemaCoreBodiesCache,
     threads: CompilerThreads,
     trace_sink: CompilerTraceSink?,
     facts: ^[SemaPassFacts],
@@ -1049,11 +1058,10 @@ sema_local_splice_owners: fn(
     }
     owner_modules: [loop (module_index, owned) in owner_module if owned { module_index }]
     // As sema_finalize_graph: no lookup counting across the body threads.
-    trail.entries.push(SemaGraphUndo.Counting{old: graph.counting})
+    trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.Counting, flag: graph.counting})
     graph.counting = false
     // The owners are the wave both checks check; they come back after it.
     graph.core_wave_rows = owners.move()
-    hook_access: sema_host_hook_access(host_hooks)
     checked_types: sema_stage_checked_types(modules)
     held: sema_module_body_rows_take(^modules, owner_modules)
     // Each check records the codecs and derived methods it demands afresh:
@@ -1065,14 +1073,14 @@ sema_local_splice_owners: fn(
     finalized_demand: sema_local_splice_demand_swap(^graph, earlier_start)
     // Both checks run over the same graph rows, so the pass facts the first
     // one takes (sema_finalize_pass_open) carry to the second.
-    earlier_graph: sema_finalize_check_modules(graph, earlier_values, earlier_functions, checked_types, owner_modules, true, hook_access, threads, "sema.local_values", trace_sink, ^facts, ^modules)!
+    earlier_graph: sema_finalize_check_modules(graph, earlier_values, earlier_functions, checked_types, owner_modules, true, host_hooks, ^core_cache, threads, "sema.local_values", trace_sink, ^facts, ^modules)!
     graph = earlier_graph.move()
     before: sema_module_body_rows_take(^modules, owner_modules)
     pass_start: sema_local_splice_demand_empty()
-    earlier_demand: sema_local_splice_demand_swap(^graph, pass_start)
-    pass_graph: sema_finalize_check_modules(graph, values, comptime_functions, checked_types, owner_modules, true, hook_access, threads, "sema.local_values", trace_sink, ^facts, ^modules)!
+    ^earlier_demand: sema_local_splice_demand_swap(^graph, pass_start)
+    pass_graph: sema_finalize_check_modules(graph, values, comptime_functions, checked_types, owner_modules, true, host_hooks, ^core_cache, threads, "sema.local_values", trace_sink, ^facts, ^modules)!
     graph = pass_graph.move()
-    pass_demand: sema_local_splice_demand_swap(^graph, finalized_demand)
+    ^pass_demand: sema_local_splice_demand_swap(^graph, finalized_demand)
     ^after: sema_module_body_rows_take(^modules, owner_modules)
     if trace_sink == .Val(sink) { sink.begin("sema.local_values.compare", "", -1, -1) }
     owners = graph.core_wave_rows.move()
@@ -1086,7 +1094,7 @@ sema_local_splice_owners: fn(
     sites: SemaLocalSpliceSites{owners: owners.move(), valued: valued.move(), computed: computed.move()}
     // Before the Core demand, the demand waves read the spliced bodies.
     same_named: !sema_local_splice_demanded(into) || sema_local_splice_same_names(sema_local_splice_named_core(graph, before, sites.owners), sema_local_splice_named_core(graph, after, sites.owners))
-    same_demand: sema_local_splice_same_demand(earlier_demand, pass_demand)
+    same_demand: sema_local_splice_same_demand(^earlier_demand, ^pass_demand)
     // The diagnostics the whole-program half reports from the pass's
     // comptime results.
     ^replayed_diagnostics: [Diagnostic]{}

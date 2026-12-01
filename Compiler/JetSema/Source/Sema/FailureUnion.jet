@@ -345,11 +345,13 @@ sema_failure_union_mint: fn(graph: ^SemaRegistrationGraph, row: SemaFailureUnion
     if graph.modules[module_index].symbols[graph.modules[module_index].symbols.len() - 1].visibility > 0 {
         symbol: graph.modules[module_index].symbols[graph.modules[module_index].symbols.len() - 1].copy()
         module_identity: graph.modules[module_index].module_identity.copy()
-        graph.modules[module_index].exports.push(SemaRegistrationExport{name: symbol.name, symbol: symbol, declaration_position: sema_registration_declaration_position(graph.modules[module_index], symbol), source_module_identity: module_identity, visibility: symbol.visibility})
+        graph.modules[module_index].exports.push(SemaRegistrationExport{name: "{symbol.name}", symbol: symbol, declaration_position: sema_registration_declaration_position(graph.modules[module_index], symbol), source_module_identity: module_identity, visibility: symbol.visibility})
     }
-    trail.entries.push(SemaGraphUndo.ModuleAppend{module_index: module_index, mark: mark, name: owned})
+    trail.old_module_appends.push(SemaGraphModuleAppendSnapshot{mark: mark, name: "{owned}"})
+    trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.ModuleAppend, a: module_index})
     if !trail.nominal_indexes_saved {
-        trail.entries.push(SemaGraphUndo.NominalIndexes{symbol_rows: graph.nominal_symbol_rows, slots: graph.nominal_row_names, buckets: graph.nominal_row_buckets})
+        trail.old_nominal_indexes.push(SemaGraphNominalIndexSnapshot{symbol_rows: graph.nominal_symbol_rows, slots: graph.nominal_row_names, buckets: graph.nominal_row_buckets})
+        trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.NominalIndexes})
         trail.nominal_indexes_saved = true
     }
     sema_registration_index_nominal_rows(^graph, module_index, first_nominal)
@@ -414,7 +416,7 @@ sema_failure_union_canonical: fn(members: [Type]) -> Type {
     loop member in members { sema_failure_union_flatten(member, ^flat) }
     type_union_sort(^flat)
     if flat.len() == 0 { return Type.Named{name: "Unit"} }
-    if flat.len() == 1 { return flat[0] }
+    if flat.len() == 1 { return flat.pop() ?? Type.Named{name: "Unit"} }
     Type.Union{members: flat}
 }
 
@@ -489,14 +491,16 @@ sema_failure_project_returns: fn(graph: ^SemaRegistrationGraph, projections: [Se
         name_column_set(^slot_names[slot], ^slot_rows[slot], updated.name, projected_ids.len())
         projected_ids.push(id)
         items[id] = Item.Func{value: updated.move()}
-        trail.entries.push(SemaGraphUndo.FunctionRow{module_index: module_index, row: projection.row, old: graph.modules[module_index].functions[projection.row]})
+        trail.old_functions.push(graph.modules[module_index].functions[projection.row])
+        trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.FunctionRow, a: module_index, b: projection.row})
         graph.modules[module_index].functions[projection.row] = row.move()
     }
     loop (slot, module_index) in declaring {
         loop index in 0..<graph.modules[module_index].symbols.len() {
             if slot_keys[slot].get(graph.modules[module_index].symbols[index].id.id) == None { skip }
             symbol: symbols.get(graph.modules[module_index].symbols[index].id.id) ?? skip
-            trail.entries.push(SemaGraphUndo.SymbolRow{module_index: module_index, position: index, old: graph.modules[module_index].symbols[index]})
+            trail.old_symbols.push(graph.modules[module_index].symbols[index])
+            trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.SymbolRow, a: module_index, b: index})
             graph.modules[module_index].symbols[index] = symbol
         }
         loop index in 0..<graph.modules[module_index].declarations.len() {
@@ -506,7 +510,8 @@ sema_failure_project_returns: fn(graph: ^SemaRegistrationGraph, projections: [Se
             }
             key: found ?? skip
             item: items.get(key) ?? skip
-            trail.entries.push(SemaGraphUndo.DeclarationRow{module_index: module_index, position: index, old: graph.modules[module_index].declarations[index]})
+            trail.old_items.push(graph.modules[module_index].declarations[index])
+            trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.DeclarationRow, a: module_index, b: index})
             graph.modules[module_index].declarations[index] = sema_registration_declared_item(item)
         }
         loop index in 0..<graph.modules[module_index].program.items.len() {
@@ -516,7 +521,8 @@ sema_failure_project_returns: fn(graph: ^SemaRegistrationGraph, projections: [Se
             }
             key: found ?? skip
             item: items.get(key) ?? skip
-            trail.entries.push(SemaGraphUndo.ProgramItemRow{module_index: module_index, position: index, old: graph.modules[module_index].program.items[index]})
+            trail.old_items.push(graph.modules[module_index].program.items[index])
+            trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.ProgramItemRow, a: module_index, b: index})
             graph.modules[module_index].program.items[index] = item
         }
         loop index in 0..<graph.modules[module_index].exports.len() {
@@ -525,7 +531,8 @@ sema_failure_project_returns: fn(graph: ^SemaRegistrationGraph, projections: [Se
                 skip
             }
             symbol: symbols.get(graph.modules[module_index].exports[index].symbol.id.id) ?? skip
-            trail.entries.push(SemaGraphUndo.ExportRow{module_index: module_index, position: index, old: graph.modules[module_index].exports[index]})
+            trail.old_exports.push(graph.modules[module_index].exports[index])
+            trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.ExportRow, a: module_index, b: index})
             graph.modules[module_index].exports[index].symbol = symbol
         }
     }
@@ -536,7 +543,8 @@ sema_failure_project_returns: fn(graph: ^SemaRegistrationGraph, projections: [Se
                     skip
                 }
                 symbol: symbols.get(graph.modules[importer_index].imports[import_index].bindings[binding_index].symbol.id.id) ?? skip
-                trail.entries.push(SemaGraphUndo.ImportBindingRow{module_index: importer_index, import_index: import_index, binding: binding_index, old: graph.modules[importer_index].imports[import_index].bindings[binding_index]})
+                trail.old_import_bindings.push(graph.modules[importer_index].imports[import_index].bindings[binding_index])
+                trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.ImportBindingRow, a: importer_index, b: import_index, c: binding_index})
                 graph.modules[importer_index].imports[import_index].bindings[binding_index].symbol = symbol
             }
         }
@@ -716,12 +724,14 @@ sema_failure_project_method_site: fn(graph: ^SemaRegistrationGraph, site: SemaRe
     if site == {
         .NominalMethod(module_index, owner, index) -> {
             projected: sema_failure_infallible_method_row(graph.modules[module_index].nominals[owner].methods[index], graph.modules[module_index], graph.symbols)
-            trail.entries.push(SemaGraphUndo.NominalMethodRow{module_index: module_index, owner: owner, row: index, old: graph.modules[module_index].nominals[owner].methods[index]})
+            trail.old_functions.push(graph.modules[module_index].nominals[owner].methods[index])
+            trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.NominalMethodRow, a: module_index, b: owner, c: index})
             graph.modules[module_index].nominals[owner].methods[index] = projected.move()
         }
         .ImplMethod(module_index, owner, index) -> {
             projected: sema_failure_infallible_method_row(graph.modules[module_index].impls[owner].methods[index], graph.modules[module_index], graph.symbols)
-            trail.entries.push(SemaGraphUndo.ImplMethodRow{module_index: module_index, owner: owner, row: index, old: graph.modules[module_index].impls[owner].methods[index]})
+            trail.old_functions.push(graph.modules[module_index].impls[owner].methods[index])
+            trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.ImplMethodRow, a: module_index, b: owner, c: index})
             graph.modules[module_index].impls[owner].methods[index] = projected.move()
         }
         .Function(_, _) | .Foreign(_, _) -> {}

@@ -2020,6 +2020,8 @@ jet_cli_tree_core_rows: fn(parts: [CoreDeclarationSource]) -> [CoreSourceOwnedRo
 // assets a Core file embeds.
 JetCLICoreSourceReader: struct {
     impl JetDriverCoreSourceReader {
+        clone_reader: fn(self) -[]> JetDriverCoreSourceReader { JetCLICoreSourceReader{} }
+
         read: fn(self, file: String) -[FS.Read]> String? {
             text: cli_files.read(file) !! return None
             Val(text)
@@ -2037,6 +2039,8 @@ JetCLICoreSourceReader: struct {
 // (`Core/UI/XkbTables/keysym_values.bin`) from the assets built into it.
 JetCLIBuiltinCoreSourceReader: struct {
     impl JetDriverCoreSourceReader {
+        clone_reader: fn(self) -[]> JetDriverCoreSourceReader { JetCLIBuiltinCoreSourceReader{} }
+
         read: fn(self, file: String) -[FS.Read]> String? { jet_cli_core_source_text(file) }
 
         read_bytes: fn(self, file: String) -[FS.Read]> [U8] JetDriverBuildInputError! {
@@ -2095,12 +2099,12 @@ jet_cli_core_interface: fn() -[FS.Read, Env, FFI.Asm]> JetCLICoreInterface {
 // the tree it names (jet_cli_named_toolchain), by its physical path, else
 // the tree that holds the reading package (JetDriverToolchainTree). None
 // when the named tree has no physical path, so those reads refuse.
-jet_cli_toolchain_tree: fn(input: String) -[FS, Env]> Shared<JetDriverToolchainTree>? {
+jet_cli_toolchain_tree: fn(input: String) -[FS, Env]> JetDriverToolchainTree? {
     ^root: String?{None}
     if jet_cli_named_toolchain(input) == .Val(toolchain) {
         root = Val(cli_files.realpath(toolchain) !! return None)
     }
-    Val(Shared{JetDriverToolchainTree{root: root, reader: JetCLIToolchainPackages{}}})
+    Val(JetDriverToolchainTree{root: root, reader: JetCLIToolchainPackages{}})
 }
 
 // The toolchain's own packages, the ones that read its tree with
@@ -2112,6 +2116,8 @@ jet_cli_toolchain_tree: fn(input: String) -[FS, Env]> Shared<JetDriverToolchainT
 // not one of them.
 JetCLIToolchainPackages: struct {
     impl JetDriverToolchainPackageReader {
+        clone_reader: fn(self) -[]> JetDriverToolchainPackageReader { JetCLIToolchainPackages{} }
+
         packages: fn(self, root: String) -[FS.Read]> [String] {
             ^found: [String]{}
             workspace: cli_files.canonicalize(jet_cli_entry_join(root, "Compiler")) !! return found
@@ -2169,7 +2175,7 @@ JetCLIToolchainPackages: struct {
 // contributions, and at most `threads` compiler threads (`None` takes the cap
 // the build running this jet as a step handed it, jet_cli_build_threads, else
 // admits threads automatically, up to one per CPU it may run on).
-jet_cli_driver_request: fn(snapshot: JetDriverAuthorizedSourceSnapshot, core_sources: [JetDriverCoreSource], threads: Int?, mode: JetDriverCompileMode) -> JetDriverCompileRequest {
+jet_cli_driver_request: fn(snapshot: JetDriverAuthorizedSourceSnapshot, core_sources: ^^[JetDriverCoreSource], threads: Int?, mode: JetDriverCompileMode) -> JetDriverCompileRequest {
     os: cli_sys.name()
     cores: cli_sys.cpu_count()
     work: jet_cli_snapshot_bytes(snapshot)
@@ -2185,7 +2191,7 @@ jet_cli_driver_request: fn(snapshot: JetDriverAuthorizedSourceSnapshot, core_sou
     JetDriverCompileRequest{
         authorized_sources: snapshot,
         canonical_effects: JET_CLI_EFFECT_MODULE,
-        core_sources: core_sources,
+        core_sources: core_sources.move(),
         host_facts: JetDriverHostFacts{target_triple: Val(jet_cli_host_triple(cli_sys.arch(), os)), active_os: Val(os), compiler_identity: jet_cli_compiler_identity(), host_arch: Val(cli_sys.arch()), compiler_source: jet_cli_compiler_source()},
         eval_config: jet_cli_eval_config(),
         core_interface: Val(jet_cli_core_interface()),
@@ -2420,6 +2426,8 @@ jet_cli_native_code_listed: fn(pid: Int, listing: String) -[FS, Env]> {
 // operation's own text.
 JetCLIBuildInputs: struct {
     impl JetDriverBuildInputs {
+        clone_inputs: fn(self) -[]> JetDriverBuildInputs { JetCLIBuildInputs{} }
+
         resolve: fn(self, path: String) -[FS.Read]> JetDriverBuildPath JetDriverBuildInputError! {
             resolved: jet_cli_build_resolve(path) !! return Err(JetDriverBuildInputError{message: err.message})
             Ok(resolved)
@@ -2846,7 +2854,7 @@ jet_cli_compile_prepared: fn(prepared: ^^JetCLIPrepared, trace_sink: JetCLITrace
             // Prelude source's check nor `jet check Core` does, as they check
             // that Core.
             if selected.mode == JetDriverCompileMode.Check && !prelude && !every_core_body && jet_cli_core_binding(snapshot.entry_path, selected.core_tests) {
-                if jet_cli_core_bodies_lend(selected) == .Val(problem) {
+                if jet_cli_core_bodies_lend(^selected) == .Val(problem) {
                     return JetCLICompiled.Refused{output: jet_cli_ice(problem)}
                 }
             }
@@ -3001,10 +3009,9 @@ jet_cli_compile_executable: fn(prepared: ^^JetCLIPrepared, entry: String?, optio
             stand_ins: options.command == "run" && compiled_request.mode == JetDriverCompileMode.Program && options.profile != "release" && options.profile != "hardened" && !options.deep_checks.all && options.deep_checks.scopes.len() == 0
             if built_in {
                 if stand_ins {
-                    hooks: compiled_request.eval_config.host_hooks.guard_edit()
-                    hooks.value.core_seal = Val(JetCLICoreSealRead{})
+                    compiled_request.host_hooks.core_seal = Val(JetCLICoreSealRead{})
                 }
-                if jet_cli_core_bodies_lend(compiled_request) == .Val(problem) {
+                if jet_cli_core_bodies_lend(^compiled_request) == .Val(problem) {
                     return JetCLIExecutableCompiled.Refused{output: jet_cli_ice(problem)}
                 }
             }
@@ -3029,16 +3036,15 @@ jet_cli_compile_executable: fn(prepared: ^^JetCLIPrepared, entry: String?, optio
 // jet's bodies part has no header a compile reads: the compiler build
 // refuses a bodies file that does not read back (CoreLibrary.jet), so that
 // is jet's own defect.
-jet_cli_core_bodies_lend: fn(request: JetDriverCompileRequest) -> String? {
+jet_cli_core_bodies_lend: fn(request: ^JetDriverCompileRequest) -> String? {
     if request.deep_checks.all || request.deep_checks.scopes.len() > 0 { return None }
     lent: jet_cli_runtime_part(JET_CLI_CORE_BODIES_FILE)
     size: lent.len()
     bodies: sema_core_bodies_read(lent.move()) ?? return Val("this jet's Core bodies part `{JET_CLI_CORE_BODIES_FILE}` has no header a compile reads")
     part: x64_image_part_file("{JET_CLI_RUNTIME_PART_PREFIX}{JET_CLI_CORE_BODIES_FILE}")
-    hooks: request.eval_config.host_hooks.guard_edit()
-    hooks.value.core_bodies = Val(bodies)
+    request.host_hooks.core_bodies = Val(bodies)
     if part == .Val(found) && found.size == size {
-        hooks.value.core_bodies_records = Val(JetCLICoreBodiesRecords{at: found.at})
+        request.host_hooks.core_bodies_records = Val(JetCLICoreBodiesRecords{at: found.at})
     }
     None
 }

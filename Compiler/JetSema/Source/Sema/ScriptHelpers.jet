@@ -121,10 +121,10 @@ sema_script_probe_check: fn(probe: ^SemaScriptProbe, name: String) -> FnBody? {
 // when that item is not a function.
 sema_script_probe_check_item: fn(tables: ASTTables, graph: SemaRegistrationGraph, item_index: Int, module_index: Int, plan: SemaFunctionMemoryPlan, environment: ^SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, diagnostics: ^[Diagnostic], calls: ^[SemaCallSiteFact], requests: ^[SemaComptimeRequest], references: ^[SemaNameReferenceFact]) -> SemaFunctionResult? {
     if graph.modules[module_index].program.items[item_index] == .Func(declaration) {
-        job: SemaBodyJob.TopLevel{item_index: item_index}
+        job: SemaBodyJob{kind: SemaBodyJobKind.TopLevel, owner: item_index}
         owner_id: sema_check_registered_function_id(job, declaration, module_index, environment, program)
         position: sema_check_registered_memory_position(job, declaration, module_index, plan, environment, program)
-        return Val(sema_function_check_registered(tables, job, declaration, module_index, plan, position, owner_id, TFuncKind.TopLevel, false, ^environment, program, ^scopes, None, ^diagnostics, ^calls, ^requests, ^references))
+        return Val(sema_function_check_registered(tables, job, declaration, module_index, plan, position, owner_id, TFuncKind.TopLevel, false, ^environment, program, ^scopes, sema_host_services_unavailable(), ^diagnostics, ^calls, ^requests, ^references))
     }
     None
 }
@@ -175,7 +175,7 @@ sema_script_probe_check_func: fn(probe: ^SemaScriptProbe, func: Func) -> SemaScr
     ^call_facts: [SemaCallSiteFact]{}
     ^requests: [SemaComptimeRequest]{}
     ^references: [SemaNameReferenceFact]{}
-    checked: sema_function_check_shared(probe.program.registration_graph.modules[probe.environment.module_row].program.tables, func, key, TFuncKind.TopLevel, false, probe.environment, probe.program, ^probe.scopes, None, ^diagnostics, ^call_facts, ^requests, ^references)
+    checked: sema_function_check_shared(probe.program.registration_graph.modules[probe.environment.module_row].program.tables, func, key, TFuncKind.TopLevel, false, probe.environment, probe.program, ^probe.scopes, sema_host_services_unavailable(), ^diagnostics, ^call_facts, ^requests, ^references)
     sema_scope_rollback(^probe.scopes, mark)
     ^function: checked.value.move() ?? return SemaScriptProbeChecked{function: None, diagnostics: diagnostics, complete: false}
     sema_script_probe_merge_types(^probe, ^function)
@@ -220,10 +220,10 @@ sema_script_probe_recheck: fn(probe: ^SemaScriptProbe, plan: SemaFunctionMemoryP
     ^calls: [SemaCallSiteFact]{}
     ^requests: [SemaComptimeRequest]{}
     ^references: [SemaNameReferenceFact]{}
-    if job == {
-        .TopLevel(item_index) -> sema_script_probe_check_item(probe.program.registration_graph.modules[probe.environment.module_row].program.tables, probe.program.registration_graph, item_index, module_index, plan, ^probe.environment, probe.program, ^probe.scopes, ^dropped, ^calls, ^requests, ^references) ?? sema_function_check_unavailable("", "top-level item {item_index}: it is not a function")
-        .NominalMethod(ordinal, owner, row) -> sema_script_probe_recheck_method(probe.program.registration_graph.modules[probe.environment.module_row].program.tables, SemaMethodJob{ordinal: ordinal, kind: SemaMethodOwnerKind.Nominal, owner: owner, method_index: row}, probe.program.registration_graph.modules[module_index].nominals[owner].methods[row].declaration, module_index, plan, probe.environment, probe.program, ^probe.scopes, ^dropped, ^calls, ^requests, ^references)
-        .ImplMethod(ordinal, owner, row) -> sema_script_probe_recheck_method(probe.program.registration_graph.modules[probe.environment.module_row].program.tables, SemaMethodJob{ordinal: ordinal, kind: SemaMethodOwnerKind.Impl, owner: owner, method_index: row}, probe.program.registration_graph.modules[module_index].impls[owner].methods[row].declaration, module_index, plan, probe.environment, probe.program, ^probe.scopes, ^dropped, ^calls, ^requests, ^references)
+    if job.kind == {
+        .TopLevel -> sema_script_probe_check_item(probe.program.registration_graph.modules[probe.environment.module_row].program.tables, probe.program.registration_graph, job.owner, module_index, plan, ^probe.environment, probe.program, ^probe.scopes, ^dropped, ^calls, ^requests, ^references) ?? sema_function_check_unavailable("", "top-level item {job.owner}: it is not a function")
+        .NominalMethod -> sema_script_probe_recheck_method(probe.program.registration_graph.modules[probe.environment.module_row].program.tables, SemaMethodJob{ordinal: job.ordinal, kind: SemaMethodOwnerKind.Nominal, owner: job.owner, method_index: job.method_index}, probe.program.registration_graph.modules[module_index].nominals[job.owner].methods[job.method_index].declaration, module_index, plan, probe.environment, probe.program, ^probe.scopes, ^dropped, ^calls, ^requests, ^references)
+        .ImplMethod -> sema_script_probe_recheck_method(probe.program.registration_graph.modules[probe.environment.module_row].program.tables, SemaMethodJob{ordinal: job.ordinal, kind: SemaMethodOwnerKind.Impl, owner: job.owner, method_index: job.method_index}, probe.program.registration_graph.modules[module_index].impls[job.owner].methods[job.method_index].declaration, module_index, plan, probe.environment, probe.program, ^probe.scopes, ^dropped, ^calls, ^requests, ^references)
     }
 }
 
@@ -235,7 +235,7 @@ sema_script_probe_recheck_method: fn(tables: ASTTables, method: SemaMethodJob, d
     position: sema_check_registered_memory_position(job, declaration, module_index, plan, environment, program)
     input: sema_check_method_input(method, module_index, plan, position, environment, program)
     raw: sema_check_registered_raw_protocol_return(method, module_index, environment, program)
-    sema_function_check_registered_on_thread(tables, job, declaration, module_index, plan, input.memory_position, owner_id, input.function_kind, raw, input.generic_params, environment, program, ^scopes, None, ^diagnostics, ^calls, ^requests, ^references)
+    sema_function_check_registered_on_thread(tables, job, declaration, module_index, plan, input.memory_position, owner_id, input.function_kind, raw, input.generic_params, environment, program, ^scopes, sema_host_services_unavailable(), ^diagnostics, ^calls, ^requests, ^references)
 }
 
 // The job of the function of `graph`'s module `module_index` whose body
@@ -247,7 +247,7 @@ sema_script_probe_job: fn(graph: SemaRegistrationGraph, module_index: Int, at: I
     loop (index, item) in graph.modules[module_index].program.items {
         if item == .Func(func) {
             if !func.compiler_generated && func.external_type == None && sema_script_probe_inside(func.span, at, width) {
-                found = Val(SemaBodyJob.TopLevel{item_index: index})
+                found = Val(SemaBodyJob{kind: SemaBodyJobKind.TopLevel, owner: index})
                 width = func.span.end - func.span.start
             }
         }

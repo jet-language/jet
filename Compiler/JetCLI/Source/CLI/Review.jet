@@ -23,6 +23,7 @@ use {
         JET_DRIVER_EXIT_USER_ERROR,
     ]
     jet_foundation.[
+        NameLedger,
         BodyNode,
         BodyTree,
         DerivationStore,
@@ -373,11 +374,8 @@ jet_cli_review_side: fn(path: String, result: JetDriverCompileResult) -> JetCLIR
     }
     hash: source_hash ?? return JetCLIReviewLoaded.Failed{message: "checked bundle omitted entry `{path}`"}
     ^ledger: GateLedger{}
-    if jet_cli_gate_ledger(result) == .Val(storage) {
-        permit: storage.guard_read()
-        // copy: the compile result's shared ledger (owner: its storage cell)
-        // seeds this side's sorted ledger; the guard only lends a view.
-        ledger = permit.value.copy()
+    if jet_cli_gate_ledger(result) == .Val(found) {
+        ledger = found
     }
     if ledger.diagnostic_rows.len() > 0 {
         first: ledger.diagnostic_rows[0].diagnostic
@@ -398,7 +396,7 @@ jet_cli_review_side: fn(path: String, result: JetDriverCompileResult) -> JetCLIR
             inputs: unique,
             closure: closure,
             index: index,
-            failures: jet_cli_failure_functions(result.doc_interner ?? interner_empty(), result.doc_modules, entry),
+            failures: jet_cli_failure_functions(result.doc_interner ?? interner_empty(), result.doc_modules, entry, name_ledger: result.doc_name_ledger),
             authority: authority,
             source_hash: hash.move(),
             semantic_ops: semantic_ops.move(),
@@ -1509,7 +1507,7 @@ jet_cli_failure_carrier_fails: fn(carrier: TFailureCarrier) -> Bool {
 // and any lambdas or failing loop headers inside it. Functions of the `entry`
 // file (a normalized path) go by their local names, so two sides stored at
 // different paths still pair; the others are `module.local`.
-jet_cli_failure_functions: fn(interner: Interner, modules: [JetDriverDocModule], entry: String) -> [JetCLIFailureFunction] {
+jet_cli_failure_functions: fn(interner: Interner, modules: [JetDriverDocModule], entry: String, name_ledger: NameLedger?{None}) -> [JetCLIFailureFunction] {
     ^aliases: [String:String]{}
     ^infallible: [String:Bool]{}
     loop doc_module in modules {
@@ -1528,7 +1526,7 @@ jet_cli_failure_functions: fn(interner: Interner, modules: [JetDriverDocModule],
             key: semindex_function_key(function.key, aliases) ?? skip
             can_fail: jet_cli_failure_carrier_fails(function.failure_carrier)
             ^points: [JetCLIFailurePoint]{}
-            jet_cli_failure_points(interner, doc_module, function, aliases, infallible, ^points)
+            jet_cli_failure_points(interner, doc_module, function, aliases, infallible, ^points, name_ledger)
             functions.push(JetCLIFailureFunction{function: jet_cli_failure_name(alias, key.local), can_fail: can_fail, points: points})
         }
     }
@@ -1544,12 +1542,12 @@ jet_cli_failure_name: fn(alias: String, local: String) -> String {
 // body or any nested lambda, plus every `for-in` loop header whose `Iterable`
 // step can fail. A call of a function the failure solve proved infallible
 // passes nothing up.
-jet_cli_failure_points: fn(interner: Interner, doc_module: JetDriverDocModule, function: FnBody, aliases: [String:String], infallible: [String:Bool], points: ^[JetCLIFailurePoint]) {
+jet_cli_failure_points: fn(interner: Interner, doc_module: JetDriverDocModule, function: FnBody, aliases: [String:String], infallible: [String:Bool], points: ^[JetCLIFailurePoint], name_ledger: NameLedger?{None}) {
     tree: function.tree
     loop node in tree.nodes {
         call: jet_cli_failure_site_call(interner, tree, node) ?? skip
         span: body_node(tree, call).span
-        callee: jet_cli_failure_callee(doc_module, function.key, span, aliases, infallible) ?? skip
+        callee: jet_cli_failure_callee(doc_module, function.key, span, aliases, infallible, name_ledger) ?? skip
         points.push(JetCLIFailurePoint{callee: callee, site: "{doc_module.path}:{diagnostic_line_at(doc_module.source, span.start)}", offset: span.start})
     }
     loop stmt in tree.stmts {
@@ -1599,7 +1597,7 @@ jet_cli_failure_target_name: fn(target: String, aliases: [String:String], infall
 // The name of the function the outermost call inside `span` reaches,
 // or None when the failure solve proved that function infallible. A call no
 // checked fact names (a local function value) shows its source text.
-jet_cli_failure_callee: fn(doc_module: JetDriverDocModule, caller: String, span: Span, aliases: [String:String], infallible: [String:Bool]) -> String? {
+jet_cli_failure_callee: fn(doc_module: JetDriverDocModule, caller: String, span: Span, aliases: [String:String], infallible: [String:Bool], name_ledger: NameLedger?{None}) -> String? {
     ^best: -1
     loop (index, fact) in doc_module.call_facts {
         if (fact.caller_key != caller && !fact.caller_key.starts_with("lambda@")) || fact.span.start < span.start || fact.span.end > span.end {
@@ -1611,15 +1609,14 @@ jet_cli_failure_callee: fn(doc_module: JetDriverDocModule, caller: String, span:
         }
         best = index
     }
-    target: (if best < 0 { None } else { jet_cli_failure_callee_key(doc_module, best) }) ?? return Val(semindex_doc_text(doc_module.source.bytes(), span.start, span.end).trim())
+    target: (if best < 0 { None } else { jet_cli_failure_callee_key(doc_module, best, name_ledger) }) ?? return Val(semindex_doc_text(doc_module.source.bytes(), span.start, span.end).trim())
     jet_cli_failure_target_name(target, aliases, infallible)
 }
 
 // The symbol key of the callee of `doc_module`'s call fact `index`.
-jet_cli_failure_callee_key: fn(doc_module: JetDriverDocModule, index: Int) -> String? {
-    storage: doc_module.name_ledger ?? return None
-    permit: storage.guard_read()
-    jet_driver_doc_callee_key(permit.value.symbols, doc_module.call_facts[index])
+jet_cli_failure_callee_key: fn(doc_module: JetDriverDocModule, index: Int, name_ledger: NameLedger?{None}) -> String? {
+    ledger: name_ledger ?? return None
+    jet_driver_doc_callee_key(ledger.symbols, doc_module.call_facts[index])
 }
 
 // The functions that fail differently after the change: one that newly can

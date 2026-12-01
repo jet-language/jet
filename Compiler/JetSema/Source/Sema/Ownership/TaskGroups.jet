@@ -1472,16 +1472,29 @@ sema_taskgroup_check_task_control: fn(tables: ASTTables, receiver: ExprNode, rec
 // A readiness arm head: the parser carries `value, receiver` and
 // `after duration` in a one-field tuple whose `after` field name no source can
 // spell.
-SemaReadinessHead: enum {
-    Receive(binding: String, source: Expr),
-    After(duration: Expr),
+SemaReadinessHeadKind: enum {
+    Receive,
+    After,
+}
+
+SemaReadinessHead: struct {
+    kind: SemaReadinessHeadKind,
+    binding: String,
+    expr: Expr,
 }
 
 // One checked readiness arm. `ordinal` counts the arms of its own kind in
 // source order: the scheduler numbers receive arms first, then timer arms.
-SemaReadinessArm: enum {
-    Receive(local: TLocal, receiver: TExpr, ordinal: Int),
-    After(duration: TExpr, ordinal: Int),
+SemaReadinessArmKind: enum {
+    Receive,
+    After,
+}
+
+SemaReadinessArm: struct {
+    kind: SemaReadinessArmKind,
+    local: TLocal?,
+    expr: TExpr,
+    ordinal: Int,
 }
 
 // The arms of one readiness table as they are checked; an arm whose head did
@@ -1500,9 +1513,9 @@ sema_readiness_head: fn(tables: ASTTables, own: ASTTables, cond: ExprNode) -> Se
             fields: tuple_lit_view.fields
             if fields.len() != 1 { return None }
             if fields[0].name == parser_select_after_field() {
-                return Val(SemaReadinessHead.After{duration: fields[0].value})
+                return Val(SemaReadinessHead{kind: SemaReadinessHeadKind.After, binding: "", expr: fields[0].value})
             }
-            Val(SemaReadinessHead.Receive{binding: fields[0].name, source: fields[0].value})
+            Val(SemaReadinessHead{kind: SemaReadinessHeadKind.Receive, binding: fields[0].name, expr: fields[0].value})
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
     }
@@ -1540,8 +1553,10 @@ sema_readiness_check_head: fn(tables: ASTTables, cond: ExprNode, table: ^SemaRea
         table.arms.push(None)
         return None
     }
-    if head == {
-        .Receive(binding, source) -> {
+    if head.kind == {
+        .Receive -> {
+            binding: head.binding
+            source: head.expr
             source_span: ast_over_expr_span(tables, check.tables_own, source)
             checked: sema_check_expression(tables, source, None, program, environment, ^check)
             ^payload: Type.Named{name: "Unit"}
@@ -1561,14 +1576,15 @@ sema_readiness_check_head: fn(tables: ASTTables, cond: ExprNode, table: ^SemaRea
             local_module: sema_scope_environment_module_text(environment, program)
             key: symbol_key_text(SymbolKind.Local, local_module, owner, binding)
             id: sema_symbol_id_of(program, ^check.context, key)
-            symbol: Symbol{id: id, kind: SymbolKind.Local, name: binding, module_identity: environment.module_identity, owner: Val(owner), span: cond_span, ty: Val(payload), visibility: 0}
+            symbol: Symbol{id: id, kind: SymbolKind.Local, name: "{binding}", module_identity: environment.module_identity, owner: Val(owner), span: cond_span, ty: Val(payload), visibility: 0}
             if checked == .Val(receiver) {
-                table.arms.push(Val(SemaReadinessArm.Receive{local: checked_symbol_local(binding, cond_span, id, payload), receiver: receiver, ordinal: table.receivers}))
+                table.arms.push(Val(SemaReadinessArm{kind: SemaReadinessArmKind.Receive, local: Val(checked_symbol_local(binding, cond_span, id, payload)), expr: receiver, ordinal: table.receivers}))
             } else { table.arms.push(None) }
             table.receivers += 1
             return Val(SemaConditionBinding{symbol: symbol, key: key, window: false, sources: [Expr]{}})
         }
-        .After(duration) -> {
+        .After -> {
+            duration: head.expr
             checked: sema_check_expression(tables, duration, None, program, environment, ^check)
             ^shown: "this value"
             ^is_duration: false
@@ -1581,7 +1597,7 @@ sema_readiness_check_head: fn(tables: ASTTables, cond: ExprNode, table: ^SemaRea
             }
             sema_taskgroup_note_time_effect(^check.context, cond_span)
             if checked == .Val(value) {
-                table.arms.push(Val(SemaReadinessArm.After{duration: value, ordinal: table.timers}))
+                table.arms.push(Val(SemaReadinessArm{kind: SemaReadinessArmKind.After, local: None, expr: value, ordinal: table.timers}))
             } else { table.arms.push(None) }
             table.timers += 1
             return None
@@ -1622,17 +1638,18 @@ sema_readiness_tree: fn(table: ^^SemaReadinessTable, branches: ^^[SemaStatementR
         branch: owned_branches.pop() ?? return None
         ^body: [TStmt]{}
         ^selected: 0
-        if arm.move() == {
-            .Receive(local, receiver, ordinal) -> {
-                selected = ordinal
+        if arm.kind == {
+            .Receive -> {
+                local: arm.local ?? return None
+                selected = arm.ordinal
                 local_span: local.span
                 payload: sema_tree_node(element, TExprKind.HostCall{call: THostCall.OptionProbe{inner: sema_readiness_result_field(result_local, result_ty, 1, payload_ty, span), kind: TOptionProbe.Unwrap}}, span)
                 body.push(TStmt.Let{local: local, let_ty: TLetTy.Annotated{ty: element.copy(), wrapper: TLetWrapper.Plain}, init: payload, span: local_span})
-                builder = sema_tree_node(builder_ty, TExprKind.SelectRecv{builder: builder.move(), channel: receiver}, span)
+                builder = sema_tree_node(builder_ty, TExprKind.SelectRecv{builder: builder.move(), channel: arm.expr.move()}, span)
             }
-            .After(duration, ordinal) -> {
-                selected = owned_table.receivers + ordinal
-                builder = sema_tree_node(builder_ty, TExprKind.SelectAfter{builder: builder.move(), duration: duration, value: None}, span)
+            .After -> {
+                selected = owned_table.receivers + arm.ordinal
+                builder = sema_tree_node(builder_ty, TExprKind.SelectAfter{builder: builder.move(), duration: arm.expr.move(), value: None}, span)
             }
         }
         loop statement in branch.value.move() { body.push(statement) }

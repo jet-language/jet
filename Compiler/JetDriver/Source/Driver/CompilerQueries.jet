@@ -30,6 +30,7 @@ use {
     ]
     jet_sema.[
         SemaCompilerModuleSource,
+        SemaCoreBodiesCache,
         SemaComptimeFunctionResult,
         SemaComptimeItemValue,
         SemaGraphResult,
@@ -382,6 +383,7 @@ jet_driver_compiler_check: fn(input: JetDriverCompilerCheckInput) -> JetDriverCo
     // A registration error or an incomplete module stops the check here; any
     // other declaration error goes on, and the bodies are checked too (Pipeline.jet).
     registration_errors: jet_driver_has_errors(registration.diagnostics)
+    ^core_cache: SemaCoreBodiesCache{}
     ^stage: sema_collect_comptime_declarations(registration, jet_driver_compiler_check_package_policies(load), input.request.compiler_threads, input.request.trace_sink)!
     declared_registration: stage.graph.move()
     stage.graph = None
@@ -390,7 +392,7 @@ jet_driver_compiler_check: fn(input: JetDriverCompilerCheckInput) -> JetDriverCo
         jet_driver_comptime_diagnostics_add(^load.diagnostics, stage.diagnostics)
         if stage.modules.len() == registration_count {
             ^trail: sema_graph_trail_init()
-            provisional_run: sema_finalize_graph(registration, ^trail, stage, [SemaComptimeItemValue]{}, [SemaComptimeFunctionResult]{}, input.request.eval_config.host_hooks, input.request.compiler_threads, true, input.request.trace_sink)!
+            provisional_run: sema_finalize_graph(registration, ^trail, stage, [SemaComptimeItemValue]{}, [SemaComptimeFunctionResult]{}, input.request.host_hooks, ^core_cache, input.request.compiler_threads, true, input.request.trace_sink)!
             registration = provisional_run.graph.move()
             provisional: provisional_run.result.move()
             sema_graph_trail_undo(^registration, ^trail)
@@ -424,6 +426,7 @@ jet_driver_compiler_check: fn(input: JetDriverCompilerCheckInput) -> JetDriverCo
         input.request,
         ^stage_diagnostics,
         ^memory_plan,
+        ^core_cache,
     )!
     jet_driver_comptime_return_declared(^stage, ^run)
     load.diagnostics = stage_diagnostics
@@ -442,7 +445,7 @@ jet_driver_compiler_check: fn(input: JetDriverCompilerCheckInput) -> JetDriverCo
     }
     if !run.complete {
         if run.internal_problem == None {
-            provisional_run: sema_finalize_graph(registration, ^run.trail, stage, run.values, run.functions, input.request.eval_config.host_hooks, input.request.compiler_threads, true, input.request.trace_sink)!
+            provisional_run: sema_finalize_graph(registration, ^run.trail, stage, run.values, run.functions, input.request.host_hooks, ^core_cache, input.request.compiler_threads, true, input.request.trace_sink)!
             registration = provisional_run.graph.move()
             provisional: provisional_run.result.move()
             sema_graph_trail_undo(^registration, ^run.trail)
@@ -452,7 +455,7 @@ jet_driver_compiler_check: fn(input: JetDriverCompilerCheckInput) -> JetDriverCo
         }
         return jet_driver_compiler_check_failure(load, JetDriverStage.Comptime, run.internal_problem)
     }
-    finalized: sema_finalize_graph(registration, ^run.trail, stage, run.values, run.functions, input.request.eval_config.host_hooks, input.request.compiler_threads, true, input.request.trace_sink)!
+    finalized: sema_finalize_graph(registration, ^run.trail, stage, run.values, run.functions, input.request.host_hooks, ^core_cache, input.request.compiler_threads, true, input.request.trace_sink)!
     registration = finalized.graph.move()
     ^graph: finalized.result.move()
     sema_graph_trail_undo(^registration, ^run.trail)
@@ -475,6 +478,7 @@ jet_driver_compiler_check: fn(input: JetDriverCompilerCheckInput) -> JetDriverCo
         load,
         input.request,
         ^stage_diagnostics,
+        ^core_cache,
     )!
     load.diagnostics = stage_diagnostics
     returned_registration: body_run.registration.move()
@@ -503,6 +507,7 @@ jet_driver_compiler_check: fn(input: JetDriverCompilerCheckInput) -> JetDriverCo
         load,
         input.request,
         ^stage_diagnostics,
+        ^core_cache,
     )!
     load.diagnostics = stage_diagnostics
     validated_registration: validation.registration.move()

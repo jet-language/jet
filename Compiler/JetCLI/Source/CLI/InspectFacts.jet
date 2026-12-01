@@ -26,6 +26,7 @@ use {
         JET_DRIVER_EXIT_OK,
         JET_DRIVER_EXIT_USER_ERROR,
         jet_driver_compile,
+        jet_driver_core_sources_clone,
         jet_driver_invocation_run,
         jet_driver_lowering_inputs_selection,
         jet_driver_present_diagnostics,
@@ -475,7 +476,7 @@ jet_cli_facts_run_answer: fn(path: String, kind: String) -> JetCLIFactsOutcome {
 // and read the answer it returns. The run is a build's: the same checked
 // invocation and evaluator.
 jet_cli_facts_invoke: fn(program: String, args: [TComptimeValue], core_sources: [JetDriverCoreSource], base: String) -> JetCLIFactsOutcome Err! {
-    ^request: jet_cli_driver_request(jet_cli_facts_snapshot(program, base), core_sources, None, JetDriverCompileMode.RootRun)
+    ^request: jet_cli_driver_request(jet_cli_facts_snapshot(program, base), jet_driver_core_sources_clone(core_sources), None, JetDriverCompileMode.RootRun)
     selection: jet_driver_lowering_inputs_selection(^request, JetDriverCompileMode.RootRun, None, Val(JET_CLI_FACTS_ENTRY), false, false, None)!
     compiled: selection.compile.move()
     if compiled.internal_problem == .Val(problem) {
@@ -487,7 +488,8 @@ jet_cli_facts_invoke: fn(program: String, args: [TComptimeValue], core_sources: 
         }
     }
     inputs: selection.inputs.move() ?? return JetCLIFactsOutcome.Failed{reason: "the query program lost its checked functions"}
-    run: jet_driver_invocation_run(inputs, args, jet_eval_runtime_config(request.eval_config), Span{start: 0, end: 0})
+    ^eval_config: jet_eval_runtime_config(request.eval_config)
+    run: jet_driver_invocation_run(inputs, args, ^eval_config, Span{start: 0, end: 0})
     evaluated: run.result.move() ?? return JetCLIFactsOutcome.Failed{reason: run.problem.move() ?? "the query program did not run"}
     if evaluated.error == .Val(failure) {
         return JetCLIFactsOutcome.Failed{reason: diagnostic_headline(failure.diagnostic.code, failure.diagnostic.what)}
@@ -560,6 +562,6 @@ jet_cli_facts_snapshot: fn(program: String, base: String) -> JetDriverAuthorized
 // comptime stage (jet_config_compile's shape). Unannotated like
 // `jet_cli_compile_file`: the driver makes dynamic host calls.
 jet_cli_facts_compile: fn(program: String, core_sources: [JetDriverCoreSource], base: String) -> JetDriverCompileResult Err! {
-    request: jet_cli_driver_request(jet_cli_facts_snapshot(program, base), core_sources, None, JetDriverCompileMode.Comptime)
+    request: jet_cli_driver_request(jet_cli_facts_snapshot(program, base), jet_driver_core_sources_clone(core_sources), None, JetDriverCompileMode.Comptime)
     jet_driver_compile(request)!
 }

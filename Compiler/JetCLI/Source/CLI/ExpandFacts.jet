@@ -2,7 +2,7 @@
 use {
     jet_driver.[JetDriverDocModule]
     jet_foundation.[BodyTree, TComptimeValue, Span, Diagnostic, Type, ast_comptime_value_show, body_each_expr_child, body_each_stmt_child, body_node, diagnostic_from_registry, diagnostic_registry_row, diagnostic_render, diagnostic_line_at, diagnostic_column_at, foundation_byte_text, type_name]
-    jet_sema.[SEMA_CALL_REFLECT_OF_API, SemaMemoryProjection, sema_call_site_detail, sema_user_template_ct_value]
+    jet_sema.[SemaCheckedMemoryFacts, SEMA_CALL_REFLECT_OF_API, SemaMemoryProjection, sema_call_site_detail, sema_user_template_ct_value]
     jet_semindex.[SemIndex]
 }
 
@@ -60,22 +60,16 @@ jet_cli_expand_memory_status: fn(projection: SemaMemoryProjection?) -> {text: St
     }
 }
 
-jet_cli_expand_memory: fn(modules: [JetDriverDocModule], _index: SemIndex) -> [JetCLIExpandFact] {
-    // Every DocModule shares this one checked graph; never duplicate its rows.
-    storage: loop unit in modules {
-        if unit.memory_facts == .Val(value) {
-            break value
-        }
-    } ?? return [JetCLIExpandFact]{}
-    permit: storage.guard_read()
+jet_cli_expand_memory: fn(modules: [JetDriverDocModule], memory_facts: SemaCheckedMemoryFacts?, _index: SemIndex) -> [JetCLIExpandFact] {
+    memory: memory_facts ?? return [JetCLIExpandFact]{}
     ^projections: [{fact: String, root: String}:Int]{}
-    loop (position, row) in permit.value.projections {
+    loop (position, row) in memory.projections {
         projections[{fact: row.fact, root: row.root}] = position
     }
     ^facts: [JetCLIExpandFact]{}
-    loop declaration in permit.value.declarations {
+    loop declaration in memory.declarations {
         loop root in declaration.roots {
-            projection: if projections.get({fact: declaration.fact, root: root}) == .Val(position) { Val(permit.value.projections[position].projection) } else { SemaMemoryProjection?{None} }
+            projection: if projections.get({fact: declaration.fact, root: root}) == .Val(position) { Val(memory.projections[position].projection) } else { SemaMemoryProjection?{None} }
             status: jet_cli_expand_memory_status(projection)
             ^fields: [JetCLIStatusField]{
                 jet_cli_status_field("fact", jet_cli_status_text(declaration.fact)),

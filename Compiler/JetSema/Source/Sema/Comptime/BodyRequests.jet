@@ -248,7 +248,7 @@ sema_comptime_body_value_index_row: fn(modules: ^[Int], first_rows: ^[SemaCompti
 // rows never rewrites either existing position or an earlier row payload.
 // A row without a place is kept but indexed under none: no body check
 // reads it.
-sema_comptime_body_values_freeze: fn(values: ^^[SemaComptimeBodyValue], work: Shared<SemaComptimeBodyWork>?, count_key_bytes: Bool) -> SemaComptimeBodyValues {
+sema_comptime_body_values_freeze: fn(values: ^^[SemaComptimeBodyValue], work: SemaComptimeBodyWorkChannel, count_key_bytes: Bool) -> SemaComptimeBodyValues {
     length: values.len()
     ^modules: [Int]{}
     ^first_rows: [SemaComptimePlaceRows]{}
@@ -262,67 +262,52 @@ sema_comptime_body_values_freeze: fn(values: ^^[SemaComptimeBodyValue], work: Sh
             if count_key_bytes { index_key_utf8_bytes += place.owner.count_bytes() }
         }
     }
-    if work == .Val(cell) {
-        ^permit: cell.guard_edit()
-        permit.value.publications += 1
-        permit.value.publication_rows += length
-        if length > 0 { permit.value.index_builds += 1 }
-        permit.value.indexed_rows += indexed_rows
-        permit.value.index_key_utf8_bytes += index_key_utf8_bytes
+    if work.tx == .Val(tx) {
+        if tx.try_send(SemaComptimeBodyWorkEvent{operation: SemaComptimeBodyWorkOperation.Query, publication: true, rows: length, index_builds: if length > 0 { 1 } else { 0 }, indexed_rows: indexed_rows, key_utf8_bytes: index_key_utf8_bytes}) == .Err(_) {}
     }
-    // copy: a handle copy (a Shared work cell, refcount bump): the frozen publication and the
-    // caller's context both count work in the same cell.
-    if length == 0 { return SemaComptimeBodyValues{work: work.copy()} }
+    if length == 0 { return SemaComptimeBodyValues{work: work} }
     SemaComptimeBodyValues{
-        facts: Val(Shared{SemaComptimeBodyFacts{values: values.move(), modules: modules.move(), first_rows: first_rows.move(), second_rows: second_rows.move(), indexed_rows: indexed_rows}}),
+        facts: [SemaComptimeBodyFacts]{SemaComptimeBodyFacts{values: values.move(), modules: modules.move(), first_rows: first_rows.move(), second_rows: second_rows.move(), indexed_rows: indexed_rows}},
         length: length,
-        // copy: a handle copy (a Shared work cell, refcount bump): the frozen publication and the
-        // caller's context both count work in the same cell.
-        work: work.copy(),
+        work: work,
     }
 }
 
-// The staging owner's one payload guard closes before diagnostic counters or
-// any caller/evaluator/sink executes. Work is proportional to new item rows.
-sema_comptime_body_facts_append_items: fn(facts: Shared<SemaComptimeBodyFacts>, values: [SemaComptimeItemValue], from: Int, expected_length: Int, count_key_bytes: Bool) -> {length: Int, rows: Int, key_utf8_bytes: Int} {
-    ^permit: facts.guard_edit()
-    if permit.value.values.len() != expected_length {
+// Appends newly published body values directly into the owned facts table.
+sema_comptime_body_facts_append_items: fn(facts: ^SemaComptimeBodyFacts, values: [SemaComptimeItemValue], from: Int, expected_length: Int, count_key_bytes: Bool) -> {length: Int, rows: Int, key_utf8_bytes: Int} {
+    if facts.values.len() != expected_length {
         panic("body publication attempted to append through an old prefix generation")
     }
     ^appended: 0
     ^key_utf8_bytes: 0
     loop index in from..<values.len() {
         if !sema_comptime_body_publishes(values[index].kind) { skip }
-        row: permit.value.values.len()
+        row: facts.values.len()
         if values[index].place == .Val(place) {
-            sema_comptime_body_value_index_row(^permit.value.modules, ^permit.value.first_rows, ^permit.value.second_rows, values[index].module_identity, place, row)
+            sema_comptime_body_value_index_row(^facts.modules, ^facts.first_rows, ^facts.second_rows, values[index].module_identity, place, row)
             if count_key_bytes { key_utf8_bytes += place.owner.count_bytes() }
         }
-        permit.value.values.push(sema_comptime_body_value_from_item(values[index]))
-        permit.value.indexed_rows += 1
+        facts.values.push(sema_comptime_body_value_from_item(values[index]))
+        facts.indexed_rows += 1
         appended += 1
     }
-    {key_utf8_bytes: key_utf8_bytes, length: permit.value.values.len(), rows: appended}
+    {key_utf8_bytes: key_utf8_bytes, length: facts.values.len(), rows: appended}
 }
 
 sema_comptime_body_values_append_items: fn(publication: ^SemaComptimeBodyValues, values: [SemaComptimeItemValue], from: Int) {
-    new_generation: if publication.facts == .Val(_) { false } else { true }
-    if new_generation {
-        if publication.length != 0 { panic("a body prefix lost its facts owner") }
-        publication.facts = Val(Shared{SemaComptimeBodyFacts{values: [SemaComptimeBodyValue]{}, modules: [Int]{}, first_rows: [SemaComptimePlaceRows]{}, second_rows: [[SemaComptimePlaceKey:Int]]{}, indexed_rows: 0}})
+    new_generation: publication.facts.len() == 0
+    if new_generation && publication.length != 0 {
+        panic("a body prefix lost its facts owner")
     }
-    facts: publication.facts ?? panic("body publication has no facts owner")
-    count_key_bytes: if publication.work == .Val(_) { true } else { false }
-    added: sema_comptime_body_facts_append_items(facts, values, from, publication.length, count_key_bytes)
+    if new_generation {
+        publication.facts.push(SemaComptimeBodyFacts{values: [SemaComptimeBodyValue]{}, modules: [Int]{}, first_rows: [SemaComptimePlaceRows]{}, second_rows: [[SemaComptimePlaceKey:Int]]{}, indexed_rows: 0})
+    }
+    count_key_bytes: if publication.work.tx == .Val(_) { true } else { false }
+    added: sema_comptime_body_facts_append_items(^publication.facts[0], values, from, publication.length, count_key_bytes)
     if added.rows == 0 { panic("the authenticated body frontier contained no new body row") }
     publication.length = added.length
-    if publication.work == .Val(cell) {
-        ^permit: cell.guard_edit()
-        permit.value.publications += 1
-        permit.value.publication_rows += added.rows
-        if new_generation { permit.value.index_builds += 1 }
-        permit.value.indexed_rows += added.rows
-        permit.value.index_key_utf8_bytes += added.key_utf8_bytes
+    if publication.work.tx == .Val(tx) {
+        if tx.try_send(SemaComptimeBodyWorkEvent{operation: SemaComptimeBodyWorkOperation.Query, publication: true, rows: added.rows, index_builds: if new_generation { 1 } else { 0 }, indexed_rows: added.rows, key_utf8_bytes: added.key_utf8_bytes}) == .Err(_) {}
     }
 }
 
@@ -334,54 +319,81 @@ sema_comptime_body_values_truncate: fn(context: ^SemaCheckContext, length: Int) 
     if context.comptime_body_values.length > length { context.comptime_body_values.length = length }
 }
 
+// A lightweight prefix view of the publication (no facts copy; lookups borrow
+// environment.comptime_body_publication.facts).
+sema_comptime_body_values_view: fn(values: SemaComptimeBodyValues) -> SemaComptimeBodyValues {
+    SemaComptimeBodyValues{
+        facts: [SemaComptimeBodyFacts]{},
+        length: values.length,
+        item_frontier: values.item_frontier,
+        dsl_only: values.dsl_only,
+        work: values.work,
+    }
+}
+
 // An item check's view of the publication: the DSL literals' staged runs
 // landed so far, and no body site's value.
 sema_comptime_body_values_dsl_view: fn(values: SemaComptimeBodyValues) -> SemaComptimeBodyValues {
-    // copy: a handle copy (Shared facts plus ints): the view narrows its own rows, while
-    // `values` (the caller's publication) keeps every row.
-    ^view: values.copy()
-    view.dsl_only = true
-    view.move()
+    SemaComptimeBodyValues{
+        facts: [SemaComptimeBodyFacts]{},
+        length: values.length,
+        item_frontier: values.item_frontier,
+        dsl_only: true,
+        work: values.work,
+    }
 }
 
-// Only the existing function-detail mode owns a diagnostic slot. The slot is
-// distinct from immutable facts and is not a global/cache/semantic mechanism.
-sema_comptime_body_work_new: fn(trace_sink: CompilerTraceSink?) -> Shared<SemaComptimeBodyWork>? {
+// Only the existing function-detail mode owns a diagnostic channel.
+sema_comptime_body_work_new: fn(trace_sink: CompilerTraceSink?) -> SemaComptimeBodyWorkChannel {
     if trace_sink == .Val(sink) {
-        if sink.functions() { return Val(Shared{SemaComptimeBodyWork{}}) }
+        if sink.functions() {
+            { sender: tx, receiver: rx }: channel<SemaComptimeBodyWorkEvent>()
+            return SemaComptimeBodyWorkChannel{tx: Val(tx), rx: Val(rx)}
+        }
     }
-    None
+    SemaComptimeBodyWorkChannel{}
 }
 
-sema_comptime_body_work_count: fn(values: SemaComptimeBodyValues, operation: SemaComptimeBodyWorkOperation) {
-    cell: values.work ?? return
-    ^permit: cell.guard_edit()
-    if operation == {
-        .FunctionsStarted -> { permit.value.functions_started += 1 }
-        .CheckPassStarted -> { permit.value.check_passes_started += 1 }
-        .ContextAttached -> { permit.value.context_value_carriers_attached += 1 }
-        .ContextSnapshot -> { permit.value.context_value_snapshots += 1 }
-        .Query -> { permit.value.queries += 1 }
-        .ModuleProbe -> { permit.value.module_probes += 1 }
-        .FirstRowProbe -> { permit.value.first_row_probes += 1 }
-        .SecondRowProbe -> { permit.value.second_row_probes += 1 }
-        .OwnedRowReturned -> permit.value.owned_rows_returned += 1
-    }
+sema_comptime_body_work_count: fn(values: SemaComptimeBodyValues, operation: ^^SemaComptimeBodyWorkOperation) {
+    tx: values.work.tx ?? return
+    if tx.try_send(SemaComptimeBodyWorkEvent{operation: operation.move()}) == .Err(_) {}
 }
 
-// Copy only scalar diagnostic totals; close the read guard before any sink
-// callback can perform host I/O or re-enter an observer.
-sema_comptime_body_work_snapshot: fn(cell: Shared<SemaComptimeBodyWork>) -> SemaComptimeBodyWork {
-    permit: cell.guard_read()
-    permit.value.copy()
+// Drains scalar diagnostic totals from the channel.
+sema_comptime_body_work_snapshot: fn(channel_work: SemaComptimeBodyWorkChannel) -> SemaComptimeBodyWork {
+    ^totals: SemaComptimeBodyWork{}
+    rx: channel_work.rx ?? return totals
+    loop {
+        event: rx.try_receive() ?? break
+        if event.publication {
+            totals.publications += 1
+            totals.publication_rows += event.rows
+            totals.index_builds += event.index_builds
+            totals.indexed_rows += event.indexed_rows
+            totals.index_key_utf8_bytes += event.key_utf8_bytes
+            skip
+        }
+        if event.operation == {
+            .FunctionsStarted -> { totals.functions_started += 1 }
+            .CheckPassStarted -> { totals.check_passes_started += 1 }
+            .ContextAttached -> { totals.context_value_carriers_attached += 1 }
+            .ContextSnapshot -> { totals.context_value_snapshots += 1 }
+            .Query -> { totals.queries += 1 }
+            .ModuleProbe -> { totals.module_probes += 1 }
+            .FirstRowProbe -> { totals.first_row_probes += 1 }
+            .SecondRowProbe -> { totals.second_row_probes += 1 }
+            .OwnedRowReturned -> { totals.owned_rows_returned += 1 }
+        }
+    }
+    totals
 }
 
 // Called after tasks join, by the existing phase owner holding the real sink.
 // One aggregate event per numeric field, never one filesystem write per query.
 sema_comptime_body_work_flush: fn(values: SemaComptimeBodyValues, trace_sink: CompilerTraceSink?, phase: String) {
-    cell: values.work ?? return
+    if values.work.rx == None { return }
     if trace_sink == .Val(sink) {
-        totals: sema_comptime_body_work_snapshot(cell)
+        totals: sema_comptime_body_work_snapshot(values.work)
         sink.progress("counters.{phase}.ct_value_publications", totals.publications, -1)
         sink.progress("counters.{phase}.ct_value_publication_rows", totals.publication_rows, -1)
         sink.progress("counters.{phase}.ct_value_index_builds", totals.index_builds, -1)
@@ -511,7 +523,7 @@ sema_comptime_generic_site_params: fn(context: SemaCheckContext, start: Int) -> 
             loop param in params {
                 if param == .Named(known) && known == name { seen = true }
             }
-            if !seen { params.push(Type.Named{name: name}) }
+            if !seen { params.push(Type.Named{name: "{name}"}) }
         }
     }
     params
@@ -547,12 +559,12 @@ sema_comptime_generic_site_instance: fn(site: SemaComptimeBodySource, params: [S
     owner: site.site_owner ?? site.function_key
     SemaComptimeBodySource{
         module_identity: site.module_identity,
-        function_key: site.function_key,
+        function_key: "{site.function_key}",
         site_owner: Val("{owner}#{identity}"),
-        source_file: site.source_file,
+        source_file: "{site.source_file}",
         key: "{site.key}#{identity}",
         destination_key: "{site.destination_key}#{identity}",
-        name: site.name,
+        name: "{site.name}",
         expression: site.expression,
         expected_type: site.expected_type,
         span: site.span,
@@ -595,7 +607,7 @@ sema_comptime_body_capture_site: fn(
         source_file: sema_source_file_at(environment.source_segments, environment.source_file, environment.source_origin, source_span),
         key: key,
         destination_key: destination_key,
-        name: name,
+        name: "{name}",
         expression: expression,
         expected_type: expected_type,
         span: source_span,
@@ -658,6 +670,48 @@ sema_comptime_reads_pending_local: fn(check: SemaBodyCheck, reference_start: Int
 // module `module_identity`, where `owner` is the key the site is staged
 // under (SemaComptimeBodySource.site_owner); None when no row or two rows
 // of the visible prefix hold it.
+sema_comptime_body_value_lookup: fn(
+    view: SemaComptimeBodyValues,
+    facts: SemaComptimeBodyFacts,
+    module_identity: ModuleID,
+    owner: String,
+    source_span: Span,
+    site_span: Span,
+) -> SemaComptimeBodyValue? {
+    sema_comptime_body_work_count(view, SemaComptimeBodyWorkOperation.ModuleProbe)
+    slot: sema_comptime_module_slot(facts.modules, module_identity) ?? return None
+    sema_comptime_body_work_count(view, SemaComptimeBodyWorkOperation.FirstRowProbe)
+    key: sema_comptime_place_find(facts.first_rows[slot], owner, source_span, site_span) ?? return None
+    row: facts.first_rows[slot].rows.get(key) ?? return None
+    if row >= view.length { return None }
+    if view.dsl_only && !facts.values[row].dsl { return None }
+    sema_comptime_body_work_count(view, SemaComptimeBodyWorkOperation.SecondRowProbe)
+    second: facts.second_rows[slot].get(key) ?? -1
+    if second >= 0 && second < view.length { return None }
+    sema_comptime_body_work_count(view, SemaComptimeBodyWorkOperation.OwnedRowReturned)
+    // copy: the caller gets an owned body value while the publication keeps its table.
+    Val(facts.values[row].copy())
+}
+
+sema_comptime_body_value_find_in: fn(
+    context: SemaCheckContext,
+    environment: SemaScopeEnvironment,
+    module_identity: ModuleID,
+    owner: String,
+    source_span: Span,
+    site_span: Span,
+) -> SemaComptimeBodyValue? {
+    sema_comptime_body_work_count(context.comptime_body_values, SemaComptimeBodyWorkOperation.Query)
+    if context.comptime_body_values.length == 0 { return None }
+    if context.comptime_body_values.facts.len() > 0 {
+        return sema_comptime_body_value_lookup(context.comptime_body_values, context.comptime_body_values.facts[0], module_identity, owner, source_span, site_span)
+    }
+    if environment.comptime_body_publication.facts.len() > 0 {
+        return sema_comptime_body_value_lookup(context.comptime_body_values, environment.comptime_body_publication.facts[0], module_identity, owner, source_span, site_span)
+    }
+    None
+}
+
 sema_comptime_body_value_find: fn(
     context: SemaCheckContext,
     module_identity: ModuleID,
@@ -667,22 +721,10 @@ sema_comptime_body_value_find: fn(
 ) -> SemaComptimeBodyValue? {
     sema_comptime_body_work_count(context.comptime_body_values, SemaComptimeBodyWorkOperation.Query)
     if context.comptime_body_values.length == 0 { return None }
-    facts: context.comptime_body_values.facts ?? return None
-    permit: facts.guard_read()
-    sema_comptime_body_work_count(context.comptime_body_values, SemaComptimeBodyWorkOperation.ModuleProbe)
-    slot: sema_comptime_module_slot(permit.value.modules, module_identity) ?? return None
-    sema_comptime_body_work_count(context.comptime_body_values, SemaComptimeBodyWorkOperation.FirstRowProbe)
-    key: sema_comptime_place_find(permit.value.first_rows[slot], owner, source_span, site_span) ?? return None
-    row: permit.value.first_rows[slot].rows.get(key) ?? return None
-    if row >= context.comptime_body_values.length { return None }
-    if context.comptime_body_values.dsl_only && !permit.value.values[row].dsl { return None }
-    sema_comptime_body_work_count(context.comptime_body_values, SemaComptimeBodyWorkOperation.SecondRowProbe)
-    second: permit.value.second_rows[slot].get(key) ?? -1
-    if second >= 0 && second < context.comptime_body_values.length { return None }
-    sema_comptime_body_work_count(context.comptime_body_values, SemaComptimeBodyWorkOperation.OwnedRowReturned)
-    // copy: the caller gets an owned body value, while the published row stays in the shared facts
-    // for every other reader. It is reachable only through this read guard.
-    Val(permit.value.values[row].copy())
+    if context.comptime_body_values.facts.len() > 0 {
+        return sema_comptime_body_value_lookup(context.comptime_body_values, context.comptime_body_values.facts[0], module_identity, owner, source_span, site_span)
+    }
+    None
 }
 
 sema_comptime_body_item_source: fn(source: SemaComptimeBodySource) -> SemaComptimeItemSource {

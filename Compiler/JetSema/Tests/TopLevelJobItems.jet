@@ -10,22 +10,26 @@ use {
     jet_driver.[jet_driver_canonical_effect_module]
     jet_sema.[
         SemaBodyJob,
+        SemaBodyJobKind,
         SemaMethodJob,
         SemaMethodOwnerKind,
         SemaBuildFacts,
         SemaComptimeFunctionResult,
         SemaComptimeItemValue,
+        SemaCoreBodiesCache,
         SemaForeignProviderInput,
         SemaParallelBody,
         SemaPreludeConversionDemand,
         SemaRegistrationForeignHandleFacts,
         SemaRegistrationGraph,
+        SemaRegistrationHostHooks,
         SemaRegistrationImportEdge,
         SemaRegistrationModuleInput,
         SemaRegistrationPackagePolicy,
         SemaScriptProbe,
         SemaSourceOrigin,
         SemaSourceSegment,
+        SemaUnitConversion,
         sema_check_method_jobs,
         sema_check_registration_module_start,
         sema_check_registration_top_level,
@@ -83,7 +87,9 @@ top_level_job_item: fn(graph: SemaRegistrationGraph, module_index: Int, function
     ^prelude_demands: [Int:[SemaPreludeConversionDemand]]{}
     ^scopes_changed: false
     ^functions_checked: 0
-    sema_check_registration_top_level(probe.program.registration_graph, module_index, other, sema_function_memory_plan_new(), ^probe.environment, probe.program, ^probe.scopes, ^return_view_rows, ^ready, ^ready_deltas, None, [SemaComptimeFunctionResult]{}, sema_comptime_checked_function_rows([SemaComptimeFunctionResult]{}), ^result, ^prelude_demands, ^scopes_changed, false, false, false, None, 1, false, ^functions_checked)
+    hooks: SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable}
+    ^core_cache: SemaCoreBodiesCache{}
+    sema_check_registration_top_level(probe.program.registration_graph, module_index, other, sema_function_memory_plan_new(), ^probe.environment, probe.program, ^probe.scopes, ^return_view_rows, ^ready, ^ready_deltas, hooks, ^core_cache, [SemaComptimeFunctionResult]{}, sema_comptime_checked_function_rows([SemaComptimeFunctionResult]{}), ^result, ^prelude_demands, ^scopes_changed, false, false, false, None, 1, false, ^functions_checked)
     assert(!result.complete, "a top-level job on a struct left the module complete")
     assert_eq(result.incomplete_reasons.len(), reasons_before + 1)
     assert_eq(result.incomplete_reasons[reasons_before], "top-level item {other}: it is not a function")
@@ -95,12 +101,12 @@ top_level_job_item: fn(graph: SemaRegistrationGraph, module_index: Int, function
     ^probe: top_level_job_probe(TOP_LEVEL_JOB_SOURCE)
     module_index: probe.module_index
     other: top_level_job_item(probe.program.registration_graph, module_index, false)
-    missed: sema_script_probe_recheck(^probe, sema_function_memory_plan_new(), SemaBodyJob.TopLevel{item_index: other})
+    missed: sema_script_probe_recheck(^probe, sema_function_memory_plan_new(), SemaBodyJob{kind: SemaBodyJobKind.TopLevel, owner: other})
     assert(!missed.complete, "a re-check of a struct's job came back complete")
     assert(missed.value == None, "a re-check of a struct's job gave a body")
     assert(missed.incomplete_reasons == [String]{"top-level item {other}: it is not a function"}, "{missed.incomplete_reasons:Debug}")
     function: top_level_job_item(probe.program.registration_graph, module_index, true)
-    checked: sema_script_probe_recheck(^probe, sema_function_memory_plan_new(), SemaBodyJob.TopLevel{item_index: function})
+    checked: sema_script_probe_recheck(^probe, sema_function_memory_plan_new(), SemaBodyJob{kind: SemaBodyJobKind.TopLevel, owner: function})
     assert(checked.complete, "the re-check of `answer` is incomplete: {checked.incomplete_reasons:Debug}")
     assert(checked.value != None, "the re-check of `answer` gave no body")
 }
@@ -108,18 +114,8 @@ top_level_job_item: fn(graph: SemaRegistrationGraph, module_index: Int, function
 // Whether `job` names the same method row, at the same ordinal, as `method`.
 method_job_is: fn(method: SemaMethodJob, job: SemaBodyJob) -> Bool {
     if method.kind == {
-        .Nominal -> {
-            if job == .NominalMethod(job_ordinal, job_owner, job_row) {
-                return job_ordinal == method.ordinal && job_owner == method.owner && job_row == method.method_index
-            }
-            false
-        }
-        .Impl -> {
-            if job == .ImplMethod(job_ordinal, job_owner, job_row) {
-                return job_ordinal == method.ordinal && job_owner == method.owner && job_row == method.method_index
-            }
-            false
-        }
+        .Nominal -> job.kind == .NominalMethod && job.ordinal == method.ordinal && job.owner == method.owner && job.method_index == method.method_index
+        .Impl -> job.kind == .ImplMethod && job.ordinal == method.ordinal && job.owner == method.owner && job.method_index == method.method_index
     }
 }
 

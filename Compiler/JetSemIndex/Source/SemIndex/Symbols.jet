@@ -10,6 +10,7 @@
 use {
     jet_driver.[JetDriverDocModule]
     jet_foundation.[
+        NameLedger,
         BUILTIN_NUMERIC_KINDS,
         BUILTIN_NUMERIC_SOURCES,
         DOC_COMMENT_PREFIX,
@@ -869,12 +870,10 @@ semindex_symbol_module_at: fn(modules: [JetDriverDocModule]) -> [String:Int] {
 // only when another indexed module or visible import alias introduces a
 // competing path — never against unimported Core modules that happen to share
 // a leaf name like `parse` or `Meter`.
-semindex_symbol_display: fn(modules: [JetDriverDocModule], module_at: [String:Int], indexed_modules: [Int:Bool], module_path: String, name: String) -> String {
+semindex_symbol_display: fn(modules: [JetDriverDocModule], module_at: [String:Int], indexed_modules: [Int:Bool], module_path: String, name: String, name_ledger: NameLedger?{None}) -> String {
     if module_at.get(module_path) == .Val(position) {
         doc_module: modules[position]
-        storage: doc_module.name_ledger ?? return "{name}"
-        permit: storage.guard_read()
-        ledger: permit.value
+        ledger: name_ledger ?? return "{name}"
         from: doc_module.name_module_index
         if name.contains(".") || name.starts_with("__jet_") {
             return name_ledger_display_path(ledger, from, name, Val(from)) ?? "{name}"
@@ -920,26 +919,25 @@ semindex_symbol_display: fn(modules: [JetDriverDocModule], module_at: [String:In
     name.copy()
 }
 
-semindex_symbol_canonical_name: fn(modules: [JetDriverDocModule], module_at: [String:Int], module_path: String, name: String, owner: String?, span: Span) -> String {
+semindex_symbol_canonical_name: fn(modules: [JetDriverDocModule], module_at: [String:Int], module_path: String, name: String, owner: String?, span: Span, name_ledger: NameLedger?{None}) -> String {
     fallback: if owner == .Val(value) { "{value}.{name}" } else { name }
     position: module_at.get(module_path) ?? return fallback
     doc_module: modules[position]
-    storage: doc_module.name_ledger ?? return fallback
-    permit: storage.guard_read()
+    ledger: name_ledger ?? return fallback
     module_index: doc_module.name_module_index
-    if name_ledger_display_path_at(permit.value, module_index, span, name, owner, Val(module_index)) == .Val(path) {
+    if name_ledger_display_path_at(ledger, module_index, span, name, owner, Val(module_index)) == .Val(path) {
         return path
     }
     if owner == .Val(value) {
-        path: name_ledger_display_path(permit.value, module_index, value, Val(module_index)) ?? (name_ledger_canonical_path(permit.value, module_index, value) ?? value)
+        path: name_ledger_display_path(ledger, module_index, value, Val(module_index)) ?? (name_ledger_canonical_path(ledger, module_index, value) ?? value)
         return "{path}.{name}"
     }
-    name_ledger_display_path(permit.value, module_index, name, Val(module_index)) ?? (name_ledger_canonical_path(permit.value, module_index, name) ?? name)
+    name_ledger_display_path(ledger, module_index, name, Val(module_index)) ?? (name_ledger_canonical_path(ledger, module_index, name) ?? name)
 }
 
 // `build_semantic_symbol_index`: the language catalog plus every definition of
 // the checked index and every import binding, sorted.
-semindex_build_symbols: fn(index: SemIndex, modules: [JetDriverDocModule]) -> [SemSymbol] {
+semindex_build_symbols: fn(index: SemIndex, modules: [JetDriverDocModule], name_ledger: NameLedger?{None}) -> [SemSymbol] {
     ^symbols: semindex_language_symbols()
     loop doc_module in modules {
         semindex_symbol_collect_conversions(index, doc_module.items, doc_module.path, "module:{doc_module.path}", None, ^symbols)
@@ -982,9 +980,9 @@ semindex_build_symbols: fn(index: SemIndex, modules: [JetDriverDocModule]) -> [S
                 .Module | .Function(_) | .Struct(_, _) | .Enum(_, _) | .Trait | .Tag | .Type(_) | .Const | .Local(_, _) | .Param(_) -> {}
             }
         }
-        display_name: semindex_symbol_display(modules, module_at, indexed_modules, def.module_path, def.name)
-        display_owner: if owner == .Val(value) { Val(semindex_symbol_display(modules, module_at, indexed_modules, def.module_path, value)) } else { None }
-        qualified_name: semindex_symbol_canonical_name(modules, module_at, def.module_path, def.name, owner, def.def_span)
+        display_name: semindex_symbol_display(modules, module_at, indexed_modules, def.module_path, def.name, name_ledger)
+        display_owner: if owner == .Val(value) { Val(semindex_symbol_display(modules, module_at, indexed_modules, def.module_path, value, name_ledger)) } else { None }
+        qualified_name: semindex_symbol_canonical_name(modules, module_at, def.module_path, def.name, owner, def.def_span, name_ledger)
         shape: semindex_symbol_shape(display_name, def.kind, display_owner)
         ^signature: shape.signature
         if module_at.get(def.module_path) == .Val(position) {
@@ -993,7 +991,7 @@ semindex_build_symbols: fn(index: SemIndex, modules: [JetDriverDocModule]) -> [S
             }
         }
         if definition.nominal_base == .Val(base) {
-            signature = "type {display_name}: distinct {semindex_symbol_display(modules, module_at, indexed_modules, def.module_path, base)}"
+            signature = "type {display_name}: distinct {semindex_symbol_display(modules, module_at, indexed_modules, def.module_path, base, name_ledger)}"
         }
         if definition.trait_contracts.len() > 0 {
             signature = "{signature}\n{semindex_symbol_trait_contracts(definition.trait_contracts, def.kind == .Trait)}"

@@ -17,6 +17,7 @@ use {
         JetDriverLoadResult,
         JetDriverLoadedModule,
         JetDriverParseJob,
+        JetDriverParseJobKind,
         JetDriverScopedImport,
         jet_driver_blank_bytes,
         jet_driver_core_route,
@@ -292,7 +293,7 @@ reach_test_read: fn(path: String) -> String {
 
 #Test("a unit's spellings come from its code tokens: a string spells only its interpolations, and comments spell nothing") {
     source: "plain: fn() -> Int {{ other.value() }}\n\n// hidden\nLABEL: \"{{named}} quiet.text 9lives\"\n"
-    parsed: jet_driver_parse_one(JetDriverParseJob.Core{text: source, module_name: "core.devtools", owned_members: [String]{}, runtime: false, tested: false}, compiler_threads_single())!
+    parsed: jet_driver_parse_one(JetDriverParseJob{kind: JetDriverParseJobKind.Core, text: source, module_name: "core.devtools", owned_members: [String]{}, runtime: false, tested: false}, compiler_threads_single())!
     words: parsed.words ?? panic("a Core unit has words")
     // One row per name that reaches a lazy declaration, then the rest, which
     // is empty. A constant is reached by its lowercase spelling too, and
@@ -314,7 +315,7 @@ reach_test_read: fn(path: String) -> String {
 // and the reach strips the module.
 reach_test_strip: fn(reached: String) -> JetDriverLoadedModule Err! {
     owner: "use {{\n    table: __core_devtools_table\n}}\n\nplain: fn() -> Int {{ 1 }}\n\nlookup: fn() -> Int {{ table.value() }}\n"
-    ^parsed: jet_driver_parse_one(JetDriverParseJob.Core{text: owner, module_name: "core.devtools", owned_members: [String]{}, runtime: false, tested: false}, compiler_threads_single())!
+    ^parsed: jet_driver_parse_one(JetDriverParseJob{kind: JetDriverParseJobKind.Core, text: owner, module_name: "core.devtools", owned_members: [String]{}, runtime: false, tested: false}, compiler_threads_single())!
     ^words: parsed.words.move() ?? panic("a Core unit has words")
     ^reach: jet_driver_reach(true)
     unit: jet_driver_reach_admit(reach, 0, "core.devtools", words.move(), parsed.parsed.program.imports, false)
@@ -346,7 +347,7 @@ reach_test_strip: fn(reached: String) -> JetDriverLoadedModule Err! {
 
 #Test("a Core unit follows its import once a reached marker spells the import's library part") {
     owner: "use {{\n    table: __core_devtools_table\n}}\n\n#Table.Probe marked: fn() -> Int {{ 1 }}\n"
-    ^parsed: jet_driver_parse_one(JetDriverParseJob.Core{text: owner, module_name: "core.devtools", owned_members: [String]{}, runtime: false, tested: false}, compiler_threads_single())!
+    ^parsed: jet_driver_parse_one(JetDriverParseJob{kind: JetDriverParseJobKind.Core, text: owner, module_name: "core.devtools", owned_members: [String]{}, runtime: false, tested: false}, compiler_threads_single())!
     ^words: parsed.words.move() ?? panic("a Core unit has words")
     ^reach: jet_driver_reach(true)
     unit: jet_driver_reach_admit(reach, 0, "core.devtools", words.move(), parsed.parsed.program.imports, false)
@@ -367,7 +368,7 @@ reach_test_strip: fn(reached: String) -> JetDriverLoadedModule Err! {
 
 #Test("a lazy routed Core unit parses only the declarations reached code names") {
     text: "plain: fn() -> Int {{ 1 }}\n\n__TABLE: 4\n\nscaled: fn() -> Int {{ __TABLE * 2 }}\n\nunused: fn() -> Int {{ 9 }}\n"
-    parsed: jet_driver_parse_one(JetDriverParseJob.Core{text: text, module_name: "core.math", owned_members: [String]{}, runtime: false, tested: false}, compiler_threads_single())!
+    parsed: jet_driver_parse_one(JetDriverParseJob{kind: JetDriverParseJobKind.Core, text: text, module_name: "core.math", owned_members: [String]{}, runtime: false, tested: false}, compiler_threads_single())!
     assert(!jet_driver_has_errors(parsed.parsed.diagnostics))
     words: parsed.words ?? panic("a Core unit has words")
     ^held: [String]{}
@@ -396,20 +397,20 @@ reach_test_strip: fn(reached: String) -> JetDriverLoadedModule Err! {
 // `.Policy` variant) rules nothing, so the unit holds as it would without it.
 #Test("a lazy Core unit holds its declarations though a body spells a file rule's name, and holds none under a top-level file rule") {
     spelled: "plain: fn(x: Int) -> Int {{ x.Policy + x.Target }}\n\nunused: fn() -> Int {{ 9 }}\n"
-    parsed: jet_driver_parse_one(JetDriverParseJob.Core{text: spelled, module_name: "core.math", owned_members: [String]{}, runtime: false, tested: false}, compiler_threads_single())!
+    parsed: jet_driver_parse_one(JetDriverParseJob{kind: JetDriverParseJobKind.Core, text: spelled, module_name: "core.math", owned_members: [String]{}, runtime: false, tested: false}, compiler_threads_single())!
     assert(!jet_driver_has_errors(parsed.parsed.diagnostics))
     words: parsed.words ?? panic("a Core unit has words")
     ^held: [String]{}
     loop declaration in words.held { held.push(declaration.name) }
     assert_eq(held, [String]{"plain", "unused"})
-    ruled: jet_driver_parse_one(JetDriverParseJob.Core{text: "#Target(Web)\n\n{spelled}", module_name: "core.math", owned_members: [String]{}, runtime: false, tested: false}, compiler_threads_single())!
+    ruled: jet_driver_parse_one(JetDriverParseJob{kind: JetDriverParseJobKind.Core, text: "#Target(Web)\n\n{spelled}", module_name: "core.math", owned_members: [String]{}, runtime: false, tested: false}, compiler_threads_single())!
     ruled_words: ruled.words ?? panic("a Core unit has words")
     assert_eq(ruled_words.held.len(), 0)
 }
 
 #Test("a plain `priv` function is held behind a stub as private as it, and parses whole once reached") {
     text: "plain: fn() -> Int {{ helper() }}\n\npriv helper: fn() -> Int {{ 1 }}\n\npriv unused: fn() -> Int {{ 9 }}\n"
-    parsed: jet_driver_parse_one(JetDriverParseJob.Core{text: text, module_name: "core.math", owned_members: [String]{}, runtime: false, tested: false}, compiler_threads_single())!
+    parsed: jet_driver_parse_one(JetDriverParseJob{kind: JetDriverParseJobKind.Core, text: text, module_name: "core.math", owned_members: [String]{}, runtime: false, tested: false}, compiler_threads_single())!
     assert(!jet_driver_has_errors(parsed.parsed.diagnostics))
     words: parsed.words ?? panic("a Core unit has words")
     ^held: [String]{}
@@ -608,7 +609,7 @@ reach_test_spelled_methods: fn(methods: [Func], literals: [String:Bool], found: 
         loop row in CORE_SOURCE_OWNED_ROWS {
             if row.module_name != module_name || row.owner != "" { skip }
             text: reach_test_read(row.path)
-            parsed: jet_driver_parse_one(JetDriverParseJob.Core{text: text, module_name: module_name, owned_members: [String]{}, runtime: false, tested: false}, compiler_threads_single())!
+            parsed: jet_driver_parse_one(JetDriverParseJob{kind: JetDriverParseJobKind.Core, text: text, module_name: module_name, owned_members: [String]{}, runtime: false, tested: false}, compiler_threads_single())!
             loop item in parsed.parsed.program.items {
                 if item == .Struct(value) {
                     reach_test_spelled_methods(value.methods, literals, found, missing)
@@ -681,7 +682,7 @@ reach_test_role_self_call: fn(value: Func, text: String, pair: String) -> Bool {
         ^spelled: text.contains(prefix)
         loop pair in pairs { spelled = spelled || pair.starts_with(prefix) }
         if !spelled { skip }
-        parsed: jet_driver_parse_one(JetDriverParseJob.Core{text: text, module_name: row.module_name, owned_members: row.owned_members, runtime: row.runtime, tested: false}, compiler_threads_single())!
+        parsed: jet_driver_parse_one(JetDriverParseJob{kind: JetDriverParseJobKind.Core, text: text, module_name: row.module_name, owned_members: row.owned_members, runtime: row.runtime, tested: false}, compiler_threads_single())!
         loop item in parsed.parsed.program.items {
             if item == .Func(value) {
                 pair: "{prefix}{value.name}"
@@ -707,7 +708,7 @@ reach_test_role_self_call: fn(value: Func, text: String, pair: String) -> Bool {
 // its own; the declaration below it is not held, and keeps its marker.
 #Test("a function marked on the line above it keeps its marker in a Core module that isn't routed") {
     text: "#Scrub(Secret)\nshape: fn(ctx: #Secret Int) -> Int {{ ctx }}\n\n#Overflow(.Wrapping)\nwrapped: fn(x: Int) -> Int {{ x * 2 }}\n\nplain: fn() -> Int {{ 1 }}\n"
-    parsed: jet_driver_parse_one(JetDriverParseJob.Core{text: text, module_name: "core.devtools", owned_members: [String]{}, runtime: false, tested: false}, compiler_threads_single())!
+    parsed: jet_driver_parse_one(JetDriverParseJob{kind: JetDriverParseJobKind.Core, text: text, module_name: "core.devtools", owned_members: [String]{}, runtime: false, tested: false}, compiler_threads_single())!
     words: parsed.words ?? panic("a Core unit has words")
     held: [loop declaration in words.held { declaration.name }]
     assert_eq(held, [String]{"plain"})
@@ -729,10 +730,10 @@ reach_test_role_self_call: fn(value: Func, text: String, pair: String) -> Bool {
     ^differ: [String]{}
     loop row in CORE_SOURCE_OWNED_ROWS {
         text: reach_test_read(row.path)
-        lazy: jet_driver_parse_one(JetDriverParseJob.Core{text: text, module_name: row.module_name, owned_members: row.owned_members, runtime: row.runtime, tested: false}, compiler_threads_single())!
+        lazy: jet_driver_parse_one(JetDriverParseJob{kind: JetDriverParseJobKind.Core, text: text, module_name: row.module_name, owned_members: row.owned_members, runtime: row.runtime, tested: false}, compiler_threads_single())!
         words: lazy.words ?? skip
         if words.held.len() == 0 { skip }
-        whole: jet_driver_parse_one(JetDriverParseJob.Core{text: text, module_name: row.module_name, owned_members: row.owned_members, runtime: row.runtime, tested: true}, compiler_threads_single())!
+        whole: jet_driver_parse_one(JetDriverParseJob{kind: JetDriverParseJobKind.Core, text: text, module_name: row.module_name, owned_members: row.owned_members, runtime: row.runtime, tested: true}, compiler_threads_single())!
         ^parsed: [String:String]{}
         loop item in whole.parsed.program.items {
             name: jet_driver_reach_item_name(item)

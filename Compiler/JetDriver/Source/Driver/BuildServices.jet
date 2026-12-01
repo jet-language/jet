@@ -45,29 +45,29 @@ jet_driver_build_context_id: fn(data: TComptimeValue) -> Int? {
 // declaration's name (`BuildFile`), with its session and index.
 jet_driver_build_session_input: fn(data: TComptimeValue) -> BuildSessionValue? {
     if data == {
-        .Unit -> return Val(BuildSessionValue.Unit)
-        .String(value) -> return Val(BuildSessionValue.Text{value: value})
-        .Bool(value) -> return Val(BuildSessionValue.Bool{value: value})
-        .Int(value) -> return Val(BuildSessionValue.Int{value: value})
+        .Unit -> return Val(BuildSessionValue{kind: BuildSessionValueKind.Unit})
+        .String(value) -> return Val(BuildSessionValue{kind: BuildSessionValueKind.Text, text: value})
+        .Bool(value) -> return Val(BuildSessionValue{kind: BuildSessionValueKind.Bool, flag: value})
+        .Int(value) -> return Val(BuildSessionValue{kind: BuildSessionValueKind.Int, number: value})
         .Char(value) -> {
             if value < 0 || value > 1114111 || (value >= 55296 && value <= 57343) { return None }
             chars: comptime_char_text(value).chars()
-            if chars.len() == 1 { return Val(BuildSessionValue.Char{value: chars[0]}) }
+            if chars.len() == 1 { return Val(BuildSessionValue{kind: BuildSessionValueKind.Char, ch: chars[0]}) }
             return None
         }
         .Enum(_, variant, args) -> {
-            if args.len() == 0 { return Val(BuildSessionValue.Enum{variant: variant}) }
+            if args.len() == 0 { return Val(BuildSessionValue{kind: BuildSessionValueKind.Enum, text: variant}) }
         }
         .List(values) -> {
             ^output: [BuildSessionValue]{}
             loop value in values {
                 output.push(jet_driver_build_session_input(value) ?? return None)
             }
-            return Val(BuildSessionValue.List{values: output})
+            return Val(BuildSessionValue{kind: BuildSessionValueKind.List, values: output})
         }
         // A [U8] reads back as its bytes (Values.jet); the session takes its
         // elements, as for any other list.
-        .Bytes(bytes) -> return Val(BuildSessionValue.List{values: [loop byte in bytes { BuildSessionValue.Int{value: Int{byte}} }]})
+        .Bytes(bytes) -> return Val(BuildSessionValue{kind: BuildSessionValueKind.List, values: [loop byte in bytes { BuildSessionValue{kind: BuildSessionValueKind.Int, number: Int{byte}} }]})
         .Present(value) -> return jet_driver_build_session_input(value)
         .Struct(name, _) -> {
             if name == "SourceSpan" {
@@ -75,18 +75,18 @@ jet_driver_build_session_input: fn(data: TComptimeValue) -> BuildSessionValue? {
                 end: jet_driver_build_field(data, "end") ?? return None
                 file: jet_driver_build_field(data, "file") ?? return None
                 if start == .Int(first) && end == .Int(last) && file == .String(written) {
-                    return Val(BuildSessionValue.Span{start: first, end: last, file: written.copy()})
+                    return Val(BuildSessionValue{kind: BuildSessionValueKind.Span, number: first, extra: last, text: written.copy()})
                 }
                 return None
             }
             session: jet_driver_build_field(data, "session") ?? return None
             id: jet_driver_build_field(data, "id") ?? return None
             if session == .Int(owner) && id == .Int(index) {
-                return Val(BuildSessionValue.Handle{type_name: ir_short_name(name), session: owner, id: index})
+                return Val(BuildSessionValue{kind: BuildSessionValueKind.Handle, text: ir_short_name(name), number: owner, extra: index})
             }
         }
         .Failed(report) -> {
-            if report == .Clean(_) { return Val(BuildSessionValue.Unit) }
+            if report == .Clean(_) { return Val(BuildSessionValue{kind: BuildSessionValueKind.Unit}) }
         }
         .Float(_, _) | .BigInt(_) | .Map(_) | .Function(_) -> {}
     }
@@ -94,27 +94,27 @@ jet_driver_build_session_input: fn(data: TComptimeValue) -> BuildSessionValue? {
 }
 
 jet_driver_build_session_output: fn(value: BuildSessionValue) -> TComptimeValue {
-    if value == {
+    if value.kind == {
         .Unit -> TComptimeValue.Unit
-        .Text(text) -> TComptimeValue.String{value: text}
-        .Bool(flag) -> TComptimeValue.Bool{value: flag}
-        .Int(number) -> TComptimeValue.Int{value: number}
-        .Char(character) -> jet_eval_char_value(character)
-        .Enum(variant) -> TComptimeValue.Enum{type_name: "", variant: variant, args: [TComptimeEnumArg]{}}
-        .List(values) -> TComptimeValue.List{values: [loop item in values { jet_driver_build_session_output(item) }]}
-        .Handle(name, owner, index) -> TComptimeValue.Struct{
-            type_name: name,
+        .Text -> TComptimeValue.String{value: value.text}
+        .Bool -> TComptimeValue.Bool{value: value.flag}
+        .Int -> TComptimeValue.Int{value: value.number}
+        .Char -> jet_eval_char_value(value.ch)
+        .Enum -> TComptimeValue.Enum{type_name: "", variant: value.text, args: [TComptimeEnumArg]{}}
+        .List -> TComptimeValue.List{values: [loop item in value.values { jet_driver_build_session_output(item) }]}
+        .Handle -> TComptimeValue.Struct{
+            type_name: value.text,
             fields: [TComptimeField]{
-                {name: "session", value: TComptimeValue.Int{value: owner}},
-                {name: "id", value: TComptimeValue.Int{value: index}},
+                {name: "session", value: TComptimeValue.Int{value: value.number}},
+                {name: "id", value: TComptimeValue.Int{value: value.extra}},
             },
         }
-        .Span(start, end, file) -> TComptimeValue.Struct{
+        .Span -> TComptimeValue.Struct{
             type_name: "SourceSpan",
             fields: [TComptimeField]{
-                {name: "file", value: TComptimeValue.String{value: file}},
-                {name: "start", value: TComptimeValue.Int{value: start}},
-                {name: "end", value: TComptimeValue.Int{value: end}},
+                {name: "file", value: TComptimeValue.String{value: value.text}},
+                {name: "start", value: TComptimeValue.Int{value: value.number}},
+                {name: "end", value: TComptimeValue.Int{value: value.extra}},
             },
         }
     }

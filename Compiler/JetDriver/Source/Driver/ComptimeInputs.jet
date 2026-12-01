@@ -61,16 +61,16 @@ JetDriverComptimeInputs: struct {
     // The physical path of the file doing the embedding, and the toolchain
     // tree its `toolchain:` inputs read (None: the compile has none).
     file: String,
-    toolchain: Shared<JetDriverToolchainTree>?,
+    toolchain: JetDriverToolchainTree?,
 
     impl JetEvalComptimeInputAdapter {
-        comptime_input: fn(self, builtin: String, path: String, span: Span) -[FS.Read]> TComptimeValue JetEvalComptimeInputError! {
+        comptime_input: fn(^self, builtin: String, path: String, span: Span) -[FS.Read]> TComptimeValue JetEvalComptimeInputError! {
             named: sema_comptime_input_named(path)
             if sema_comptime_input_value_problem(builtin, named, span) == .Val(problem) {
                 return Err(JetEvalComptimeInputError{diagnostic: problem})
             }
             if named.starts_with(JET_COMPTIME_TOOLCHAIN_PREFIX) {
-                return jet_driver_comptime_toolchain_input(self, builtin, named.removeprefix(JET_COMPTIME_TOOLCHAIN_PREFIX), span)!
+                return jet_driver_comptime_toolchain_input(^self, builtin, named.removeprefix(JET_COMPTIME_TOOLCHAIN_PREFIX), span)!
             }
             if builtin == "find" {
                 return jet_driver_comptime_find(self, self.base_dir, named, "", span)!
@@ -83,22 +83,22 @@ JetDriverComptimeInputs: struct {
         comptime_fetch: fn(self, url: String, sha256: String, span: Span) -[FS.Read, Net, Time.Wait]> TComptimeValue JetEvalComptimeInputError! {
             // A comptime fetch is the Tier-1 network input itself: its `Net` is in
             // the calling code's ordinary effect row, so no declaration gates it here.
-            reply: jet_driver_build_fetch(Val(self.inputs), self.http_inputs, self.base_dir, url, sha256, span)
+            reply: jet_driver_build_fetch(Val(self.inputs.clone()), jet_driver_shared_build_http_inputs_opt_clone(self.http_inputs), self.base_dir, url, sha256, span)
             jet_driver_comptime_fetch_value(url, reply, span)!
         }
     }
 }
 
 // A Core file's comptime inputs: files in its own directory of the
-// toolchain's Core tree, read by the reader that reads the file's text
-// (`text`, the Core row's shared cell). Core is part of the compiler, so the
-// program's comptime input lock doesn't record these reads.
+// toolchain's Core tree, read by the reader that reads the file's text.
+// Core is part of the compiler, so the program's comptime input lock
+// doesn't record these reads.
 JetDriverCoreComptimeInputs: struct {
-    text: Shared<JetDriverCoreText>,
+    reader: JetDriverCoreSourceReader,
     base_dir: String,
 
     impl JetEvalComptimeInputAdapter {
-        comptime_input: fn(self, builtin: String, path: String, span: Span) -[FS.Read]> TComptimeValue JetEvalComptimeInputError! {
+        comptime_input: fn(^self, builtin: String, path: String, span: Span) -[FS.Read]> TComptimeValue JetEvalComptimeInputError! {
             named: sema_comptime_input_named(path)
             if sema_comptime_input_value_problem(builtin, named, span) == .Val(problem) {
                 return Err(JetEvalComptimeInputError{diagnostic: problem})
@@ -109,9 +109,7 @@ JetDriverCoreComptimeInputs: struct {
             if builtin == "find" {
                 return Err(jet_driver_comptime_input_fail("`find` can't walk `{named}` in Core", "a Core file embeds each of its assets by name", "name each asset with `embed_bytes(\"path\")`", span))
             }
-            permit: self.text.guard_read()
-            reader: permit.value.reader ?? return Err(JetEvalComptimeInputError{diagnostic: diagnostic_from_registry("E0003", Val(span), "a Core comptime input lost its reader", "the driver reads a Core file's inputs with the reader of its row", "report this compiler bug")})
-            bytes: reader.read_bytes("{self.base_dir}/{named}") !! return Err(jet_driver_comptime_input_fail("`{builtin}` can't open `{named}`", "{err.message} (looked next to the file doing the embedding)", "check the path — it is relative to the file's own directory", span))
+            bytes: self.reader.read_bytes("{self.base_dir}/{named}") !! return Err(jet_driver_comptime_input_fail("`{builtin}` can't open `{named}`", "{err.message} (looked next to the file doing the embedding)", "check the path — it is relative to the file's own directory", span))
             jet_driver_comptime_input_value(builtin, named, bytes, span)!
         }
 
@@ -129,12 +127,16 @@ jet_driver_comptime_input_fail: fn(what: String, why: String, fix: String, span:
 // fetch's own diagnostic (E3413 for a pin its content misses, E3414 for a
 // transport failure) at the call.
 jet_driver_comptime_fetch_value: fn(url: String, reply: BuildSessionReply, span: Span) -> TComptimeValue JetEvalComptimeInputError! {
-    if reply == {
-        .Value(value) -> {
-            if value == .Text(text) { return Ok(TComptimeValue.String{value: text}) }
+    if reply.kind == {
+        .Value -> {
+            if reply.value.kind == .Text { return Ok(TComptimeValue.String{value: reply.value.text}) }
         }
-        .Failure(error) -> return Err(JetEvalComptimeInputError{diagnostic: diagnostic_from_registry(error.code, Val(span), error.what, error.why, error.fix)})
-        .HostRequest(_, _) -> {}
+        .Failure -> {
+            if reply.error == .Val(error) {
+                return Err(JetEvalComptimeInputError{diagnostic: diagnostic_from_registry(error.code, Val(span), error.what, error.why, error.fix)})
+            }
+        }
+        .HostRequest -> {}
     }
     Err(jet_driver_comptime_input_fail("`fetch` can't download `{url}` here", "this compile has no transport for the URL's scheme", "build the program with `jet build` or `jet run`, which fetch comptime inputs", span))
 }
@@ -188,10 +190,12 @@ jet_driver_comptime_toolchain_fail: fn(what: String, why: String, fix: String, s
 // the tree's own packages read it (jet_driver_toolchain_admits). There is no
 // built-in copy to fall back to: a compile without a toolchain tree, and a
 // file outside the toolchain's own packages, refuse with E0945.
-jet_driver_comptime_toolchain_input: fn(adapter: JetDriverComptimeInputs, builtin: String, relative: String, span: Span) -[FS.Read]> TComptimeValue JetEvalComptimeInputError! {
+jet_driver_comptime_toolchain_input: fn(adapter: ^JetDriverComptimeInputs, builtin: String, relative: String, span: Span) -[FS.Read]> TComptimeValue JetEvalComptimeInputError! {
     named: "{JET_COMPTIME_TOOLCHAIN_PREFIX}{relative}"
-    tree: adapter.toolchain ?? return Err(jet_driver_comptime_toolchain_fail("`{builtin}` can't read `{named}`: this compile has no toolchain tree", "jet compiles against its built-in Core here, and a `toolchain:` input reads only the tree Core comes from; there is no built-in copy of it", "set `JET_TOOLCHAIN_ROOT` to the Jet toolchain source tree, the directory that holds `Core/`", span))
-    root: jet_driver_toolchain_admits(tree, adapter.file) ?? return Err(jet_driver_comptime_toolchain_fail("`{builtin}` reads `{named}` outside the toolchain's packages", "this file is in no package of the toolchain tree; only the compiler workspace's members and the packages they depend on inside that tree read it", "name the file beside this one, `{builtin}(\"{relative}\")`, and keep it in this package", span))
+    root: if adapter.toolchain.in_place() == {
+        .Val(tree) -> jet_driver_toolchain_admits(^tree, adapter.file) ?? return Err(jet_driver_comptime_toolchain_fail("`{builtin}` reads `{named}` outside the toolchain's packages", "this file is in no package of the toolchain tree; only the compiler workspace's members and the packages they depend on inside that tree read it", "name the file beside this one, `{builtin}(\"{relative}\")`, and keep it in this package", span))
+        None -> return Err(jet_driver_comptime_toolchain_fail("`{builtin}` can't read `{named}`: this compile has no toolchain tree", "jet compiles against its built-in Core here, and a `toolchain:` input reads only the tree Core comes from; there is no built-in copy of it", "set `JET_TOOLCHAIN_ROOT` to the Jet toolchain source tree, the directory that holds `Core/`", span))
+    }
     if builtin == "find" {
         return jet_driver_comptime_find(adapter, root, relative, JET_COMPTIME_TOOLCHAIN_PREFIX, span)!
     }
@@ -204,21 +208,20 @@ jet_driver_comptime_toolchain_input: fn(adapter: JetDriverComptimeInputs, builti
 // one of that tree's own packages (its nearest package directory is one of
 // them): the tree the compile names, else the one that holds the file.
 // Names a tree's packages on its first read; else None.
-jet_driver_toolchain_admits: fn(tree: Shared<JetDriverToolchainTree>, file: String) -[FS.Read]> String? {
-    permit: tree.guard_edit()
-    root: if permit.value.root == {
+jet_driver_toolchain_admits: fn(tree: ^JetDriverToolchainTree, file: String) -[FS.Read]> String? {
+    root: if tree.root == {
         .Val(named) -> named
-        None -> permit.value.reader.tree_of(file) ?? return None
+        None -> tree.reader.tree_of(file) ?? return None
     }
     if !file.starts_with("{root}/") { return None }
-    package: permit.value.reader.package_of(root, file) ?? return None
-    known: name_count(permit.value.roots)
-    id: name_index(name_intern(^permit.value.roots, root))
+    package: tree.reader.package_of(root, file) ?? return None
+    known: name_count(tree.roots)
+    id: name_index(name_intern(^tree.roots, root))
     if id == 0 { return None }
     if id == known {
-        permit.value.packages.push(JetDriverToolchainPackages{directories: permit.value.reader.packages(root)})
+        tree.packages.push(JetDriverToolchainPackages{directories: tree.reader.packages(root)})
     }
-    if permit.value.packages[id - 1].directories.contains(package) { return Val(root) }
+    if tree.packages[id - 1].directories.contains(package) { return Val(root) }
     None
 }
 
@@ -233,15 +236,15 @@ jet_driver_comptime_input_value: fn(builtin: String, path: String, bytes: [U8], 
 // The matches of a `find` walk's reply; None for a failure.
 jet_driver_comptime_find_members: fn(reply: BuildSessionReply) -> [String]? {
     ^found: [String]{}
-    if reply == {
-        .Value(value) -> {
-            if value == .List(values) {
-                loop item in values {
-                    if item == .Text(relative) { found.push(relative.copy()) }
+    if reply.kind == {
+        .Value -> {
+            if reply.value.kind == .List {
+                loop item in reply.value.values {
+                    if item.kind == .Text { found.push(item.text.copy()) }
                 }
             }
         }
-        .Failure(_) | .HostRequest(_, _) -> return None
+        .Failure | .HostRequest -> return None
     }
     Val(found)
 }
@@ -251,10 +254,15 @@ jet_driver_comptime_find_members: fn(reply: BuildSessionReply) -> [String]? {
 // tree-file bound, and the glob recorded with its membership.
 jet_driver_comptime_find: fn(adapter: JetDriverComptimeInputs, base_dir: String, glob: String, prefix: String, span: Span) -[FS.Read]> TComptimeValue JetEvalComptimeInputError! {
     reply: jet_driver_build_find(adapter.inputs, base_dir, glob, span)
-    if reply == {
-        .Failure(error) -> return Err(JetEvalComptimeInputError{diagnostic: diagnostic_from_registry(error.code, Val(span), error.what, error.why, error.fix)})
-        .HostRequest(_, _) -> return Err(jet_driver_comptime_input_fail("`find` can't walk `{prefix}{glob}`", "the comptime input host is unavailable", "build the program with `jet build` or `jet run`", span))
-        .Value(_) -> {}
+    if reply.kind == {
+        .Failure -> {
+            if reply.error == .Val(error) {
+                return Err(JetEvalComptimeInputError{diagnostic: diagnostic_from_registry(error.code, Val(span), error.what, error.why, error.fix)})
+            }
+            return Err(jet_driver_comptime_input_fail("`find` can't walk `{prefix}{glob}`", "the comptime input host returned no failure detail", "build the program with `jet build` or `jet run`", span))
+        }
+        .HostRequest -> return Err(jet_driver_comptime_input_fail("`find` can't walk `{prefix}{glob}`", "the comptime input host is unavailable", "build the program with `jet build` or `jet run`", span))
+        .Value -> {}
     }
     found: jet_driver_comptime_find_members(reply) ?? [String]{}
     digest: if adapter.log != None { jet_driver_comptime_members_digest(found) } else { "" }
@@ -279,9 +287,9 @@ jet_driver_comptime_inputs_for: fn(request: JetDriverCompileRequest, source_file
     if source_file.starts_with("{JET_DRIVER_CORE_SOURCE_ROOT}/") {
         return jet_driver_core_comptime_inputs(request.core_sources, source_file)
     }
-    inputs: request.build_inputs ?? return None
+    inputs: jet_driver_shared_build_inputs_opt_clone(request.build_inputs) ?? return None
     physical: jet_driver_physical_path(jet_driver_entry_root_path(request.authorized_sources), source_file)
-    Val(JetDriverComptimeInputs{inputs: inputs, http_inputs: request.build_http_inputs, base_dir: jet_driver_parent_path(physical), log: request.comptime_input_log, file: physical, toolchain: request.toolchain_tree})
+    Val(JetDriverComptimeInputs{inputs: inputs, http_inputs: jet_driver_shared_build_http_inputs_opt_clone(request.build_http_inputs), base_dir: jet_driver_parent_path(physical), log: request.comptime_input_log, file: physical, toolchain: jet_driver_toolchain_tree_opt_clone(request.toolchain_tree)})
 }
 
 // The comptime input host of the Core file `source_file` names: the directory
@@ -291,10 +299,8 @@ jet_driver_core_comptime_inputs: fn(core_sources: [JetDriverCoreSource], source_
     relative: source_file.removeprefix("{JET_DRIVER_CORE_SOURCE_ROOT}/")
     loop row in core_sources {
         if row.path != relative { skip }
-        permit: row.text.guard_read()
-        if permit.value.reader == None { return None }
-        // copy: the adapter shares the row's text cell; the row keeps its own handle.
-        return Val(JetDriverCoreComptimeInputs{text: row.text.copy(), base_dir: jet_driver_parent_path(permit.value.file)})
+        reader: row.text.reader ?? return None
+        return Val(JetDriverCoreComptimeInputs{reader: reader.clone_reader(), base_dir: jet_driver_parent_path(row.text.file)})
     }
     None
 }
@@ -334,6 +340,6 @@ JetDriverComptimeLiteralInput: struct {
 
 // Reads the literal comptime input `input` names for an item in `source_file`.
 jet_driver_comptime_read_input: fn(request: JetDriverCompileRequest, source_file: String, input: JetDriverComptimeLiteralInput) -[FS.Read]> TComptimeValue JetEvalComptimeInputError! {
-    adapter: jet_driver_comptime_inputs_for(request, source_file) ?? return Err(JetEvalComptimeInputError{diagnostic: diagnostic_from_registry("E0956", Val(input.span), "`{input.builtin}` can't read files here", "this compile has no comptime input host, so it can't read `{input.path}`", "build the program with `jet build` or `jet run`, which read comptime inputs")})
+    ^adapter: jet_driver_comptime_inputs_for(request, source_file) ?? return Err(JetEvalComptimeInputError{diagnostic: diagnostic_from_registry("E0956", Val(input.span), "`{input.builtin}` can't read files here", "this compile has no comptime input host, so it can't read `{input.path}`", "build the program with `jet build` or `jet run`, which read comptime inputs")})
     adapter.comptime_input(input.builtin, input.path, input.span)!
 }

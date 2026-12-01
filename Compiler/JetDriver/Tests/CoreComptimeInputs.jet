@@ -35,19 +35,23 @@ CoreInputsTestReader: struct {
             }
             Ok(self.bytes.copy())
         }
+
+        clone_reader: fn(self) -[]> JetDriverCoreSourceReader {
+            CoreInputsTestReader{file: self.file, bytes: [loop b in self.bytes { b }]}
+        }
     }
 }
 
-core_inputs_test_row: fn(path: String, text: Shared<JetDriverCoreText>) -> JetDriverCoreSource {
-    JetDriverCoreSource{module_name: "core.fixture", alias: "fixture", path: path, owner: "", owned_members: [String]{}, runtime: false, text: text}
+core_inputs_test_row: fn(path: String, text: ^^JetDriverCoreText) -> JetDriverCoreSource {
+    JetDriverCoreSource{module_name: "core.fixture", alias: "fixture", path: path, owner: "", owned_members: [String]{}, runtime: false, text: text.move()}
 }
 
 // A request with no build-input transport, whose comptime inputs go to `log`.
-core_inputs_test_request: fn(rows: [JetDriverCoreSource], log: Sender<JetDriverComptimeInputRecord>) -> JetDriverCompileRequest {
+core_inputs_test_request: fn(rows: ^^[JetDriverCoreSource], log: Sender<JetDriverComptimeInputRecord>) -> JetDriverCompileRequest {
     ^request: JetDriverCompileRequest{
         authorized_sources: JetDriverAuthorizedSourceSnapshot{roots: [], entry_root_identity: "core-inputs", entry_path: "/project/main.jet"},
         canonical_effects: EffectModuleSource{source: "", line_starts: [], decls: []},
-        core_sources: rows,
+        core_sources: rows.move(),
         host_facts: JetDriverHostFacts{target_triple: None, active_os: None, compiler_identity: None},
         eval_config: jet_eval_default_config(),
         trace_sink: None,
@@ -64,9 +68,9 @@ core_inputs_test_request: fn(rows: [JetDriverCoreSource], log: Sender<JetDriverC
         core_inputs_test_row("Core/Embedded.jet", jet_driver_core_text("")),
     }
     { sender: log, receiver: logged }: channel<JetDriverComptimeInputRecord>()
-    request: core_inputs_test_request(rows, log)
+    request: core_inputs_test_request(rows.move(), log)
     span: Span{start: 0, end: 1}
-    adapter: jet_driver_comptime_inputs_for(request, "{JET_DRIVER_CORE_SOURCE_ROOT}/Core/Text/Assets/Fixture.jet") ?? panic("a Core row read from a toolchain tree has a comptime input host")
+    ^adapter: jet_driver_comptime_inputs_for(request, "{JET_DRIVER_CORE_SOURCE_ROOT}/Core/Text/Assets/Fixture.jet") ?? panic("a Core row read from a toolchain tree has a comptime input host")
     if adapter.comptime_input("embed_bytes", "Fixture.bin", span) == {
         .Ok(value) -> {
             if value == .Bytes(bytes) { assert_eq(bytes, asset) } else {

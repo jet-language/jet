@@ -9,8 +9,6 @@ use {
         diagnostic_from_registry,
     ]
     jet_sema.[
-        SemaRegistrationHostHooks,
-        SemaUnitConversion,
         sema_checked_const_char,
     ]
 }
@@ -47,13 +45,15 @@ JetEvalError: struct {
 // machine runs (IR/Host.jet). The ordinary comptime evaluation deliberately
 // cannot acquire network or wait rights.
 JetEvalBuildHostAdapter: trait {
-    clone_adapter: fn(self) -[]> JetEvalBuildHostAdapter,
     // Build host method `member` (`Build.add_executable`, `BuildPlan.graph`,
     // `Dev.watch`) on `args`, the receiver first; `fallible` when the checked
     // call returns a Result, `impure` when it sits in an `#Impure` block;
     // `span` the call's, in source file `file`. None: no method of this
     // host.
-    build_call: fn(self, member: String, args: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String) -[FS.Read, Net, Time.Wait]> JetEvalBuildReply?,
+    build_call: fn(^self, member: String, args: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String) -[FS.Read, Net, Time.Wait]> JetEvalBuildReply?,
+    // Releases any invocation-owned session held by the adapter once the
+    // native call ends.
+    finish_adapter: fn(^self) -[]>,
 }
 
 // A host method's answer (a build host's, a compiler query host's): its
@@ -77,7 +77,7 @@ JetEvalComptimeInputError: struct {
 }
 
 JetEvalComptimeInputAdapter: trait {
-    comptime_input: fn(self, builtin: String, path: String, span: Span) -[FS.Read]> TComptimeValue JetEvalComptimeInputError!,
+    comptime_input: fn(^self, builtin: String, path: String, span: Span) -[FS.Read]> TComptimeValue JetEvalComptimeInputError!,
     comptime_fetch: fn(self, url: String, sha256: String, span: Span) -[FS.Read, Net, Time.Wait]> TComptimeValue JetEvalComptimeInputError!,
 }
 
@@ -110,9 +110,6 @@ JetEvalConfig: struct {
     build_host_adapter: JetEvalBuildHostAdapter?{None},
     comptime_input_adapter: JetEvalComptimeInputAdapter?{None},
     compiler_query_host: JetEvalCompilerQueryHost?{None},
-    // Compiler-service callbacks live behind one Shared cell: a config copy
-    // shares the hooks instead of copying function values.
-    host_hooks: Shared<SemaRegistrationHostHooks>,
     // The compile session's native children over the runtime image
     // (IR/Native.jet), asked of the one task that owns them; a config copy
     // asks the same task. None: this toolchain has no runtime image, so
@@ -138,23 +135,17 @@ JetEvalConfig: struct {
 }
 
 jet_eval_default_config: fn() -> JetEvalConfig {
-    JetEvalConfig{fuel: 10000000, max_call_depth: 1024, max_collection_len: 1000000, runtime_execution: false, host_hooks: Shared{SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Exact}}}
+    JetEvalConfig{fuel: 10000000, max_call_depth: 1024, max_collection_len: 1000000, runtime_execution: false}
 }
 
 // Read-fork a fresh runtime configuration before an owning request is moved.
-// Every field is reconstructed; adapter cloning is the sole host-session copy.
 jet_eval_runtime_config: fn(config: JetEvalConfig) -> JetEvalConfig {
-    build_host_adapter: if config.build_host_adapter == {
-        None -> None
-        Val(adapter) -> Val(adapter.clone_adapter())
-    }
     JetEvalConfig{
         fuel: config.fuel,
         max_call_depth: config.max_call_depth,
         max_collection_len: config.max_collection_len,
         runtime_execution: true,
-        build_host_adapter: build_host_adapter,
-        host_hooks: config.host_hooks,
+        build_host_adapter: None,
         native: config.native,
     }
 }

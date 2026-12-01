@@ -77,6 +77,17 @@ sema_comptime_graph_with_values: fn(graph: ^^SemaRegistrationGraph, values: [Sem
 // The undo trail of a registration graph one compile moves through the
 // declaration pass, the comptime run and finalization instead of copying it:
 // every in-place edit of those passes (staged values typing waiting rows,
+SemaGraphNominalIndexSnapshot: struct {
+    symbol_rows: [U32:SemaRegistrationRowRef],
+    slots: NameTable,
+    buckets: [[SemaRegistrationRowRef]],
+}
+
+SemaGraphModuleAppendSnapshot: struct {
+    mark: SemaGraphModuleMark,
+    name: String,
+}
+
 // the failure projections and minted error types, the counting switch)
 // records what it replaced, and sema_graph_trail_undo replays the records
 // newest first, which gives back the registered graph exactly.
@@ -85,32 +96,48 @@ SemaGraphTrail: struct {
     // Whether `entries` holds the nominal indexes as they were before the
     // first minted error type (one record restores them for every mint).
     nominal_indexes_saved: Bool,
+    old_functions: [SemaRegistrationFunction]{[SemaRegistrationFunction]{}},
+    old_symbols: [Symbol]{[Symbol]{}},
+    old_items: [Item]{[Item]{}},
+    old_exports: [SemaRegistrationExport]{[SemaRegistrationExport]{}},
+    old_import_bindings: [SemaRegistrationImportBinding]{[SemaRegistrationImportBinding]{}},
+    old_module_appends: [SemaGraphModuleAppendSnapshot]{[SemaGraphModuleAppendSnapshot]{}},
+    old_nominal_indexes: [SemaGraphNominalIndexSnapshot]{[SemaGraphNominalIndexSnapshot]{}},
 }
 
 // One recorded edit. The `*Type` rows were untyped (None) before a staged
-// value typed them; the others hold the replaced row.
-SemaGraphUndo: enum {
-    SymbolType(module_index: Int, position: Int),
-    ConstantType(module_index: Int, position: Int),
-    ConstantSymbolType(module_index: Int, position: Int),
-    ConstantDeclarationType(module_index: Int, position: Int),
-    ModuleImportType(module_index: Int, import_index: Int, binding: Int),
-    ItemType(module_index: Int, position: Int),
-    GraphImportType(import_index: Int, binding: Int),
-    FunctionRow(module_index: Int, row: Int, old: SemaRegistrationFunction),
-    NominalMethodRow(module_index: Int, owner: Int, row: Int, old: SemaRegistrationFunction),
-    ImplMethodRow(module_index: Int, owner: Int, row: Int, old: SemaRegistrationFunction),
-    SymbolRow(module_index: Int, position: Int, old: Symbol),
-    DeclarationRow(module_index: Int, position: Int, old: Item),
-    ProgramItemRow(module_index: Int, position: Int, old: Item),
-    ExportRow(module_index: Int, position: Int, old: SemaRegistrationExport),
-    ImportBindingRow(module_index: Int, import_index: Int, binding: Int, old: SemaRegistrationImportBinding),
-    ModuleAppend(module_index: Int, mark: SemaGraphModuleMark, name: String),
-    NominalIndexes(symbol_rows: [U32:SemaRegistrationRowRef], slots: NameTable, buckets: [[SemaRegistrationRowRef]]),
-    Counting(old: Bool),
-    CoreBodiesHeld(old: Bool),
-    FailureSolved(old: Bool),
-    CodecBody(module_index: Int, row: Int),
+// value typed them; the others pop their replaced row from the trail's
+// parallel typed LIFO lists.
+SemaGraphUndoKind: enum {
+    SymbolType,
+    ConstantType,
+    ConstantSymbolType,
+    ConstantDeclarationType,
+    ModuleImportType,
+    ItemType,
+    GraphImportType,
+    FunctionRow,
+    NominalMethodRow,
+    ImplMethodRow,
+    SymbolRow,
+    DeclarationRow,
+    ProgramItemRow,
+    ExportRow,
+    ImportBindingRow,
+    ModuleAppend,
+    NominalIndexes,
+    Counting,
+    CoreBodiesHeld,
+    FailureSolved,
+    CodecBody,
+}
+
+SemaGraphUndo: struct {
+    kind: SemaGraphUndoKind,
+    a: Int{0},
+    b: Int{0},
+    c: Int{0},
+    flag: Bool{false},
 }
 
 // Rows a minted error type appended to one module (and the name it
@@ -123,7 +150,7 @@ sema_graph_trail_init: fn() -> SemaGraphTrail {
 }
 
 // The row counts of one registration module before an append
-// (SemaGraphUndo.ModuleAppend).
+// (SemaGraphUndoKind.ModuleAppend).
 SemaGraphModuleMark: struct {
     symbols: Int,
     declarations: Int,
@@ -184,69 +211,89 @@ sema_graph_trail_undo: fn(graph: ^SemaRegistrationGraph, trail: ^SemaGraphTrail)
 sema_graph_trail_undo_to: fn(graph: ^SemaRegistrationGraph, trail: ^SemaGraphTrail, kept: Int) {
     loop trail.entries.len() > kept {
         entry: trail.entries.pop() ?? break
-        if entry == {
-            .SymbolType(module_index, position) -> {
-                graph.modules[module_index].symbols[position].ty = None
+        if entry.kind == {
+            .SymbolType -> {
+                graph.modules[entry.a].symbols[entry.b].ty = None
             }
-            .ConstantType(module_index, position) -> {
-                graph.modules[module_index].constants[position].ty = None
+            .ConstantType -> {
+                graph.modules[entry.a].constants[entry.b].ty = None
             }
-            .ConstantSymbolType(module_index, position) -> {
-                graph.modules[module_index].constants[position].symbol.ty = None
+            .ConstantSymbolType -> {
+                graph.modules[entry.a].constants[entry.b].symbol.ty = None
             }
-            .ConstantDeclarationType(module_index, position) -> {
-                graph.modules[module_index].constants[position].declaration.ty = None
+            .ConstantDeclarationType -> {
+                graph.modules[entry.a].constants[entry.b].declaration.ty = None
             }
-            .ModuleImportType(module_index, import_index, binding) -> {
-                graph.modules[module_index].imports[import_index].bindings[binding].symbol.ty = None
+            .ModuleImportType -> {
+                graph.modules[entry.a].imports[entry.b].bindings[entry.c].symbol.ty = None
             }
-            .ItemType(module_index, position) -> {
-                if graph.modules[module_index].program.items[position] == .Const(definition) {
+            .ItemType -> {
+                if graph.modules[entry.a].program.items[entry.b] == .Const(definition) {
                     ^restored: definition
                     restored.ty = None
-                    graph.modules[module_index].program.items[position] = Item.Const{value: restored}
+                    graph.modules[entry.a].program.items[entry.b] = Item.Const{value: restored}
                 }
             }
-            .GraphImportType(import_index, binding) -> {
-                graph.imports[import_index].bindings[binding].symbol.ty = None
+            .GraphImportType -> {
+                graph.imports[entry.a].bindings[entry.b].symbol.ty = None
             }
-            .FunctionRow(module_index, row, old) -> {
-                graph.modules[module_index].functions[row] = old
+            .FunctionRow -> {
+                if trail.old_functions.pop() == .Val(old) {
+                    graph.modules[entry.a].functions[entry.b] = old
+                }
             }
-            .NominalMethodRow(module_index, owner, row, old) -> {
-                graph.modules[module_index].nominals[owner].methods[row] = old
+            .NominalMethodRow -> {
+                if trail.old_functions.pop() == .Val(old) {
+                    graph.modules[entry.a].nominals[entry.b].methods[entry.c] = old
+                }
             }
-            .ImplMethodRow(module_index, owner, row, old) -> {
-                graph.modules[module_index].impls[owner].methods[row] = old
+            .ImplMethodRow -> {
+                if trail.old_functions.pop() == .Val(old) {
+                    graph.modules[entry.a].impls[entry.b].methods[entry.c] = old
+                }
             }
-            .SymbolRow(module_index, position, old) -> {
-                graph.modules[module_index].symbols[position] = old
+            .SymbolRow -> {
+                if trail.old_symbols.pop() == .Val(old) {
+                    graph.modules[entry.a].symbols[entry.b] = old
+                }
             }
-            .DeclarationRow(module_index, position, old) -> {
-                graph.modules[module_index].declarations[position] = old
+            .DeclarationRow -> {
+                if trail.old_items.pop() == .Val(old) {
+                    graph.modules[entry.a].declarations[entry.b] = old
+                }
             }
-            .ProgramItemRow(module_index, position, old) -> {
-                graph.modules[module_index].program.items[position] = old
+            .ProgramItemRow -> {
+                if trail.old_items.pop() == .Val(old) {
+                    graph.modules[entry.a].program.items[entry.b] = old
+                }
             }
-            .ExportRow(module_index, position, old) -> {
-                graph.modules[module_index].exports[position] = old
+            .ExportRow -> {
+                if trail.old_exports.pop() == .Val(old) {
+                    graph.modules[entry.a].exports[entry.b] = old
+                }
             }
-            .ImportBindingRow(module_index, import_index, binding, old) -> {
-                graph.modules[module_index].imports[import_index].bindings[binding] = old
+            .ImportBindingRow -> {
+                if trail.old_import_bindings.pop() == .Val(old) {
+                    graph.modules[entry.a].imports[entry.b].bindings[entry.c] = old
+                }
             }
-            .ModuleAppend(module_index, mark, name) -> {
-                sema_graph_module_rollback(^graph.modules[module_index], mark, name)
+            .ModuleAppend -> {
+                if trail.old_module_appends.pop() == .Val(saved) {
+                    sema_graph_module_rollback(^graph.modules[entry.a], saved.mark, saved.name)
+                }
             }
-            .NominalIndexes(symbol_rows, slots, buckets) -> {
-                graph.nominal_symbol_rows = symbol_rows
-                graph.nominal_row_names = slots
-                graph.nominal_row_buckets = buckets
-                trail.nominal_indexes_saved = false
+            .NominalIndexes -> {
+                if trail.old_nominal_indexes.pop() == .Val(saved) {
+                    graph.nominal_symbol_rows = saved.symbol_rows
+                    graph.nominal_row_names = saved.slots
+                    graph.nominal_row_buckets = saved.buckets
+                    trail.nominal_indexes_saved = false
+                }
             }
-            .Counting(old) -> { graph.counting = old }
-            .CoreBodiesHeld(old) -> { graph.core_bodies_held = old }
-            .FailureSolved(old) -> { graph.failure_solved = old }
-            .CodecBody(module_index, row) -> sema_codec_undo_body(^graph, module_index, row)
+            .Counting -> { graph.counting = entry.flag }
+            .CoreBodiesHeld -> { graph.core_bodies_held = entry.flag }
+            .FailureSolved -> { graph.failure_solved = entry.flag }
+            .CodecBody -> sema_codec_undo_body(^graph, entry.a, entry.b)
         }
     }
     if kept == 0 { trail.nominal_indexes_saved = false }
@@ -277,7 +324,7 @@ sema_comptime_graph_apply_values: fn(graph: ^SemaRegistrationGraph, values: [Sem
                 skip
             }
             sema_comptime_symbol_apply_values(^graph.imports[import_index].bindings[binding_index].symbol, graph.imports[import_index].bindings[binding_index].target_module_identity, constants)
-            trail.entries.push(SemaGraphUndo.GraphImportType{import_index: import_index, binding: binding_index})
+            trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.GraphImportType, a: import_index, b: binding_index})
         }
     }
 }
@@ -294,17 +341,24 @@ SemaComptimeValueSites: struct {
     sites: [Int:[SemaComptimeValueSite]],
 }
 
-SemaComptimeValueSite: enum {
-    Symbol(module_index: Int, position: Int),
-    Constant(module_index: Int, position: Int),
-    ModuleImport(module_index: Int, import_index: Int, binding: Int),
-    Item(module_index: Int, position: Int),
-    GraphImport(import_index: Int, binding: Int),
+SemaComptimeValueSiteKind: enum {
+    Symbol,
+    Constant,
+    ModuleImport,
+    Item,
+    GraphImport,
 }
 
-sema_comptime_value_site_add: fn(sites: ^[Int:[SemaComptimeValueSite]], slot: Int, site: SemaComptimeValueSite) {
+SemaComptimeValueSite: struct {
+    kind: SemaComptimeValueSiteKind,
+    a: Int{0},
+    b: Int{0},
+    c: Int{0},
+}
+
+sema_comptime_value_site_add: fn(sites: ^[Int:[SemaComptimeValueSite]], slot: Int, site: ^^SemaComptimeValueSite) {
     ^rows: sites.get(slot) ?? [SemaComptimeValueSite]{}
-    rows.push(site.copy())
+    rows.push(site.move())
     sites[slot] = rows
 }
 
@@ -315,7 +369,7 @@ sema_comptime_value_sites: fn(graph: SemaRegistrationGraph) -> SemaComptimeValue
         module_name: module_text(graph.module_table, module_identity)
         loop position in 0..<graph.modules[module_index_value].symbols.len() {
             if sema_comptime_symbol_waits(graph.modules[module_index_value].symbols[position]) {
-                sema_comptime_value_site_add(^sites, sema_comptime_value_slot(module_identity, graph.modules[module_index_value].symbols[position].id), SemaComptimeValueSite.Symbol{module_index: module_index_value, position: position})
+                sema_comptime_value_site_add(^sites, sema_comptime_value_slot(module_identity, graph.modules[module_index_value].symbols[position].id), SemaComptimeValueSite{kind: SemaComptimeValueSiteKind.Symbol, a: module_index_value, b: position})
             }
         }
         loop position in 0..<graph.modules[module_index_value].constants.len() {
@@ -323,26 +377,26 @@ sema_comptime_value_sites: fn(graph: SemaRegistrationGraph) -> SemaComptimeValue
             if constant.ty != None && constant.symbol.ty != None && constant.declaration.ty != None {
                 skip
             }
-            sema_comptime_value_site_add(^sites, sema_comptime_value_slot(module_identity, constant.symbol.id), SemaComptimeValueSite.Constant{module_index: module_index_value, position: position})
+            sema_comptime_value_site_add(^sites, sema_comptime_value_slot(module_identity, constant.symbol.id), SemaComptimeValueSite{kind: SemaComptimeValueSiteKind.Constant, a: module_index_value, b: position})
         }
         loop import_index in 0..<graph.modules[module_index_value].imports.len() {
             loop binding in 0..<graph.modules[module_index_value].imports[import_index].bindings.len() {
                 row: graph.modules[module_index_value].imports[import_index].bindings[binding]
                 if sema_comptime_symbol_waits(row.symbol) {
-                    sema_comptime_value_site_add(^sites, sema_comptime_value_slot(row.target_module_identity, row.symbol.id), SemaComptimeValueSite.ModuleImport{module_index: module_index_value, import_index: import_index, binding: binding})
+                    sema_comptime_value_site_add(^sites, sema_comptime_value_slot(row.target_module_identity, row.symbol.id), SemaComptimeValueSite{kind: SemaComptimeValueSiteKind.ModuleImport, a: module_index_value, b: import_index, c: binding})
                 }
             }
         }
         loop position in 0..<graph.modules[module_index_value].program.items.len() {
             symbol: sema_comptime_constant_item_symbol(module_name, graph.modules[module_index_value].program.items[position], graph.symbols) ?? skip
-            sema_comptime_value_site_add(^sites, sema_comptime_value_slot(module_identity, symbol), SemaComptimeValueSite.Item{module_index: module_index_value, position: position})
+            sema_comptime_value_site_add(^sites, sema_comptime_value_slot(module_identity, symbol), SemaComptimeValueSite{kind: SemaComptimeValueSiteKind.Item, a: module_index_value, b: position})
         }
     }
     loop import_index in 0..<graph.imports.len() {
         loop binding in 0..<graph.imports[import_index].bindings.len() {
             row: graph.imports[import_index].bindings[binding]
             if sema_comptime_symbol_waits(row.symbol) {
-                sema_comptime_value_site_add(^sites, sema_comptime_value_slot(row.target_module_identity, row.symbol.id), SemaComptimeValueSite.GraphImport{import_index: import_index, binding: binding})
+                sema_comptime_value_site_add(^sites, sema_comptime_value_slot(row.target_module_identity, row.symbol.id), SemaComptimeValueSite{kind: SemaComptimeValueSiteKind.GraphImport, a: import_index, b: binding})
             }
         }
     }
@@ -366,36 +420,36 @@ sema_comptime_graph_apply_sites: fn(graph: ^SemaRegistrationGraph, sites: SemaCo
     loop (slot, value) in constants {
         rows: sites.sites.get(slot) ?? skip
         loop site in rows {
-            if site == {
-                .Symbol(module_index, position) -> {
-                    if sema_comptime_symbol_waits(graph.modules[module_index].symbols[position]) {
-                        graph.modules[module_index].symbols[position].ty = Val(value.ty)
-                        trail.entries.push(SemaGraphUndo.SymbolType{module_index: module_index, position: position})
+            if site.kind == {
+                .Symbol -> {
+                    if sema_comptime_symbol_waits(graph.modules[site.a].symbols[site.b]) {
+                        graph.modules[site.a].symbols[site.b].ty = Val(value.ty)
+                        trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.SymbolType, a: site.a, b: site.b})
                     }
                 }
-                .Constant(module_index, position) -> {
-                    sema_comptime_constant_apply_value(^graph.modules[module_index], module_index, position, value, ^trail)
+                .Constant -> {
+                    sema_comptime_constant_apply_value(^graph.modules[site.a], site.a, site.b, value, ^trail)
                 }
-                .ModuleImport(module_index, import_index, binding) -> {
-                    if sema_comptime_symbol_waits(graph.modules[module_index].imports[import_index].bindings[binding].symbol) {
-                        graph.modules[module_index].imports[import_index].bindings[binding].symbol.ty = Val(value.ty)
-                        trail.entries.push(SemaGraphUndo.ModuleImportType{module_index: module_index, import_index: import_index, binding: binding})
+                .ModuleImport -> {
+                    if sema_comptime_symbol_waits(graph.modules[site.a].imports[site.b].bindings[site.c].symbol) {
+                        graph.modules[site.a].imports[site.b].bindings[site.c].symbol.ty = Val(value.ty)
+                        trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.ModuleImportType, a: site.a, b: site.b, c: site.c})
                     }
                 }
-                .Item(module_index, position) -> {
-                    if graph.modules[module_index].program.items[position] == .Const(definition) {
+                .Item -> {
+                    if graph.modules[site.a].program.items[site.b] == .Const(definition) {
                         if definition.ty == None {
                             ^updated_definition: definition
                             updated_definition.ty = Val(value.ty)
-                            graph.modules[module_index].program.items[position] = Item.Const{value: updated_definition}
-                            trail.entries.push(SemaGraphUndo.ItemType{module_index: module_index, position: position})
+                            graph.modules[site.a].program.items[site.b] = Item.Const{value: updated_definition}
+                            trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.ItemType, a: site.a, b: site.b})
                         }
                     }
                 }
-                .GraphImport(import_index, binding) -> {
-                    if sema_comptime_symbol_waits(graph.imports[import_index].bindings[binding].symbol) {
-                        graph.imports[import_index].bindings[binding].symbol.ty = Val(value.ty)
-                        trail.entries.push(SemaGraphUndo.GraphImportType{import_index: import_index, binding: binding})
+                .GraphImport -> {
+                    if sema_comptime_symbol_waits(graph.imports[site.a].bindings[site.b].symbol) {
+                        graph.imports[site.a].bindings[site.b].symbol.ty = Val(value.ty)
+                        trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.GraphImportType, a: site.a, b: site.b})
                     }
                 }
             }
@@ -408,15 +462,15 @@ sema_comptime_graph_apply_sites: fn(graph: ^SemaRegistrationGraph, sites: SemaCo
 sema_comptime_constant_apply_value: fn(module_row: ^SemaRegistrationModule, module_index_value: Int, position: Int, value: SemaComptimeItemValue, trail: ^SemaGraphTrail) {
     if module_row.constants[position].ty == None {
         module_row.constants[position].ty = Val(value.ty)
-        trail.entries.push(SemaGraphUndo.ConstantType{module_index: module_index_value, position: position})
+        trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.ConstantType, a: module_index_value, b: position})
     }
     if module_row.constants[position].symbol.ty == None {
         module_row.constants[position].symbol.ty = Val(value.ty)
-        trail.entries.push(SemaGraphUndo.ConstantSymbolType{module_index: module_index_value, position: position})
+        trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.ConstantSymbolType, a: module_index_value, b: position})
     }
     if module_row.constants[position].declaration.ty == None {
         module_row.constants[position].declaration.ty = Val(value.ty)
-        trail.entries.push(SemaGraphUndo.ConstantDeclarationType{module_index: module_index_value, position: position})
+        trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.ConstantDeclarationType, a: module_index_value, b: position})
     }
 }
 
@@ -476,21 +530,21 @@ sema_comptime_module_apply_values: fn(module_row: ^SemaRegistrationModule, modul
             skip
         }
         sema_comptime_symbol_apply_values(^module_row.symbols[symbol_index], module_identity, constants)
-        trail.entries.push(SemaGraphUndo.SymbolType{module_index: module_index_value, position: symbol_index})
+        trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.SymbolType, a: module_index_value, b: symbol_index})
     }
     loop constant_index in 0..<module_row.constants.len() {
         value: sema_comptime_value_for_symbol(constants, module_identity, module_row.constants[constant_index].symbol.id) ?? skip
         if module_row.constants[constant_index].ty == None {
             module_row.constants[constant_index].ty = Val(value.ty)
-            trail.entries.push(SemaGraphUndo.ConstantType{module_index: module_index_value, position: constant_index})
+            trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.ConstantType, a: module_index_value, b: constant_index})
         }
         if module_row.constants[constant_index].symbol.ty == None {
             module_row.constants[constant_index].symbol.ty = Val(value.ty)
-            trail.entries.push(SemaGraphUndo.ConstantSymbolType{module_index: module_index_value, position: constant_index})
+            trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.ConstantSymbolType, a: module_index_value, b: constant_index})
         }
         if module_row.constants[constant_index].declaration.ty == None {
             module_row.constants[constant_index].declaration.ty = Val(value.ty)
-            trail.entries.push(SemaGraphUndo.ConstantDeclarationType{module_index: module_index_value, position: constant_index})
+            trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.ConstantDeclarationType, a: module_index_value, b: constant_index})
         }
     }
     loop import_index in 0..<module_row.imports.len() {
@@ -499,7 +553,7 @@ sema_comptime_module_apply_values: fn(module_row: ^SemaRegistrationModule, modul
                 skip
             }
             sema_comptime_symbol_apply_values(^module_row.imports[import_index].bindings[binding_index].symbol, module_row.imports[import_index].bindings[binding_index].target_module_identity, constants)
-            trail.entries.push(SemaGraphUndo.ModuleImportType{module_index: module_index_value, import_index: import_index, binding: binding_index})
+            trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.ModuleImportType, a: module_index_value, b: import_index, c: binding_index})
         }
     }
     loop item_index in 0..<module_row.program.items.len() {
@@ -509,7 +563,7 @@ sema_comptime_module_apply_values: fn(module_row: ^SemaRegistrationModule, modul
             ^updated_definition: definition
             updated_definition.ty = Val(value.ty)
             module_row.program.items[item_index] = Item.Const{value: updated_definition}
-            trail.entries.push(SemaGraphUndo.ItemType{module_index: module_index_value, position: item_index})
+            trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.ItemType, a: module_index_value, b: item_index})
         }
     }
 }
@@ -526,7 +580,7 @@ sema_comptime_constant_has_ast_value: fn(graph: SemaRegistrationGraph, module_id
 
 // Empty module scopes: the first sema_comptime_scopes_prepare builds one. The
 // caller that runs a series of checks owns them and lends them to each.
-sema_comptime_scopes_init: fn(host_hooks: SemaHostHookAccess?) -> SemaComptimeScopes {
+sema_comptime_scopes_init: fn(host_hooks: SemaHostServices) -> SemaComptimeScopes {
     SemaComptimeScopes{slots: [SemaComptimeModuleScope]{sema_comptime_scope_unapplied(module_none())}, host_hooks: host_hooks}
 }
 
@@ -695,7 +749,7 @@ sema_comptime_module_sources: fn(program: SemaProgramTables, module_index_value:
 // jet_driver_comptime_function_closure); a run whose items call no function
 // never builds it. `host_hooks` are the run's own
 // (SemaComptimeScopes.host_hooks).
-sema_comptime_precheck_items: fn(environments: ^[SemaScopeEnvironment], programs: ^[SemaProgramTables], available: SemaComptimeAvailableConstants, sources: [SemaComptimeItemSource], host_hooks: SemaHostHookAccess?, threads: CompilerThreads, seed: Bool, memory_plan: ^[SemaFunctionMemoryPlan]) -> [SemaComptimeItemCheck?] Err! {
+sema_comptime_precheck_items: fn(environments: ^[SemaScopeEnvironment], programs: ^[SemaProgramTables], available: SemaComptimeAvailableConstants, sources: [SemaComptimeItemSource], host_hooks: SemaHostServices, threads: CompilerThreads, seed: Bool, memory_plan: ^[SemaFunctionMemoryPlan]) -> [SemaComptimeItemCheck?] Err! {
     ^checks: [SemaComptimeItemCheck?]{}
     loop _ in 0..<sources.len() { checks.push(None) }
     // The expression sources of each module, in order of first appearance;
@@ -725,7 +779,7 @@ sema_comptime_precheck_items: fn(environments: ^[SemaScopeEnvironment], programs
     ^program: compiler_threads_taken(^programs)
     counting: sema_comptime_precheck_graph_counting(program)
     program.registration_graph.counting = false
-    services: sema_host_services(host_hooks)
+    services: SemaHostServices{unit_conversion: host_hooks.unit_conversion}
     version: sema_comptime_available_version(available)
     ^start: 0
     loop start < module_positions.len() {
@@ -770,7 +824,7 @@ sema_comptime_precheck_enter_one: fn(environment: SemaScopeEnvironment, program:
     ^entered_environment: environment.copy()
     dsl_values: sema_comptime_body_values_dsl_view(entered_environment.comptime_body_publication)
     entered: sema_scope_environment_enter_comptime_module(^entered_environment, program, module_identity, dsl_values)
-    ^comptime_scopes: sema_comptime_scopes_init(None)
+    ^comptime_scopes: sema_comptime_scopes_init(sema_host_services_unavailable())
     if entered {
         sema_comptime_scopes_prepare(^comptime_scopes, entered_environment, program, version)
     }
@@ -984,7 +1038,7 @@ sema_comptime_precheck_graph_counting: fn(program: SemaProgramTables) -> Bool {
 sema_comptime_precheck_enter: fn(environment: ^SemaScopeEnvironment, program: SemaProgramTables, module_identity: ModuleID, version: Int, scope_items: ^Int, module_environments: ^[SemaScopeEnvironment], module_slots: ^[SemaComptimeModuleScope]) -> Bool {
     dsl_values: sema_comptime_body_values_dsl_view(environment.comptime_body_publication)
     entered: sema_scope_environment_enter_comptime_module(^environment, program, module_identity, dsl_values)
-    ^comptime_scopes: sema_comptime_scopes_init(None)
+    ^comptime_scopes: sema_comptime_scopes_init(sema_host_services_unavailable())
     if entered {
         sema_comptime_scopes_prepare(^comptime_scopes, environment, program, version)
     }
@@ -1022,7 +1076,7 @@ sema_comptime_precheck_thread_scopes: fn(environment: SemaScopeEnvironment, sour
                     version: source.version,
                 },
             },
-            host_hooks: Val(SemaHostHookAccess.Lent{services: services}),
+            host_hooks: services,
         }
     }
     panic("the precheck module scope left its module environment")
@@ -1072,7 +1126,7 @@ sema_comptime_precheck_memory_plan: fn(program: SemaProgramTables, threads: Comp
 // scope, made when the thread claims a job of a module other than its
 // previous job's, with the host services lent to the threads.
 sema_comptime_precheck_claimed: fn(program: SemaProgramTables, available: SemaComptimeAvailableConstants, sources: [SemaComptimeItemSource], services: SemaHostServices, module_environments: [SemaScopeEnvironment], module_slots: [SemaComptimeModuleScope], plan: SemaPrecheckPlan) -> [SemaPrecheckDone] {
-    ^comptime_scopes: sema_comptime_scopes_init(None)
+    ^comptime_scopes: sema_comptime_scopes_init(sema_host_services_unavailable())
     ^current: -1
     ^claimed: [SemaPrecheckDone]{}
     loop {
@@ -1242,7 +1296,7 @@ sema_comptime_walk_admit: fn(threads: CompilerThreads, program: SemaProgramTable
 
 // A walk on `workers` threads with nothing queued yet. `host_hooks` are the
 // run's own (SemaComptimeScopes.host_hooks).
-sema_comptime_walk_open: fn(program: SemaProgramTables, host_hooks: SemaHostHookAccess?, workers: Int) -> SemaComptimeWalk {
+sema_comptime_walk_open: fn(program: SemaProgramTables, host_hooks: SemaRegistrationHostHooks, workers: Int) -> SemaComptimeWalk {
     graph: program.registration_graph
     { sender: answer, receiver: answers }: channel<SemaComptimeWalkAnswer>()
     SemaComptimeWalk{
@@ -1269,7 +1323,7 @@ sema_comptime_walk_open: fn(program: SemaProgramTables, host_hooks: SemaHostHook
 // The inputs of a walk's threads (SemaComptimeWalkInputs): the run's
 // environment, program tables, available constants, values and memory plan,
 // and the pure host services of `host_hooks`, the run's own.
-sema_comptime_walk_inputs: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, available: SemaComptimeAvailableConstants, values: [SemaComptimeItemValue], memory_plan: SemaFunctionMemoryPlan, host_hooks: SemaHostHookAccess?) -> SemaComptimeWalkInputs {
+sema_comptime_walk_inputs: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, available: SemaComptimeAvailableConstants, values: [SemaComptimeItemValue], memory_plan: SemaFunctionMemoryPlan, host_hooks: SemaRegistrationHostHooks) -> SemaComptimeWalkInputs {
     SemaComptimeWalkInputs{environment: environment, program: program, available: available, values: values, memory_plan: memory_plan, services: sema_host_services(host_hooks)}
 }
 
@@ -1303,16 +1357,11 @@ SemaComptimeWalkDone: struct {
 // entered or its scope not applied; the run checks its functions itself.
 sema_comptime_function_precheck_slot: fn(environment: ^SemaScopeEnvironment, program: SemaProgramTables, module_identity: ModuleID, version: Int) -> SemaComptimeModuleScope? {
     // Shared, as a check's handle (Shared facts plus length and frontier ints).
-    body_values: SemaComptimeBodyValues{
-        facts: environment.comptime_body_publication.facts,
-        length: environment.comptime_body_publication.length,
-        item_frontier: environment.comptime_body_publication.item_frontier,
-        work: environment.comptime_body_publication.work,
-    }
+    body_values: sema_comptime_body_values_view(environment.comptime_body_publication)
     if !sema_scope_environment_enter_comptime_module(^environment, program, module_identity, body_values) {
         return None
     }
-    ^comptime_scopes: sema_comptime_scopes_init(None)
+    ^comptime_scopes: sema_comptime_scopes_init(sema_host_services_unavailable())
     sema_comptime_scopes_prepare(^comptime_scopes, environment, program, version)
     if !comptime_scopes.slots[comptime_scopes.current].applied { return None }
     // Fresh scopes hold the one slot they just prepared.
@@ -1337,7 +1386,7 @@ sema_comptime_function_thread_scopes: fn(slot: SemaComptimeModuleScope, services
                 version: slot.version,
             },
         },
-        host_hooks: Val(SemaHostHookAccess.Lent{services: services}),
+        host_hooks: services,
     }
 }
 
@@ -1348,8 +1397,8 @@ sema_comptime_function_thread_scopes: fn(slot: SemaComptimeModuleScope, services
 // the threads, as in sema_comptime_precheck_items).
 sema_comptime_function_thread_program: fn(program: SemaProgramTables) -> SemaProgramTables {
     ^thread_program: program
-    thread_program.registration_graph.codec_demand = Shared{sema_codec_demand_new()}
-    thread_program.registration_graph.derive_demand = Shared{sema_derive_demand_new()}
+    thread_program.registration_graph.codec_demand = [SemaCodecDemand]{sema_codec_demand_new()}
+    thread_program.registration_graph.derive_demand = [SemaDeriveDemand]{sema_derive_demand_new()}
     thread_program.registration_graph.counting = false
     thread_program
 }

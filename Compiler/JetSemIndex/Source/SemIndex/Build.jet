@@ -8,6 +8,7 @@
 use {
     jet_driver.[JetDriverDocModule, jet_driver_doc_callee_key]
     jet_foundation.[
+        NameLedger,
         ASTTables,
         AccessConvention,
         ArithmeticPolicyFact,
@@ -692,13 +693,12 @@ semindex_declaration_ref: fn(name: String, span: Span, db: SemDB, ctx: SemWalk, 
 // The positions in `modules` that share `doc_module`'s package namespace in
 // the checked name ledger (sibling files in the same package see one another's
 // module-scope types without a `use` import).
-semindex_same_namespace_modules: fn(doc_module: JetDriverDocModule, modules: [JetDriverDocModule]) -> [Int:Bool] {
+semindex_same_namespace_modules: fn(doc_module: JetDriverDocModule, modules: [JetDriverDocModule], name_ledger: NameLedger?{None}) -> [Int:Bool] {
     ^same: [Int:Bool]{}
-    storage: doc_module.name_ledger ?? return same
+    ledger: name_ledger ?? return same
     from: doc_module.name_module_index
     if from < 0 { return same }
-    permit: storage.guard_read()
-    ledger_modules: permit.value.facts.modules
+    ledger_modules: ledger.facts.modules
     if from >= ledger_modules.len() { return same }
     source_namespace: ledger_modules[from].namespace
     if source_namespace == None { return same }
@@ -711,13 +711,13 @@ semindex_same_namespace_modules: fn(doc_module: JetDriverDocModule, modules: [Je
     same
 }
 
-semindex_type_refs: fn(db: ^SemDB, doc_module: JetDriverDocModule, modules: [JetDriverDocModule], first: Int, first_ref: Int, scope: String) {
+semindex_type_refs: fn(db: ^SemDB, doc_module: JetDriverDocModule, modules: [JetDriverDocModule], first: Int, first_ref: Int, scope: String, name_ledger: NameLedger?{None}) {
     bytes: doc_module.source.bytes()
     ^taken: [Int:Bool]{}
     loop index in first_ref..<db.refs.len() {
         if db.refs[index].module_path == doc_module.path { taken[db.refs[index].span.start] = true }
     }
-    same_namespace: semindex_same_namespace_modules(doc_module, modules)
+    same_namespace: semindex_same_namespace_modules(doc_module, modules, name_ledger)
     ^imported: [String:Bool]{}
     ^aliases: [String:Bool]{}
     loop import in doc_module.imports {
@@ -2483,7 +2483,7 @@ semindex_outside_edge: fn(key: ^^SemFunctionKey) -> String {
 
 // `qualified_effect_facts` over the checked user functions: every summary under
 // `alias.key`, plus its short key when exactly one module defines it.
-semindex_summaries: fn(modules: [JetDriverDocModule]) -> [SemSummary] {
+semindex_summaries: fn(modules: [JetDriverDocModule], name_ledger: NameLedger?{None}) -> [SemSummary] {
     ^summaries: [SemSummary]{}
     ^module_aliases: [String:String]{}
     loop doc_module in modules {
@@ -2493,21 +2493,21 @@ semindex_summaries: fn(modules: [JetDriverDocModule]) -> [SemSummary] {
     // once by caller key in module order.
     ^boundary_by_caller: [String:Int]{}
     ^boundary_groups: [[SemBoundaryCall]]{}
-    loop doc_module in modules {
-        storage: doc_module.name_ledger ?? skip
-        permit: storage.guard_read()
-        loop fact in doc_module.call_facts {
-            target: jet_driver_doc_callee_key(permit.value.symbols, fact) ?? skip
-            callee_key: semindex_function_key(target, module_aliases) ?? skip
-            if module_aliases.get(callee_key.module_identity) != None { skip }
-            row: fact.facts.effect_bound ?? skip
-            ^group: boundary_by_caller.get(fact.caller_key) ?? -1
-            if group < 0 {
-                group = boundary_groups.len()
-                ^_: boundary_by_caller.add(fact.caller_key, group)
-                boundary_groups.push([SemBoundaryCall]{})
+    if name_ledger == .Val(ledger) {
+        loop doc_module in modules {
+            loop fact in doc_module.call_facts {
+                target: jet_driver_doc_callee_key(ledger.symbols, fact) ?? skip
+                callee_key: semindex_function_key(target, module_aliases) ?? skip
+                if module_aliases.get(callee_key.module_identity) != None { skip }
+                row: fact.facts.effect_bound ?? skip
+                ^group: boundary_by_caller.get(fact.caller_key) ?? -1
+                if group < 0 {
+                    group = boundary_groups.len()
+                    ^_: boundary_by_caller.add(fact.caller_key, group)
+                    boundary_groups.push([SemBoundaryCall]{})
+                }
+                boundary_groups[group].push(SemBoundaryCall{callee: semindex_outside_edge(callee_key.move()), row: [loop entry in row { entry.name.copy() }], span: fact.span})
             }
-            boundary_groups[group].push(SemBoundaryCall{callee: semindex_outside_edge(callee_key.move()), row: [loop entry in row { entry.name.copy() }], span: fact.span})
         }
     }
     loop doc_module in modules {
@@ -2680,8 +2680,8 @@ semindex_witness_graph: fn(name_rows: [Int], name_positions: [Int], summaries: [
 // the callee reaches, without passing the path, a row that reaches the effect
 // itself, at a boundary call or through a call out of the component: exactly
 // when the search below that callee succeeds.
-semindex_witnesses: fn(summaries: [SemSummary], modules: [JetDriverDocModule]) -> SemWitnesses {
-    index: semindex_index(summaries, modules)
+semindex_witnesses: fn(summaries: [SemSummary], modules: [JetDriverDocModule], name_ledger: NameLedger?{None}) -> SemWitnesses {
+    index: semindex_index(summaries, modules, name_ledger)
     // Each row's callee rows in edge order, and the first rows (the rows a
     // key names) holding each effect, by effect in first-seen order.
     ^calls: [[Int]]{}
@@ -2931,8 +2931,8 @@ semindex_witness: fn(witnesses: SemWitnesses, summaries: [SemSummary], function:
 // witnesses of semindex_witnesses, and a stable merge sort of the rows by
 // function key before the output is built (the insertion sort copied whole
 // effect rows quadratically).
-semindex_effects: fn(summaries: [SemSummary], modules: [JetDriverDocModule]) -> [SemEffect] {
-    witnesses: semindex_witnesses(summaries, modules)
+semindex_effects: fn(summaries: [SemSummary], modules: [JetDriverDocModule], name_ledger: NameLedger?{None}) -> [SemEffect] {
+    witnesses: semindex_witnesses(summaries, modules, name_ledger)
     ^output: [SemEffect]{}
     loop row in semindex_key_order(summaries) {
         summary: summaries[row]
@@ -2957,22 +2957,22 @@ SemEffectIndex: struct {
     callers: [[SemCallTarget]],
 }
 
-semindex_index: fn(summaries: [SemSummary], modules: [JetDriverDocModule]) -> SemEffectIndex {
+semindex_index: fn(summaries: [SemSummary], modules: [JetDriverDocModule], name_ledger: NameLedger?{None}) -> SemEffectIndex {
     by_key: semindex_summary_rows(summaries)
     ^by_caller: [String:Int]{}
     ^callers: [[SemCallTarget]]{}
-    loop doc_module in modules {
-        storage: doc_module.name_ledger ?? skip
-        permit: storage.guard_read()
-        loop fact in doc_module.call_facts {
-            target: jet_driver_doc_callee_key(permit.value.symbols, fact) ?? skip
-            ^group: by_caller.get(fact.caller_key) ?? -1
-            if group < 0 {
-                group = callers.len()
-                ^_: by_caller.add(fact.caller_key, group)
-                callers.push([SemCallTarget]{})
+    if name_ledger == .Val(ledger) {
+        loop doc_module in modules {
+            loop fact in doc_module.call_facts {
+                target: jet_driver_doc_callee_key(ledger.symbols, fact) ?? skip
+                ^group: by_caller.get(fact.caller_key) ?? -1
+                if group < 0 {
+                    group = callers.len()
+                    ^_: by_caller.add(fact.caller_key, group)
+                    callers.push([SemCallTarget]{})
+                }
+                callers[group].push(SemCallTarget{key: target, span: fact.span})
             }
-            callers[group].push(SemCallTarget{key: target, span: fact.span})
         }
     }
     SemEffectIndex{by_key: by_key, by_caller: by_caller, callers: callers}
@@ -3200,13 +3200,13 @@ semindex_named_key: fn(module_path: String, name: String) -> String {
     "{module_path}\n{name}"
 }
 
-semindex_call_lookup: fn(db: SemDB, modules: [JetDriverDocModule]) -> SemCallLookup {
+semindex_call_lookup: fn(db: SemDB, modules: [JetDriverDocModule], name_ledger: NameLedger?{None}) -> SemCallLookup {
     ^ledgers: [String:Int]{}
     ^facts: semindex_groups()
     ^functions: [String:SemFunctionAt]{}
     ^identities: [String:Int]{}
     loop (position, doc_module) in modules {
-        if doc_module.name_ledger == .Val(_) && ledgers.get(doc_module.path) == None {
+        if name_ledger != None && ledgers.get(doc_module.path) == None {
             ledgers[doc_module.path] = position
             loop (row, fact) in doc_module.call_facts {
                 semindex_group_add(^facts, semindex_site_key(doc_module.path, fact.span), row)
@@ -3237,8 +3237,8 @@ semindex_call_lookup: fn(db: SemDB, modules: [JetDriverDocModule]) -> SemCallLoo
 // `fixture` root's unit) has none; its bare name then resolves to its own
 // module's definition of that name when that is the module's only definition so
 // named and it is a function.
-semindex_call_targets: fn(db: ^SemDB, modules: [JetDriverDocModule]) {
-    lookup: semindex_call_lookup(db, modules)
+semindex_call_targets: fn(db: ^SemDB, modules: [JetDriverDocModule], name_ledger: NameLedger?{None}) {
+    lookup: semindex_call_lookup(db, modules, name_ledger)
     loop index in 0..<db.refs.len() {
         if db.refs[index].target != None { skip }
         ^target: SemAnchor?{None}
@@ -3249,7 +3249,7 @@ semindex_call_targets: fn(db: ^SemDB, modules: [JetDriverDocModule]) {
         }
         if group >= 0 {
             position: lookup.ledgers.get(db.refs[index].module_path) ?? skip
-            if semindex_fact_callee(modules[position], lookup.facts.groups[group]) == .Val(callee) {
+            if semindex_fact_callee(modules[position], lookup.facts.groups[group], name_ledger) == .Val(callee) {
                 target = semindex_callee_anchor(db, lookup, modules, callee)
             }
         }
@@ -3259,11 +3259,10 @@ semindex_call_targets: fn(db: ^SemDB, modules: [JetDriverDocModule]) {
 
 // The checked callee key of the first of `facts` (rows of the module's call
 // facts) whose callee the name ledger keys.
-semindex_fact_callee: fn(doc_module: JetDriverDocModule, facts: [Int]) -> String? {
-    storage: doc_module.name_ledger ?? return None
-    permit: storage.guard_read()
+semindex_fact_callee: fn(doc_module: JetDriverDocModule, facts: [Int], name_ledger: NameLedger?{None}) -> String? {
+    ledger: name_ledger ?? return None
     loop row in facts {
-        callee: jet_driver_doc_callee_key(permit.value.symbols, doc_module.call_facts[row]) ?? skip
+        callee: jet_driver_doc_callee_key(ledger.symbols, doc_module.call_facts[row]) ?? skip
         return Val(callee)
     }
     None
@@ -3934,11 +3933,11 @@ semindex_collect_instance_application_defs: fn(items: [Item], module_path: Strin
 // Without `effects` the index has no effect rows (semindex_effects, whose
 // witness search is most of a large program's index cost), for a reader of
 // its definitions alone.
-semindex_build: fn(modules: [JetDriverDocModule], interner: Interner, effect_projection: SemEffectProjection, effects: Bool{true}) -> SemIndex {
+semindex_build: fn(modules: [JetDriverDocModule], interner: Interner, effect_projection: SemEffectProjection, effects: Bool{true}, name_ledger: NameLedger?{None}) -> SemIndex {
     ^db: semindex_db()
     db.declarations = semindex_declarations(modules)
     db.module_paths = semindex_module_paths(modules)
-    summaries: semindex_summaries(modules)
+    summaries: semindex_summaries(modules, name_ledger)
     summary_rows: semindex_summary_rows(summaries)
     stage_rows: semindex_local_stage_rows(summaries)
     // Where the walk of each module path began in `db.refs` and `db.defs`: a
@@ -3953,10 +3952,10 @@ semindex_build: fn(modules: [JetDriverDocModule], interner: Interner, effect_pro
         ^ctx: semindex_walk(doc_module)
         ctx.written_returns = semindex_written_returns(doc_module)
         ctx.local_types = semindex_local_types(doc_module)
-        ctx.local_stages = semindex_local_stages(doc_module, summaries, stage_rows, interner)
+        ctx.local_stages = semindex_local_stages(doc_module, summaries, stage_rows, interner, name_ledger)
         first_node: db.nodes.len()
         loop item in doc_module.items { semindex_item(item, ^db, ^ctx, modules) }
-        semindex_type_refs(^db, doc_module, modules, first_node, first_refs.get(doc_module.path) ?? 0, ctx.scope_identity)
+        semindex_type_refs(^db, doc_module, modules, first_node, first_refs.get(doc_module.path) ?? 0, ctx.scope_identity, name_ledger)
         semindex_apply_inferred_rows(^db, doc_module, summaries, summary_rows, first_defs.get(doc_module.path) ?? 0)
     }
     semindex_import_alias_defs(^db, modules)
@@ -3971,7 +3970,7 @@ semindex_build: fn(modules: [JetDriverDocModule], interner: Interner, effect_pro
     loop doc_module in modules {
         semindex_collect_instance_application_defs(doc_module.items, doc_module.path, ^present, ^db.defs)
     }
-    semindex_call_targets(^db, modules)
+    semindex_call_targets(^db, modules, name_ledger)
     semindex_align_reference_targets(^db)
     semindex_call_declarations(^db, modules)
     definitions: semindex_convert_defs(db.defs.move(), db.members, db.view_provenance, modules)
@@ -3999,7 +3998,7 @@ semindex_build: fn(modules: [JetDriverDocModule], interner: Interner, effect_pro
         effect_projection: effect_projection,
         references: db.refs,
         calls: db.calls,
-        effects: if effects { semindex_effects(summaries, modules) } else { [SemEffect]{} },
+        effects: if effects { semindex_effects(summaries, modules, name_ledger) } else { [SemEffect]{} },
         arithmetic: arithmetic,
         members: db.members,
         nodes: db.nodes,

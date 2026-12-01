@@ -29,41 +29,18 @@ SemaHostServices: struct {
     unit_conversion: SemaUnitConversion,
 }
 
-// How a check reaches the host (SemaRegistrationHostHooks). A check on the
-// thread that owns the hooks reaches its callbacks. Callbacks never cross a
-// compiler thread: a check on another one reaches the host's services alone
-// (`Lent`, sema_host_services). A check with no access at all (no
-// registration graph) has neither.
-SemaHostHookAccess: enum {
-    Callbacks(hooks: Shared<SemaRegistrationHostHooks>),
-    Lent(services: SemaHostServices),
+sema_host_services_unavailable: fn() -> SemaHostServices {
+    SemaHostServices{unit_conversion: SemaUnitConversion.Unavailable}
 }
 
-sema_host_hook_access: fn(hooks: Shared<SemaRegistrationHostHooks>) -> SemaHostHookAccess? {
-    Val(SemaHostHookAccess.Callbacks{hooks: hooks})
+// The host services `hooks` offers, lent as plain data to checks on any
+// compiler thread.
+sema_host_services: fn(hooks: SemaRegistrationHostHooks) -> SemaHostServices {
+    SemaHostServices{unit_conversion: hooks.unit_conversion}
 }
 
-// The host services `access` reaches, which its owner lends the checks of
-// its compiler threads (SemaHostHookAccess.Lent).
-sema_host_services: fn(access: SemaHostHookAccess?) -> SemaHostServices {
-    row: access ?? return SemaHostServices{unit_conversion: SemaUnitConversion.Unavailable}
-    if row == {
-        .Callbacks(hooks) -> SemaHostServices{unit_conversion: hooks.unit_conversion}
-        .Lent(services) -> services
-    }
-}
-
-// The callbacks behind `access`, or None, as on a thread they are lent to.
-sema_host_hook_callbacks: fn(access: SemaHostHookAccess?) -> Shared<SemaRegistrationHostHooks>? {
-    row: access ?? return None
-    if row == {
-        .Callbacks(hooks) -> Val(hooks)
-        .Lent(_) -> None
-    }
-}
-
-sema_numeric_unit_conversion_exact: fn(access: SemaHostHookAccess?, value: Float, scale: UnitRatio, offset: UnitRatio) -> SemaNumericUnitConversionProof {
-    if sema_host_services(access).unit_conversion == SemaUnitConversion.Unavailable {
+sema_numeric_unit_conversion_exact: fn(services: SemaHostServices, value: Float, scale: UnitRatio, offset: UnitRatio) -> SemaNumericUnitConversionProof {
+    if services.unit_conversion == SemaUnitConversion.Unavailable {
         return SemaNumericUnitConversionProof.Unavailable
     }
     result: sema_numeric_unit_conversion_exact_service(value, "{scale.numerator}", "{scale.denominator}", "{offset.numerator}", "{offset.denominator}") ?? return SemaNumericUnitConversionProof.Inexact

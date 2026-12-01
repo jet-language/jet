@@ -42,16 +42,26 @@ build_session_dependency_names: fn(dependencies: BuildSessionDependencies) -> [S
     [loop cell in name_column_sorted(dependencies.names, dependencies.rows) { cell.key }]
 }
 
-BuildSessionValue: enum {
+BuildSessionValueKind: enum {
     Unit,
-    Text(value: String),
-    Bool(value: Bool),
-    Int(value: Int),
-    Char(value: Char),
-    Enum(variant: String),
-    List(values: [BuildSessionValue]),
-    Handle(type_name: String, session: Int, id: Int),
-    Span(start: Int, end: Int, file: String),
+    Text,
+    Bool,
+    Int,
+    Char,
+    Enum,
+    List,
+    Handle,
+    Span,
+}
+
+BuildSessionValue: struct {
+    kind: BuildSessionValueKind,
+    text: String{""},
+    flag: Bool{false},
+    number: Int{0},
+    extra: Int{0},
+    ch: Char{' '},
+    values: [BuildSessionValue]{[BuildSessionValue]{}},
 }
 
 // `file` is the source file the offsets index, as a reflected
@@ -70,10 +80,18 @@ BuildSessionDiagnostic: struct {
     error: BuildSessionError?{None},
 }
 
-BuildSessionReply: enum {
-    Value(value: BuildSessionValue),
-    Failure(error: BuildSessionDiagnostic),
-    HostRequest(method: String, args: [BuildSessionValue]),
+BuildSessionReplyKind: enum {
+    Value,
+    Failure,
+    HostRequest,
+}
+
+BuildSessionReply: struct {
+    kind: BuildSessionReplyKind,
+    value: BuildSessionValue{BuildSessionValue{kind: BuildSessionValueKind.Unit}},
+    error: BuildSessionDiagnostic?{None},
+    method: String{""},
+    args: [BuildSessionValue]{[BuildSessionValue]{}},
 }
 
 BuildSessionGeneratedModule: struct {
@@ -368,12 +386,12 @@ BuildSessionState: struct {
 }
 
 BuildSession: struct {
-    storage: Shared<BuildSessionState>,
+    state: BuildSessionState,
 }
 
 build_session_new: fn(session_id: Int, package: String, compiler_version: String, policy: BuildSessionPolicy) -> BuildSession {
     {
-        storage: Shared{BuildSessionState{
+        state: BuildSessionState{
             id: session_id,
             active: true,
             package: package,
@@ -396,42 +414,37 @@ build_session_new: fn(session_id: Int, package: String, compiler_version: String
             start: 0,
             end: 0,
             types: jet_eval_compiler_services_type_table_empty(),
-        }},
+        },
     }
 }
 
-build_session_abort: fn(session: BuildSession) {
-    ^permit: session.storage.guard_edit()
-    permit.value.active = false
+build_session_abort: fn(session: ^BuildSession) {
+    session.state.active = false
 }
 
 // The run stopped at a call the session refused: the evaluator reports that
 // refusal, as the build's own report.
-build_session_refuse: fn(session: BuildSession) {
-    ^permit: session.storage.guard_edit()
-    permit.value.refused = true
+build_session_refuse: fn(session: ^BuildSession) {
+    session.state.refused = true
 }
 
 build_session_refused: fn(session: BuildSession) -> Bool {
-    permit: session.storage.guard_read()
-    permit.value.refused
+    session.state.refused
 }
 
 // The modules the build promised so far: each `b.generate`, `meta.add` and
 // `meta.rewrite_body` call the session accepted, also when the build then
 // failed and made none of them.
 build_session_promised: fn(session: BuildSession) -> [BuildSessionGeneratedModule] {
-    permit: session.storage.guard_read()
     // copy: the rows outlive the read of the session.
-    permit.value.generated.copy()
+    session.state.generated.copy()
 }
 
 // The next call's span is in source file `file` (a dependency's function's
 // call as well as the build file's), which an option it sets names as its
 // site.
-build_session_at: fn(session: BuildSession, file: String) {
-    ^permit: session.storage.guard_edit()
-    permit.value.file = file
+build_session_at: fn(session: ^BuildSession, file: String) {
+    session.state.file = file
 }
 
 // The span of the call a Core `core.build` method's `at` names, line `line`
@@ -439,82 +452,72 @@ build_session_at: fn(session: BuildSession, file: String) {
 // method's name, as sema places a method call), which the next call's
 // reports are at. A file the driver named no lines of places the call at
 // its start.
-build_session_place: fn(session: BuildSession, file: String, line: Int, column: Int, length: Int) -> Span {
-    ^permit: session.storage.guard_edit()
+build_session_place: fn(session: ^BuildSession, file: String, line: Int, column: Int, length: Int) -> Span {
     ^start: 0
-    if build_session_line_starts(permit.value, file) == .Val(starts) && line >= 1 && line <= starts.len() {
+    if build_session_line_starts(session.state, file) == .Val(starts) && line >= 1 && line <= starts.len() {
         start = starts[line - 1] + column - 1
     }
-    permit.value.file = file
+    session.state.file = file
     Span{start: start, end: start + length}
 }
 
 // The words after `--` on `jet build` (`b.args()`); a new session has none.
-build_session_set_args: fn(session: BuildSession, args: [String]) {
-    ^permit: session.storage.guard_edit()
-    permit.value.args = args
+build_session_set_args: fn(session: ^BuildSession, args: [String]) {
+    session.state.args = args
 }
 
 // The source key the running compiler was built from, "" for none
 // (`b.jet_built_from`).
-build_session_set_jet_source: fn(session: BuildSession, key: String) {
-    ^permit: session.storage.guard_edit()
-    permit.value.jet_source = key
+build_session_set_jet_source: fn(session: ^BuildSession, key: String) {
+    session.state.jet_source = key
 }
 
 // The source key of the toolchain tree that holds this build, once the host
 // has hashed it; "" before.
 build_session_tree_source: fn(session: BuildSession) -> String {
-    permit: session.storage.guard_read()
-    permit.value.tree_source.copy()
+    session.state.tree_source.copy()
 }
 
-build_session_set_tree_source: fn(session: BuildSession, key: String) {
-    ^permit: session.storage.guard_edit()
-    permit.value.tree_source = key
+build_session_set_tree_source: fn(session: ^BuildSession, key: String) {
+    session.state.tree_source = key
 }
 
 // The folders of the packages the build's package.jet lists, by name.
-build_session_set_dependencies: fn(session: BuildSession, dependencies: BuildSessionDependencies) {
-    ^permit: session.storage.guard_edit()
-    permit.value.dependencies = dependencies
+build_session_set_dependencies: fn(session: ^BuildSession, dependencies: BuildSessionDependencies) {
+    session.state.dependencies = dependencies
 }
 
 // The loader's identity of the build's package (`package` may name it
 // otherwise, as a lone file's stem).
-build_session_set_identity: fn(session: BuildSession, identity: String) {
-    ^permit: session.storage.guard_edit()
-    permit.value.identity = identity
+build_session_set_identity: fn(session: ^BuildSession, identity: String) {
+    session.state.identity = identity
 }
 
 // The type table of the build's checked program (BuildSessionState.types).
-build_session_set_types: fn(session: BuildSession, types: ^^JetCompilerServicesTypeTable) {
-    ^permit: session.storage.guard_edit()
-    permit.value.types = types.move()
+build_session_set_types: fn(session: ^BuildSession, types: ^^JetCompilerServicesTypeTable) {
+    session.state.types = types.move()
 }
 
 // The build file's display path and source, whose lines the `site` of each
 // module `b.generate` makes and each step counts (build_session_site).
-build_session_set_source: fn(session: BuildSession, file: String, source: String) {
-    build_session_add_source(session, file, source)
-    ^permit: session.storage.guard_edit()
-    permit.value.build_file = file
+build_session_set_source: fn(session: ^BuildSession, file: String, source: String) {
+    build_session_add_source(^session, file, source)
+    session.state.build_file = file
 }
 
 // The lines of source file `file`, where a Core method's `at` may place a
 // call (build_session_place).
-build_session_add_source: fn(session: BuildSession, file: String, source: String) {
-    ^permit: session.storage.guard_edit()
+build_session_add_source: fn(session: ^BuildSession, file: String, source: String) {
     ^lines: [Int]{0}
     loop (index, byte) in source.bytes() {
         if byte == 10 { lines.push(index + 1) }
     }
-    if name_column_get(permit.value.line_files, permit.value.line_rows, file) == .Val(row) {
-        permit.value.line_starts[row] = lines.move()
+    if name_column_get(session.state.line_files, session.state.line_rows, file) == .Val(row) {
+        session.state.line_starts[row] = lines.move()
         return
     }
-    name_column_set(^permit.value.line_files, ^permit.value.line_rows, file, permit.value.line_starts.len())
-    permit.value.line_starts.push(lines.move())
+    name_column_set(^session.state.line_files, ^session.state.line_rows, file, session.state.line_starts.len())
+    session.state.line_starts.push(lines.move())
 }
 
 // The line starts of source file `file`, None when the driver named none.
@@ -582,28 +585,28 @@ build_session_plan_report: fn(what: String, start: Int, end: Int) -> BuildSessio
 BUILD_SESSION_WAIT_CYCLE: "generated Jet source waits on itself"
 
 build_session_fail: fn(state: BuildSessionState, what: String) -> BuildSessionReply {
-    return BuildSessionReply.Failure{error: build_session_diag(state, what)}
+    return BuildSessionReply{kind: BuildSessionReplyKind.Failure, error: Val(build_session_diag(state, what))}
 }
 
 // `eval_session_method`: an ambient build call outside `#Impure` is its own
 // E3502 report, not an invalid-plan fact.
 build_session_impure: fn(state: BuildSessionState, method: String) -> BuildSessionReply {
-    return BuildSessionReply.Failure{error: {code: "E3502", what: "`b.{method}` touches the ambient world and must be inside `#Impure(\"reason\")`", why: "build effects must be declared exactly where an auditor can see them", fix: "wrap the `b.{method}` call in `#Impure(\"why it is needed\")`", start: state.start, end: state.end}}
+    return BuildSessionReply{kind: BuildSessionReplyKind.Failure, error: Val({code: "E3502", what: "`b.{method}` touches the ambient world and must be inside `#Impure(\"reason\")`", why: "build effects must be declared exactly where an auditor can see them", fix: "wrap the `b.{method}` call in `#Impure(\"why it is needed\")`", start: state.start, end: state.end})}
 }
 
 build_session_text: fn(args: [BuildSessionValue], index: Int) -> String? {
-    if index < args.len() && args[index] == .Text(text) { return Val(text) }
+    if index < args.len() && args[index].kind == .Text { return Val(args[index].text) }
     None
 }
 
 build_session_strings: fn(args: [BuildSessionValue], index: Int) -> [String]? {
     if index >= args.len() { return None }
-    if args[index] == .List(values) {
+    if args[index].kind == .List {
         ^out: [String]{}
-        loop value in values {
-            if value == {
-                .Text(text) -> out.push(text.copy())
-                .Unit | .Bool(_) | .Int(_) | .Char(_) | .Enum(_) | .List(_) | .Handle(_, _, _) | .Span(_, _, _) -> return None
+        loop value in args[index].values {
+            if value.kind == {
+                .Text -> out.push(value.text.copy())
+                .Unit | .Bool | .Int | .Char | .Enum | .List | .Handle | .Span -> return None
             }
         }
         return Val(out)
@@ -612,8 +615,9 @@ build_session_strings: fn(args: [BuildSessionValue], index: Int) -> [String]? {
 }
 
 build_session_handle: fn(state: BuildSessionState, value: BuildSessionValue, kind: String) -> Int? {
-    if value == .Handle(type_name, session, id) {
-        if type_name != kind || session != state.id { return None }
+    if value.kind == .Handle {
+        if value.text != kind || value.number != state.id { return None }
+        id: value.extra
         if kind == "BuildPlan" && id >= -1 && id < state.targets.len() { return Val(id) }
         if id < 0 { return None }
         count: if kind == {
@@ -633,9 +637,9 @@ build_session_handle: fn(state: BuildSessionState, value: BuildSessionValue, kin
 
 build_session_handles: fn(state: BuildSessionState, args: [BuildSessionValue], index: Int, kind: String) -> [Int]? {
     if index >= args.len() { return None }
-    if args[index] == .List(values) {
+    if args[index].kind == .List {
         ^out: [Int]{}
-        loop value in values { out.push(build_session_handle(state, value, kind) ?? return None) }
+        loop value in args[index].values { out.push(build_session_handle(state, value, kind) ?? return None) }
         return Val(out)
     }
     None
@@ -650,8 +654,8 @@ build_session_path: fn(path: String) -> Bool {
 }
 
 build_session_path_error: fn(path: String) -> BuildSessionError? {
-    if path.trim() == "" { return Val(.EmptyPath) }
-    if !build_session_path(path) { return Val(BuildSessionError.InvalidPath{value: path}) }
+    if path.trim() == "" { return Val(BuildSessionError{kind: BuildSessionErrorKind.EmptyPath}) }
+    if !build_session_path(path) { return Val(BuildSessionError{kind: BuildSessionErrorKind.InvalidPath, first: path}) }
     None
 }
 
@@ -707,12 +711,10 @@ BuildSessionCall: struct {
 // `args` (and the generated source `generated`) at `start..<end`. A session
 // whose build returned refuses every call.
 build_session_call: fn(session: ^BuildSession, operation: fn(^BuildSessionState, BuildSessionCall) -> BuildSessionReply, args: [BuildSessionValue], generated: String?, in_impure_gate: Bool, start: Int, end: Int) -> BuildSessionReply {
-    ^permit: session.storage.guard_edit()
-    state: permit.value.in_place()
-    state.start = start
-    state.end = end
-    if !state.active { return build_session_fail(state, "build context expired") }
-    operation(^state, BuildSessionCall{args: args, generated: generated, impure: in_impure_gate, start: start, end: end})
+    session.state.start = start
+    session.state.end = end
+    if !session.state.active { return build_session_fail(session.state, "build context expired") }
+    operation(^session.state, BuildSessionCall{args: args, generated: generated, impure: in_impure_gate, start: start, end: end})
 }
 
 // `b.run(name, tool, effects)`.
@@ -803,7 +805,7 @@ build_session_generate: fn(state: ^BuildSessionState, call: BuildSessionCall) ->
 build_session_default: fn(state: ^BuildSessionState, call: BuildSessionCall) -> BuildSessionReply {
     if call.args.len() != 1 { return build_session_fail(state, "`b.default` takes one target") }
     state.default_target = build_session_handle(state, call.args[0], "BuildTarget") ?? return build_session_fail(state, "default target does not belong to this build")
-    BuildSessionReply.Value{value: BuildSessionValue.Unit}
+    BuildSessionReply{kind: BuildSessionReplyKind.Value, value: BuildSessionValue{kind: BuildSessionValueKind.Unit}}
 }
 
 // `b.compiler(target)`. Sema admits the call only in the root package's
@@ -821,7 +823,7 @@ build_session_compiler: fn(state: ^BuildSessionState, call: BuildSessionCall) ->
         }
     }
     state.compilers.push(BuildSessionCompiler{target: target, start: call.start, end: call.end})
-    BuildSessionReply.Value{value: BuildSessionValue.Handle{type_name: "Compiler", session: state.id, id: state.compilers.len() - 1}}
+    BuildSessionReply{kind: BuildSessionReplyKind.Value, value: BuildSessionValue{kind: BuildSessionValueKind.Handle, text: "Compiler", number: state.id, extra: state.compilers.len() - 1}}
 }
 
 // `meta.add(code, scope: name)` on a `Compiler` value: the code's
@@ -842,7 +844,7 @@ build_session_compiler_add: fn(state: ^BuildSessionState, call: BuildSessionCall
     authority: build_session_text(args, 3) ?? return build_session_fail(state, "`meta.add` lost its Meta effects")
     path: ".jet/generated/{build_session_package_dir(state.package)}/{build_session_safe_name(name)}.jet"
     added: build_session_add_generated(^state, BuildSessionGeneratedModule{name: name, path: path, source: source, source_digest: "", plugin: None, start: call.start, end: call.end, producer: build_session_text(args, 2), authority: Val(authority), declares: build_session_text(args, 4), handoffs: state.compilers[compiler].handoffs})
-    if added == .Value(_) {
+    if added.kind == .Value {
         target: state.compilers[compiler].target
         if !build_session_contains_string(state.targets[target].sources, path) {
             state.targets[target].sources.push(path)
@@ -864,7 +866,7 @@ build_session_compiler_allow_rewrite: fn(state: ^BuildSessionState, call: BuildS
     if !build_session_contains_string(state.compilers[root].rewritable, name) {
         state.compilers[root].rewritable.push(name)
     }
-    BuildSessionReply.Value{value: BuildSessionValue.Unit}
+    BuildSessionReply{kind: BuildSessionReplyKind.Value, value: BuildSessionValue{kind: BuildSessionValueKind.Unit}}
 }
 
 // A `Compiler` value passed to a function: sema sends the pass ("`build`
@@ -882,7 +884,7 @@ build_session_compiler_handoff: fn(state: ^BuildSessionState, call: BuildSession
     target: state.compilers[compiler].target
     root: build_session_compiler_root(state, compiler)
     state.compilers.push(BuildSessionCompiler{target: target, start: call.start, end: call.end, root: root, handoffs: chain.move()})
-    BuildSessionReply.Value{value: BuildSessionValue.Handle{type_name: "Compiler", session: state.id, id: state.compilers.len() - 1}}
+    BuildSessionReply{kind: BuildSessionReplyKind.Value, value: BuildSessionValue{kind: BuildSessionValueKind.Handle, text: "Compiler", number: state.id, extra: state.compilers.len() - 1}}
 }
 
 // The check `meta.events` makes before it reads a `Compiler` value's
@@ -892,7 +894,7 @@ build_session_compiler_live: fn(state: ^BuildSessionState, call: BuildSessionCal
         return build_session_fail(state, "a `Compiler` value check takes one value")
     }
     _: build_session_handle(state, call.args[0], "Compiler") ?? return build_session_fail(state, "the `Compiler` value does not belong to this build")
-    BuildSessionReply.Value{value: BuildSessionValue.Unit}
+    BuildSessionReply{kind: BuildSessionReplyKind.Value, value: BuildSessionValue{kind: BuildSessionValueKind.Unit}}
 }
 
 // `meta.rewrite_body(f, code)` on a `Compiler` value: the code's formatted
@@ -922,7 +924,7 @@ build_session_compiler_rewrite_body: fn(state: ^BuildSessionState, call: BuildSe
     own: owner == state.identity
     package_name: build_session_package_dir(if own { state.package } else { owner })
     if !own && !build_session_contains_string(state.compilers[build_session_compiler_root(state, compiler)].rewritable, package_name) {
-        return BuildSessionReply.Failure{error: {code: "E3514", what: "`meta.rewrite_body` would rewrite `{function}` of package `{package_name}`, which this build has not allowed", why: "Rewriting a dependency's code needs the root's consent, one line a reviewer reads", fix: "Add `meta.allow_rewrite(package: \"{package_name}\")` after the root's `b.compiler` call", start: start, end: end}}
+        return BuildSessionReply{kind: BuildSessionReplyKind.Failure, error: Val({code: "E3514", what: "`meta.rewrite_body` would rewrite `{function}` of package `{package_name}`, which this build has not allowed", why: "Rewriting a dependency's code needs the root's consent, one line a reviewer reads", fix: "Add `meta.allow_rewrite(package: \"{package_name}\")` after the root's `b.compiler` call", start: start, end: end})}
     }
     paste: "#{{{function}.body}}"
     source: if pasted == "" || pasted == function { written } else { build_session_replace_paste(written, "#{{{pasted}.body}}", paste) }
@@ -940,12 +942,12 @@ build_session_compiler_rewrite_body: fn(state: ^BuildSessionState, call: BuildSe
         if state.generated[earlier].producer == .Val(first) && producer == .Val(later) {
             state.generated[earlier].producer = Val("{first}, then {later}")
         }
-        return BuildSessionReply.Value{value: BuildSessionValue.Unit}
+        return BuildSessionReply{kind: BuildSessionReplyKind.Value, value: BuildSessionValue{kind: BuildSessionValueKind.Unit}}
     }
     path: ".jet/generated/{package_name}/rewrite_body/{build_session_safe_name(function)}.jet"
     name: if own { "{function} body" } else { "{function} body of {package_name}" }
     added: build_session_add_generated(^state, BuildSessionGeneratedModule{name: name, path: path, source: source, source_digest: "", plugin: None, start: start, end: end, rewrites: Val(function), package: if own { None } else { Val(owner) }, producer: producer, authority: Val("Meta.Code.Rewrite"), consent: if own { None } else { Val(package_name) }, handoffs: state.compilers[compiler].handoffs})
-    if added == .Value(_) {
+    if added.kind == .Value {
         target: state.compilers[compiler].target
         if !build_session_contains_string(state.targets[target].sources, path) {
             state.targets[target].sources.push(path)
@@ -970,9 +972,9 @@ build_session_compiler_report: fn(state: ^BuildSessionState, call: BuildSessionC
     }
     ^at_start: -1
     ^at_end: -1
-    if args[7] == .Span(from, to, _) {
-        at_start = from
-        at_end = to
+    if args[7].kind == .Span {
+        at_start = args[7].number
+        at_end = args[7].extra
     }
     if at_start < 0 || at_end < at_start {
         return build_session_fail(state, "`meta.report` lost the place of its call")
@@ -982,12 +984,12 @@ build_session_compiler_report: fn(state: ^BuildSessionState, call: BuildSessionC
         return build_session_fail(state, "`meta.report` takes a finding of tier `Error`, `Tidy` or `Report`")
     }
     state.findings.push(BuildSessionFinding{code: texts[0], tier: texts[1], what: texts[2], why: texts[3], fix: texts[4], file: texts[5], at_start: at_start, at_end: at_end, rewrite: rewrite})
-    BuildSessionReply.Value{value: BuildSessionValue.Unit}
+    BuildSessionReply{kind: BuildSessionReplyKind.Value, value: BuildSessionValue{kind: BuildSessionValueKind.Unit}}
 }
 
 build_session_args: fn(state: ^BuildSessionState, call: BuildSessionCall) -> BuildSessionReply {
     if call.args.len() != 0 { return build_session_fail(state, "`b.args` takes no arguments") }
-    BuildSessionReply.Value{value: BuildSessionValue.List{values: [loop word in state.args { BuildSessionValue.Text{value: word.copy()} }]}}
+    BuildSessionReply{kind: BuildSessionReplyKind.Value, value: BuildSessionValue{kind: BuildSessionValueKind.List, values: [loop word in state.args { BuildSessionValue{kind: BuildSessionValueKind.Text, text: word.copy()} }]}}
 }
 
 // `b.plan(default)`: an absent default arrives as Unit.
@@ -996,10 +998,10 @@ build_session_plan: fn(state: ^BuildSessionState, call: BuildSessionCall) -> Bui
         return build_session_fail(state, "`b.plan` accepts zero or one default target")
     }
     ^default: -1
-    if call.args.len() == 1 && call.args[0] != .Unit {
+    if call.args.len() == 1 && call.args[0].kind != .Unit {
         default = build_session_handle(state, call.args[0], "BuildTarget") ?? return build_session_fail(state, "default target does not belong to this build")
     }
-    BuildSessionReply.Value{value: BuildSessionValue.Handle{type_name: "BuildPlan", session: state.id, id: default}}
+    BuildSessionReply{kind: BuildSessionReplyKind.Value, value: BuildSessionValue{kind: BuildSessionValueKind.Handle, text: "BuildPlan", number: state.id, extra: default}}
 }
 
 build_session_contribute: fn(state: ^BuildSessionState, call: BuildSessionCall) -> BuildSessionReply {
@@ -1018,13 +1020,13 @@ build_session_contribute: fn(state: ^BuildSessionState, call: BuildSessionCall) 
     if malformed {
         return build_session_fail(state, "`b.contribute` needs one declared setting name, such as `cache_slots` or a dependency's `tool.loud`")
     }
-    if args[1] == {
-        .Bool(_) | .Int(_) | .Char(_) | .Text(_) | .Enum(_) -> {}
-        .Unit | .List(_) | .Handle(_, _, _) | .Span(_, _, _) -> return build_session_fail(state, "`b.contribute` accepts only Bool, Int, Char, String, or a fieldless enum value")
+    if args[1].kind == {
+        .Bool | .Int | .Char | .Text | .Enum -> {}
+        .Unit | .List | .Handle | .Span -> return build_session_fail(state, "`b.contribute` accepts only Bool, Int, Char, String, or a fieldless enum value")
     }
     // The writer is spelled by the package's name, as `jet explain` and the lock show it.
     state.contributions.push(BuildSessionContribution{key: "Build.Settings.{name}", value: args[1], source: "{build_session_package_dir(state.package)}.build", start: call.start, end: call.end})
-    BuildSessionReply.Value{value: BuildSessionValue.Unit}
+    BuildSessionReply{kind: BuildSessionReplyKind.Value, value: BuildSessionValue{kind: BuildSessionValueKind.Unit}}
 }
 
 // `b.plugin(manifest, component)`: the host loads the plugin
@@ -1037,7 +1039,7 @@ build_session_plugin: fn(state: ^BuildSessionState, call: BuildSessionCall) -> B
     if state.policy.plugins_denied != None {
         return build_session_fail(state, "wasm build plugin denied: {state.policy.plugins_denied ?? ""}")
     }
-    BuildSessionReply.HostRequest{method: "plugin", args: call.args}
+    BuildSessionReply{kind: BuildSessionReplyKind.HostRequest, method: "plugin", args: call.args}
 }
 
 // `b.optimize(.O2)` (args: the row name, the value) or `b.pin(...)`: the
@@ -1065,17 +1067,17 @@ build_session_set_option: fn(state: ^BuildSessionState, args: [BuildSessionValue
         }
         // A pinned option keeps its pin's span: the pin is what a flag meets.
         if state.options[index].pinned && !pinned {
-            return BuildSessionReply.Value{value: BuildSessionValue.Unit}
+            return BuildSessionReply{kind: BuildSessionReplyKind.Value, value: BuildSessionValue{kind: BuildSessionValueKind.Unit}}
         }
         state.options[index].value = value
         state.options[index].pinned = pinned
         state.options[index].start = start
         state.options[index].end = end
-        state.options[index].file = state.file
-        return BuildSessionReply.Value{value: BuildSessionValue.Unit}
+        state.options[index].file = "{state.file}"
+        return BuildSessionReply{kind: BuildSessionReplyKind.Value, value: BuildSessionValue{kind: BuildSessionValueKind.Unit}}
     }
-    state.options.push(BuildSessionOption{name: name, value: value, pinned: pinned, start: start, end: end, file: state.file})
-    BuildSessionReply.Value{value: BuildSessionValue.Unit}
+    state.options.push(BuildSessionOption{name: name, value: value, pinned: pinned, start: start, end: end, file: "{state.file}"})
+    BuildSessionReply{kind: BuildSessionReplyKind.Value, value: BuildSessionValue{kind: BuildSessionValueKind.Unit}}
 }
 
 // A build that holds a `Compiler` value compiles every session it makes with
@@ -1088,16 +1090,14 @@ build_session_unchecked_option: fn(name: String, value: String, pinned: Bool, st
     if !row.removes_check.contains(value) { return None }
     argument: build_option_argument(row, value)
     written: if pinned { "b.pin(.{name}, {argument})" } else { "b.{name}({argument})" }
-    Val(BuildSessionReply.Failure{
-        error: {
+    Val(BuildSessionReply{kind: BuildSessionReplyKind.Failure, error: Val({
             code: "E3503",
             what: "`{written}` weakens checking in a build that holds a `Compiler` value",
             why: "Every session a `Compiler` value builds is checked like any compile, and generated or rewritten code must never run with a check skipped",
             fix: "Remove the `{written}` call, or build this output without `b.compiler`",
             start: start,
             end: end,
-        },
-    })
+        })})
 }
 
 // The `<package>` directory of `.jet/generated/<package>/`: the package name
@@ -1126,22 +1126,22 @@ build_session_safe_name: fn(name: String) -> String {
 
 build_session_add_generated: fn(state: ^BuildSessionState, generated: BuildSessionGeneratedModule) -> BuildSessionReply {
     if generated.name.trim() == "" || generated.path.trim() == "" || generated.source.trim() == "" {
-        return build_session_error_fail(state, BuildSessionError.EmptyGeneratedModuleField{value: generated.name})
+        return build_session_error_fail(state, BuildSessionError{kind: BuildSessionErrorKind.EmptyGeneratedModuleField, first: generated.name})
     }
     if !generated.path.starts_with(".jet/generated/") || !generated.path.ends_with(".jet") || !build_session_path(generated.path) {
-        return build_session_error_fail(state, BuildSessionError.InvalidGeneratedModulePath{value: generated.path})
+        return build_session_error_fail(state, BuildSessionError{kind: BuildSessionErrorKind.InvalidGeneratedModulePath, first: generated.path})
     }
     loop action in state.actions {
         if build_session_contains_string(action.outputs, generated.path) {
-            return build_session_error_fail(state, BuildSessionError.GeneratedModuleCycle{name: generated.name, path: generated.path})
+            return build_session_error_fail(state, BuildSessionError{kind: BuildSessionErrorKind.GeneratedModuleCycle, first: generated.name, second: generated.path})
         }
     }
     loop old in state.generated {
         if old.name == generated.name {
-            return build_session_error_fail(state, BuildSessionError.DuplicateGeneratedModuleName{value: generated.name})
+            return build_session_error_fail(state, BuildSessionError{kind: BuildSessionErrorKind.DuplicateGeneratedModuleName, first: generated.name})
         }
         if old.path == generated.path {
-            return build_session_error_fail(state, BuildSessionError.DuplicateGeneratedModulePath{value: generated.path})
+            return build_session_error_fail(state, BuildSessionError{kind: BuildSessionErrorKind.DuplicateGeneratedModulePath, first: generated.path})
         }
     }
     ^checked: generated
@@ -1149,7 +1149,7 @@ build_session_add_generated: fn(state: ^BuildSessionState, generated: BuildSessi
     owner: checked.package ?? state.identity
     checked.identity = "sha256:{build_crypto.sha256("jet-generated-v1\n{owner}\n{checked.path}".bytes()).hex()}"
     state.generated.push(checked)
-    BuildSessionReply.Value{value: BuildSessionValue.Unit}
+    BuildSessionReply{kind: BuildSessionReplyKind.Value, value: BuildSessionValue{kind: BuildSessionValueKind.Unit}}
 }
 
 // The value `b.compiler` made that `compiler`, perhaps a handed value, came
@@ -1170,13 +1170,12 @@ BuildSessionMadeStruct: struct {
 // target the `Compiler` value `compiler` builds; none for a value of
 // another build.
 build_session_made_structs: fn(session: BuildSession, compiler: BuildSessionValue) -> [BuildSessionMadeStruct] {
-    permit: session.storage.guard_read()
     ^made: [BuildSessionMadeStruct]{}
-    index: build_session_handle(permit.value, compiler, "Compiler") ?? return made
-    target: permit.value.compilers[index].target
-    loop generated in permit.value.generated {
+    index: build_session_handle(session.state, compiler, "Compiler") ?? return made
+    target: session.state.compilers[index].target
+    loop generated in session.state.generated {
         declared: generated.declares ?? skip
-        if build_session_contains_string(permit.value.targets[target].sources, generated.path) {
+        if build_session_contains_string(session.state.targets[target].sources, generated.path) {
             made.push(BuildSessionMadeStruct{name: declared.copy(), identity: "{generated.name}.{declared}"})
         }
     }
@@ -1211,7 +1210,7 @@ build_session_add_toolchain: fn(state: ^BuildSessionState, args: [BuildSessionVa
     }
     ^texts: [String?]{}
     loop index in 0..<args.len() {
-        if index >= 2 && args[index] == .Unit {
+        if index >= 2 && args[index].kind == .Unit {
             texts.push(None)
             skip
         }
@@ -1219,43 +1218,43 @@ build_session_add_toolchain: fn(state: ^BuildSessionState, args: [BuildSessionVa
     }
     loop texts.len() < 6 { texts.push(None) }
     name: texts[0] ?? ""
-    if name.trim() == "" { return build_session_error_fail(state, .EmptyToolchainName) }
+    if name.trim() == "" { return build_session_error_fail(state, BuildSessionError{kind: BuildSessionErrorKind.EmptyToolchainName}) }
     loop old in state.toolchains {
         if old.name == name {
-            return build_session_error_fail(state, BuildSessionError.DuplicateToolchainName{value: name})
+            return build_session_error_fail(state, BuildSessionError{kind: BuildSessionErrorKind.DuplicateToolchainName, first: name})
         }
     }
     target: texts[1] ?? ""
     host: texts[2] ?? "host"
     if target.trim() == "" || host.trim() == "" {
-        return build_session_error_fail(state, BuildSessionError.EmptyToolchainTriple{value: name})
+        return build_session_error_fail(state, BuildSessionError{kind: BuildSessionErrorKind.EmptyToolchainTriple, first: name})
     }
     loop index in 3..<6 {
         if texts[index] == .Val(text) && text.trim() == "" {
-            return build_session_error_fail(state, BuildSessionError.EmptyIdentityField{value: name})
+            return build_session_error_fail(state, BuildSessionError{kind: BuildSessionErrorKind.EmptyIdentityField, first: name})
         }
     }
     id: state.toolchains.len()
     state.toolchains.push(BuildSessionToolchain{name: name, role: "target", target_triple: target, host_triple: host, sdk: texts[3], linker: texts[4], sysroot: texts[5]})
-    BuildSessionReply.Value{value: BuildSessionValue.Handle{type_name: "BuildToolchain", session: state.id, id: id}}
+    BuildSessionReply{kind: BuildSessionReplyKind.Value, value: BuildSessionValue{kind: BuildSessionValueKind.Handle, text: "BuildToolchain", number: state.id, extra: id}}
 }
 
 build_session_add_signing: fn(state: ^BuildSessionState, args: [BuildSessionValue]) -> BuildSessionReply {
     if args.len() != 2 { return build_session_fail(state, "`b.signing` requires name and label") }
     name: build_session_text(args, 0) ?? return build_session_fail(state, "signing name must be a string")
     label: build_session_text(args, 1) ?? return build_session_fail(state, "signing label must be a string")
-    if name.trim() == "" { return build_session_error_fail(state, .EmptySigningIdentityName) }
+    if name.trim() == "" { return build_session_error_fail(state, BuildSessionError{kind: BuildSessionErrorKind.EmptySigningIdentityName}) }
     if label.trim() == "" {
-        return build_session_error_fail(state, BuildSessionError.EmptyIdentityField{value: name})
+        return build_session_error_fail(state, BuildSessionError{kind: BuildSessionErrorKind.EmptyIdentityField, first: name})
     }
     loop old in state.signing {
         if old.name == name {
-            return build_session_error_fail(state, BuildSessionError.DuplicateSigningIdentityName{value: name})
+            return build_session_error_fail(state, BuildSessionError{kind: BuildSessionErrorKind.DuplicateSigningIdentityName, first: name})
         }
     }
     id: state.signing.len()
     state.signing.push(BuildSessionSigning{name: name, label: label})
-    BuildSessionReply.Value{value: BuildSessionValue.Handle{type_name: "BuildSigningIdentity", session: state.id, id: id}}
+    BuildSessionReply{kind: BuildSessionReplyKind.Value, value: BuildSessionValue{kind: BuildSessionValueKind.Handle, text: "BuildSigningIdentity", number: state.id, extra: id}}
 }
 
 // `b.probe`: its name, kind and value, then the source a `compile_check`
@@ -1268,28 +1267,28 @@ build_session_add_probe: fn(state: ^BuildSessionState, args: [BuildSessionValue]
     name: build_session_text(args, 0) ?? return build_session_fail(state, "probe name must be a string")
     kind: build_session_text(args, 1) ?? return build_session_fail(state, "probe kind must be a string")
     value: build_session_text(args, 2) ?? return build_session_fail(state, "probe value must be a string")
-    written_code: if args.len() > 3 && args[3] != .Unit { Val(build_session_text(args, 3) ?? return build_session_fail(state, "compile_check source must be a string")) } else { None }
-    reproducibility: if args.len() > 4 && args[4] != .Unit { (build_session_text(args, 4) ?? "").to_lower() } else { "ambient" }
+    written_code: if args.len() > 3 && args[3].kind != .Unit { Val(build_session_text(args, 3) ?? return build_session_fail(state, "compile_check source must be a string")) } else { None }
+    reproducibility: if args.len() > 4 && args[4].kind != .Unit { (build_session_text(args, 4) ?? "").to_lower() } else { "ambient" }
     if reproducibility != "ambient" && reproducibility != "reproducible" {
         return build_session_fail(state, "probe reproducibility must be `ambient` or `reproducible`")
     }
     if reproducibility != "reproducible" && !in_impure_gate {
         return build_session_impure(state, "probe")
     }
-    if name.trim() == "" { return build_session_error_fail(state, .EmptyProbeName) }
+    if name.trim() == "" { return build_session_error_fail(state, BuildSessionError{kind: BuildSessionErrorKind.EmptyProbeName}) }
     if value.trim() == "" {
-        return build_session_error_fail(state, BuildSessionError.EmptyProbeField{value: name})
+        return build_session_error_fail(state, BuildSessionError{kind: BuildSessionErrorKind.EmptyProbeField, first: name})
     }
     loop old in state.probes {
         if old.name == name {
-            return build_session_error_fail(state, BuildSessionError.DuplicateProbeName{value: name})
+            return build_session_error_fail(state, BuildSessionError{kind: BuildSessionErrorKind.DuplicateProbeName, first: name})
         }
     }
     ^code: ""
     if kind == "compile_check" {
         code = written_code ?? return build_session_fail(state, "compile_check requires source code")
         if code.trim() == "" {
-            return build_session_error_fail(state, BuildSessionError.EmptyProbeField{value: name})
+            return build_session_error_fail(state, BuildSessionError{kind: BuildSessionErrorKind.EmptyProbeField, first: name})
         }
     } else {
         if !build_session_contains_string([String]{"find_program", "find_folder", "pkg_config", "header"}, kind) {
@@ -1307,24 +1306,24 @@ build_session_add_probe: fn(state: ^BuildSessionState, args: [BuildSessionValue]
             }
         }
         if invalid {
-            return build_session_error_fail(state, BuildSessionError.EmptyProbeField{value: name})
+            return build_session_error_fail(state, BuildSessionError{kind: BuildSessionErrorKind.EmptyProbeField, first: name})
         }
     }
     if kind == "find_folder" && (value.contains("/") || value == "." || value == "..") {
         return build_session_fail(state, "probe `{name}` looks for a folder holding the file `{value}`; name the file alone, as `libc.a`")
     }
     ^toolchain: 0
-    if args.len() > 5 && args[5] != .Unit {
+    if args.len() > 5 && args[5].kind != .Unit {
         toolchain = build_session_handle(state, args[5], "BuildToolchain") ?? return build_session_fail(state, "probe toolchain does not belong to this build")
     }
     // All source probe constructors use ambient-record provenance without a
     // lock, so reproducible classification rejects these same values.
     if reproducibility == "reproducible" {
-        return build_session_error_fail(state, BuildSessionError.MissingLockedProvenance{value: name})
+        return build_session_error_fail(state, BuildSessionError{kind: BuildSessionErrorKind.MissingLockedProvenance, first: name})
     }
     id: state.probes.len()
     state.probes.push(BuildSessionProbe{name: name, kind: kind, value: value, code: code, reproducibility: reproducibility, toolchain: toolchain})
-    BuildSessionReply.Value{value: BuildSessionValue.Handle{type_name: "BuildProbe", session: state.id, id: id}}
+    BuildSessionReply{kind: BuildSessionReplyKind.Value, value: BuildSessionValue{kind: BuildSessionValueKind.Handle, text: "BuildProbe", number: state.id, extra: id}}
 }
 
 // `b.error(span, code, what, why, fix)`: a project rule's report, kept
@@ -1337,13 +1336,13 @@ build_session_project_error: fn(state: ^BuildSessionState, call: BuildSessionCal
     ^start: state.start
     ^end: state.end
     ^file: ""
-    if args[0] == {
-        .Span(first, last, written) -> {
-            start = first
-            end = last
-            file = written.copy()
+    if args[0].kind == {
+        .Span -> {
+            start = args[0].number
+            end = args[0].extra
+            file = args[0].text.copy()
         }
-        .Unit | .Text(_) | .Bool(_) | .Int(_) | .Char(_) | .Enum(_) | .List(_) | .Handle(_, _, _) -> return build_session_fail(state, "argument 1 must be SourceSpan")
+        .Unit | .Text | .Bool | .Int | .Char | .Enum | .List | .Handle -> return build_session_fail(state, "argument 1 must be SourceSpan")
     }
     code: build_session_text(args, 1) ?? return build_session_fail(state, "build rule code must be a string")
     what: build_session_text(args, 2) ?? return build_session_fail(state, "build rule what must be a string")
@@ -1357,14 +1356,14 @@ build_session_project_error: fn(state: ^BuildSessionState, call: BuildSessionCal
     if !reserved && (code.trim() == "" || what.trim() == "" || why.trim() == "" || fix.trim() == "") {
         refused: build_session_diag(state, "build rule errors require non-empty code, what, why, and fix")
         state.diagnostics.push(refused)
-        return BuildSessionReply.Value{value: BuildSessionValue.Unit}
+        return BuildSessionReply{kind: BuildSessionReplyKind.Value, value: BuildSessionValue{kind: BuildSessionValueKind.Unit}}
     }
     if reserved {
         state.diagnostics.push(BuildSessionDiagnostic{code: "E3530", what: "build rule code `{code}` is reserved", why: "codes beginning with E or W followed only by digits belong to the compiler", fix: "use a project prefix such as `ORG01`", start: start, end: end, file: file})
     } else {
         state.diagnostics.push(BuildSessionDiagnostic{code: code, what: what, why: why, fix: fix, start: start, end: end, file: file})
     }
-    BuildSessionReply.Value{value: BuildSessionValue.Unit}
+    BuildSessionReply{kind: BuildSessionReplyKind.Value, value: BuildSessionValue{kind: BuildSessionValueKind.Unit}}
 }
 
 build_session_contains_string: fn(values: [String], value: String) -> Bool {
@@ -1381,47 +1380,57 @@ build_session_append_unique: fn(values: ^[String], value: String) {
 // Build failures are values only for the checked BuildError constructors.
 // Parser/transport/gate failures remain diagnostics; never infer a variant by
 // parsing a diagnostic's display text.
-BuildSessionError: enum {
+BuildSessionErrorKind: enum {
     EmptyTargetName,
     EmptyActionName,
     EmptyToolchainName,
     EmptySigningIdentityName,
     EmptyProbeName,
-    DuplicateTargetName(value: String),
-    DuplicateActionName(value: String),
-    CompilerPackageDependencyMissing(package: String, dependency: String),
-    DuplicateToolchainName(value: String),
-    DuplicateSigningIdentityName(value: String),
-    DuplicateProbeName(value: String),
+    DuplicateTargetName,
+    DuplicateActionName,
+    CompilerPackageDependencyMissing,
+    DuplicateToolchainName,
+    DuplicateSigningIdentityName,
+    DuplicateProbeName,
     EmptyPath,
-    InvalidPath(value: String),
-    EmptyToolchainTriple(value: String),
-    EmptyIdentityField(value: String),
-    MissingLockedProvenance(value: String),
-    EmptyProbeField(value: String),
-    EmptyActionArgv(value: String),
-    StepWithoutOutputs(value: String),
-    DuplicateActionOutput(action: String, output: String),
-    DuplicateBuildOutput(output: String, first_action: String, second_action: String),
-    UnknownTarget(id: Int),
-    UnknownAction(id: Int),
-    UnknownToolchain(id: Int),
-    UnknownSigningIdentity(id: Int),
-    UnknownProbe(id: Int),
-    PolicyDenied(subject: String, allowed: Bool, reason: String, required_caps: [String]),
-    EmptyPluginField(value: String),
-    InvalidPluginDigest(value: String),
-    PackagedPlugin(value: String),
-    PluginVersionMismatch(plugin: String, expected: String, actual: String),
-    EmptyGeneratedModuleField(value: String),
-    InvalidGeneratedModulePath(value: String),
-    DuplicateGeneratedModuleName(value: String),
-    DuplicateGeneratedModulePath(value: String),
-    GeneratedModuleCycle(name: String, path: String),
-    TargetDependencyCycle(nodes: [String]),
-    ActionDependencyCycle(nodes: [String]),
-    GenerationWaitCycle(nodes: [String]),
-    GenerationRoundLimit(step: String, round: Int, chain: [String]),
+    InvalidPath,
+    EmptyToolchainTriple,
+    EmptyIdentityField,
+    MissingLockedProvenance,
+    EmptyProbeField,
+    EmptyActionArgv,
+    StepWithoutOutputs,
+    DuplicateActionOutput,
+    DuplicateBuildOutput,
+    UnknownTarget,
+    UnknownAction,
+    UnknownToolchain,
+    UnknownSigningIdentity,
+    UnknownProbe,
+    PolicyDenied,
+    EmptyPluginField,
+    InvalidPluginDigest,
+    PackagedPlugin,
+    PluginVersionMismatch,
+    EmptyGeneratedModuleField,
+    InvalidGeneratedModulePath,
+    DuplicateGeneratedModuleName,
+    DuplicateGeneratedModulePath,
+    GeneratedModuleCycle,
+    TargetDependencyCycle,
+    ActionDependencyCycle,
+    GenerationWaitCycle,
+    GenerationRoundLimit,
+}
+
+BuildSessionError: struct {
+    kind: BuildSessionErrorKind,
+    first: String{""},
+    second: String{""},
+    third: String{""},
+    number: Int{0},
+    flag: Bool{false},
+    list: [String]{[String]{}},
 }
 
 BuildSessionErrorField: struct {
@@ -1489,56 +1498,56 @@ build_session_error_cycle: fn(variant: String, kind: String, nodes: [String]) ->
 }
 
 build_session_error_projection: fn(error: BuildSessionError) -> BuildSessionErrorProjection {
-    if error == {
+    if error.kind == {
         .EmptyTargetName -> build_session_error_plain("EmptyTargetName")
         .EmptyActionName -> build_session_error_plain("EmptyActionName")
         .EmptyToolchainName -> build_session_error_plain("EmptyToolchainName")
         .EmptySigningIdentityName -> build_session_error_plain("EmptySigningIdentityName")
         .EmptyProbeName -> build_session_error_plain("EmptyProbeName")
         .EmptyPath -> build_session_error_plain("EmptyPath")
-        .DuplicateTargetName(value) -> build_session_error_one("DuplicateTargetName", value, "target name `{value}` is registered twice")
-        .DuplicateActionName(value) -> build_session_error_one("DuplicateActionName", value, "action name `{value}` is registered twice")
-        .DuplicateToolchainName(value) -> build_session_error_one("DuplicateToolchainName", value, "toolchain name `{value}` is registered twice")
-        .DuplicateSigningIdentityName(value) -> build_session_error_debug("DuplicateSigningIdentityName", value)
-        .DuplicateProbeName(value) -> build_session_error_one("DuplicateProbeName", value, "probe name `{value}` is registered twice")
-        .InvalidPath(value) -> build_session_error_one("InvalidPath", value, "build path `{value}` must be relative and stay inside the project")
-        .EmptyToolchainTriple(value) -> build_session_error_debug("EmptyToolchainTriple", value)
-        .EmptyIdentityField(value) -> build_session_error_debug("EmptyIdentityField", value)
-        .MissingLockedProvenance(value) -> build_session_error_debug("MissingLockedProvenance", value)
-        .EmptyProbeField(value) -> build_session_error_debug("EmptyProbeField", value)
-        .EmptyActionArgv(value) -> build_session_error_debug("EmptyActionArgv", value)
-        .StepWithoutOutputs(value) -> build_session_error_one("StepWithoutOutputs", value, "step `{value}` declares no output, and only declared outputs leave its sealed folder; pass one with `.output(path)` or declare one with `.writes(path)`")
-        .EmptyPluginField(value) -> build_session_error_debug("EmptyPluginField", value)
-        .InvalidPluginDigest(value) -> build_session_error_one("InvalidPluginDigest", value, "build plugin component digest is invalid: {value}")
-        .PackagedPlugin(value) -> build_session_error_one("PackagedPlugin", value, "packaged build plugin rejected: {value}")
-        .EmptyGeneratedModuleField(value) -> build_session_error_one("EmptyGeneratedModuleField", value, if value.trim() == "" { "`b.generate` needs a module name, and `\"\"` names no module" } else { "`b.generate(\"{value}\")` has no items, and a generated module holds at least one" })
-        .InvalidGeneratedModulePath(value) -> build_session_error_one("InvalidGeneratedModulePath", value, "generated module path `{value}` must be a `.jet` file inside `.jet/generated/`")
-        .DuplicateGeneratedModuleName(value) -> build_session_error_one("DuplicateGeneratedModuleName", value, "Jet.GenerationCycle: module `{value}` is generated twice")
-        .DuplicateGeneratedModulePath(value) -> build_session_error_one("DuplicateGeneratedModulePath", value, "Jet.GenerationCycle: path `{value}` is generated twice")
-        .UnknownTarget(id) -> build_session_error_id("UnknownTarget", "TargetId", id)
-        .UnknownAction(id) -> build_session_error_id("UnknownAction", "ActionId", id)
-        .UnknownToolchain(id) -> build_session_error_id("UnknownToolchain", "ToolchainId", id)
-        .UnknownSigningIdentity(id) -> build_session_error_id("UnknownSigningIdentity", "SigningIdentityId", id)
-        .UnknownProbe(id) -> build_session_error_id("UnknownProbe", "ProbeId", id)
-        .CompilerPackageDependencyMissing(package, dependency) -> ({variant: "CompilerPackageDependencyMissing", text: "compiler package `{package}` depends on missing package artifact `{dependency}`", fields: [BuildSessionErrorField]{build_session_error_field("package", package), build_session_error_field("dependency", dependency)}})
-        .DuplicateActionOutput(action, output) -> ({variant: "DuplicateActionOutput", text: "DuplicateActionOutput {{ action: {build_key_debug_text(action)}, output: {build_key_debug_text(output)} }}", fields: [BuildSessionErrorField]{build_session_error_field("action", action), build_session_error_field("output", output)}})
-        .DuplicateBuildOutput(output, first, second) -> ({variant: "DuplicateBuildOutput", text: "output `{output}` is owned by both `{first}` and `{second}`", fields: [BuildSessionErrorField]{build_session_error_field("output", output), build_session_error_field("first_action", first), build_session_error_field("second_action", second)}})
-        .PluginVersionMismatch(plugin, expected, actual) -> ({variant: "PluginVersionMismatch", text: "PluginVersionMismatch {{ plugin: {build_key_debug_text(plugin)}, expected: {build_key_debug_text(expected)}, actual: {build_key_debug_text(actual)} }}", fields: [BuildSessionErrorField]{build_session_error_field("plugin", plugin), build_session_error_field("expected", expected), build_session_error_field("actual", actual)}})
-        .GeneratedModuleCycle(name, path) -> ({variant: "GeneratedModuleCycle", text: "Jet.GenerationCycle: `{name}` and `{path}` have two producers", fields: [BuildSessionErrorField]{build_session_error_field("module", name), build_session_error_field("path", path)}})
-        .TargetDependencyCycle(nodes) -> build_session_error_cycle("TargetDependencyCycle", "target", nodes)
-        .ActionDependencyCycle(nodes) -> build_session_error_cycle("ActionDependencyCycle", "action", nodes)
-        .GenerationWaitCycle(nodes) -> {
-            chain: [loop node in nodes { "`{node}`" }]
-            return {variant: "GenerationWaitCycle", text: "Jet.GenerationCycle: {BUILD_SESSION_WAIT_CYCLE}: {chain.join(" -> ")}; each step reads Jet source the next one makes", fields: [BuildSessionErrorField]{{name: "nodes", value: build_session_error_texts(nodes)}}}
+        .DuplicateTargetName -> build_session_error_one("DuplicateTargetName", error.first, "target name `{error.first}` is registered twice")
+        .DuplicateActionName -> build_session_error_one("DuplicateActionName", error.first, "action name `{error.first}` is registered twice")
+        .DuplicateToolchainName -> build_session_error_one("DuplicateToolchainName", error.first, "toolchain name `{error.first}` is registered twice")
+        .DuplicateSigningIdentityName -> build_session_error_debug("DuplicateSigningIdentityName", error.first)
+        .DuplicateProbeName -> build_session_error_one("DuplicateProbeName", error.first, "probe name `{error.first}` is registered twice")
+        .InvalidPath -> build_session_error_one("InvalidPath", error.first, "build path `{error.first}` must be relative and stay inside the project")
+        .EmptyToolchainTriple -> build_session_error_debug("EmptyToolchainTriple", error.first)
+        .EmptyIdentityField -> build_session_error_debug("EmptyIdentityField", error.first)
+        .MissingLockedProvenance -> build_session_error_debug("MissingLockedProvenance", error.first)
+        .EmptyProbeField -> build_session_error_debug("EmptyProbeField", error.first)
+        .EmptyActionArgv -> build_session_error_debug("EmptyActionArgv", error.first)
+        .StepWithoutOutputs -> build_session_error_one("StepWithoutOutputs", error.first, "step `{error.first}` declares no output, and only declared outputs leave its sealed folder; pass one with `.output(path)` or declare one with `.writes(path)`")
+        .EmptyPluginField -> build_session_error_debug("EmptyPluginField", error.first)
+        .InvalidPluginDigest -> build_session_error_one("InvalidPluginDigest", error.first, "build plugin component digest is invalid: {error.first}")
+        .PackagedPlugin -> build_session_error_one("PackagedPlugin", error.first, "packaged build plugin rejected: {error.first}")
+        .EmptyGeneratedModuleField -> build_session_error_one("EmptyGeneratedModuleField", error.first, if error.first.trim() == "" { "`b.generate` needs a module name, and `\"\"` names no module" } else { "`b.generate(\"{error.first}\")` has no items, and a generated module holds at least one" })
+        .InvalidGeneratedModulePath -> build_session_error_one("InvalidGeneratedModulePath", error.first, "generated module path `{error.first}` must be a `.jet` file inside `.jet/generated/`")
+        .DuplicateGeneratedModuleName -> build_session_error_one("DuplicateGeneratedModuleName", error.first, "Jet.GenerationCycle: module `{error.first}` is generated twice")
+        .DuplicateGeneratedModulePath -> build_session_error_one("DuplicateGeneratedModulePath", error.first, "Jet.GenerationCycle: path `{error.first}` is generated twice")
+        .UnknownTarget -> build_session_error_id("UnknownTarget", "TargetId", error.number)
+        .UnknownAction -> build_session_error_id("UnknownAction", "ActionId", error.number)
+        .UnknownToolchain -> build_session_error_id("UnknownToolchain", "ToolchainId", error.number)
+        .UnknownSigningIdentity -> build_session_error_id("UnknownSigningIdentity", "SigningIdentityId", error.number)
+        .UnknownProbe -> build_session_error_id("UnknownProbe", "ProbeId", error.number)
+        .CompilerPackageDependencyMissing -> ({variant: "CompilerPackageDependencyMissing", text: "compiler package `{error.first}` depends on missing package artifact `{error.second}`", fields: [BuildSessionErrorField]{build_session_error_field("package", error.first), build_session_error_field("dependency", error.second)}})
+        .DuplicateActionOutput -> ({variant: "DuplicateActionOutput", text: "DuplicateActionOutput {{ action: {build_key_debug_text(error.first)}, output: {build_key_debug_text(error.second)} }}", fields: [BuildSessionErrorField]{build_session_error_field("action", error.first), build_session_error_field("output", error.second)}})
+        .DuplicateBuildOutput -> ({variant: "DuplicateBuildOutput", text: "output `{error.first}` is owned by both `{error.second}` and `{error.third}`", fields: [BuildSessionErrorField]{build_session_error_field("output", error.first), build_session_error_field("first_action", error.second), build_session_error_field("second_action", error.third)}})
+        .PluginVersionMismatch -> ({variant: "PluginVersionMismatch", text: "PluginVersionMismatch {{ plugin: {build_key_debug_text(error.first)}, expected: {build_key_debug_text(error.second)}, actual: {build_key_debug_text(error.third)} }}", fields: [BuildSessionErrorField]{build_session_error_field("plugin", error.first), build_session_error_field("expected", error.second), build_session_error_field("actual", error.third)}})
+        .GeneratedModuleCycle -> ({variant: "GeneratedModuleCycle", text: "Jet.GenerationCycle: `{error.first}` and `{error.second}` have two producers", fields: [BuildSessionErrorField]{build_session_error_field("module", error.first), build_session_error_field("path", error.second)}})
+        .TargetDependencyCycle -> build_session_error_cycle("TargetDependencyCycle", "target", error.list)
+        .ActionDependencyCycle -> build_session_error_cycle("ActionDependencyCycle", "action", error.list)
+        .GenerationWaitCycle -> {
+            chain: [loop node in error.list { "`{node}`" }]
+            return {variant: "GenerationWaitCycle", text: "Jet.GenerationCycle: {BUILD_SESSION_WAIT_CYCLE}: {chain.join(" -> ")}; each step reads Jet source the next one makes", fields: [BuildSessionErrorField]{{name: "nodes", value: build_session_error_texts(error.list)}}}
         }
-        .GenerationRoundLimit(step, round, chain) -> {
-            steps: [loop node in chain { "`{node}`" }]
-            return {variant: "GenerationRoundLimit", text: "Jet.GenerationRoundLimit: step `{step}` would generate in round {round}, past the limit of {BUILD_SESSION_GENERATION_ROUNDS}: {steps.join(" -> ")}, each reading what the one before made", fields: [BuildSessionErrorField]{build_session_error_field("step", step), {name: "round", value: "{round}"}, {name: "chain", value: build_session_error_texts(chain)}}}
+        .GenerationRoundLimit -> {
+            steps: [loop node in error.list { "`{node}`" }]
+            return {variant: "GenerationRoundLimit", text: "Jet.GenerationRoundLimit: step `{error.first}` would generate in round {error.number}, past the limit of {BUILD_SESSION_GENERATION_ROUNDS}: {steps.join(" -> ")}, each reading what the one before made", fields: [BuildSessionErrorField]{build_session_error_field("step", error.first), {name: "round", value: "{error.number}"}, {name: "chain", value: build_session_error_texts(error.list)}}}
         }
-        .PolicyDenied(subject, allowed, reason, caps) -> {
+        .PolicyDenied -> {
             // PolicyExplanation Debug is part of the reference failed value.
-            names: [loop cap in caps { build_session_cap_name(cap) }]
-            return {variant: "PolicyDenied", text: "PolicyDenied(PolicyExplanation {{ subject: {build_key_debug_text(subject)}, allowed: {allowed}, reason: {build_key_debug_text(reason)}, required_caps: [{names.join(", ")}] }})", fields: [BuildSessionErrorField]{build_session_error_field("subject", subject), {name: "allowed", value: "{allowed}"}, build_session_error_field("reason", reason), {name: "required_caps", value: build_session_error_texts(names)}}}
+            names: [loop cap in error.list { build_session_cap_name(cap) }]
+            return {variant: "PolicyDenied", text: "PolicyDenied(PolicyExplanation {{ subject: {build_key_debug_text(error.first)}, allowed: {error.flag}, reason: {build_key_debug_text(error.second)}, required_caps: [{names.join(", ")}] }})", fields: [BuildSessionErrorField]{build_session_error_field("subject", error.first), {name: "allowed", value: "{error.flag}"}, build_session_error_field("reason", error.second), {name: "required_caps", value: build_session_error_texts(names)}}}
         }
     }
 }
@@ -1548,7 +1557,7 @@ build_session_error_diag: fn(state: BuildSessionState, error: BuildSessionError)
     ^diagnostic: build_session_diag(state, projection.text)
     // A path that leaves the project: a step that wrote or read it would
     // reach past what the build owns, so nothing of the plan runs.
-    if error == .InvalidPath(_) {
+    if error.kind == .InvalidPath {
         diagnostic.why = "a build reads and writes only inside its own project, so it never touches another project's files and builds the same wherever the project is"
         diagnostic.fix = "name the path relative to the package folder, with no leading `/` and no `..`"
     }
@@ -1557,5 +1566,5 @@ build_session_error_diag: fn(state: BuildSessionState, error: BuildSessionError)
 }
 
 build_session_error_fail: fn(state: BuildSessionState, error: BuildSessionError) -> BuildSessionReply {
-    return BuildSessionReply.Failure{error: build_session_error_diag(state, error)}
+    return BuildSessionReply{kind: BuildSessionReplyKind.Failure, error: Val(build_session_error_diag(state, error))}
 }

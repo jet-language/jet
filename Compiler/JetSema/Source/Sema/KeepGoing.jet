@@ -35,7 +35,7 @@ use jet_foundation.[
 // pending codec body is (SemaComptimeFunctionSource.tables_own). Before the
 // flip a node reads the same from either tables, so the check reads the
 // module's; the flip's read pass hands this delta to the check.
-sema_keep_going_stub: fn(tables: ASTTables, func: Func, owner_id: SymbolID, function_kind: TFuncKind, raw_protocol_return: Bool, environment: ^SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, host_hooks: SemaHostHookAccess?) -> SemaFunctionResult? {
+sema_keep_going_stub: fn(tables: ASTTables, func: Func, owner_id: SymbolID, function_kind: TFuncKind, raw_protocol_return: Bool, environment: ^SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, host_hooks: SemaHostServices) -> SemaFunctionResult? {
     ^stub: func
     stub.pre = [ContractClause]{}
     stub.post = [ContractClause]{}
@@ -208,7 +208,7 @@ sema_keep_going_registered_stub_source: fn(tables: ^ASTTables, declaration: Func
 }
 
 // The trap's `todo` is in its own delta, as sema_keep_going_stub's is.
-sema_keep_going_registered_stub: fn(tables: ASTTables, declaration: Func, memory_plan: SemaFunctionMemoryPlan, memory_position: Int?, owner_id: SymbolID, function_kind: TFuncKind, raw_protocol_return: Bool, environment: ^SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, host_hooks: SemaHostHookAccess?) -> SemaFunctionResult? {
+sema_keep_going_registered_stub: fn(tables: ASTTables, declaration: Func, memory_plan: SemaFunctionMemoryPlan, memory_position: Int?, owner_id: SymbolID, function_kind: TFuncKind, raw_protocol_return: Bool, environment: ^SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, host_hooks: SemaHostServices) -> SemaFunctionResult? {
     ^built: ast_tables_over(tables)
     stub: sema_keep_going_registered_stub_source(^built, declaration, memory_plan, memory_position)
     ^discarded_diagnostics: [Diagnostic]{}
@@ -220,7 +220,7 @@ sema_keep_going_registered_stub: fn(tables: ASTTables, declaration: Func, memory
     Val(checked)
 }
 
-sema_check_registered_method_stub: fn(tables: ASTTables, declaration: Func, memory_plan: SemaFunctionMemoryPlan, owner_id: SymbolID, function_kind: TFuncKind, raw_protocol_return: Bool, environment: ^SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, host_hooks: SemaHostHookAccess?) -> SemaFunctionResult? {
+sema_check_registered_method_stub: fn(tables: ASTTables, declaration: Func, memory_plan: SemaFunctionMemoryPlan, owner_id: SymbolID, function_kind: TFuncKind, raw_protocol_return: Bool, environment: ^SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, host_hooks: SemaHostServices) -> SemaFunctionResult? {
     // copy: `previous_location` restores scopes.location_function after the stub check overwrites
     // it. Jet has no exchange on a field of the write-borrowed table.
     previous_location: scopes.location_function.copy()
@@ -263,8 +263,9 @@ sema_keep_going_stop_packet: fn(graph: SemaRegistrationGraph, module_index: Int,
     ^label: "item"
     ^job_index: 0
     ^function_key: ""
-    if claim.job == {
-        .TopLevel(item_index) -> {
+    if claim.job.kind == {
+        .TopLevel -> {
+            item_index: claim.job.owner
             job_index = item_index
             if item_index >= 0 && item_index < graph.modules[module_index].program.items.len() {
                 if graph.modules[module_index].program.items[item_index] == .Func(func) {
@@ -274,16 +275,16 @@ sema_keep_going_stop_packet: fn(graph: SemaRegistrationGraph, module_index: Int,
                 }
             }
         }
-        .NominalMethod(ordinal, owner, row) -> {
-            job_index = ordinal
-            method: graph.modules[module_index].nominals[owner].methods[row]
+        .NominalMethod -> {
+            job_index = claim.job.ordinal
+            method: graph.modules[module_index].nominals[claim.job.owner].methods[claim.job.method_index]
             span = method.declaration.span
             label = "method `{method.symbol.name}`"
             function_key = symbol_table_key(graph.symbols, method.symbol.id)
         }
-        .ImplMethod(ordinal, owner, row) -> {
-            job_index = ordinal
-            method: graph.modules[module_index].impls[owner].methods[row]
+        .ImplMethod -> {
+            job_index = claim.job.ordinal
+            method: graph.modules[module_index].impls[claim.job.owner].methods[claim.job.method_index]
             span = method.declaration.span
             label = "method `{method.symbol.name}`"
             function_key = symbol_table_key(graph.symbols, method.symbol.id)

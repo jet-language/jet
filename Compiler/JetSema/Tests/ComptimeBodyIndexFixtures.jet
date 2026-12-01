@@ -7,7 +7,8 @@ use {
         SemaComptimeBodyPlace,
         SemaComptimeBodyValue,
         SemaComptimeBodyValues,
-        SemaComptimeBodyWork,
+        SemaComptimeBodyWorkChannel,
+        SemaComptimeBodyWorkEvent,
         SemaComptimeFunctionResult,
         SemaComptimeItemKind,
         SemaComptimeItemValue,
@@ -36,11 +37,13 @@ use {
         sema_comptime_body_source_append,
         sema_comptime_body_sources_truncate,
         sema_comptime_body_value_find,
+        sema_comptime_body_value_find_in,
         sema_comptime_body_values_append_items,
         sema_comptime_body_values_dsl_view,
         sema_comptime_body_values_freeze,
         sema_comptime_body_values_replace,
         sema_comptime_body_values_truncate,
+        sema_comptime_body_work_snapshot,
         sema_comptime_environment,
         sema_comptime_environment_tables,
         sema_comptime_graph_apply_values,
@@ -90,13 +93,11 @@ body_index_require: fn(ok: Bool, message: String) {
 
 // The rows a body-value view sees, rendered as the canonical ordered list.
 body_index_values_debug: fn(values: SemaComptimeBodyValues) -> String {
-    if values.length == 0 { return "{[SemaComptimeBodyValue]{}:Debug}" }
-    facts: values.facts ?? return "{[SemaComptimeBodyValue]{}:Debug}"
-    permit: facts.guard_read()
-    if values.length < permit.value.values.len() {
-        return "{permit.value.values[0..<values.length]:Debug}"
+    if values.length == 0 || values.facts.len() == 0 { return "{[SemaComptimeBodyValue]{}:Debug}" }
+    if values.length < values.facts[0].values.len() {
+        return "{values.facts[0].values[0..<values.length]:Debug}"
     }
-    "{permit.value.values:Debug}"
+    "{values.facts[0].values:Debug}"
 }
 
 // The fixture's module identities, interned in one fixed order: every table
@@ -158,9 +159,8 @@ body_index_linear_value: fn(values: [SemaComptimeBodyValue], length: Int, module
 body_index_query: fn(context: SemaCheckContext, module_identity: String, function_key: String, source: Span, site: Span) {
     actual: sema_comptime_body_value_find(context, body_index_module(module_identity), function_key, source, site)
     ^expected: SemaComptimeBodyValue?{None}
-    if context.comptime_body_values.facts == .Val(facts) {
-        permit: facts.guard_read()
-        expected = body_index_linear_value(permit.value.values, context.comptime_body_values.length, module_identity, function_key, source, site)
+    if context.comptime_body_values.facts.len() > 0 {
+        expected = body_index_linear_value(context.comptime_body_values.facts[0].values, context.comptime_body_values.length, module_identity, function_key, source, site)
     }
     body_index_require(actual == expected, "indexed value query matches the original first/second-match rule")
 }
@@ -216,9 +216,8 @@ body_index_identity_and_lifecycle: fn() {
         body_index_value("mod.one", "function.one", source, Span{start: 3, end: 8}, 7),
     }
     sema_comptime_body_values_replace(^context, variants.copy())
-    if context.comptime_body_values.facts == .Val(facts) {
-        permit: facts.guard_read()
-        body_index_require(permit.value.first_rows.len() == 2, "module identity is indexed separately from the canonical key")
+    if context.comptime_body_values.facts.len() > 0 {
+        body_index_require(context.comptime_body_values.facts[0].first_rows.len() == 2, "module identity is indexed separately from the canonical key")
     } else { panic("the nonempty value publication has no facts") }
     body_index_query(context, "mod.one", "function.one", source, site)
     body_index_query(context, "mod.two", "function.one", source, site)
@@ -239,9 +238,8 @@ body_index_identity_and_lifecycle: fn() {
     body_index_query(context, "mod.one", "function.one", source, site)
     sema_comptime_body_values_truncate(^context, 1)
     body_index_require(sema_comptime_body_value_find(context, body_index_module("mod.one"), "function.one", source, site) == Val((repeated)), "truncating the second match restores uniqueness")
-    if context.comptime_body_values.facts == .Val(facts) {
-        permit: facts.guard_read()
-        body_index_require(permit.value.values.len() == 3 && permit.value.indexed_rows == 3, "prefix truncation neither removes published rows nor rebuilds their immutable index")
+    if context.comptime_body_values.facts.len() > 0 {
+        body_index_require(context.comptime_body_values.facts[0].values.len() == 3 && context.comptime_body_values.facts[0].indexed_rows == 3, "prefix truncation neither removes published rows nor rebuilds their immutable index")
     } else { panic("truncation lost the published facts") }
     changed_value: body_index_value("mod.one", "function.one", source, site, 99)
     sema_comptime_body_values_replace(^context, [SemaComptimeBodyValue]{repeated, changed_value})
@@ -353,18 +351,16 @@ body_index_shared_read: fn(values: SemaComptimeBodyValues, size: Int) -> Int {
 body_index_shared_size: fn(size: Int) {
     rows: [loop index in 0..<size { body_index_value("shared.module", "shared.function", Span{start: index * 4, end: index * 4 + 2}, Span{start: index * 4 + 2, end: index * 4 + 3}, index) }]
     ^context: sema_check_context_init()
-    work: Shared{SemaComptimeBodyWork{}}
-    context.comptime_body_values = sema_comptime_body_values_freeze(rows, Val(work.copy()), true)
+    { sender: work_tx, receiver: work_rx }: channel<SemaComptimeBodyWorkEvent>()
+    work: SemaComptimeBodyWorkChannel{tx: Val(work_tx), rx: Val(work_rx)}
+    context.comptime_body_values = sema_comptime_body_values_freeze(rows, work, true)
     publication: context.comptime_body_values.copy()
     ^child: sema_check_context_snapshot(context)
     sema_comptime_body_values_truncate(^child, 0)
     body_index_require(context.comptime_body_values.length == size && child.comptime_body_values.length == 0, "fork truncation changes only its own visible prefix")
-    if publication.facts == .Val(facts) {
-        if child.comptime_body_values.facts == .Val(child_facts) {
-            body_index_require(facts.same(child_facts), "snapshot and truncation retain exactly the original fact cell")
-        } else { panic("snapshot lost the published facts") }
-        permit: facts.guard_read()
-        body_index_require(permit.value.values.len() == size && permit.value.indexed_rows == size, "N/2N/4N publication visits each canonical value exactly once; forks do not rebuild it")
+    if publication.facts.len() > 0 {
+        body_index_require(child.comptime_body_values.facts.len() == 1 && child.comptime_body_values.facts[0].values.len() == size && child.comptime_body_values.facts[0].indexed_rows == size, "snapshot and truncation keep the indexed facts without rebuilding")
+        body_index_require(publication.facts[0].values.len() == size && publication.facts[0].indexed_rows == size, "N/2N/4N publication visits each canonical value exactly once; forks do not rebuild it")
     } else { panic("scaled publication has no facts") }
     task.group body_index_reads {
         first: task body_index_shared_read(publication, size)
@@ -375,10 +371,10 @@ body_index_shared_size: fn(size: Int) {
         body_index_require(main_reads == size && first_reads == size && second_reads == size, "three readers complete every indexed query")
     }
     body_index_require(body_index_shared_read(context.comptime_body_values, size) == size, "parallel readers leave the parent publication unchanged")
-    permit: work.guard_read()
-    body_index_require(permit.value.publications == 1 && permit.value.index_builds == 1 && permit.value.indexed_rows == size, "actual N/2N/4N index work is one publication and one row visit per input")
-    body_index_require(permit.value.queries == size * 4 && permit.value.module_probes == size * 4 && permit.value.first_row_probes == size * 4 && permit.value.second_row_probes == size * 4 && permit.value.owned_rows_returned == size * 4, "numeric work counters include every concurrent/parent read without per-query filesystem writes")
-    body_index_require(permit.value.context_value_snapshots == 1, "fork work is counted once without copying or indexing the publication")
+    totals: sema_comptime_body_work_snapshot(work)
+    body_index_require(totals.publications == 1 && totals.index_builds == 1 && totals.indexed_rows == size, "actual N/2N/4N index work is one publication and one row visit per input")
+    body_index_require(totals.queries == size * 4 && totals.module_probes == size * 4 && totals.first_row_probes == size * 4 && totals.second_row_probes == size * 4 && totals.owned_rows_returned == size * 4, "numeric work counters include every concurrent/parent read without per-query filesystem writes")
+    body_index_require(totals.context_value_snapshots == 1, "fork work is counted once without copying or indexing the publication")
 }
 
 body_index_duplicate_prefixes: fn() {
@@ -387,13 +383,14 @@ body_index_duplicate_prefixes: fn() {
     repeated: body_index_value("prefix.module", "prefix.function", source, site, 7)
     ^context: sema_check_context_init()
     sema_comptime_body_values_replace(^context, [SemaComptimeBodyValue]{repeated, repeated, repeated})
+    ^env: body_index_environment("prefix.module", "prefix.jet")
+    env.comptime_body_publication = context.comptime_body_values.copy()
     loop length in 0..<4 {
         ^child: sema_check_context_snapshot(context)
         sema_comptime_body_values_truncate(^child, length)
-        actual: sema_comptime_body_value_find(child, body_index_module("prefix.module"), "prefix.function", source, site)
+        actual: sema_comptime_body_value_find_in(child, env, body_index_module("prefix.module"), "prefix.function", source, site)
         expected: if length == 1 { Val(repeated) } else { None }
         body_index_require(actual == expected, "duplicate prefix 0/1/2/3 is absent/unique/ambiguous/ambiguous")
-        body_index_query(child, "prefix.module", "prefix.function", source, site)
     }
     body_index_require(context.comptime_body_values.length == 3, "prefix forks leave the parent publication visible")
 }
@@ -422,13 +419,13 @@ body_index_publication_lifecycle: fn() {
     item_view: sema_comptime_body_values_dsl_view(environment.comptime_body_publication)
     body_index_require(sema_scope_environment_enter_comptime_module(^environment, program, body_index_module("mod.one"), item_view), "an item check retargets the registered module")
     ^context: sema_check_context_init()
-    context.comptime_body_values = environment.comptime_body_values.copy()
-    body_index_require(sema_comptime_body_value_find(context, body_index_module("mod.one"), "function.one", span, site) == None, "an item check sees no body site's value, only DSL rows")
+    context.comptime_body_values = environment.comptime_body_values
+    body_index_require(sema_comptime_body_value_find_in(context, environment, body_index_module("mod.one"), "function.one", span, site) == None, "an item check sees no body site's value, only DSL rows")
     body_index_require(environment.comptime_body_values.dsl_only && environment.comptime_body_values.length == environment.comptime_body_publication.length, "a DSL view keeps the publication's rows and narrows only what it reads")
     full: environment.comptime_body_publication.copy()
     body_index_require(sema_scope_environment_enter_comptime_module(^environment, program, body_index_module("mod.one"), full), "the next function restores the publication")
     context.comptime_body_values = environment.comptime_body_values.copy()
-    body_index_require(sema_comptime_body_value_find(context, body_index_module("mod.one"), "function.one", span, site) == Val((first)), "empty item reset cannot erase a published function value")
+    body_index_require(sema_comptime_body_value_find_in(context, environment, body_index_module("mod.one"), "function.one", span, site) == Val((first)), "empty item reset cannot erase a published function value")
     body_index_require(body_index_values_debug(environment.comptime_body_values) == "{[SemaComptimeBodyValue]{first}:Debug}", "a full selected view sees ordered row contents, not the Shared cell")
     prior: environment.comptime_body_publication.copy()
     next_site: Span{start: 30, end: 31}
@@ -437,15 +434,13 @@ body_index_publication_lifecycle: fn() {
     jet_driver_comptime_apply_landed(^environment, ^program, ^available, sites, [SemaComptimeItemValue]{initial, landed}, 1, ^trail, None)
     body_index_require(environment.comptime_body_values.length == 1 && environment.comptime_body_publication.length == 2 && prior.length == 1, "append preserves the old selected view and old captured prefix")
     body_index_require(body_index_values_debug(prior) == "{[SemaComptimeBodyValue]{first}:Debug}", "an older prefix cannot see later appended rows")
-    if prior.facts == .Val(old_facts) {
-        if environment.comptime_body_publication.facts == .Val(new_facts) {
-            body_index_require(old_facts.same(new_facts), "append retains the single authenticated facts owner")
-        } else { panic("append lost its facts owner") }
-    } else { panic("the old prefix lost its facts owner") }
+    if prior.facts.len() > 0 && environment.comptime_body_publication.facts.len() > 0 {
+        body_index_require(prior.facts[0].values.len() == 1 && environment.comptime_body_publication.facts[0].values.len() == 2, "append grows the publication's owned facts in place")
+    } else { panic("publication lost its owned facts") }
     next_full: environment.comptime_body_publication.copy()
     body_index_require(sema_scope_environment_enter_comptime_module(^environment, program, body_index_module("mod.one"), next_full), "the next function selects the new publication")
     context.comptime_body_values = environment.comptime_body_values.copy()
-    body_index_require(sema_comptime_body_value_find(context, body_index_module("mod.one"), "function.one", span, site) == Val((first)) && sema_comptime_body_value_find(context, body_index_module("mod.one"), "function.one", span, next_site) == Val((second)), "the new function sees the entire ordered updated publication")
+    body_index_require(sema_comptime_body_value_find_in(context, environment, body_index_module("mod.one"), "function.one", span, site) == Val((first)) && sema_comptime_body_value_find_in(context, environment, body_index_module("mod.one"), "function.one", span, next_site) == Val((second)), "the new function sees the entire ordered updated publication")
     body_index_require(body_index_values_debug(environment.comptime_body_values) == "{[SemaComptimeBodyValue]{first, second}:Debug}", "the next full view sees the newly published row order")
     nonbody: body_index_item(second, SemaComptimeItemKind.MarkerArgument)
     jet_driver_comptime_apply_landed(^environment, ^program, ^available, sites, [SemaComptimeItemValue]{initial, landed, nonbody}, 2, ^trail, None)
@@ -463,10 +458,10 @@ body_index_publication_lifecycle: fn() {
     body_index_require(environment.comptime_body_publication.item_frontier == 5 && environment.comptime_body_publication.length == 4, "a DSL batch publishes its row")
     dsl_view: sema_comptime_body_values_dsl_view(environment.comptime_body_publication)
     body_index_require(sema_scope_environment_enter_comptime_module(^environment, program, body_index_module("mod.one"), dsl_view), "the next item check selects the DSL view")
-    context.comptime_body_values = environment.comptime_body_values.copy()
-    dsl_found: sema_comptime_body_value_find(context, body_index_module("mod.one"), dsl_key, span, site) ?? panic("ComptimeBodyIndexFixtures: an item check reads a landed DSL row")
+    context.comptime_body_values = environment.comptime_body_values
+    dsl_found: sema_comptime_body_value_find_in(context, environment, body_index_module("mod.one"), dsl_key, span, site) ?? panic("ComptimeBodyIndexFixtures: an item check reads a landed DSL row")
     body_index_require(dsl_found.dsl && dsl_found.value == dsl_row.value, "the DSL row an item check reads is the landed one")
-    body_index_require(sema_comptime_body_value_find(context, body_index_module("mod.one"), "function.one", span, next_site) == None, "an item check still sees no body site's value beside a DSL row")
+    body_index_require(sema_comptime_body_value_find_in(context, environment, body_index_module("mod.one"), "function.one", span, next_site) == None, "an item check still sees no body site's value beside a DSL row")
 }
 
 body_index_item: fn(value: SemaComptimeBodyValue, kind: SemaComptimeItemKind) -> SemaComptimeItemValue {
@@ -517,8 +512,9 @@ body_index_append_prefixes: fn() {
 }
 
 body_index_append_size: fn(size: Int) {
-    work: Shared{SemaComptimeBodyWork{}}
-    ^publication: SemaComptimeBodyValues{work: Val(work.copy())}
+    { sender: work_tx, receiver: work_rx }: channel<SemaComptimeBodyWorkEvent>()
+    work: SemaComptimeBodyWorkChannel{tx: Val(work_tx), rx: Val(work_rx)}
+    ^publication: SemaComptimeBodyValues{work: work}
     ^items: [SemaComptimeItemValue]{}
     loop index in 0..<size {
         from: items.len()
@@ -528,8 +524,8 @@ body_index_append_size: fn(size: Int) {
         sema_comptime_body_values_append_items(^publication, items, from)
     }
     body_index_require(publication.length == size, "mixed item rows project only authentic body values")
-    permit: work.guard_read()
-    body_index_require(permit.value.publications == size && permit.value.publication_rows == size && permit.value.index_builds == 1 && permit.value.indexed_rows == size, "N/2N/4N growing publications project and index N rows, never the sum of earlier prefixes")
+    totals: sema_comptime_body_work_snapshot(work)
+    body_index_require(totals.publications == size && totals.publication_rows == size && totals.index_builds == 1 && totals.indexed_rows == size, "N/2N/4N growing publications project and index N rows, never the sum of earlier prefixes")
 }
 
 body_index_constant_graph: fn(sources: [String]) -> SemaRegistrationGraph Err! {
@@ -623,7 +619,7 @@ run: fn() -> Int {
     // Verify full sema finalization stages `big`, `lit`, and `wrapped` (whose
     // pure `String.repeat` omits empty effect call_facts) and leaves `plain`/`list` unstaged.
     graph: body_index_constant_graph([String]{source})!
-    hooks: Shared{SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable}}
+    hooks: SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable}
     ^stage: sema_collect_comptime_declarations(graph, [SemaRegistrationPackagePolicy]{}, compiler_threads_single(), None) !! panic("declaration check failed: {err}")
     declared: stage.graph.move()
     stage.graph = None
@@ -663,7 +659,7 @@ run: fn() -> Int {
 }
 `
     graph: body_index_constant_graph([String]{source})!
-    hooks: Shared{SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable}}
+    hooks: SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable}
     ^stage: sema_collect_comptime_declarations(graph, [SemaRegistrationPackagePolicy]{}, compiler_threads_single(), None) !! panic("declaration check failed: {err}")
     declared: stage.graph.move()
     stage.graph = None

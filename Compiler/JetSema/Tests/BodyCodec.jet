@@ -11,6 +11,7 @@ use {
         SEMA_CORE_BODIES_HEADER,
         SEMA_CORE_BODIES_OFFSET_BYTES,
         SemaBodyJob,
+        SemaBodyJobKind,
         SemaBuildFacts,
         SemaCallSiteFact,
         SemaComptimeBodySource,
@@ -18,6 +19,7 @@ use {
         SemaComptimeItemValue,
         SemaComptimeRequest,
         SemaCopyEvent,
+        SemaCoreBodiesCache,
         SemaCoreBody,
         SemaCoreBodyRecord,
         SemaCoreCaptures,
@@ -58,7 +60,6 @@ use {
         sema_finalize_graph,
         sema_graph_trail_init,
         sema_has_error_since,
-        sema_host_hook_access,
         sema_registration_prepare_graph,
     ]
     jet_parser.[parse_source]
@@ -183,16 +184,17 @@ body_codec_source: fn() -> String {
 // so the compiler-owned nominals registration puts in the entry live there.
 // The result keeps its registration graph, whose interner names the types
 // of its function checks.
-body_codec_check: fn(failures: ^[String], package: String, hooks: Shared<SemaRegistrationHostHooks>, core: Bool{false}, extra: String{""}, own_entry: Bool{false}) -> SemaGraphResult? Err! {
-    finalized: (body_codec_finalized(^failures, package, hooks, core, extra, own_entry) !! None) ?? return None
+body_codec_check: fn(failures: ^[String], package: String, hooks: SemaRegistrationHostHooks, core: Bool{false}, extra: String{""}, own_entry: Bool{false}) -> SemaGraphResult? Err! {
+    ^core_cache: SemaCoreBodiesCache{}
+    finalized: (body_codec_finalized(^failures, package, hooks, ^core_cache, core, extra, own_entry) !! None) ?? return None
     Val(finalized.result.move())
 }
 
 // body_codec_check with the registration graph its finalization checked
 // against.
-body_codec_finalized: fn(failures: ^[String], package: String, hooks: Shared<SemaRegistrationHostHooks>, core: Bool, extra: String, own_entry: Bool) -> SemaFinalized? Err! {
+body_codec_finalized: fn(failures: ^[String], package: String, hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache, core: Bool, extra: String, own_entry: Bool) -> SemaFinalized? Err! {
     threads: compiler_threads_single()
-    loading: hooks.guard_read().value.core_bodies != None
+    loading: hooks.core_bodies != None
     ^stage: (body_codec_declared(^failures, package, core, loading, extra, own_entry) !! None) ?? return None
     declared: stage.graph.move()
     stage.graph = None
@@ -201,7 +203,7 @@ body_codec_finalized: fn(failures: ^[String], package: String, hooks: Shared<Sem
         return None
     }
     ^trail: sema_graph_trail_init()
-    checked: sema_finalize_graph(graph, ^trail, stage, [SemaComptimeItemValue]{}, [SemaComptimeFunctionResult]{}, hooks, threads, true, None)!
+    checked: sema_finalize_graph(graph, ^trail, stage, [SemaComptimeItemValue]{}, [SemaComptimeFunctionResult]{}, hooks, ^core_cache, threads, true, None)!
     if !checked.result.complete {
         failures.push("checking failed {checked.result.diagnostics:Debug}")
         return None
@@ -255,8 +257,8 @@ body_codec_modules: fn(failures: ^[String]) -> [SemaGraphModuleResult] {
 }
 
 // Host hooks with no callbacks and no bodies file.
-body_codec_hooks: fn() -> Shared<SemaRegistrationHostHooks> {
-    Shared{SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable}}
+body_codec_hooks: fn() -> SemaRegistrationHostHooks {
+    SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable}
 }
 
 // The checked functions of body_codec_source(), every module's.
@@ -270,7 +272,7 @@ body_codec_functions: fn(failures: ^[String]) -> [FnBody] {
 
 // A method input with a value in every field.
 body_codec_method_input: fn() -> SemaMethodInput {
-    SemaMethodInput{job: SemaBodyJob.NominalMethod{ordinal: 1, nominal_index: 0, method_index: 2}, memory_position: Val(3), diagnostics: [Diagnostic]{}, generic_params: [TGenericParam]{}, normalized_owner_type: Type.Int, function_kind: TFuncKind.TopLevel, memory_found: true, memory_complete: true, owner_generic_complete: true}
+    SemaMethodInput{job: SemaBodyJob{kind: SemaBodyJobKind.NominalMethod, ordinal: 1, owner: 0, method_index: 2}, memory_position: Val(3), diagnostics: [Diagnostic]{}, generic_params: [TGenericParam]{}, normalized_owner_type: Type.Int, function_kind: TFuncKind.TopLevel, memory_found: true, memory_complete: true, owner_generic_complete: true}
 }
 
 // One packet per checked function of body_codec_source(), with its compute
@@ -654,10 +656,10 @@ body_codec_type_id: fn(handle: Int) -> TComptimeValue {
     ^failures: [String]{}
     captured: (body_codec_check(^failures, "core", body_codec_hooks(), true, ranked) !! None) ?? panic("BodyCodec could not check module `main`:\n{failures.join("\n")}")
     bodies: sema_core_bodies_read(body_codec_file(captured.core_bodies.move())) ?? panic("BodyCodec: the bodies file does not read back")
-    hooks: Shared{SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable, core_bodies: Val(bodies)}}
-    ^_: body_codec_check(^failures, "core", hooks, true, ranked, own_entry: true) !! panic("BodyCodec could not load module `main`:\n{failures.join("\n")}")
-    permit: hooks.guard_read()
-    if name_find(sema_core_bodies_loaded_keys(permit.value.core_bodies, permit.value.core_bodies_loaded), "function:<corelib>/body-codec.rank") == None {
+    hooks: SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable, core_bodies: Val(bodies)}
+    ^core_cache: SemaCoreBodiesCache{}
+    ^_: body_codec_finalized(^failures, "core", hooks, ^core_cache, true, ranked, true) !! panic("BodyCodec could not load module `main`:\n{failures.join("\n")}")
+    if name_find(sema_core_bodies_loaded_keys(hooks.core_bodies, core_cache.loaded), "function:<corelib>/body-codec.rank") == None {
         panic("BodyCodec: `rank`, which names `Ordering`, was checked from text in a compile with another entry")
     }
 }
@@ -734,7 +736,8 @@ body_codec_types_spelled: fn(rendering: String, interner: Interner) -> String {
 // record is the compile's one census row (sema_core_bodies_unread).
 body_codec_load: fn(package: String, core: Bool, through_file: Bool{false}, refused: Bool{false}) {
     ^failures: [String]{}
-    captured_run: (body_codec_finalized(^failures, package, body_codec_hooks(), core, "", false) !! None) ?? panic("BodyCodec could not check module `main`:\n{failures.join("\n")}")
+    ^capture_cache: SemaCoreBodiesCache{}
+    captured_run: (body_codec_finalized(^failures, package, body_codec_hooks(), ^capture_cache, core, "", false) !! None) ?? panic("BodyCodec could not check module `main`:\n{failures.join("\n")}")
     captured: captured_run.result.move()
     ^bodies: sema_core_bodies_read(body_codec_file(captured.core_bodies.move())) ?? panic("BodyCodec: the bodies file does not read back")
     count: bodies.head.count
@@ -761,22 +764,21 @@ body_codec_load: fn(package: String, core: Bool, through_file: Bool{false}, refu
             bodies.bytes[index] = U8{0}
         }
     }
-    hooks: Shared{SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable, core_bodies: Val(bodies)}}
+    ^hooks: SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable, core_bodies: Val(bodies)}
     if through_file {
-        edit: hooks.guard_edit()
-        edit.value.core_bodies_records = Val(BodyCodecRecords{bytes: file.move(), refused: refused_at})
+        hooks.core_bodies_records = Val(BodyCodecRecords{bytes: file.move(), refused: refused_at})
     }
-    loaded_run: (body_codec_finalized(^failures, package, hooks, core, "", false) !! None) ?? panic("BodyCodec could not load module `main`:\n{failures.join("\n")}")
+    ^load_cache: SemaCoreBodiesCache{}
+    loaded_run: (body_codec_finalized(^failures, package, hooks, ^load_cache, core, "", false) !! None) ?? panic("BodyCodec could not load module `main`:\n{failures.join("\n")}")
     loaded: loaded_run.result.move()
-    census: sema_core_bodies_unread(loaded_run.graph, sema_host_hook_access(hooks))
+    census: sema_core_bodies_unread(loaded_run.graph, load_cache)
     expected_census: if refused { [String]{"record {refused_position} of the Core bodies file does not read from the host's file"} } else { [String]{} }
     if census != expected_census {
         failures.push("the census of records that do not read is {census:Debug}")
     }
-    permit: hooks.guard_read()
     ^loaded_count: 0
-    loaded_keys: sema_core_bodies_loaded_keys(permit.value.core_bodies, permit.value.core_bodies_loaded)
-    loop marked in permit.value.core_bodies_loaded {
+    loaded_keys: sema_core_bodies_loaded_keys(hooks.core_bodies, load_cache.loaded)
+    loop marked in load_cache.loaded {
         if marked { loaded_count += 1 }
     }
     expected_count: if refused { count - 1 } else { count }
@@ -893,12 +895,12 @@ BODY_CODEC_AHEAD_RUNS: 160
     loop _ in first..<bodies.bytes.len() { blank.push(U8{0}) }
     ^lent: SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable}
     lent.core_bodies = Val(bodies.move())
-    body_codec_ahead(^failures, graph, ^lent, loads, total, "from the lent file")!
+    body_codec_ahead(^failures, graph, lent, loads, total, "from the lent file")!
     file: lent.core_bodies.move() ?? panic("BodyCodec: the read-ahead lost its lent file")
     ^host: SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable}
     host.core_bodies = Val(sema_core_bodies_read(blank.move()) ?? panic("BodyCodec: the blanked bodies file does not read back"))
     host.core_bodies_records = Val(BodyCodecRecords{bytes: file.bytes.move()})
-    body_codec_ahead(^failures, graph, ^host, loads, total, "through the host")!
+    body_codec_ahead(^failures, graph, host, loads, total, "through the host")!
     if failures.len() > 0 {
         panic("BodyCodec collected {failures.len()} failures:\n{failures.join("\n")}")
     }
@@ -921,13 +923,14 @@ BODY_CODEC_AHEAD_RUNS: 160
     }
     ^hooks: SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable}
     hooks.core_bodies = Val(bodies.move())
+    ^cache: SemaCoreBodiesCache{}
     found: body_codec_records(hooks)
-    sema_core_bodies_ahead_load(graph, ^hooks, found.move(), CompilerThreads{cap: None, cores: 4, memory_available: None})!
-    loop (position, row) in hooks.core_bodies_ahead {
+    sema_core_bodies_ahead_load(graph, hooks, ^cache, found.move(), CompilerThreads{cap: None, cores: 4, memory_available: None})!
+    loop (position, row) in cache.ahead {
         if row != None { failures.push("record {position} was read ahead") }
     }
-    if hooks.core_bodies_read != 0 {
-        failures.push("the read-ahead counted {hooks.core_bodies_read} bytes read")
+    if cache.read != 0 {
+        failures.push("the read-ahead counted {cache.read} bytes read")
     }
     if failures.len() > 0 {
         panic("BodyCodec collected {failures.len()} failures:\n{failures.join("\n")}")
@@ -954,14 +957,15 @@ body_codec_records: fn(hooks: SemaRegistrationHostHooks) -> [SemaCoreBodyRecord]
 // (BodyCodecRecords) when `hooks` has one. Then takes each as a module
 // pass's load would: each packet is `loads[position]`, the one a load reads
 // ("" where none loads), and the takes count `total` bytes read.
-body_codec_ahead: fn(failures: ^[String], graph: SemaRegistrationGraph, hooks: ^SemaRegistrationHostHooks, loads: [String], total: Int, mode: String) Err! {
+body_codec_ahead: fn(failures: ^[String], graph: SemaRegistrationGraph, hooks: SemaRegistrationHostHooks, loads: [String], total: Int, mode: String) Err! {
     found: body_codec_records(hooks)
     count: found.len()
-    sema_core_bodies_ahead_load(graph, ^hooks, found.move(), CompilerThreads{cap: None, cores: 4, memory_available: None})!
+    ^cache: SemaCoreBodiesCache{}
+    sema_core_bodies_ahead_load(graph, hooks, ^cache, found.move(), CompilerThreads{cap: None, cores: 4, memory_available: None})!
     ^ahead: 0
     ^type_delta: [InternerDelta]{}
     loop position in 0..<count {
-        read_ahead: hooks.core_bodies_ahead.has_key(U32{position})
+        read_ahead: cache.ahead.has_key(U32{position})
         if loads[position] == "" {
             if read_ahead {
                 failures.push("{mode}: record {position} was read ahead but does not load")
@@ -973,24 +977,24 @@ body_codec_ahead: fn(failures: ^[String], graph: SemaRegistrationGraph, hooks: ^
             skip
         }
         ahead += 1
-        taken: sema_core_body_ahead_take(^hooks, SymbolID{id: U32{position}}, ^type_delta) ?? {
+        taken: sema_core_body_ahead_take(^cache, SymbolID{id: U32{position}}, ^type_delta) ?? {
             failures.push("{mode}: record {position} was not taken")
             skip
         }
         if "{taken:Debug}" != loads[position] {
             failures.push("{mode}: record {position}: the packet read ahead differs from the one a load reads")
         }
-        if !hooks.core_bodies_loaded[position] {
+        if !cache.loaded[position] {
             failures.push("{mode}: record {position} was taken but not marked loaded")
         }
     }
     if ahead < 6 { failures.push("{mode}: only {ahead} of {count} records were read ahead") }
     ^left: 0
-    loop (_, row) in hooks.core_bodies_ahead {
+    loop (_, row) in cache.ahead {
         if row != None { left += 1 }
     }
     if left != 0 { failures.push("{mode}: {left} packets read ahead were not taken") }
-    if hooks.core_bodies_read != total {
-        failures.push("{mode}: the takes counted {hooks.core_bodies_read} bytes read, not {total}")
+    if cache.read != total {
+        failures.push("{mode}: the takes counted {cache.read} bytes read, not {total}")
     }
 }

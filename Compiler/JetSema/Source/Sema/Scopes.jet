@@ -766,17 +766,32 @@ SemaComptimeBodyFacts: struct {
     indexed_rows: Int,
 }
 
+SemaComptimeBodyWorkEvent: struct {
+    operation: SemaComptimeBodyWorkOperation,
+    publication: Bool{false},
+    rows: Int{0},
+    index_builds: Int{0},
+    indexed_rows: Int{0},
+    key_utf8_bytes: Int{0},
+}
+
+SemaComptimeBodyWorkChannel: struct {
+    tx: Sender<SemaComptimeBodyWorkEvent>?{None},
+    rx: Receiver<SemaComptimeBodyWorkEvent>?{None},
+}
+
 SemaComptimeBodyValues: struct {
-    facts: Shared<SemaComptimeBodyFacts>?{None},
+    // Owned by environment.comptime_body_publication (or an explicit test override);
+    // context views leave this empty and read the borrowed publication.
+    facts: [SemaComptimeBodyFacts]{[SemaComptimeBodyFacts]{}},
     length: Int{0},
     // Only the staging producer advances this authenticated item frontier.
     // Context views retain it as metadata, never use it to publish.
     item_frontier: Int{0},
     // An item check's view: it reads only the DSL rows (SemaComptimeBodyValue.dsl).
     dsl_only: Bool{false},
-    // Numeric diagnosis is a separate phase-owned slot, never a fact mutation
-    // or a retained CompilerTraceSink. None on every ordinary/cold trace path.
-    work: Shared<SemaComptimeBodyWork>?{None},
+    // Numeric diagnosis channel, active only under detailed function tracing.
+    work: SemaComptimeBodyWorkChannel{SemaComptimeBodyWorkChannel{}},
 }
 
 SemaComptimeBodyWork: struct {
@@ -882,7 +897,7 @@ SemaComptimeScopes: struct {
     slots: [SemaComptimeModuleScope],
     current: Int{0},
     // The host callbacks the checks reach (SemaHostHookAccess).
-    host_hooks: SemaHostHookAccess?{None},
+    host_hooks: SemaHostServices{sema_host_services_unavailable()},
     // How many times a check entered a slot; a slot's `used` is the count
     // at its last entry, so a new module replaces the least recent.
     entries: Int{0},
@@ -1198,7 +1213,7 @@ SemaCheckContext: struct {
     fresh_expr_ids: Bool{false},
     // The host callbacks this check may call (SemaHostHookAccess); every
     // context derived from it reaches the same ones.
-    host_hooks: SemaHostHookAccess?{None},
+    host_hooks: SemaHostServices{sema_host_services_unavailable()},
     // The debugger's position probes inside the function being checked
     // (EvalProbe.jet). A context copied for a nested check walks on a fork
     // of it, whose answers come back with the copy's facts
@@ -1323,7 +1338,7 @@ SemaScopeTable: struct {
     // sema_scope_push_binding, so name resolution never rescans `bindings`.
     name_slots: NameTable,
     name_positions: [[Int]],
-    base_table: [SemaScopeTable]{[SemaScopeTable]{}},
+    base_table: [SemaScopeBaseIndex]{[SemaScopeBaseIndex]{}},
     base_binding_count: Int{0},
     loop_labels: [SemaScopeLoopLabel],
     current: Int,
@@ -1374,7 +1389,7 @@ SemaScopeTable: struct {
     // The registration graph's counters (SemaLookupCounters) while it
     // counts: each resolution adds one lookup and the binding rows it
     // examined. None for an uncounted table.
-    lookup_counters: SemaScopeLookupCounters?{None},
+    lookup_counters: SemaScopeLookupCounters{SemaScopeLookupCounters{}},
     // The inferred return-view provenance of this module's view-returning
     // methods (sema_check_view_summaries), by registered method symbol id.
     // A method call candidate carries the registered signature, which holds
@@ -1396,8 +1411,13 @@ SemaScopeTable: struct {
 
 // A scope table's handle on the graph's counters. It shows as its name:
 // the counts are not part of the table's facts.
+SemaScopeBaseIndex: struct {
+    name_slots: NameTable,
+    name_positions: [[Int]],
+}
+
 SemaScopeLookupCounters: struct {
-    counters: Shared<SemaLookupCounters>,
+    tx: Sender<SemaLookupDelta>?{None},
 
     impl Debug {
         debug: fn(self) -> String { "SemaScopeLookupCounters" }
@@ -2913,11 +2933,8 @@ sema_scope_name_slot: fn(table: SemaScopeTable, name: String) -> Int? {
 // Counts one resolution that examined `compares` binding rows when the table
 // counts, and returns `found`.
 sema_scope_counted: fn(table: SemaScopeTable, compares: Int, found: ^^Int?) -> Int? {
-    if table.lookup_counters == .Val(handle) {
-        counters: handle.counters
-        permit: counters.guard_read()
-        _: permit.value.scope_lookups.add(1)
-        _: permit.value.scope_compares.add(compares)
+    if table.lookup_counters.tx == .Val(tx) {
+        if tx.try_send(SemaLookupDelta{kind: 3, compares: compares}) == .Err(_) {}
     }
     found
 }
@@ -2995,7 +3012,7 @@ sema_scope_resolve_index: fn(table: SemaScopeTable, name: String) -> Int? {
     if table.base_binding_count > 0 {
         hash: name_text_hash(name)
         local_slot: sema_scope_name_slot_hashed(table, name, hash)
-        if table.lookup_counters == None {
+        if table.lookup_counters.tx == None {
             if local_slot == .Val(ls) {
                 found: sema_scope_resolve_in_positions(table, table.name_positions[ls])
                 if found != None { return found }
@@ -3006,7 +3023,7 @@ sema_scope_resolve_index: fn(table: SemaScopeTable, name: String) -> Int? {
         base_slot: sema_scope_name_slot_in(table.base_table[0].name_slots, table.base_table[0].name_positions, name, hash)
         if local_slot == None {
             bs: base_slot ?? return sema_scope_counted(table, 0, None)
-            if table.lookup_counters == None {
+            if table.lookup_counters.tx == None {
                 return sema_scope_resolve_in_positions(table, table.base_table[0].name_positions[bs])
             }
             ^compares: 0
@@ -3027,7 +3044,7 @@ sema_scope_resolve_index: fn(table: SemaScopeTable, name: String) -> Int? {
             return sema_scope_counted(table, compares, None)
         }
         if base_slot == None {
-            if table.lookup_counters == None {
+            if table.lookup_counters.tx == None {
                 return sema_scope_resolve_in_positions(table, table.name_positions[local_slot])
             }
             ^compares: 0
@@ -3049,7 +3066,7 @@ sema_scope_resolve_index: fn(table: SemaScopeTable, name: String) -> Int? {
         }
         local_len: table.name_positions[local_slot].len()
         base_len: table.base_table[0].name_positions[base_slot].len()
-        if table.lookup_counters == None {
+        if table.lookup_counters.tx == None {
             ^frame: table.current
             loop frame >= 0 {
                 ^cursor: local_len - 1
@@ -3094,7 +3111,7 @@ sema_scope_resolve_index: fn(table: SemaScopeTable, name: String) -> Int? {
         return sema_scope_counted(table, compares, None)
     }
     slot: sema_scope_name_slot(table, name) ?? return sema_scope_counted(table, 0, None)
-    if table.lookup_counters == None {
+    if table.lookup_counters.tx == None {
         return sema_scope_resolve_in_positions(table, table.name_positions[slot])
     }
     pos_len: table.name_positions[slot].len()
@@ -3203,7 +3220,7 @@ sema_scope_resolve_index_at: fn(table: SemaScopeTable, name: String, use_span: S
     if table.base_binding_count > 0 {
         hash: name_text_hash(name)
         local_slot: sema_scope_name_slot_hashed(table, name, hash)
-        if table.lookup_counters == None {
+        if table.lookup_counters.tx == None {
             if local_slot == .Val(ls) {
                 found: sema_scope_resolve_at_in_positions(table, table.name_positions[ls], use_span)
                 if found != None { return found }
@@ -3214,7 +3231,7 @@ sema_scope_resolve_index_at: fn(table: SemaScopeTable, name: String, use_span: S
         base_slot: sema_scope_name_slot_in(table.base_table[0].name_slots, table.base_table[0].name_positions, name, hash)
         if local_slot == None {
             bs: base_slot ?? return sema_scope_counted(table, 0, None)
-            if table.lookup_counters == None {
+            if table.lookup_counters.tx == None {
                 return sema_scope_resolve_at_in_positions(table, table.base_table[0].name_positions[bs], use_span)
             }
             ^compares: 0
@@ -3236,7 +3253,7 @@ sema_scope_resolve_index_at: fn(table: SemaScopeTable, name: String, use_span: S
             return sema_scope_counted(table, compares, None)
         }
         if base_slot == None {
-            if table.lookup_counters == None {
+            if table.lookup_counters.tx == None {
                 return sema_scope_resolve_at_in_positions(table, table.name_positions[local_slot], use_span)
             }
             ^compares: 0
@@ -3259,7 +3276,7 @@ sema_scope_resolve_index_at: fn(table: SemaScopeTable, name: String, use_span: S
         }
         local_len: table.name_positions[local_slot].len()
         base_len: table.base_table[0].name_positions[base_slot].len()
-        if table.lookup_counters == None {
+        if table.lookup_counters.tx == None {
             ^frame: table.current
             loop frame >= 0 {
                 module_frame: table.frames[frame].parent < 0
@@ -3310,7 +3327,7 @@ sema_scope_resolve_index_at: fn(table: SemaScopeTable, name: String, use_span: S
         return sema_scope_counted(table, compares, None)
     }
     slot: sema_scope_name_slot(table, name) ?? return sema_scope_counted(table, 0, None)
-    if table.lookup_counters == None {
+    if table.lookup_counters.tx == None {
         return sema_scope_resolve_at_in_positions(table, table.name_positions[slot], use_span)
     }
     pos_len: table.name_positions[slot].len()
@@ -3423,7 +3440,7 @@ sema_scope_light_copy: fn(source: SemaScopeTable) -> SemaScopeTable {
         bindings: bindings.move(),
         name_slots: if source.base_binding_count > 0 { source.name_slots.copy() } else { name_table_sized(2) },
         name_positions: if source.base_binding_count > 0 { source.name_positions.copy() } else { [[Int]]{} },
-        base_table: if source.base_binding_count > 0 { source.base_table } else { [SemaScopeTable]{source} },
+        base_table: if source.base_binding_count > 0 { source.base_table } else { [SemaScopeBaseIndex]{SemaScopeBaseIndex{name_slots: source.name_slots, name_positions: source.name_positions}} },
         base_binding_count: if source.base_binding_count > 0 { source.base_binding_count } else { count },
         loop_labels: source.loop_labels.copy(),
         current: source.current,
@@ -3512,7 +3529,7 @@ sema_scope_record_module_storage_write: fn(symbol: Symbol, name: String, span: S
     }
     ^_: sema_taskgroup_check_global_opener_write(^check, symbol.id, name, span)
     non_sendable: if symbol.ty == .Val(ty) { sema_scope_storage_non_sendable(ty, environment, program, check.scopes, check.context) } else { false }
-    check.context.module_writes.push(TEffectSpan{name: name, span: span, storage: true, in_unsafe: check.context.unsafe_depth > 0, non_sendable: non_sendable})
+    check.context.module_writes.push(TEffectSpan{name: "{name}", span: span, storage: true, in_unsafe: check.context.unsafe_depth > 0, non_sendable: non_sendable})
     sema_taskgroup_note_global_access(^check.context, symbol, name, span, AccessConvention.Write)
     true
 }
@@ -3524,7 +3541,7 @@ sema_scope_record_module_write: fn(tables: ASTTables, place: ExprNode, span: Spa
     kind: binding.symbol.kind
     if kind != SymbolKind.Parameter && kind != SymbolKind.Local {
         if sema_scope_record_module_storage_write(binding.symbol, name, span, program, environment, ^check) { return }
-        check.context.module_writes.push(TEffectSpan{name: name, span: span})
+        check.context.module_writes.push(TEffectSpan{name: "{name}", span: span})
         return
     }
     if binding.own_cell {

@@ -8,6 +8,7 @@ use {
         SEMA_CORE_GRAMMAR_KEY,
         SemaBuildFacts,
         SemaCoreBodies,
+        SemaCoreBodiesCache,
         SemaCoreBody,
         SemaDeriveCapture,
         SemaForeignProviderInput,
@@ -26,7 +27,6 @@ use {
         sema_core_grammar_plans,
         sema_core_module_bodies,
         sema_has_error_since,
-        sema_host_hook_access,
         sema_marker_module_canonical_registry,
         sema_marker_rules_validate_repeatability,
         sema_registration_prepare_graph,
@@ -101,8 +101,8 @@ priv grammar_record_file: fn(bodies: ^^[SemaCoreBody]) -> SemaCoreBodies {
 }
 
 // The host hooks lending a bodies file of `bodies`.
-priv grammar_record_hooks: fn(bodies: ^^[SemaCoreBody]) -> Shared<SemaRegistrationHostHooks> {
-    Shared{SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable, core_bodies: Val(grammar_record_file(bodies.move()))}}
+priv grammar_record_hooks: fn(bodies: ^^[SemaCoreBody]) -> SemaRegistrationHostHooks {
+    SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable, core_bodies: Val(grammar_record_file(bodies.move()))}
 }
 
 // The one record of `plans`, keyed for GRAMMAR_RECORD_MODULE.
@@ -117,12 +117,13 @@ priv grammar_record_body: fn(plans: [NamedCtValue]) -> SemaCoreBody {
 #Test("a grammar record read back from a bodies file gives the plans it was made from") {
     plans: grammar_record_plans()
     hooks: grammar_record_hooks([SemaCoreBody]{grammar_record_body(plans)})
+    ^cache: SemaCoreBodiesCache{}
     ^table: module_table()
     recorded: module_intern(^table, GRAMMAR_RECORD_MODULE)
-    read: sema_core_grammar_plans(sema_host_hook_access(hooks), table, recorded) ?? panic("GrammarRecord: the module has no plans")
+    read: sema_core_grammar_plans(hooks, ^cache, table, recorded) ?? panic("GrammarRecord: the module has no plans")
     assert_eq("{read:Debug}", "{plans:Debug}")
-    assert(hooks.guard_read().value.core_bodies_read > 0)
-    assert_eq(hooks.guard_read().value.core_bodies_unread.len(), 0)
+    assert(cache.read > 0)
+    assert_eq(cache.unread.len(), 0)
 }
 
 #Test("a module without plans makes no grammar record") {
@@ -133,11 +134,14 @@ priv grammar_record_body: fn(plans: [NamedCtValue]) -> SemaCoreBody {
 
 #Test("a module with no grammar record reads no plans") {
     hooks: grammar_record_hooks([SemaCoreBody]{grammar_record_body(grammar_record_plans())})
+    ^cache: SemaCoreBodiesCache{}
     ^table: module_table()
     other: module_intern(^table, "<corelib>/grammar-other")
-    assert(sema_core_grammar_plans(sema_host_hook_access(hooks), table, other) == None)
-    assert(sema_core_grammar_plans(None, table, other) == None)
-    assert_eq(hooks.guard_read().value.core_bodies_unread.len(), 0)
+    assert(sema_core_grammar_plans(hooks, ^cache, table, other) == None)
+    empty_hooks: SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable}
+    ^empty_cache: SemaCoreBodiesCache{}
+    assert(sema_core_grammar_plans(empty_hooks, ^empty_cache, table, other) == None)
+    assert_eq(cache.unread.len(), 0)
 }
 
 // A grammar record that does not read is jet's own defect: the module reads
@@ -146,10 +150,11 @@ priv grammar_record_body: fn(plans: [NamedCtValue]) -> SemaCoreBody {
 #Test("a grammar record that does not read gives no plans and is counted") {
     key: "{SEMA_CORE_GRAMMAR_KEY}{GRAMMAR_RECORD_MODULE}"
     hooks: grammar_record_hooks([SemaCoreBody]{SemaCoreBody{key: key, bytes: [U8]{1, 2, 3}, symbols: [String]{}, decls: [String]{}, modules: [String]{}, strings: [String]{}}})
+    ^cache: SemaCoreBodiesCache{}
     ^table: module_table()
     recorded: module_intern(^table, GRAMMAR_RECORD_MODULE)
-    assert(sema_core_grammar_plans(sema_host_hook_access(hooks), table, recorded) == None)
-    assert_eq(hooks.guard_read().value.core_bodies_unread.len(), 1)
+    assert(sema_core_grammar_plans(hooks, ^cache, table, recorded) == None)
+    assert_eq(cache.unread.len(), 1)
 }
 
 // The registration graph of GRAMMAR_RECORD_SOURCE as Core module
@@ -181,9 +186,10 @@ priv grammar_record_graph: fn(plans: ^^[NamedCtValue], capture: Bool) -> SemaReg
     }
     assert_eq(grammar_records, 1)
     hooks: grammar_record_hooks(bodies.move())
+    ^cache: SemaCoreBodiesCache{}
     ^table: module_table()
     recorded: module_intern(^table, GRAMMAR_RECORD_MODULE)
-    read: sema_core_grammar_plans(sema_host_hook_access(hooks), table, recorded) ?? panic("GrammarRecord: the module's record reads no plans")
+    read: sema_core_grammar_plans(hooks, ^cache, table, recorded) ?? panic("GrammarRecord: the module's record reads no plans")
     assert_eq("{read:Debug}", "{plans:Debug}")
     loaded: grammar_record_graph(read.move(), false)!
     handed: grammar_record_graph(plans.move(), false)!

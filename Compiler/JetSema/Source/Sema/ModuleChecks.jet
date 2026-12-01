@@ -506,7 +506,7 @@ sema_check_module_tests: fn(graph: SemaRegistrationGraph, module_index_value: In
 // registration index. Their property diagnostics precede their body reports.
 // A test that reaches an unusable declaration (sema_checked_unusable_bodies)
 // is not checked. Outside `jet test` a test is checked only, never lowered.
-sema_check_registration_module_test: fn(tables: ASTTables, environment: SemaScopeEnvironment, program: SemaProgramTables, module_index_value: Int, item_index: Int, scopes: SemaScopeTable, host_hooks: SemaHostHookAccess?, module_result: ^SemaGraphModuleResult) {
+sema_check_registration_module_test: fn(tables: ASTTables, environment: SemaScopeEnvironment, program: SemaProgramTables, module_index_value: Int, item_index: Int, scopes: SemaScopeTable, host_hooks: SemaHostServices, module_result: ^SemaGraphModuleResult) {
     graph: program.registration_graph
     if graph.modules[module_index_value].program.items[item_index] == .Test(test) {
         if sema_span_overlaps_any(test.span, graph.modules[module_index_value].load_error_spans) { return }
@@ -614,17 +614,17 @@ sema_check_registered_parallel_method_jobs: fn(environment: SemaScopeEnvironment
 // The item is read once here (`graph` is `program`'s registration graph, a
 // read parameter so the function is borrowed, not copied); one that is not a
 // function leaves the module incomplete with that reason, never a stop.
-sema_check_registration_top_level: fn(graph: SemaRegistrationGraph, module_index_value: Int, item_index: Int, memory_plan: SemaFunctionMemoryPlan, environment: ^SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, return_view_rows: ^[U32:Int], ready: ^[SemaParallelBody], ready_deltas: ^[InternerDelta?], host_hooks: SemaHostHookAccess?, comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, result: ^SemaGraphModuleResult, prelude_demands: ^[Int:[SemaPreludeConversionDemand]], scopes_changed: ^Bool, keep_going: Bool, pending_obligations: Bool, trace_functions: Bool, trace_sink: CompilerTraceSink?, item_count: Int, count_work: Bool, functions_checked: ^Int) {
+sema_check_registration_top_level: fn(graph: SemaRegistrationGraph, module_index_value: Int, item_index: Int, memory_plan: SemaFunctionMemoryPlan, environment: ^SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, return_view_rows: ^[U32:Int], ready: ^[SemaParallelBody], ready_deltas: ^[InternerDelta?], host_hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache, comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, result: ^SemaGraphModuleResult, prelude_demands: ^[Int:[SemaPreludeConversionDemand]], scopes_changed: ^Bool, keep_going: Bool, pending_obligations: Bool, trace_functions: Bool, trace_sink: CompilerTraceSink?, item_count: Int, count_work: Bool, functions_checked: ^Int) {
     if graph.modules[module_index_value].program.items[item_index] == .Func(declaration) {
-        sema_check_registration_top_level_declared(graph.modules[module_index_value].program.tables, declaration, module_index_value, item_index, memory_plan, ^environment, program, ^scopes, ^return_view_rows, ^ready, ^ready_deltas, host_hooks, comptime_functions, comptime_rows, ^result, ^prelude_demands, ^scopes_changed, keep_going, pending_obligations, trace_functions, trace_sink, item_count, count_work, ^functions_checked)
+        sema_check_registration_top_level_declared(graph.modules[module_index_value].program.tables, declaration, module_index_value, item_index, memory_plan, ^environment, program, ^scopes, ^return_view_rows, ^ready, ^ready_deltas, host_hooks, ^core_cache, comptime_functions, comptime_rows, ^result, ^prelude_demands, ^scopes_changed, keep_going, pending_obligations, trace_functions, trace_sink, item_count, count_work, ^functions_checked)
         return
     }
     result.complete = false
     result.incomplete_reasons.push("top-level item {item_index}: it is not a function")
 }
 
-sema_check_registration_top_level_declared: fn(tables: ASTTables, declaration: Func, module_index_value: Int, item_index: Int, memory_plan: SemaFunctionMemoryPlan, environment: ^SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, return_view_rows: ^[U32:Int], ready: ^[SemaParallelBody], ready_deltas: ^[InternerDelta?], host_hooks: SemaHostHookAccess?, comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, result: ^SemaGraphModuleResult, prelude_demands: ^[Int:[SemaPreludeConversionDemand]], scopes_changed: ^Bool, keep_going: Bool, pending_obligations: Bool, trace_functions: Bool, trace_sink: CompilerTraceSink?, item_count: Int, count_work: Bool, functions_checked: ^Int) {
-    job: SemaBodyJob.TopLevel{item_index: item_index}
+sema_check_registration_top_level_declared: fn(tables: ASTTables, declaration: Func, module_index_value: Int, item_index: Int, memory_plan: SemaFunctionMemoryPlan, environment: ^SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, return_view_rows: ^[U32:Int], ready: ^[SemaParallelBody], ready_deltas: ^[InternerDelta?], host_hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache, comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, result: ^SemaGraphModuleResult, prelude_demands: ^[Int:[SemaPreludeConversionDemand]], scopes_changed: ^Bool, keep_going: Bool, pending_obligations: Bool, trace_functions: Bool, trace_sink: CompilerTraceSink?, item_count: Int, count_work: Bool, functions_checked: ^Int) {
+    job: SemaBodyJob{kind: SemaBodyJobKind.TopLevel, owner: item_index}
     function_name: declaration.name
     owner_id: sema_check_registered_function_id(job, declaration, module_index_value, environment, program)
     // The Core library's check captures every Core function check it makes
@@ -645,7 +645,7 @@ sema_check_registration_top_level_declared: fn(tables: ASTTables, declaration: F
                 result.complete = false
                 if keep_going {
                     scopes.type_delta = [InternerDelta]{}
-                    ^stub: sema_keep_going_registered_stub(tables, declaration, memory_plan, None, owner_id, TFuncKind.TopLevel, false, ^environment, program, ^scopes, host_hooks)
+                    ^stub: sema_keep_going_registered_stub(tables, declaration, memory_plan, None, owner_id, TFuncKind.TopLevel, false, ^environment, program, ^scopes, sema_host_services(host_hooks))
                     if stub.in_place() == .Val(trapped) {
                         sema_drain_scope_delta(program, ^result.type_delta, ^scopes, ^trapped, ^result.comptime_requests, result.comptime_requests.len())
                     } else { scopes.type_delta = [InternerDelta]{} }
@@ -693,14 +693,14 @@ sema_check_registration_top_level_declared: fn(tables: ASTTables, declaration: F
             }
             check_diagnostic_start: result.diagnostics.len()
             capturing: sema_core_body_capturing(program, module_index_value)
-            if capturing { sema_core_body_capture_open(program) }
+            capture_prior: if capturing { sema_core_body_capture_open(program) } else { SemaDemandCapture{codecs: [SemaCodecWant]{}, derived: [String]{}} }
             scopes.type_delta = [InternerDelta]{}
-            ^checked: sema_core_body_loaded(program, host_hooks, module_index_value, owner_id, ^scopes.type_delta, ^result.diagnostics, ^function_call_facts, ^function_comptime_requests, ^function_name_references) ?? sema_check_module_function(tables, ^ready, ^ready_deltas, item_index, scopes_changed, job, declaration, module_index_value, memory_plan, memory_position, owner_id, TFuncKind.TopLevel, false, ^environment, program, ^scopes, host_hooks, ^result.diagnostics, ^function_call_facts, ^function_comptime_requests, ^function_name_references, count_work, ^functions_checked)
+            ^checked: sema_core_body_loaded(program, host_hooks, ^core_cache, module_index_value, owner_id, ^scopes.type_delta, ^result.diagnostics, ^function_call_facts, ^function_comptime_requests, ^function_name_references) ?? sema_check_module_function(tables, ^ready, ^ready_deltas, item_index, scopes_changed, job, declaration, module_index_value, memory_plan, memory_position, owner_id, TFuncKind.TopLevel, false, ^environment, program, ^scopes, sema_host_services(host_hooks), ^result.diagnostics, ^function_call_facts, ^function_comptime_requests, ^function_name_references, count_work, ^functions_checked)
             if trace_functions {
                 if trace_sink == .Val(sink) { sink.end("sema.function", 1) }
             }
             if capturing {
-                checked = sema_core_body_capture(program, owner_id, checked, scopes.type_delta, ^result.diagnostics, check_diagnostic_start, ^function_call_facts, ^function_comptime_requests, ^function_name_references, ^result.core_bodies)
+                checked = sema_core_body_capture(program, owner_id, checked, scopes.type_delta, ^result.diagnostics, check_diagnostic_start, ^function_call_facts, ^function_comptime_requests, ^function_name_references, capture_prior.move(), ^result.core_bodies)
             }
             sema_drain_scope_delta(program, ^result.type_delta, ^scopes, ^checked, ^function_comptime_requests, 0)
             result.comptime_body_sources.extend(checked.comptime_body_sources.move())
@@ -723,7 +723,7 @@ sema_check_registration_top_level_declared: fn(tables: ASTTables, declaration: F
                 if keep_going {
                     cause: sema_keep_going_cause(checked.incomplete_reasons, result.diagnostics, function_diagnostic_start)
                     scopes.type_delta = [InternerDelta]{}
-                    ^trap: sema_keep_going_trap_references(^function_name_references, 0, checked, sema_keep_going_registered_stub(tables, declaration, memory_plan, memory_position, owner_id, TFuncKind.TopLevel, false, ^environment, program, ^scopes, host_hooks))
+                    ^trap: sema_keep_going_trap_references(^function_name_references, 0, checked, sema_keep_going_registered_stub(tables, declaration, memory_plan, memory_position, owner_id, TFuncKind.TopLevel, false, ^environment, program, ^scopes, sema_host_services(host_hooks)))
                     if trap.in_place() == .Val(trapped) {
                         sema_drain_scope_delta(program, ^result.type_delta, ^scopes, ^trapped, ^result.comptime_requests, result.comptime_requests.len())
                     } else { scopes.type_delta = [InternerDelta]{} }
@@ -736,7 +736,7 @@ sema_check_registration_top_level_declared: fn(tables: ASTTables, declaration: F
             } else if keep_going && sema_check_function_failed(result.diagnostics, function_diagnostic_start, pending_obligations) {
                 cause: sema_keep_going_cause([String]{}, result.diagnostics, function_diagnostic_start)
                 scopes.type_delta = [InternerDelta]{}
-                ^trap: sema_keep_going_trap_references(^function_name_references, 0, checked, sema_keep_going_registered_stub(tables, declaration, memory_plan, memory_position, owner_id, TFuncKind.TopLevel, false, ^environment, program, ^scopes, host_hooks))
+                ^trap: sema_keep_going_trap_references(^function_name_references, 0, checked, sema_keep_going_registered_stub(tables, declaration, memory_plan, memory_position, owner_id, TFuncKind.TopLevel, false, ^environment, program, ^scopes, sema_host_services(host_hooks)))
                 if trap.in_place() == .Val(trapped) {
                     sema_drain_scope_delta(program, ^result.type_delta, ^scopes, ^trapped, ^result.comptime_requests, result.comptime_requests.len())
                 } else { scopes.type_delta = [InternerDelta]{} }
@@ -767,7 +767,7 @@ priv sema_check_push_failure: fn(target: ^[SemaFunctionFailureFacts], failure: ^
 
 // `declaration`: the method row's declaration, which `method` names
 // (sema_check_apply_method_job).
-sema_check_registration_method: fn(tables: ASTTables, method: SemaMethodJob, declaration: Func, module_index_value: Int, memory_plan: SemaFunctionMemoryPlan, ready: ^[SemaParallelBody], ready_deltas: ^[InternerDelta?], ordinal: Int, scopes: ^SemaScopeTable, environment: ^SemaScopeEnvironment, program: SemaProgramTables, host_hooks: SemaHostHookAccess?, comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, diagnostics: ^[Diagnostic], functions: ^[FnBody], prelude_demands: ^[Int:[SemaPreludeConversionDemand]], type_delta: ^[InternerDelta], call_facts: ^[SemaCallSiteFact], comptime_requests: ^[SemaComptimeRequest], name_references: ^[SemaNameReferenceFact], comptime_body_sources: ^[SemaComptimeBodySource], compute_facts: ^[SemaComputeFunctionFacts], failure_facts: ^[SemaFunctionFailureFacts], exact_int_reachable: ^Bool, copy_events: ^[SemaCopyEvent], eval_answers: ^[SemaEvalProbeAnswer], core_bodies: ^[SemaCoreBody], reasons: ^[String], keep_going: Bool, pending_obligations: Bool) -> Bool {
+sema_check_registration_method: fn(tables: ASTTables, method: SemaMethodJob, declaration: Func, module_index_value: Int, memory_plan: SemaFunctionMemoryPlan, ready: ^[SemaParallelBody], ready_deltas: ^[InternerDelta?], ordinal: Int, scopes: ^SemaScopeTable, environment: ^SemaScopeEnvironment, program: SemaProgramTables, host_hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache, comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, diagnostics: ^[Diagnostic], functions: ^[FnBody], prelude_demands: ^[Int:[SemaPreludeConversionDemand]], type_delta: ^[InternerDelta], call_facts: ^[SemaCallSiteFact], comptime_requests: ^[SemaComptimeRequest], name_references: ^[SemaNameReferenceFact], comptime_body_sources: ^[SemaComptimeBodySource], compute_facts: ^[SemaComputeFunctionFacts], failure_facts: ^[SemaFunctionFailureFacts], exact_int_reachable: ^Bool, copy_events: ^[SemaCopyEvent], eval_answers: ^[SemaEvalProbeAnswer], core_bodies: ^[SemaCoreBody], reasons: ^[String], keep_going: Bool, pending_obligations: Bool) -> Bool {
     job: sema_method_body_job(method)
     label: sema_check_registered_method_label(method, module_index_value, environment, program)
     owner_id: sema_check_registered_function_id(job, declaration, module_index_value, environment, program)
@@ -794,7 +794,7 @@ sema_check_registration_method: fn(tables: ASTTables, method: SemaMethodJob, dec
             if keep_going {
                 original_kind: sema_check_registered_original_method_kind(method, module_index_value, environment, program)
                 scopes.type_delta = [InternerDelta]{}
-                ^stub: sema_check_registered_method_stub(tables, declaration, memory_plan, owner_id, original_kind, raw_protocol_return, ^environment, program, ^scopes, host_hooks)
+                ^stub: sema_check_registered_method_stub(tables, declaration, memory_plan, owner_id, original_kind, raw_protocol_return, ^environment, program, ^scopes, sema_host_services(host_hooks))
                 if stub.in_place() == .Val(trapped) {
                     sema_drain_scope_delta(program, ^type_delta, ^scopes, ^trapped, ^comptime_requests, comptime_requests.len())
                 } else { scopes.type_delta = [InternerDelta]{} }
@@ -806,7 +806,7 @@ sema_check_registration_method: fn(tables: ASTTables, method: SemaMethodJob, dec
     }
     function_diagnostic_start: diagnostics.len()
     capturing: sema_core_body_capturing(program, module_index_value)
-    if capturing { sema_core_body_capture_open(program) }
+    capture_prior: if capturing { sema_core_body_capture_open(program) } else { SemaDemandCapture{codecs: [SemaCodecWant]{}, derived: [String]{}} }
     scopes.type_delta = [InternerDelta]{}
     prepared: sema_check_take_body(^ready, ^ready_deltas, ordinal, ^scopes.type_delta)
     ^input: SemaMethodInput?{None}
@@ -829,7 +829,7 @@ sema_check_registration_method: fn(tables: ASTTables, method: SemaMethodJob, dec
         function_name_references = packet.name_references.move()
     }
     if checked_result == None {
-        checked_result = sema_core_body_loaded(program, host_hooks, module_index_value, owner_id, ^scopes.type_delta, ^diagnostics, ^function_call_facts, ^function_comptime_requests, ^function_name_references)
+        checked_result = sema_core_body_loaded(program, host_hooks, ^core_cache, module_index_value, owner_id, ^scopes.type_delta, ^diagnostics, ^function_call_facts, ^function_comptime_requests, ^function_name_references)
     }
     owned_input: input.move() ?? sema_check_method_input(method, module_index_value, memory_plan, sema_check_registered_memory_position(job, declaration, module_index_value, memory_plan, environment, program), environment, program)
     // Prepared diagnostics already include preparation, in the same order.
@@ -849,7 +849,7 @@ sema_check_registration_method: fn(tables: ASTTables, method: SemaMethodJob, dec
     if !checked_here {
         sema_function_check_registered_name(declaration, memory_plan, owned_input.memory_position, ^environment)
     }
-    ^checked: checked_result.move() ?? sema_function_check_registered(tables, job, declaration, module_index_value, memory_plan, owned_input.memory_position, owner_id, owned_input.function_kind, raw_protocol_return, ^environment, program, ^scopes, host_hooks, ^diagnostics, ^function_call_facts, ^function_comptime_requests, ^function_name_references)
+    ^checked: checked_result.move() ?? sema_function_check_registered(tables, job, declaration, module_index_value, memory_plan, owned_input.memory_position, owner_id, owned_input.function_kind, raw_protocol_return, ^environment, program, ^scopes, sema_host_services(host_hooks), ^diagnostics, ^function_call_facts, ^function_comptime_requests, ^function_name_references)
     // As a compiler thread's check of the method walks it (sema_check_prepare_method_body).
     if checked_here {
         checked = sema_check_walk_prelude_demands(checked, sema_check_registered_module_text(program, sema_check_registered_module_identity(environment, program, module_index_value)))
@@ -857,7 +857,7 @@ sema_check_registration_method: fn(tables: ASTTables, method: SemaMethodJob, dec
     // A captured method packet's diagnostics hold its preparation's, as a
     // prepared one's do.
     if capturing {
-        checked = sema_core_body_capture(program, owner_id, checked, scopes.type_delta, ^diagnostics, function_diagnostic_start, ^function_call_facts, ^function_comptime_requests, ^function_name_references, ^core_bodies)
+        checked = sema_core_body_capture(program, owner_id, checked, scopes.type_delta, ^diagnostics, function_diagnostic_start, ^function_call_facts, ^function_comptime_requests, ^function_name_references, capture_prior.move(), ^core_bodies)
     }
     sema_drain_scope_delta(program, ^type_delta, ^scopes, ^checked, ^function_comptime_requests, 0)
     memory_complete: owned_input.memory_complete
@@ -868,7 +868,7 @@ sema_check_registration_method: fn(tables: ASTTables, method: SemaMethodJob, dec
     ^keep_going_stub: SemaFunctionResult?{None}
     if keep_going && (!memory_complete || !owner_generic_complete || !checked.complete || check_failed) {
         scopes.type_delta = [InternerDelta]{}
-        keep_going_stub = sema_keep_going_trap_references(^function_name_references, 0, checked, sema_keep_going_registered_stub(tables, declaration, memory_plan, owned_input.memory_position, owner_id, owned_input.function_kind, raw_protocol_return, ^environment, program, ^scopes, host_hooks))
+        keep_going_stub = sema_keep_going_trap_references(^function_name_references, 0, checked, sema_keep_going_registered_stub(tables, declaration, memory_plan, owned_input.memory_position, owner_id, owned_input.function_kind, raw_protocol_return, ^environment, program, ^scopes, sema_host_services(host_hooks)))
         if keep_going_stub.in_place() == .Val(trapped) {
             sema_drain_scope_delta(program, ^type_delta, ^scopes, ^trapped, ^function_comptime_requests, function_comptime_requests.len())
         } else { scopes.type_delta = [InternerDelta]{} }

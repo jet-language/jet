@@ -102,16 +102,16 @@ canvas_reasoning_json: fn(source_path: String, index: SemIndex) -> String {
 // checked ones: the blueprint and reasoning facts in the document, and the
 // entry module's callable exports and game calls for the action catalog. The
 // entry is the module read from `path`, else the one whose text is `src`.
-project_checked: fn(path: String, source_id: String, src: String, modules: [JetDriverDocModule], index: SemIndex, runtime_events: String?) -> QueryContext {
+project_checked: fn(path: String, source_id: String, src: String, modules: [JetDriverDocModule], index: SemIndex, runtime_events: String?, name_ledger: NameLedger?{None}) -> QueryContext {
     entry: canvas_event_module(path, src, modules) ?? 0
     has_entry: entry < modules.len()
     game_facts: if has_entry { canvas_game_facts(source_id, src, modules[entry]) } else { [CanvasGameFact]{} }
     entry_identity: if has_entry { modules[entry].module_identity } else { "" }
-    blueprint: canvas_blueprint_facts_json(path, src, modules, index, runtime_events, game_facts)
+    blueprint: canvas_blueprint_facts_json(path, src, modules, index, runtime_events, game_facts, name_ledger)
     reasoning: canvas_reasoning_json(path, index)
-    checked: canvas_graph_projection(source_id, src, modules, entry_identity, index)
+    checked: canvas_graph_projection(source_id, src, modules, entry_identity, index, name_ledger: name_ledger)
     projection: projection_with_facts(checked, ",\"blueprint\":{blueprint},\"reasoning\":{reasoning}")
-    QueryContext{projection: projection, index: index, callable_exports: canvas_callable_exports(modules, entry), game_facts: game_facts}
+    QueryContext{projection: projection, index: index, callable_exports: canvas_callable_exports(modules, entry, name_ledger), game_facts: game_facts}
 }
 
 // The graph document with `extra` members added to its `facts` object; that
@@ -132,20 +132,19 @@ canvas_module_at_name_index: fn(modules: [JetDriverDocModule], name_index: Int) 
 
 // Every function of the program's own modules the entry module can call,
 // with the callee spelling an insertion there writes.
-canvas_callable_exports: fn(modules: [JetDriverDocModule], entry: Int) -> [CanvasCallableExport] {
+canvas_callable_exports: fn(modules: [JetDriverDocModule], entry: Int, name_ledger: NameLedger?{None}) -> [CanvasCallableExport] {
     ^exports: [CanvasCallableExport]{}
     if entry >= modules.len() { return exports }
     entry_module: modules[entry]
-    storage: entry_module.name_ledger ?? return exports
-    permit: storage.guard_read()
+    ledger: name_ledger ?? return exports
     entry_index: entry_module.name_module_index
-    loop declaration in permit.value.facts.declarations {
+    loop declaration in ledger.facts.declarations {
         if declaration.kind != "function" { skip }
         owner: canvas_module_at_name_index(modules, declaration.module_index) ?? skip
-        if !name_ledger_visible(permit.value, entry_index, declaration.module_index, declaration.name) {
+        if !name_ledger_visible(ledger, entry_index, declaration.module_index, declaration.name) {
             skip
         }
-        exports.push(CanvasCallableExport{module_path: owner.path, span: declaration.span, callee: canvas_callable_callee(permit.value, entry_index, declaration, owner.alias)})
+        exports.push(CanvasCallableExport{module_path: owner.path, span: declaration.span, callee: canvas_callable_callee(ledger, entry_index, declaration, owner.alias)})
     }
     exports
 }
@@ -168,9 +167,9 @@ canvas_callable_callee: fn(ledger: NameLedger, entry_index: Int, declaration: Na
     "{prefix_alias}.{source_path}"
 }
 
-canvas_blueprint_facts_json: fn(path: String, src: String, modules: [JetDriverDocModule], index: SemIndex, runtime_events: String?, game_facts: [CanvasGameFact]) -> String {
+canvas_blueprint_facts_json: fn(path: String, src: String, modules: [JetDriverDocModule], index: SemIndex, runtime_events: String?, game_facts: [CanvasGameFact], name_ledger: NameLedger?{None}) -> String {
     ^interfaces: [String]{}
-    loop doc_module in modules { collect_module_interfaces(doc_module, ^interfaces) }
+    loop doc_module in modules { collect_module_interfaces(doc_module, ^interfaces, name_ledger) }
     outputs: [loop output in index.outputs { output_fact_json(output) }]
     state_graphs: [loop graph in index.state_graphs { state_graph_json(graph) }]
     ^assets: [String]{}
@@ -362,10 +361,9 @@ output_fact_json: fn(output: SemOutput) -> String {
     "{{\"binding\":{json_str(output.binding)},\"kind\":{json_str(output.kind)},\"name\":{json_str(output.name)},\"entry\":{{\"identity\":{json_str(entry.identity)},\"name\":{json_str(entry.name)},\"module_path\":{json_str(entry.module_path)},\"definition_span\":{span_json(entry.definition_span)},\"reference_span\":{span_json(entry.reference_span)},\"params\":[{json_strs(entry.params)}],\"return_type\":{json_optional_str(entry.return_type)},\"failure_contract\":{json_str(entry.failure_contract)},\"failure_source\":{json_str(entry.failure_source)},\"authority\":{json_str(entry.authority)},\"effects\":[{json_strs(entry.effects)}]}},\"fact_source\":\"semindex_resolved_output\"}}"
 }
 
-collect_module_interfaces: fn(doc_module: JetDriverDocModule, out: ^[String]) {
-    storage: doc_module.name_ledger ?? return
-    permit: storage.guard_read()
-    collect_interface_facts(doc_module.items, ^out, "", doc_module.source, doc_module.name_module_index, doc_module.alias, permit.value)
+collect_module_interfaces: fn(doc_module: JetDriverDocModule, out: ^[String], name_ledger: NameLedger?{None}) {
+    ledger: name_ledger ?? return
+    collect_interface_facts(doc_module.items, ^out, "", doc_module.source, doc_module.name_module_index, doc_module.alias, ledger)
 }
 
 // `scope` is the enclosing code modules' dotted prefix, `""` at the top.

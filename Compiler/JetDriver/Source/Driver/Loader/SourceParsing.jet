@@ -77,13 +77,25 @@ jet_driver_parse_user_source: fn(text: String) -> ParseResult {
 
 // One unit's parse input, resolved before any parse runs so a parse thread
 // reads only its own source text, never the request.
-JetDriverParseJob: enum {
-    Source(text: String),
-    RuntimeEntry(text: String),
-    Prelude(text: String),
-    Core(text: String, module_name: String, owned_members: [String], runtime: Bool, tested: Bool),
-    CoreInterfaced(text: String, module_name: String, owned_members: [String], runtime: Bool, path: String, interface: [U8], fragments_at: Int),
+JetDriverParseJobKind: enum {
+    Source,
+    RuntimeEntry,
+    Prelude,
+    Core,
+    CoreInterfaced,
     Missing,
+}
+
+JetDriverParseJob: struct {
+    kind: JetDriverParseJobKind,
+    text: String{""},
+    module_name: String{""},
+    owned_members: [String]{[String]{}},
+    runtime: Bool{false},
+    tested: Bool{false},
+    path: String{""},
+    interface: [U8]{[U8]{}},
+    fragments_at: Int{0},
 }
 
 // A user source file.
@@ -200,38 +212,31 @@ jet_driver_is_build_manifest: fn(relative_path: String, source: String) -> Bool 
 // embedded library unit of a load that reads it takes its block along.
 jet_driver_parse_job: fn(request: JetDriverCompileRequest, unit: JetDriverSourceUnit, runtime_entry: Bool, prelude_entry: Bool, interface: ^JetDriverCoreInterfaceIndex) -> JetDriverParseJob {
     if !unit.embedded {
-        text: jet_driver_source_unit_text(request, unit) ?? return JetDriverParseJob.Missing
+        text: jet_driver_source_unit_text(request, unit) ?? return JetDriverParseJob{kind: JetDriverParseJobKind.Missing}
         // A `package.jet` unit parses as its `build: fn` declarations alone, at
         // their own byte offsets (the manifest blocks are blanked).
         parsed_text: if unit.source_origin == SemaSourceOrigin.Snapshot && jet_driver_is_build_manifest(unit.relative_path, text) { pkg_build_entry_source(text) ?? text } else { text }
-        if prelude_entry { return JetDriverParseJob.Prelude{text: parsed_text} }
-        if runtime_entry { return JetDriverParseJob.RuntimeEntry{text: parsed_text} }
-        return JetDriverParseJob.Source{text: parsed_text}
+        if prelude_entry { return JetDriverParseJob{kind: JetDriverParseJobKind.Prelude, text: parsed_text.move()} }
+        if runtime_entry { return JetDriverParseJob{kind: JetDriverParseJobKind.RuntimeEntry, text: parsed_text.move()} }
+        return JetDriverParseJob{kind: JetDriverParseJobKind.Source, text: parsed_text.move()}
     }
     if unit.file_index < 0 || unit.file_index >= request.core_sources.len() {
-        return JetDriverParseJob.Missing
+        return JetDriverParseJob{kind: JetDriverParseJobKind.Missing}
     }
     row: request.core_sources[unit.file_index]
-    text: row.try_source() ?? return JetDriverParseJob.Missing
+    text: row.try_source() ?? return JetDriverParseJob{kind: JetDriverParseJobKind.Missing}
     tested: request.core_tests != "" && row.path == request.core_tests
     if interface.on && !tested && request.core_interface == .Val(reader) {
         block: jet_driver_core_interface_block(reader, ^interface, unit.file_index, row.path)
         if block.len() > 0 {
-            return JetDriverParseJob.CoreInterfaced{text: text, module_name: row.module_name, owned_members: row.owned_members, runtime: row.runtime, path: row.path, interface: block, fragments_at: jet_driver_core_interface_fragments_at(interface, unit.file_index)}
+            return JetDriverParseJob{kind: JetDriverParseJobKind.CoreInterfaced, text: text.move(), module_name: "{row.module_name}", owned_members: row.owned_members, runtime: row.runtime, path: "{row.path}", interface: block, fragments_at: jet_driver_core_interface_fragments_at(interface, unit.file_index)}
         }
     }
-    JetDriverParseJob.Core{text: text, module_name: row.module_name, owned_members: row.owned_members, runtime: row.runtime, tested: tested}
+    JetDriverParseJob{kind: JetDriverParseJobKind.Core, text: text.move(), module_name: "{row.module_name}", owned_members: row.owned_members, runtime: row.runtime, tested: tested}
 }
 
 jet_driver_parse_job_bytes: fn(job: JetDriverParseJob) -> Int {
-    if job == {
-        .Source(text) -> text.len()
-        .RuntimeEntry(text) -> text.len()
-        .Prelude(text) -> text.len()
-        .Core(text, _, _, _, _) -> text.len()
-        .CoreInterfaced(text, _, _, _, _, _, _) -> text.len()
-        .Missing -> 0
-    }
+    if job.kind == .Missing { 0 } else { job.text.len() }
 }
 
 // `threads` are the compiler threads a parse may split one unit across
@@ -240,7 +245,7 @@ jet_driver_parse_job_bytes: fn(job: JetDriverParseJob) -> Int {
 // for user sources.
 jet_driver_parse_one: fn(job_input: ^^JetDriverParseJob, threads: CompilerThreads) -> JetDriverParsedUnit Err! {
     job: job_input.move()
-    is_user: job == .Source(_)
+    is_user: job.kind == .Source
     ^names: name_table_compilation()
     ^lexed: jet_driver_lex_unit(job.move(), threads, names, do_resolve: true)!
     jet_driver_merge_lexed(^names, ^lexed)
@@ -256,30 +261,30 @@ jet_driver_parse_one: fn(job_input: ^^JetDriverParseJob, threads: CompilerThread
 // compilation `NameTable`.
 jet_driver_lex_unit: fn(job_input: ^^JetDriverParseJob, threads: CompilerThreads, compilation_names: NameTable, do_resolve: Bool{true}) -> JetDriverLexedUnit Err! {
     job: job_input.move()
-    if job == {
-        .Source(text) -> jet_driver_lex_user_unit(text, threads, compilation_names, retain_demand: true, do_resolve: do_resolve)!
-        .RuntimeEntry(text) -> {
-            ^lexed: jet_driver_lex_core_source(text, "", [String]{}, None, threads, compilation_names, runtime: true, entry: true, do_resolve: do_resolve, keep_dropped: false, is_prelude: false)!
-            lexed.text = text.move()
+    if job.kind == {
+        .Source -> jet_driver_lex_user_unit(job.text, threads, compilation_names, retain_demand: true, do_resolve: do_resolve)!
+        .RuntimeEntry -> {
+            ^lexed: jet_driver_lex_core_source(job.text, "", [String]{}, None, threads, compilation_names, runtime: true, entry: true, do_resolve: do_resolve, keep_dropped: false, is_prelude: false)!
+            lexed.text = job.text.move()
             lexed
         }
-        .Prelude(text) -> {
-            ^lexed: jet_driver_lex_core_source(text, "", [String]{}, None, threads, compilation_names, runtime: true, entry: true, do_resolve: do_resolve, keep_dropped: false, is_prelude: true)!
-            lexed.text = text.move()
+        .Prelude -> {
+            ^lexed: jet_driver_lex_core_source(job.text, "", [String]{}, None, threads, compilation_names, runtime: true, entry: true, do_resolve: do_resolve, keep_dropped: false, is_prelude: true)!
+            lexed.text = job.text.move()
             lexed
         }
-        .Core(text, module_name, owned_members, runtime, tested) -> {
-            ^lexed: jet_driver_lex_core_source(text, module_name, owned_members, None, threads, compilation_names, runtime: runtime, entry: tested, do_resolve: do_resolve, keep_dropped: false, is_prelude: false)!
-            lexed.text = text.move()
-            lexed.module_name = module_name.move()
-            lexed.owned_members = owned_members.move()
+        .Core -> {
+            ^lexed: jet_driver_lex_core_source(job.text, job.module_name, job.owned_members, None, threads, compilation_names, runtime: job.runtime, entry: job.tested, do_resolve: do_resolve, keep_dropped: false, is_prelude: false)!
+            lexed.text = job.text.move()
+            lexed.module_name = job.module_name.move()
+            lexed.owned_members = job.owned_members.move()
             lexed
         }
-        .CoreInterfaced(text, module_name, owned_members, runtime, path, interface, fragments_at) -> {
-            ^lexed: jet_driver_lex_core_source(text, module_name, owned_members, jet_driver_core_interface_block_unit(interface, path, fragments_at), threads, compilation_names, runtime: runtime, entry: false, do_resolve: do_resolve, keep_dropped: false, is_prelude: false)!
-            lexed.text = text.move()
-            lexed.module_name = module_name.move()
-            lexed.owned_members = owned_members.move()
+        .CoreInterfaced -> {
+            ^lexed: jet_driver_lex_core_source(job.text, job.module_name, job.owned_members, jet_driver_core_interface_block_unit(job.interface, job.path, job.fragments_at), threads, compilation_names, runtime: job.runtime, entry: false, do_resolve: do_resolve, keep_dropped: false, is_prelude: false)!
+            lexed.text = job.text.move()
+            lexed.module_name = job.module_name.move()
+            lexed.owned_members = job.owned_members.move()
             lexed
         }
         .Missing -> JetDriverLexedUnit{kind: JET_DRIVER_LEXED_READY, ready: Val(JetDriverParsedUnit{parsed: ParseResult{program: ast_program(), diagnostics: [Diagnostic]{}}, demand: jet_driver_empty_core_identifier_demand()})}

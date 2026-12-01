@@ -210,14 +210,9 @@ sema_core_bodies_context: fn(graph: SemaRegistrationGraph) -> String {
 // (SemaRegistrationGraph.core_bodies_held): the host hands the compile a
 // bodies file captured in its context, whose checks it loads. The Core
 // library's check, which captures them, checks them on the compiler threads.
-sema_core_bodies_hold: fn(graph: SemaRegistrationGraph, host_hooks: SemaHostHookAccess?) -> Bool {
+sema_core_bodies_hold: fn(graph: SemaRegistrationGraph, host_hooks: SemaRegistrationHostHooks) -> Bool {
     if graph.core_seal { return false }
-    access: host_hooks ?? return false
-    if access == .Callbacks(hooks) {
-        permit: hooks.guard_read()
-        return sema_core_bodies_match(permit.value.core_bodies, graph)
-    }
-    false
+    sema_core_bodies_match(host_hooks.core_bodies, graph)
 }
 
 // Whether `bodies` is a bodies file captured in `graph`'s context.
@@ -246,7 +241,7 @@ sema_core_body_capturing: fn(program: SemaProgramTables, module_index: Int) -> B
 // (sema_demand_capture_open): its own check's demand, or the demand of the
 // packet a compiler thread prepared for it, which the pass records again as
 // it takes the packet (sema_check_body_demand_replay).
-sema_core_body_capture_open: fn(program: SemaProgramTables) {
+sema_core_body_capture_open: fn(program: SemaProgramTables) -> SemaDemandCapture {
     graph: program.registration_graph
     sema_demand_capture_open(graph)
 }
@@ -258,7 +253,7 @@ sema_core_body_capture_open: fn(program: SemaProgramTables) {
 // sema_core_body_capture_open. The packet is drained back
 // (sema_check_drain_body), so every row ends where it was and none is
 // copied.
-sema_core_body_capture: fn(program: SemaProgramTables, owner_id: SymbolID, checked: ^^SemaFunctionResult, type_delta: [InternerDelta], diagnostics: ^[Diagnostic], diagnostic_start: Int, call_facts: ^[SemaCallSiteFact], comptime_requests: ^[SemaComptimeRequest], name_references: ^[SemaNameReferenceFact], bodies: ^[SemaCoreBody]) -> SemaFunctionResult {
+sema_core_body_capture: fn(program: SemaProgramTables, owner_id: SymbolID, checked: ^^SemaFunctionResult, type_delta: [InternerDelta], diagnostics: ^[Diagnostic], diagnostic_start: Int, call_facts: ^[SemaCallSiteFact], comptime_requests: ^[SemaComptimeRequest], name_references: ^[SemaNameReferenceFact], prior: ^^SemaDemandCapture, bodies: ^[SemaCoreBody]) -> SemaFunctionResult {
     ^own: [Diagnostic]{}
     loop diagnostics.len() > diagnostic_start {
         diagnostic: diagnostics.pop() ?? break
@@ -267,7 +262,7 @@ sema_core_body_capture: fn(program: SemaProgramTables, owner_id: SymbolID, check
     own.reverse()
     ^packet: SemaParallelBody{job_index: 0, checked: Val(checked.move()), diagnostics: own.move(), call_facts: compiler_take_rows<SemaCallSiteFact>(^call_facts), comptime_requests: compiler_take_rows<SemaComptimeRequest>(^comptime_requests), name_references: compiler_take_rows<SemaNameReferenceFact>(^name_references), method_input: None}
     graph: program.registration_graph
-    ^demand: sema_demand_capture_close(graph)
+    ^demand: sema_demand_capture_close(graph, prior.move())
     packet.codec_demand = compiler_take_rows<SemaCodecWant>(^demand.codecs)
     packet.derive_demand = compiler_take_rows<String>(^demand.derived)
     ^out: body_codec_out()
@@ -549,28 +544,23 @@ sema_core_bodies_loaded_keys: fn(bodies: SemaCoreBodies?, loaded: [Bool]) -> Nam
 // resolve in this compile. A loaded function's position is marked in
 // SemaRegistrationHostHooks.core_bodies_loaded, and the bytes of each
 // record read join core_bodies_read.
-sema_core_body_loaded: fn(program: SemaProgramTables, host_hooks: SemaHostHookAccess?, module_index: Int, owner_id: SymbolID, type_delta: ^[InternerDelta], diagnostics: ^[Diagnostic], call_facts: ^[SemaCallSiteFact], comptime_requests: ^[SemaComptimeRequest], name_references: ^[SemaNameReferenceFact]) -> SemaFunctionResult? {
-    access: host_hooks ?? return None
-    packet: sema_core_body_load(program, access, module_index, owner_id, ^type_delta) ?? return None
+sema_core_body_loaded: fn(program: SemaProgramTables, host_hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache, module_index: Int, owner_id: SymbolID, type_delta: ^[InternerDelta], diagnostics: ^[Diagnostic], call_facts: ^[SemaCallSiteFact], comptime_requests: ^[SemaComptimeRequest], name_references: ^[SemaNameReferenceFact]) -> SemaFunctionResult? {
+    packet: sema_core_body_load(program, host_hooks, ^core_cache, module_index, owner_id, ^type_delta) ?? return None
     sema_check_body_demand_replay(program, packet)
     Val(sema_check_drain_body(packet, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references))
 }
 
-sema_core_body_load: fn(program: SemaProgramTables, access: SemaHostHookAccess, module_index: Int, owner_id: SymbolID, type_delta: ^[InternerDelta]) -> SemaParallelBody? {
-    if access == .Callbacks(hooks) {
-        graph: program.registration_graph
-        if graph.core_seal || !sema_core_body_module(graph.modules[module_index]) { return None }
-        key: symbol_table_key(graph.symbols, owner_id)
-        if sema_core_body_stands_in(graph, key) { return None }
-        permit: hooks.guard_edit()
-        taken: sema_core_body_ahead_take(^permit.value, owner_id, ^type_delta)
-        if taken != None { return taken }
-        position: sema_core_bodies_position(permit.value.core_bodies, key) ?? return None
-        packet: sema_core_body_read(permit.value.core_bodies, permit.value.core_bodies_records, graph, position, ^permit.value.core_bodies_read, ^permit.value.core_bodies_reader, ^type_delta, ^permit.value.core_bodies_unread) ?? return None
-        sema_core_body_mark_loaded(^permit.value.core_bodies_loaded, position)
-        return Val(packet)
-    }
-    None
+sema_core_body_load: fn(program: SemaProgramTables, hooks: SemaRegistrationHostHooks, cache: ^SemaCoreBodiesCache, module_index: Int, owner_id: SymbolID, type_delta: ^[InternerDelta]) -> SemaParallelBody? {
+    graph: program.registration_graph
+    if graph.core_seal || !sema_core_body_module(graph.modules[module_index]) { return None }
+    key: symbol_table_key(graph.symbols, owner_id)
+    if sema_core_body_stands_in(graph, key) { return None }
+    taken: sema_core_body_ahead_take(^cache, owner_id, ^type_delta)
+    if taken != None { return taken }
+    position: sema_core_bodies_position(hooks.core_bodies, key) ?? return None
+    packet: sema_core_body_read(hooks.core_bodies, hooks.core_bodies_records, graph, position, ^cache.read, ^cache.reader, ^type_delta, ^cache.unread) ?? return None
+    sema_core_body_mark_loaded(^cache.loaded, position)
+    Val(packet)
 }
 
 // Marks record `position` loaded in `loaded`
@@ -586,12 +576,12 @@ sema_core_body_mark_loaded: fn(loaded: ^[Bool], position: Int) {
 // was read ahead. The take leaves None under the function's id in place: a
 // Map's removal shifts every later entry down, and a wave takes thousands of
 // packets in its module pass's order, not the Map's.
-sema_core_body_ahead_take: fn(hooks: ^SemaRegistrationHostHooks, owner: SymbolID, type_delta: ^[InternerDelta]) -> SemaParallelBody? {
-    if !hooks.core_bodies_ahead.has_key(owner.id) { return None }
-    displaced: hooks.core_bodies_ahead.add(owner.id, None) ?? return None
+sema_core_body_ahead_take: fn(cache: ^SemaCoreBodiesCache, owner: SymbolID, type_delta: ^[InternerDelta]) -> SemaParallelBody? {
+    if !cache.ahead.has_key(owner.id) { return None }
+    displaced: cache.ahead.add(owner.id, None) ?? return None
     ^row: displaced.move() ?? return None
-    hooks.core_bodies_read += row.size
-    sema_core_body_mark_loaded(^hooks.core_bodies_loaded, row.position)
+    cache.read += row.size
+    sema_core_body_mark_loaded(^cache.loaded, row.position)
     loop row.type_delta.len() > 0 {
         delta: row.type_delta.pop() ?? break
         type_delta.push(delta.move())
@@ -655,18 +645,14 @@ sema_core_bodies_note_unread: fn(unread: ^[String], row: ^^String) {
 // Core library's build read the bodies file back whole
 // (sema_core_bodies_problem), so a record that does not read is jet's own
 // defect, which the driver reports (JetDriver Pipeline.jet).
-sema_core_bodies_unread: fn(graph: SemaRegistrationGraph, host_hooks: SemaHostHookAccess?) -> [String] {
+sema_core_bodies_unread: fn(graph: SemaRegistrationGraph, core_cache: SemaCoreBodiesCache) -> [String] {
     ^rows: [String]{}
     loop module_row in graph.modules {
         if module_row.derive_unread > 0 {
             rows.push("{module_row.derive_unread} derive expansions of the record of module `{module_text(graph.module_table, module_row.module_identity)}` do not read")
         }
     }
-    access: host_hooks ?? return rows
-    if access == .Callbacks(hooks) {
-        permit: hooks.guard_read()
-        loop row in permit.value.core_bodies_unread { rows.push(row) }
-    }
+    loop row in core_cache.unread { rows.push("{row}") }
     rows
 }
 
@@ -805,29 +791,21 @@ SemaCoreBodiesAheadKey: struct {
 // (BodyCodecIn.spellings), so a spelling is one String per thread that read
 // it. The pass's end drops what it did not take
 // (sema_core_bodies_ahead_drop).
-sema_core_bodies_ahead: fn(graph: SemaRegistrationGraph, wanted: ^^[SemaCoreBodiesAheadKey], host_hooks: SemaHostHookAccess?, threads: CompilerThreads) Err! {
-    access: host_hooks ?? return
+sema_core_bodies_ahead: fn(graph: SemaRegistrationGraph, wanted: ^^[SemaCoreBodiesAheadKey], hooks: SemaRegistrationHostHooks, cache: ^SemaCoreBodiesCache, threads: CompilerThreads) Err! {
     if graph.core_seal || !graph.core_bodies_held || compiler_threads_limit(threads) < 2 {
         return
     }
-    if access == .Callbacks(hooks) {
-        ^sorted: wanted.move()
-        // In key order, the bodies file's record order.
-        sorted.sort_by(fn(left: SemaCoreBodiesAheadKey, right: SemaCoreBodiesAheadKey) { left.key <=> right.key })
-        permit: hooks.guard_edit()
-        found: sema_core_bodies_ahead_find(permit.value, graph, sorted)
-        sema_core_bodies_ahead_load(graph, ^permit.value, found.move(), threads)!
-    }
+    ^sorted: wanted.move()
+    // In key order, the bodies file's record order.
+    sorted.sort_by(fn(left: SemaCoreBodiesAheadKey, right: SemaCoreBodiesAheadKey) { left.key <=> right.key })
+    found: sema_core_bodies_ahead_find(hooks, graph, sorted)
+    sema_core_bodies_ahead_load(graph, hooks, ^cache, found.move(), threads)!
 }
 
 // Drops the packets read ahead for a module pass that it did not take
 // (sema_core_bodies_ahead).
-sema_core_bodies_ahead_drop: fn(host_hooks: SemaHostHookAccess?) {
-    access: host_hooks ?? return
-    if access == .Callbacks(hooks) {
-        permit: hooks.guard_edit()
-        permit.value.core_bodies_ahead = [U32:SemaCoreBodyAhead?]{}
-    }
+sema_core_bodies_ahead_drop: fn(cache: ^SemaCoreBodiesCache) {
+    cache.ahead = [U32:SemaCoreBodyAhead?]{}
 }
 
 // The records of the functions `wanted`, in key order, that
@@ -865,7 +843,7 @@ sema_core_bodies_ahead_find: fn(hooks: SemaRegistrationHostHooks, graph: SemaReg
 // goes into `hooks` (core_bodies_ahead). Records holding fewer bytes than
 // one thread is worth (SEMA_CORE_BODIES_AHEAD_BYTES_PER_THREAD) are not read
 // ahead: each loads at its turn on the pass's thread, and no thread starts.
-sema_core_bodies_ahead_load: fn(graph: SemaRegistrationGraph, hooks: ^SemaRegistrationHostHooks, found: ^^[SemaCoreBodyRecord], threads: CompilerThreads) Err! {
+sema_core_bodies_ahead_load: fn(graph: SemaRegistrationGraph, hooks: SemaRegistrationHostHooks, cache: ^SemaCoreBodiesCache, found: ^^[SemaCoreBodyRecord], threads: CompilerThreads) Err! {
     records: found.move()
     if records.len() == 0 {
         return
@@ -883,7 +861,7 @@ sema_core_bodies_ahead_load: fn(graph: SemaRegistrationGraph, hooks: ^SemaRegist
     loop {
         entry: decoded.pop() ?? break
         packet: entry.packet.move() ?? skip
-        hooks.core_bodies_ahead[entry.record.owner.id] = Val(SemaCoreBodyAhead{packet: packet.move(), position: entry.record.position, size: entry.record.size, type_delta: entry.type_delta.move()})
+        cache.ahead[entry.record.owner.id] = Val(SemaCoreBodyAhead{packet: packet.move(), position: entry.record.position, size: entry.record.size, type_delta: entry.type_delta.move()})
     }
 }
 
@@ -984,7 +962,7 @@ sema_core_derive_module: fn(input: SemaRegistrationModuleInput) -> Bool {
 // the record it holds for the module, whose bytes join core_bodies_read.
 // An expansion reads nothing but the compiler's template and the type it
 // expands over, so a record serves a compile in any context.
-sema_core_derives_attach: fn(inputs: ^[SemaRegistrationModuleInput], table: ModuleTable, hooks: SemaHostHookAccess?, capture: Bool) {
+sema_core_derives_attach: fn(inputs: ^[SemaRegistrationModuleInput], table: ModuleTable, hooks: SemaRegistrationHostHooks, cache: ^SemaCoreBodiesCache, attach: Bool, capture: Bool) {
     loop index in 0..<inputs.len() {
         if !sema_core_derive_module(inputs[index]) { skip }
         if capture {
@@ -993,11 +971,10 @@ sema_core_derives_attach: fn(inputs: ^[SemaRegistrationModuleInput], table: Modu
             inputs[index].derive_memo.capture = Val(out.move())
             skip
         }
-        if sema_host_hook_callbacks(hooks) == .Val(shared) {
-            permit: shared.guard_edit()
+        if attach {
             key: "{SEMA_CORE_DERIVE_KEY}{module_text(table, inputs[index].module_identity)}"
-            position: sema_core_bodies_position(permit.value.core_bodies, key) ?? skip
-            memo: sema_core_derive_read(permit.value.core_bodies, permit.value.core_bodies_records, table, position, ^permit.value.core_bodies_read, ^permit.value.core_bodies_unread) ?? skip
+            position: sema_core_bodies_position(hooks.core_bodies, key) ?? skip
+            memo: sema_core_derive_read(hooks.core_bodies, hooks.core_bodies_records, table, position, ^cache.read, ^cache.unread) ?? skip
             inputs[index].derive_memo = memo.move()
         }
     }
@@ -1100,14 +1077,10 @@ sema_core_grammar_capture: fn(plans: [NamedCtValue], captures: ^[SemaDeriveCaptu
 // module, and when the record does not read, which is a row of
 // core_bodies_unread. A plan reads nothing but its literal's text and
 // `core.grammar`, so a record serves a compile in any context.
-sema_core_grammar_plans: fn(hooks: SemaHostHookAccess?, table: ModuleTable, module_identity: ModuleID) -> [NamedCtValue]? {
-    if sema_host_hook_callbacks(hooks) == .Val(shared) {
-        permit: shared.guard_edit()
-        key: "{SEMA_CORE_GRAMMAR_KEY}{module_text(table, module_identity)}"
-        position: sema_core_bodies_position(permit.value.core_bodies, key) ?? return None
-        return sema_core_grammar_read(permit.value.core_bodies, permit.value.core_bodies_records, position, ^permit.value.core_bodies_read, ^permit.value.core_bodies_unread)
-    }
-    None
+sema_core_grammar_plans: fn(hooks: SemaRegistrationHostHooks, cache: ^SemaCoreBodiesCache, table: ModuleTable, module_identity: ModuleID) -> [NamedCtValue]? {
+    key: "{SEMA_CORE_GRAMMAR_KEY}{module_text(table, module_identity)}"
+    position: sema_core_bodies_position(hooks.core_bodies, key) ?? return None
+    sema_core_grammar_read(hooks.core_bodies, hooks.core_bodies_records, position, ^cache.read, ^cache.unread)
 }
 
 // The plans of the grammar record at `position` of `bodies`, read through

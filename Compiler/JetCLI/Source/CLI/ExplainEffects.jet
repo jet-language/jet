@@ -22,7 +22,7 @@ use {
         jet_driver_display_path,
         jet_driver_doc_callee_key,
     ]
-    jet_foundation.[ASTTables, EffectRowEntry, ExprNode, Func, Item, ModuleCap, Span, StmtNode, ast_visit_body, diagnostic_line_at, ast_expr_if, ast_expr_kind, ast_expr_lambda, ast_stmt_assume_det, ast_stmt_authority_scope, ast_stmt_comptime_block, ast_stmt_comptime_if, ast_stmt_comptime_switch, ast_stmt_context_block, ast_stmt_counted_loop, ast_stmt_defer, ast_stmt_for, ast_stmt_impure, ast_stmt_kind, ast_stmt_layout, ast_stmt_live, ast_stmt_loop, ast_stmt_policy, ast_stmt_reactive, ast_stmt_region, ast_stmt_scope_member, ast_stmt_shield, ast_stmt_switch, ast_stmt_switched, ast_stmt_task_group, ast_stmt_transact, ast_stmt_unsafe, ast_stmt_while]
+    jet_foundation.[NameLedger, ASTTables, EffectRowEntry, ExprNode, Func, Item, ModuleCap, Span, StmtNode, ast_visit_body, diagnostic_line_at, ast_expr_if, ast_expr_kind, ast_expr_lambda, ast_stmt_assume_det, ast_stmt_authority_scope, ast_stmt_comptime_block, ast_stmt_comptime_if, ast_stmt_comptime_switch, ast_stmt_context_block, ast_stmt_counted_loop, ast_stmt_defer, ast_stmt_for, ast_stmt_impure, ast_stmt_kind, ast_stmt_layout, ast_stmt_live, ast_stmt_loop, ast_stmt_policy, ast_stmt_reactive, ast_stmt_region, ast_stmt_scope_member, ast_stmt_shield, ast_stmt_switch, ast_stmt_switched, ast_stmt_task_group, ast_stmt_transact, ast_stmt_unsafe, ast_stmt_while]
     jet_sema.[sema_inline_decode_generated_suffix]
     jet_semindex.[SemSummary, SemWitnesses, semindex_module_alias, semindex_summaries, semindex_summary, semindex_witness, semindex_witnesses]
 }
@@ -738,7 +738,7 @@ jet_cli_effects_part_reaches: fn(doc_module: JetDriverDocModule, owner: String, 
 
 // A `#FX` block or comptime scope of the function `key`: the direct effects
 // and calls the checker recorded inside `span`.
-jet_cli_effects_span_reaches: fn(doc_module: JetDriverDocModule, key: String, span: Span, summaries: [SemSummary], witnesses: SemWitnesses, reaches: ^[JetCLIEffectsReach]) {
+jet_cli_effects_span_reaches: fn(doc_module: JetDriverDocModule, key: String, span: Span, summaries: [SemSummary], witnesses: SemWitnesses, reaches: ^[JetCLIEffectsReach], name_ledger: NameLedger?{None}) {
     summary: semindex_summary(summaries, key) ?? return
     ^direct: [EffectRowEntry]{}
     loop function in doc_module.functions {
@@ -756,20 +756,18 @@ jet_cli_effects_span_reaches: fn(doc_module: JetDriverDocModule, key: String, sp
         if fact.detail == .Val(detail) && detail.foreign_effect_root == .Val(root) {
             direct.push(EffectRowEntry{name: root, span: fact.span})
         }
-        storage: doc_module.name_ledger ?? skip
-        permit: storage.guard_read()
-        target: jet_driver_doc_callee_key(permit.value.symbols, fact) ?? skip
+        ledger: name_ledger ?? skip
+        target: jet_driver_doc_callee_key(ledger.symbols, fact) ?? skip
         edges.push(EffectRowEntry{name: target, span: fact.span})
     }
     jet_cli_effects_part_reaches(doc_module, key, direct, edges, summaries, witnesses, ^reaches)
 }
 
 // The span of the first call to `callee` inside `within`, else `within`.
-jet_cli_effects_call_span: fn(doc_module: JetDriverDocModule, callee: String, within: Span) -> Span {
-    storage: doc_module.name_ledger ?? return Span{start: within.start, end: within.end}
-    permit: storage.guard_read()
+jet_cli_effects_call_span: fn(doc_module: JetDriverDocModule, callee: String, within: Span, name_ledger: NameLedger?{None}) -> Span {
+    ledger: name_ledger ?? return Span{start: within.start, end: within.end}
     loop fact in doc_module.call_facts {
-        target: jet_driver_doc_callee_key(permit.value.symbols, fact) ?? skip
+        target: jet_driver_doc_callee_key(ledger.symbols, fact) ?? skip
         if target == callee && fact.span.start >= within.start && fact.span.end <= within.end {
             return Span{start: fact.span.start, end: fact.span.end}
         }
@@ -827,8 +825,8 @@ jet_cli_explain_effects_report: fn(result: JetDriverCompileResult, job: JetCLIIn
     }
     doc_module: modules[selected]
     alias: semindex_module_alias(doc_module)
-    summaries: semindex_summaries(modules)
-    witnesses: semindex_witnesses(summaries, modules)
+    summaries: semindex_summaries(modules, result.doc_name_ledger)
+    witnesses: semindex_witnesses(summaries, modules, result.doc_name_ledger)
     ^offset: -1
     if job.line > 0 { offset = jet_cli_effects_line_offset(doc_module.source, job.line) }
     ^found: JetCLIEffectsSite{key: "", function: None, caps: [ModuleCap]{}}
@@ -875,13 +873,13 @@ jet_cli_explain_effects_report: fn(result: JetDriverCompileResult, job: JetCLIIn
                     lambda_span: ordered[0].span
                     direct: [loop name in ordered[0].direct { EffectRowEntry{name: name, span: lambda_span} }]
                     edges: [loop edge in ordered[0].edges {
-                        span: jet_cli_effects_call_span(doc_module, edge, lambda_span)
+                        span: jet_cli_effects_call_span(doc_module, edge, lambda_span, result.doc_name_ledger)
                         EffectRowEntry{name: edge, span: span}
                     }]
                     jet_cli_effects_part_reaches(doc_module, found.key, direct, edges, summaries, witnesses, ^reaches)
                 }
                 else -> {
-                    jet_cli_effects_span_reaches(doc_module, found.key, ordered[0].span, summaries, witnesses, ^reaches)
+                    jet_cli_effects_span_reaches(doc_module, found.key, ordered[0].span, summaries, witnesses, ^reaches, result.doc_name_ledger)
                 }
             }
         }
