@@ -75,17 +75,17 @@ ir_transaction_row: fn(m: ^IRModule, p: IRProgram) -> Int {
         // The function key is its symbol, so x64 resolves the row's drop
         // symbol to this module function.
         id: ir_reserve_slot(^m, symbol)
-        ^a: ir_builder_new(ir_function_new("transaction.drop", symbol, symbol, "", 0))
+        ^a: ir_builder_new(ir_function_new(^m, "transaction.drop", symbol, symbol, "", 0))
         ir_transaction_drop_body(^m, p, ^a)
         m.functions[id] = a.f.move()
     }
     tid: ir_intern_tid(^m, p, Type.Named{name: "Transaction"})
-    ir_intern_type(^m, "Transaction", ir_owned_layout(IRTypeKind.Pointer, tid, symbol, ""))
+    ir_owned_row(^m, "Transaction", IRTypeKind.Pointer, tid, symbol, "")
 }
 
 ir_stm_row: fn(m: ^IRModule, p: IRProgram) -> Int {
     tid: ir_intern_tid(^m, p, Type.Named{name: "Stm"})
-    ir_intern_type(^m, "Stm", ir_owned_layout(IRTypeKind.Pointer, tid, "jet_rt_native_stm_rollback", ""))
+    ir_owned_row(^m, "Stm", IRTypeKind.Pointer, tid, "jet_rt_native_stm_rollback", "")
 }
 
 // Drop glue of a Transaction: the chosen list runs, the other is released
@@ -171,7 +171,7 @@ ir_transaction_hook_runner: fn(m: ^IRModule, p: IRProgram, row: Int) -> Int {
     known: ir_keyed_function(m, key) ?? -1
     if known >= 0 { return known }
     id: ir_reserve_slot(^m, key)
-    ^a: ir_builder_new(ir_hashed_function("transaction.hook.run", key, "jet_ir_transaction_hook_run_", "", 0))
+    ^a: ir_builder_new(ir_hashed_function(^m, "transaction.hook.run", key, "jet_ir_transaction_hook_run_", "", 0))
     boxed: ir_new_slot(^a, ir_pointer_row(^m), IRSlotKind.Param, ir_intern_name(^m, "boxed"))
     result: ir_call_closure(^m, p, ^a, boxed, [Int]{}, row)
     ir_emit(^a.f, IROp.Drop, -1, result, -1, -1, a.line)
@@ -381,7 +381,8 @@ ir_context_block: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, guards: [BodyCon
         if guard.field == "frame" && frame_id < 0 {
             string_row: ir_string_row(^m)
             file_text: ir_temp(m, ^b, string_row)
-            file_id: ir_intern_text(^m, b.f.source_file)
+            source_file: ir_name(m, b.f.source_file)
+            file_id: ir_intern_text(^m, source_file)
             ir_emit(^b.f, IROp.ConstText, file_text, file_id, -1, -1, b.line)
             line_word: ir_word_const(^m, ^b, b.line)
             word_row: ir_word_row(^m)
@@ -968,7 +969,7 @@ ir_transaction_hook: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, handle_name: 
     if executable.ret == .Val(ret) {
         if !ir_unit_type(ret) && !ir_never_type(ret) {
             result_row: ir_value_type(^m, p, ret) ?? return ir_type_fail(^b, span, ret)
-            if m.types[result_row].drop != "" {
+            if m.types[result_row].drop.id != U32{0} {
                 id: ir_transaction_hook_runner(^m, p, result_row)
                 runner = ir_temp(m, ^b, pointer_row)
                 ir_emit(^b.f, IROp.FunctionAddress, runner, id, -1, -1, b.line)

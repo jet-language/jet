@@ -49,7 +49,7 @@
 // Selection reads every operand of an instruction before it writes the
 // instruction's result (the builder already emits `add s <- s, one`), so a
 // pass may make a result slot equal to an operand slot.
-use jet_foundation.[CompilerThreads, Interner, NameTable, Type, compiler_take_rows, compiler_threads_admit, compiler_threads_joined, compiler_threads_heaviest_first, compiler_threads_partition, compiler_threads_single, compiler_transfer_rows, name_column_set, name_column_value]
+use jet_foundation.[CompilerThreads, Interner, Name, NameTable, Type, compiler_take_rows, compiler_threads_admit, compiler_threads_joined, compiler_threads_heaviest_first, compiler_threads_partition, compiler_threads_single, compiler_transfer_rows, name_empty]
 
 // What the optimizer runs: the level, whether inlining keeps to the O1
 // limits at any level (`small`, the build option), which callees inlining
@@ -236,7 +236,7 @@ ir_optimize_module: fn(m: ^IRModule, options: IROptOptions, threads: CompilerThr
     ^functions: [IRFunction]{}
     compiler_transfer_rows<IRFunction>(^functions, ^m.functions)
     ^keys: [String]{}
-    loop f in functions { keys.push(f.key.copy()) }
+    loop f in functions { keys.push(ir_name(m, f.key)) }
     // Before the call graph: the `#unique<..>` calls this moves into callers
     // are edges of it.
     if ir_opt_enabled(options, "unique") {
@@ -246,8 +246,9 @@ ir_optimize_module: fn(m: ^IRModule, options: IROptOptions, threads: CompilerThr
     loop f in functions { weights.push(1 + f.op.len()) }
     glue: if ir_opt_enabled(options, "glue") { ir_opt_glue_table(m) } else { [Int]{} }
     light: ir_opt_glue_light(m, functions, glue)
+    routines: ir_opt_glue_routines(m)
     ^calls: OptCalls{start: [Int]{}, to: [Int]{}}
-    report.direct_calls += ir_opt_prepare(^functions, weights, glue, light, threads, ^calls)
+    report.direct_calls += ir_opt_prepare(^functions, weights, glue, light, routines, threads, ^calls)
     order: ir_opt_bottom_up(calls)
     // Before `entry`, whose guard then stays in front of the loop. The call
     // graph stays: a function this rewrites stays recursive, and a guarded
@@ -259,17 +260,17 @@ ir_optimize_module: fn(m: ^IRModule, options: IROptOptions, threads: CompilerThr
         ir_opt_entry(m, ^functions, order.recursive, keys)
     }
     sites: ir_opt_call_sites(calls)
-    if level >= 1 { ir_opt_mark_cold(^functions, calls) }
+    if level >= 1 { ir_opt_mark_cold(^functions, keys, calls) }
     ^total: 0
     loop weight in weights { total += weight }
     workers: compiler_threads_admit(threads, functions.len(), total, IR_OPT_MIN_INSTRUCTIONS_PER_THREAD, 0, 0)
     if workers > 1 {
         ir_opt_scheduled(^m, ^functions, keys, order, sites, calls, weights, options, lint, workers, ^report)
     } else {
-        ^view: ir_opt_view(^m, keys)
+        ^view: ir_opt_lend(^m)
         ^bodies: ir_opt_rows(^functions)
         ir_opt_serial(view, ^bodies, keys, order.recursive, sites, options, lint, order.order, ^report)
-        ir_opt_unview(^m, ^view)
+        ir_opt_lend_into(^m, ^view)
         ir_opt_unrows(^functions, ^bodies)
     }
     if level >= 2 && ir_opt_enabled(options, "version") && ir_opt_enabled(options, "range") && ir_opt_enabled(options, "ssa") {
@@ -328,7 +329,7 @@ ir_opt_dump: fn(m: IRModule, names: [String], stage: String, report: ^IROptRepor
     }
     loop f in m.functions {
         loop name in names {
-            if f.name == name {
+            if ir_name(m, f.name) == name {
                 report.dumps.push("{stage} {ir_function_text(m, f).replace(".", ".")}")
                 break
             }
@@ -353,7 +354,7 @@ ir_opt_module_start: fn(m: ^IRModule, options: IROptOptions, threads: CompilerTh
 // O0's one pass: every body through the inline Int facts of the SSA round
 // trip (ir_opt_ssa_facts), the rules O1 and O2 apply, and nothing after
 // them. A comparison the ranges decide is its constant; the branch on it
-// stays. The facts read the module's view (ir_opt_view) for the stop
+// stays. The facts read the module's rows lent (ir_opt_lend) for the stop
 // points and the `#unique<..>` helpers they know. A body's facts read only
 // its own instructions and the view, so the bodies are claimed one by one
 // (ir_opt_bodies): every body and the report are the same for any thread
@@ -407,7 +408,7 @@ ir_opt_o0_fast: fn(m: ^IRModule, options: IROptOptions, threads: CompilerThreads
     workers: compiler_threads_admit(threads, m.functions.len(), total, IR_OPT_MIN_INSTRUCTIONS_PER_THREAD, 0, 0)
     if workers <= 1 {
         loop id in 0..<m.functions.len() {
-            if m.functions[id].asm != None { skip }
+            if m.functions[id].asm { skip }
             plan: ir_drop_plan(m, m.functions[id], poll, trap, turn)
             if plan.slots.len() > 0 { ir_drop_apply(^m.functions[id], plan) }
         }
@@ -420,18 +421,14 @@ ir_opt_o0_fast: fn(m: ^IRModule, options: IROptOptions, threads: CompilerThreads
     m.dropped_early = true
 }
 
-// `work` over every body of `m` (ir_opt_bodies), reading the module's view
-// (ir_opt_view) and its names (an early Drop's cleanup routes).
+// `work` over every body of `m` (ir_opt_bodies), reading the module's rows
+// lent (ir_opt_lend), its names among them (an early Drop's cleanup routes).
 ir_opt_module_bodies: fn(m: ^IRModule, work: IROptBodyWork, options: IROptOptions, lint: IRLintContext, pass: String, threads: CompilerThreads, report: ^IROptReport, found: ^[IRLintFinding]) {
     ^functions: [IRFunction]{}
     compiler_transfer_rows<IRFunction>(^functions, ^m.functions)
-    ^keys: [String]{}
-    loop f in functions { keys.push(f.key.copy()) }
-    ^view: ir_opt_view(^m, keys)
-    compiler_transfer_rows<String>(^view.names, ^m.names)
+    ^view: ir_opt_lend(^m)
     ir_opt_bodies(view, ^functions, work, options, lint, pass, threads, ^report, ^found)
-    compiler_transfer_rows<String>(^m.names, ^view.names)
-    ir_opt_unview(^m, ^view)
+    ir_opt_lend_into(^m, ^view)
     compiler_transfer_rows<IRFunction>(^m.functions, ^functions)
 }
 
@@ -561,7 +558,7 @@ ir_opt_body_run: fn(view: IRModule, work: IROptBodyWork, options: IROptOptions, 
         if options.verify { ^_: ir_opt_lint(view, lint, f, "stripmine", ^report) }
     }
     if work.lint { ir_lint_function(view, lint, f, pass, ^found) }
-    if !work.drop || f.asm != None {
+    if !work.drop || f.asm {
         return
     }
     plan: ir_drop_plan(view, f, work.poll, work.trap, work.turn)
@@ -578,7 +575,7 @@ ir_opt_report_rows: fn(report: IROptReport) -> Bool {
 // one parallel claim sweep over `functions`, reading `m`'s rows lent via
 // ir_opt_lend. Module route and stop ids are resolved once up front.
 ir_opt_post_loops: fn(m: ^IRModule, functions: ^[IRFunction], do_licm: Bool, do_strength: Bool, do_strip_mine: Bool, options: IROptOptions, lint: IRLintContext, threads: CompilerThreads, report: ^IROptReport) {
-    stop_keys: if do_licm { ([loop f in functions { ir_stop_key(f.key) }]) } else { [Bool]{} }
+    stop_keys: if do_licm { ([loop f in functions { ir_stop_key(ir_name(m, f.key)) }]) } else { [Bool]{} }
     safe_routes: if do_licm { ir_licm_safe_routes(m) } else { [Int]{} }
     char_len_route: if do_licm { (ir_interned_name(m, "jet_char_len") ?? -2) } else { -2 }
     poll: if do_strip_mine { (ir_keyed_function(m, IR_STOP_POLL_KEY) ?? -1) } else { -1 }
@@ -620,10 +617,14 @@ ir_opt_version_body: fn(m: IRModule, f: ^IRFunction, options: IROptOptions, lint
     if options.verify && report.lint.len() == before { ^_: ir_opt_lint(m, lint, f, "ssa", ^report) }
 }
 
-// The rows of `m` the passes after the bodies read besides the bodies (the
-// types and their interner, type keys, data, names, the name, function and type rows, and the
-// entry), moved into a module of their own that threads share: each reads
-// exactly what `m` holds. ir_opt_lend_into(m, lent) moves them back.
+// The rows of `m` the passes read besides the bodies (the types and their
+// interner and keys, the data rows, the names, the function and type rows,
+// and the entry), moved into a module of their own that threads share: each
+// reads exactly what `m` holds, and none writes it (a pass that adds a name
+// or a function does so on `m`, with the rows back). The stop points and
+// the `#unique<..>` helpers are found by key (ir_keyed_function), a runtime
+// route by its name (ir_interned_name). ir_opt_lend_into(m, lent) moves
+// them back.
 ir_opt_lend: fn(m: ^IRModule) -> IRModule {
     ^lent: ir_module_new()
     ir_opt_lend_into(^lent, ^m)
@@ -633,31 +634,42 @@ ir_opt_lend: fn(m: ^IRModule) -> IRModule {
 ir_opt_lend_into: fn(to: ^IRModule, from: ^IRModule) {
     compiler_transfer_rows<IRType>(^to.types, ^from.types)
     compiler_transfer_rows<Interner>(^to.interner, ^from.interner)
-    compiler_transfer_rows<String>(^to.type_keys, ^from.type_keys)
-    compiler_transfer_rows<[U8]>(^to.data, ^from.data)
-    compiler_transfer_rows<String>(^to.names, ^from.names)
-    ir_opt_lend_rows(^to.name_rows_keys, ^to.name_rows, ^from.name_rows_keys, ^from.name_rows)
-    ir_opt_lend_rows(^to.function_rows_keys, ^to.function_rows, ^from.function_rows_keys, ^from.function_rows)
+    compiler_transfer_rows<Name>(^to.type_key, ^from.type_key)
+    compiler_transfer_rows<Int>(^to.type_next_key, ^from.type_next_key)
+    compiler_transfer_rows<U8>(^to.data_bytes, ^from.data_bytes)
+    compiler_transfer_rows<Int>(^to.data_start, ^from.data_start)
+    compiler_transfer_rows<Int>(^to.data_len, ^from.data_len)
+    compiler_transfer_rows<Int>(^to.reloc_start, ^from.reloc_start)
+    compiler_transfer_rows<Int>(^to.reloc_count, ^from.reloc_count)
+    compiler_transfer_rows<IRDataReloc>(^to.relocs, ^from.relocs)
+    ir_opt_lend_table(^to.names, ^from.names)
+    to.function_rows.clear()
+    compiler_transfer_rows<Int>(^to.function_rows, ^from.function_rows)
     ir_opt_lend_rows(^to.type_rows_keys, ^to.type_rows, ^from.type_rows_keys, ^from.type_rows)
     to.entry = from.entry
+}
+
+// A name table moved whole from `from` into `to`, replacing what it held.
+ir_opt_lend_table: fn(to: ^NameTable, from: ^NameTable) {
+    to.texts.clear()
+    to.bytes.clear()
+    to.ends.clear()
+    to.hashes.clear()
+    to.slots.clear()
+    compiler_transfer_rows<String>(^to.texts, ^from.texts)
+    compiler_transfer_rows<U8>(^to.bytes, ^from.bytes)
+    compiler_transfer_rows<Int>(^to.ends, ^from.ends)
+    compiler_transfer_rows<Int>(^to.hashes, ^from.hashes)
+    compiler_transfer_rows<Int>(^to.slots, ^from.slots)
+    to.mask = from.mask
 }
 
 // A key table and its column moved whole from `from_keys` and `from` into
 // `to_keys` and `to`, replacing what they held.
 ir_opt_lend_rows: fn(to_keys: ^NameTable, to: ^[Int], from_keys: ^NameTable, from: ^[Int]) {
-    to_keys.texts.clear()
-    to_keys.bytes.clear()
-    to_keys.ends.clear()
-    to_keys.hashes.clear()
-    to_keys.slots.clear()
+    ir_opt_lend_table(^to_keys, ^from_keys)
     to.clear()
-    compiler_transfer_rows<String>(^to_keys.texts, ^from_keys.texts)
-    compiler_transfer_rows<U8>(^to_keys.bytes, ^from_keys.bytes)
-    compiler_transfer_rows<Int>(^to_keys.ends, ^from_keys.ends)
-    compiler_transfer_rows<Int>(^to_keys.hashes, ^from_keys.hashes)
-    compiler_transfer_rows<Int>(^to_keys.slots, ^from_keys.slots)
     compiler_transfer_rows<Int>(^to, ^from)
-    to_keys.mask = from_keys.mask
 }
 
 // Cold functions (O2): the generated typed-CLI parser (`__jet_cli_parse`,
@@ -669,13 +681,13 @@ ir_opt_lend_rows: fn(to_keys: ^NameTable, to: ^[Int], from_keys: ^NameTable, fro
 // callee) and no loop or entry copies (OptVersion.jet), whose saved
 // overflow tests never pay back the code a copy adds, each copy repeating
 // the cleanup of every stop edge in it.
-ir_opt_mark_cold: fn(functions: ^[IRFunction], calls: OptCalls) {
+ir_opt_mark_cold: fn(functions: ^[IRFunction], keys: [String], calls: OptCalls) {
     count: functions.len()
     ^addressed: [Bool]{}
     loop _ in 0..<count { addressed.push(false) }
     ^seeds: [Int]{}
     loop (id, f) in functions {
-        if f.key.ends_with(".__jet_cli_parse") || f.key.contains(".__jet_cli_parse_") {
+        if keys[id].ends_with(".__jet_cli_parse") || keys[id].contains(".__jet_cli_parse_") {
             seeds.push(id)
         }
         loop at in 0..<f.op.len() {
@@ -705,44 +717,6 @@ ir_opt_mark_cold: fn(functions: ^[IRFunction], calls: OptCalls) {
             changed = true
         }
     }
-}
-
-// The passes read the module's type, interner and data rows, moved out of `m` into a
-// module of their own (ir_opt_unview moves them back), the ids of the
-// runtime routes they know (ir_opt_routes), the stop, trap and turn polls'
-// (OptRange.jet, OptStops.jet ir_opt_fold_polls), by name, and the
-// `#unique<..>` helpers' (of `keys`, the functions' keys) by the type row of
-// the header each takes, as "#unique@<row>" (OptRange.jet
-// ir_range_unique_call).
-ir_opt_view: fn(m: ^IRModule, keys: [String]) -> IRModule {
-    ^view: ir_module_new()
-    compiler_transfer_rows<IRType>(^view.types, ^m.types)
-    compiler_transfer_rows<Interner>(^view.interner, ^m.interner)
-    compiler_transfer_rows<[U8]>(^view.data, ^m.data)
-    loop route in ir_opt_routes() {
-        id: ir_interned_name(m, route) ?? -1
-        if id >= 0 { name_column_set(^view.name_rows_keys, ^view.name_rows, route, id) }
-    }
-    points: [String]{IR_STOP_POLL_KEY, IR_STOP_TRAP_KEY, IR_STOP_TURN_KEY}
-    loop key in points {
-        id: ir_keyed_function(m, key) ?? -1
-        if id >= 0 { name_column_set(^view.name_rows_keys, ^view.name_rows, key, id) }
-    }
-    loop (id, key) in keys {
-        if !key.starts_with("#unique<") { skip }
-        bytes: key.bytes()
-        inner: String.from_bytes(bytes.slice(8, bytes.len() - 1)) !! ""
-        row: name_column_value(m.type_rows_keys, m.type_rows, inner) ?? -1
-        if row >= 0 { name_column_set(^view.name_rows_keys, ^view.name_rows, "#unique@{row}", id) }
-    }
-    view
-}
-
-// The type, interner and data rows ir_opt_view moved out of `m`, back into it.
-ir_opt_unview: fn(m: ^IRModule, view: ^IRModule) {
-    compiler_transfer_rows<IRType>(^m.types, ^view.types)
-    compiler_transfer_rows<Interner>(^m.interner, ^view.interner)
-    compiler_transfer_rows<[U8]>(^m.data, ^view.data)
 }
 
 // Each body moves into a one-row list, so a pass takes its function out and
@@ -800,7 +774,7 @@ ir_opt_module_size: fn(m: IRModule) -> Int {
 ir_opt_glue_table: fn(m: IRModule) -> [Int] {
     ^table: [Int]{}
     loop ty in m.types {
-        table.push(if ty.kind == .Int || ty.drop == "" { -1 } else { ir_keyed_function(m, ty.drop) ?? -1 })
+        table.push(if ty.kind == .Int || ty.drop == name_empty() { -1 } else { ir_named_function(m, ty.drop) ?? -1 })
     }
     table
 }
@@ -832,7 +806,7 @@ OptCalls: struct {
 // glue table, so the functions split into consecutive parts
 // (compiler_threads_partition by `weights`), one thread each, joined in part
 // order: every body and the call list are the same for any thread count.
-ir_opt_prepare: fn(functions: ^[IRFunction], weights: [Int], glue: ^^[Int], light: ^^[Bool], threads: CompilerThreads, calls: ^OptCalls) -> Int {
+ir_opt_prepare: fn(functions: ^[IRFunction], weights: [Int], glue: ^^[Int], light: ^^[Bool], routines: ^^[Name], threads: CompilerThreads, calls: ^OptCalls) -> Int {
     ^total: 0
     loop weight in weights { total += weight }
     count: functions.len()
@@ -840,7 +814,7 @@ ir_opt_prepare: fn(functions: ^[IRFunction], weights: [Int], glue: ^^[Int], ligh
     if workers <= 1 {
         ^direct: 0
         loop id in 0..<count {
-            direct += ir_opt_prepare_function(^functions[id], glue, light)
+            direct += ir_opt_prepare_function(^functions[id], glue, light, routines)
             calls.start.push(calls.to.len())
             _: ir_opt_calls_of(functions[id], count, ^calls.to)
         }
@@ -863,7 +837,7 @@ ir_opt_prepare: fn(functions: ^[IRFunction], weights: [Int], glue: ^^[Int], ligh
         part -= 1
     }
     parts.reverse()
-    ^done: ir_opt_preparers(glue, light, count, ^parts, 0)
+    ^done: ir_opt_preparers(glue, light, routines, count, ^parts, 0)
     ^direct: 0
     loop at in 0..<done.len() {
         direct += done[at].direct
@@ -879,43 +853,43 @@ ir_opt_prepare: fn(functions: ^[IRFunction], weights: [Int], glue: ^^[Int], ligh
     direct
 }
 
-ir_opt_prepare_function: fn(f: ^IRFunction, glue: [Int], light: [Bool]) -> Int {
+ir_opt_prepare_function: fn(f: ^IRFunction, glue: [Int], light: [Bool], routines: [Name]) -> Int {
     direct: ir_opt_direct_calls(^f)
-    if glue.len() > 0 { ir_opt_glue_calls(^f, glue, light) }
+    if glue.len() > 0 { ir_opt_glue_calls(^f, glue, light, routines) }
     direct
 }
 
 // Prepares `parts[at..]`: one thread per part, each part moved into its
 // thread, the last part on this thread; returns the parts in part order.
 // Every thread reads the per-type glue table, which glue is light
-// (OptGlue.jet; empty with "glue" off) and the module's function count in
-// place.
-ir_opt_preparers: fn(glue: [Int], light: [Bool], count: Int, parts: ^[[IRFunction]], at: Int) -> [IROptPart] {
+// (OptGlue.jet; empty with "glue" off), the glue routines' names and the
+// module's function count in place.
+ir_opt_preparers: fn(glue: [Int], light: [Bool], routines: [Name], count: Int, parts: ^[[IRFunction]], at: Int) -> [IROptPart] {
     ^done: [IROptPart]{}
     if at >= parts.len() { return done }
     if at == parts.len() - 1 {
-        done.push(ir_opt_prepare_part(glue, light, count, compiler_take_rows<IRFunction>(^parts[at])))
+        done.push(ir_opt_prepare_part(glue, light, routines, count, compiler_take_rows<IRFunction>(^parts[at])))
         return done
     }
     head_rows: compiler_take_rows<IRFunction>(^parts[at])
     task.group ir_opt_prepare_threads {
         head: task ^^head_rows {
-            ir_opt_prepare_part(glue, light, count, head_rows)
+            ir_opt_prepare_part(glue, light, routines, count, head_rows)
         }
-        rest: ir_opt_preparers(glue, light, count, ^parts, at + 1)
+        rest: ir_opt_preparers(glue, light, routines, count, ^parts, at + 1)
         done.push(compiler_threads_joined(head))
         loop item in rest.move() { done.push(item) }
     }
     done
 }
 
-ir_opt_prepare_part: fn(glue: [Int], light: [Bool], count: Int, functions: ^^[IRFunction]) -> IROptPart {
+ir_opt_prepare_part: fn(glue: [Int], light: [Bool], routines: [Name], count: Int, functions: ^^[IRFunction]) -> IROptPart {
     ^rows: functions.move()
     ^direct: 0
     ^counts: [Int]{}
     ^calls: [Int]{}
     loop id in 0..<rows.len() {
-        direct += ir_opt_prepare_function(^rows[id], glue, light)
+        direct += ir_opt_prepare_function(^rows[id], glue, light, routines)
         counts.push(ir_opt_calls_of(rows[id], count, ^calls))
     }
     IROptPart{functions: rows.move(), direct: direct, call_counts: counts.move(), calls: calls.move()}
@@ -1021,12 +995,6 @@ ir_opt_split_part: fn(view: IRModule, functions: ^^[IRFunction]) -> IROptSplitPa
     IROptSplitPart{functions: rows.move(), split: split.move()}
 }
 
-// The runtime routes a pass recognizes by name (OptUnique.jet, OptRange.jet,
-// OptLocalBox.jet, OptSimplify.jet, OptInline.jet, OptStops.jet).
-ir_opt_routes: fn() -> [String] {
-    [String]{"jet_rt_alloc", "jet_rt_alloc_value", "jet_rt_alloc_value_grow", "jet_rt_mem_move", "jet_rt_block_release", "jet_rt_block_unique", "jet_rt_block_inherit_zero", "jet_rt_free", "jet_string_from_bytes", "jet_string_from_bytes_lossy_into", "memcmp", "jet_int_owned_from_i64", "jet_int_owned_to_i64", "jet_rt_int_clone", "jet_int_checked_fixed", "jet_int_native_i64_at", "jet_int_checked_widen", "jet_int_add", "jet_int_sub", "jet_int_mul", "jet_int_compare", "jet_rt_int_drop", "jet_rt_list_bounds_stop", "jet_string_bytes", "jet_char_len", "jet_rt_string_builder_push_static", "jet_rt_string_builder_push", "jet_rt_string_builder_finish_into", "jet_rt_context_trace_into", "jet_rt_cleanup_enter", "jet_rt_cleanup_leave", "jet_ctx_value_push", "jet_ctx_value_pop", "jet_ctx_value_find", "jet_rt_handle_drop_jet_reader", "jet_rt_reader_take_pattern", "jet_reader_take", "jet_reader_read_u8", "jet_reader_read_i8", "jet_reader_read_u16_le", "jet_reader_read_u16_be", "jet_reader_read_i16_le", "jet_reader_read_i16_be", "jet_reader_read_u32_le", "jet_reader_read_u32_be", "jet_reader_read_i32_le", "jet_reader_read_i32_be", "jet_reader_read_u64_le", "jet_reader_read_u64_be", "jet_reader_read_i64_le", "jet_reader_read_i64_be", "jet_reader_read_f32_le", "jet_reader_read_f32_be", "jet_reader_read_f64_le", "jet_reader_read_f64_be", "jet_reader_at_end", "jet_reader_remaining", "jet_reader_peek", "jet_reader_seek", "jet_reader_skip"}
-}
-
 // Whether instruction `at` calls the runtime route `route`.
 ir_opt_calls_route: fn(m: IRModule, f: IRFunction, at: Int, route: String) -> Bool {
     f.op[at] == .CallRuntime && f.a[at] == (ir_interned_name(m, route) ?? -2)
@@ -1060,7 +1028,7 @@ ir_opt_function: fn(m: IRModule, bodies: [[IRFunction]], keys: [String], f: ^^IR
     ^out: if options.inline == .Marked { body.move() } else { ir_opt_inline_build(m, bodies, body, recursive, sites, inline_level >= 2 && ir_opt_enabled(options, "once"), inline_level, IROptInline.Auto, ^report) ?? body.move() }
     if checking { checking = ir_opt_lint(m, lint, out, "inline", ^report) }
     if ir_opt_enabled(options, "glue") {
-        ir_opt_glue_drops(^out, m, keys)
+        ir_opt_glue_drops(^out, m)
         if checking { checking = ir_opt_lint(m, lint, out, "glue", ^report) }
     }
     // Polls fold before simplify: a folded poll inside an inlined body takes
@@ -1179,7 +1147,7 @@ ir_opt_ssa: fn(m: IRModule, f: ^IRFunction, options: IROptOptions, lint: IRLintC
         return
     }
     ^s: ir_ssa_build(f)
-    if !ir_opt_ssa_valid(f, s, options, ^report) {
+    if !ir_opt_ssa_valid(m, f, s, options, ^report) {
         return
     }
     more: ir_opt_int_facts(m, ^f, ^s)
@@ -1198,7 +1166,7 @@ ir_opt_ssa_facts: fn(m: IRModule, f: ^IRFunction, options: IROptOptions, lint: I
     ranges: ir_opt_enabled(options, "range") && ir_range_wanted(m, f)
     if !ranges && !options.verify && !options.stress { return 0 }
     ^s: ir_ssa_build(f)
-    if !ir_opt_ssa_valid(f, s, options, ^report) { return -1 }
+    if !ir_opt_ssa_valid(m, f, s, options, ^report) { return -1 }
     traps: if ranges && !loops_only { ir_range_traps(m, f) } else { 0 }
     ^facts: if ranges { ir_opt_int_facts(m, ^f, ^s) } else { 0 }
     // The stop points the ranges dropped leave the form stale, and the values
@@ -1206,7 +1174,7 @@ ir_opt_ssa_facts: fn(m: IRModule, f: ^IRFunction, options: IROptOptions, lint: I
     // form (skipped on fast O0).
     if !loops_only && facts > 0 && ir_range_traps(m, f) < traps {
         s = ir_ssa_build(f)
-        if !ir_opt_ssa_valid(f, s, options, ^report) { return -1 }
+        if !ir_opt_ssa_valid(m, f, s, options, ^report) { return -1 }
         facts += ir_opt_int_facts(m, ^f, ^s)
     }
     report.int_facts += facts
@@ -1228,11 +1196,11 @@ ir_opt_ssa_facts: fn(m: IRModule, f: ^IRFunction, options: IROptOptions, lint: I
 
 // Whether `f`'s SSA form `s` is valid: always without `options.verify`, else
 // each error the form check finds is an IR Lint row of "ir.opt.ssa".
-ir_opt_ssa_valid: fn(f: IRFunction, s: IRSsa, options: IROptOptions, report: ^IROptReport) -> Bool {
+ir_opt_ssa_valid: fn(m: IRModule, f: IRFunction, s: IRSsa, options: IROptOptions, report: ^IROptReport) -> Bool {
     if !options.verify { return true }
     errors: ir_ssa_verify(f, s)
     loop error in errors {
-        report.lint.push(IRLintFinding{function: "{f.name} [{f.key}]", key: f.key.copy(), pass: "ir.opt.ssa", rule: IR_LINT_SSA, message: error})
+        report.lint.push(IRLintFinding{function: "{ir_name(m, f.name)} [{ir_name(m, f.key)}]", key: ir_name(m, f.key), pass: "ir.opt.ssa", rule: IR_LINT_SSA, message: error})
     }
     errors.len() == 0
 }
@@ -1303,7 +1271,7 @@ ir_opt_scheduled: fn(m: ^IRModule, functions: ^[IRFunction], keys: ^^[String], o
         by_round[next_at[rounds[id]]] = id
         next_at[rounds[id]] = next_at[rounds[id]] + 1
     }
-    ^view: ir_opt_view(^m, keys)
+    ^view: ir_opt_lend(^m)
     ^bodies: ir_opt_rows(^functions)
     loop r in 0..<deepest + 1 {
         ^ids: [Int]{}
@@ -1347,7 +1315,7 @@ ir_opt_scheduled: fn(m: ^IRModule, functions: ^[IRFunction], keys: ^^[String], o
             }
         }
     }
-    ir_opt_unview(^m, ^view)
+    ir_opt_lend_into(^m, ^view)
     ir_opt_unrows(^functions, ^bodies)
 }
 
@@ -1870,7 +1838,7 @@ ir_opt_tarjan_visit: fn(t: ^OptTarjan, calls: OptCalls, root: Int, work: ^[Int],
     ^m: ir_module_new()
     exact: ir_scalar_type_row(^m, Type.Int)
     flag: ir_scalar_type_row(^m, Type.Bool)
-    ^g: ir_function_new("count", "test:count.jet.count", "", "count.jet", 1)
+    ^g: ir_function_new(^m, "count", "test:count.jet.count", "", "count.jet", 1)
     n: ir_slot(^g, exact, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
     stop: ir_slot(^g, flag, IRSlotKind.Param, ir_intern_name(^m, "stop"), 1)
     i: ir_slot(^g, exact, IRSlotKind.Local, ir_intern_name(^m, "i"), 2)
@@ -1905,7 +1873,7 @@ ir_opt_tarjan_visit: fn(t: ^OptTarjan, calls: OptCalls, root: Int, work: ^[Int],
     }
     assert_eq(loops, 4)
     m.entry = 0
-    ir_function_bind(^m, g.key, 0)
+    ir_function_bind_name(^m, g.key, 0)
     m.functions.push(g)
     ^options: ir_opt_options(2)
     options.verify = true
@@ -1920,7 +1888,7 @@ ir_opt_tarjan_visit: fn(t: ^OptTarjan, calls: OptCalls, root: Int, work: ^[Int],
     ^m: ir_module_new()
     exact: ir_scalar_type_row(^m, Type.Int)
     flag: ir_scalar_type_row(^m, Type.Bool)
-    ^g: ir_function_new("count", "test:count.jet.count", "", "count.jet", 1)
+    ^g: ir_function_new(^m, "count", "test:count.jet.count", "", "count.jet", 1)
     i: ir_slot(^g, exact, IRSlotKind.Local, ir_intern_name(^m, "i"), 2)
     one: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
     ten: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
@@ -1939,7 +1907,7 @@ ir_opt_tarjan_visit: fn(t: ^OptTarjan, calls: OptCalls, root: Int, work: ^[Int],
     ^_: ir_emit(^g, IROp.Return, -1, -1, -1, -1, 5)
     ops: g.op.copy()
     m.entry = 0
-    ir_function_bind(^m, g.key, 0)
+    ir_function_bind_name(^m, g.key, 0)
     m.functions.push(g)
     report: ir_optimize_module(^m, ir_opt_options(0), compiler_threads_single())
     assert(report.int_facts >= 1)
@@ -1985,7 +1953,7 @@ ir_opt_tarjan_visit: fn(t: ^OptTarjan, calls: OptCalls, root: Int, work: ^[Int],
     ^m: ir_module_new()
     exact: ir_scalar_type_row(^m, Type.Int)
     flag: ir_scalar_type_row(^m, Type.Bool)
-    ^g: ir_function_new("count", "test:count.jet.count", "", "count.jet", 1)
+    ^g: ir_function_new(^m, "count", "test:count.jet.count", "", "count.jet", 1)
     n: ir_slot(^g, exact, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
     i: ir_slot(^g, exact, IRSlotKind.Local, ir_intern_name(^m, "i"), 2)
     one: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
@@ -2028,7 +1996,7 @@ ir_opt_tarjan_visit: fn(t: ^OptTarjan, calls: OptCalls, root: Int, work: ^[Int],
     ^m: ir_module_new()
     exact: ir_scalar_type_row(^m, Type.Int)
     flag: ir_scalar_type_row(^m, Type.Bool)
-    ^g: ir_function_new("count", "test:count.jet.count", "", "count.jet", 1)
+    ^g: ir_function_new(^m, "count", "test:count.jet.count", "", "count.jet", 1)
     i: ir_slot(^g, exact, IRSlotKind.Local, ir_intern_name(^m, "i"), 2)
     one: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
     seven: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
@@ -2056,7 +2024,7 @@ ir_opt_tarjan_visit: fn(t: ^OptTarjan, calls: OptCalls, root: Int, work: ^[Int],
     ir_end(^g, 4)
     ^_: ir_emit(^g, IROp.Return, -1, -1, -1, -1, 5)
     m.entry = 0
-    ir_function_bind(^m, g.key, 0)
+    ir_function_bind_name(^m, g.key, 0)
     m.functions.push(g)
     ^_: ir_optimize_module(^m, ir_opt_options(0), compiler_threads_single())
     f: m.functions[0]
@@ -2073,7 +2041,7 @@ ir_opt_tarjan_visit: fn(t: ^OptTarjan, calls: OptCalls, root: Int, work: ^[Int],
     ^m: ir_module_new()
     word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
     flag: ir_scalar_type_row(^m, Type.Bool)
-    ^g: ir_function_new("count", "test:count.jet.count", "", "count.jet", 1)
+    ^g: ir_function_new(^m, "count", "test:count.jet.count", "", "count.jet", 1)
     n: ir_slot(^g, word, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
     i: ir_slot(^g, word, IRSlotKind.Local, ir_intern_name(^m, "i"), 2)
     zero: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
@@ -2102,7 +2070,7 @@ ir_opt_tarjan_visit: fn(t: ^OptTarjan, calls: OptCalls, root: Int, work: ^[Int],
     ir_end(^g, 4)
     ^_: ir_emit(^g, IROp.Return, -1, -1, -1, -1, 5)
     m.entry = 0
-    ir_function_bind(^m, g.key, 0)
+    ir_function_bind_name(^m, g.key, 0)
     m.functions.push(g)
     ^_: ir_optimize_module(^m, ir_opt_options(0), compiler_threads_single())
     f: m.functions[0]
@@ -2118,19 +2086,20 @@ ir_opt_tarjan_visit: fn(t: ^OptTarjan, calls: OptCalls, root: Int, work: ^[Int],
 #Test("Cold functions are the CLI parser and what only cold functions call") {
     ^m: ir_module_new()
     word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
-    ^parse: ir_function_new("__jet_cli_parse", "test:cli.jet.__jet_cli_parse", "", "cli.jet", 1)
+    ^parse: ir_function_new(^m, "__jet_cli_parse", "test:cli.jet.__jet_cli_parse", "", "cli.jet", 1)
     address: ir_slot(^parse, word, IRSlotKind.Temp, -1, 0)
     ^_: ir_emit(^parse, IROp.FunctionAddress, address, 5, -1, -1, 1)
     ^functions: [IRFunction]{
         parse,
-        ir_function_new("unknown", "test:cli.jet.unknown", "", "cli.jet", 2),
-        ir_function_new("shared", "test:cli.jet.shared", "", "cli.jet", 3),
-        ir_function_new("run", "test:cli.jet.run", "", "cli.jet", 4),
-        ir_function_new("usage", "test:cli.jet.usage", "", "cli.jet", 5),
-        ir_function_new("callback", "test:cli.jet.callback", "", "cli.jet", 6),
+        ir_function_new(^m, "unknown", "test:cli.jet.unknown", "", "cli.jet", 2),
+        ir_function_new(^m, "shared", "test:cli.jet.shared", "", "cli.jet", 3),
+        ir_function_new(^m, "run", "test:cli.jet.run", "", "cli.jet", 4),
+        ir_function_new(^m, "usage", "test:cli.jet.usage", "", "cli.jet", 5),
+        ir_function_new(^m, "callback", "test:cli.jet.callback", "", "cli.jet", 6),
     }
     calls: OptCalls{start: [Int]{0, 3, 4, 4, 5, 5, 5}, to: [Int]{1, 2, 5, 4, 2}}
-    ir_opt_mark_cold(^functions, calls)
+    keys: ([loop f in functions { ir_name(m, f.key) }])
+    ir_opt_mark_cold(^functions, keys, calls)
     cold: ([loop f in functions { f.cold }])
     assert_eq(cold, [Bool]{true, true, false, false, true, false})
 }

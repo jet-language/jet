@@ -91,7 +91,7 @@ ir_memo_enter: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, function: FnBody) {
     value_offset: size
     if result_row >= 0 { size += ir_align8(m.types[result_row].size) }
     if size == 0 { size = 8 }
-    key: b.f.key.copy()
+    key: ir_name(m, b.f.key)
     cell: ir_memo_cell(^m, ^b, key)
     word_row: ir_word_row(^m)
     stopping: b.stopping
@@ -153,11 +153,10 @@ ir_memo_enter: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, function: FnBody) {
             }
         }
         if !seen {
-            ^reset_rows: [Int]{}
-            loop row in rows { reset_rows.push(row) }
-            ^reset_offsets: [Int]{}
-            loop offset in offsets { reset_offsets.push(offset) }
-            m.test_memo_resets.push(IRTestMemoReset{cell: cell_object, rows: reset_rows, offsets: reset_offsets, value_offset: value_offset, result_row: result_row, size: size})
+            key_start: m.memo_reset_rows.len()
+            loop row in rows { m.memo_reset_rows.push(row) }
+            loop offset in offsets { m.memo_reset_offsets.push(offset) }
+            m.test_memo_resets.push(IRTestMemoReset{cell: cell_object, key_start: key_start, key_count: rows.len(), value_offset: value_offset, result_row: result_row, size: size})
         }
     }
     b.memo = Val(IRMemo{cell: cell, entry: opened, rows: rows, offsets: offsets, value_offset: value_offset, size: size, bound: bound})
@@ -168,12 +167,11 @@ ir_memo_cell_object: fn(m: ^IRModule, key: String) -> Int {
     object_key: "memo:{key}"
     ^object: name_column_value(m.constant_rows_keys, m.constant_rows, object_key) ?? -1
     if object < 0 {
-        object = m.data.len()
         ^cell: [U8]{}
         loop _ in 0..<IR_MEMO_CELL_BYTES { cell.push(U8{0}) }
-        m.data.push(cell)
+        object = ir_data_add(^m, cell)
         // No address words; the entry marks a word-aligned static object.
-        m.data_relocs[object] = [IRDataReloc]{}
+        ir_data_object(^m, object, [IRDataReloc]{})
         name_column_set(^m.constant_rows_keys, ^m.constant_rows, object_key, object)
     }
     object
@@ -234,11 +232,11 @@ ir_memo_file: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, span: Spa
     ir_open_if(^b.f, some, b.line)
     loop at in 0..<memo.rows.len() {
         row: memo.rows[at]
-        if m.types[row].drop == "" { skip }
+        if m.types[row].drop.id == U32{0} { skip }
         stored: ir_load_at(m, ^b, evicted, memo.offsets[at], row)
         ir_emit(^b.f, IROp.Drop, -1, stored, -1, -1, b.line)
     }
-    if result_row >= 0 && m.types[result_row].drop != "" {
+    if result_row >= 0 && m.types[result_row].drop.id != U32{0} {
         stored: ir_load_at(m, ^b, evicted, memo.value_offset, result_row)
         ir_emit(^b.f, IROp.Drop, -1, stored, -1, -1, b.line)
     }

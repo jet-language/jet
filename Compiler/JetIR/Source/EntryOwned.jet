@@ -21,6 +21,8 @@
 // only the built module, so every tier that builds the executable from it
 // makes the same one.
 
+use jet_foundation.[name_count]
+
 // The runtime routes whose behavior doesn't depend on the process root:
 // output and formatting, memory, the numeric, bounds, require and panic
 // stops (Trap.jet: with no root the report goes straight to fd 2), the
@@ -210,7 +212,7 @@ ir_entry_root_need: fn(m: IRModule) -> String {
     if m.entry < 0 { return "the module has no program entry" }
     // Per name of `m`, whether it is a root-free route.
     ^free: [Bool]{}
-    loop _ in 0..<m.names.len() { free.push(false) }
+    loop _ in 0..<name_count(m.names) { free.push(false) }
     loop route in IR_ROOT_FREE_ROUTES {
         row: ir_interned_name(m, route) ?? -1
         if row >= 0 { free[row] = true }
@@ -222,11 +224,11 @@ ir_entry_root_need: fn(m: IRModule) -> String {
     ^edges: [Int]{}
     ^seeds: [Int]{}
     loop (id, f) in m.functions {
-        if f.asm != None { skip }
+        if f.asm { skip }
         loop at in 0..<f.op.len() {
             if f.op[at] == .CallRuntime {
                 if !free[f.a[at]] {
-                    return "`{f.name}` calls the runtime route `{m.names[f.a[at]]}`"
+                    return "`{ir_name(m, f.name)}` calls the runtime route `{ir_name_at(m, f.a[at])}`"
                 }
                 skip
             }
@@ -234,7 +236,7 @@ ir_entry_root_need: fn(m: IRModule) -> String {
                 skip
             }
             if at + 1 >= f.op.len() || f.op[at + 1] != .If || f.a[at + 1] != f.dst[at] || f.b[at + 1] >= 0 {
-                return "`{f.name}` has a stop point without its stop edge"
+                return "`{ir_name(m, f.name)}` has a stop point without its stop edge"
             }
             edges.push(id)
             edges.push(at + 2)
@@ -249,7 +251,7 @@ ir_entry_root_need: fn(m: IRModule) -> String {
     loop edge < edges.len() {
         f: m.functions[edges[edge]]
         loop k in edges[edge + 1]..<edges[edge + 2] {
-            if !ir_entry_quiet(m, f, k, quiet) { return "`{f.name}` cleans up on a stop edge" }
+            if !ir_entry_quiet(m, f, k, quiet) { return "`{ir_name(m, f.name)}` cleans up on a stop edge" }
         }
         edge += 3
     }
@@ -281,7 +283,7 @@ ir_entry_quiet: fn(m: IRModule, f: IRFunction, at: Int, quiet: IREntryQuiet) -> 
         .CallIndirect | .Close | .Unreachable -> false
         .Call -> f.a[at] >= 0 && f.a[at] < quiet.functions.len() && (quiet.functions[f.a[at]] || quiet.stops.contains(f.a[at]))
         .CallRuntime -> {
-            symbol: m.names[f.a[at]]
+            symbol: ir_name_at(m, f.a[at])
             loop route in IR_ENTRY_QUIET_ROUTES {
                 if route == symbol { return true }
             }
@@ -314,7 +316,7 @@ ir_entry_quiet_functions: fn(m: IRModule, seeds: [Int]) -> IREntryQuiet {
     ^seen: q.functions.copy()
     ^work: seeds.copy()
     loop row in m.types {
-        id: if row.drop == "" || row.kind == .Int || row.drop == IR_TEXT_DROP { -1 } else { ir_keyed_function(m, row.drop) ?? -2 }
+        id: if row.drop.id == U32{0} || row.kind == .Int || ir_name(m, row.drop) == IR_TEXT_DROP { -1 } else { ir_named_function(m, row.drop) ?? -2 }
         q.glue.push(id)
         if id >= 0 { work.push(id) }
     }
@@ -324,7 +326,7 @@ ir_entry_quiet_functions: fn(m: IRModule, seeds: [Int]) -> IREntryQuiet {
         if id < 0 || id >= m.functions.len() || seen[id] { skip }
         seen[id] = true
         f: m.functions[id]
-        if f.asm != None { skip }
+        if f.asm { skip }
         q.functions[id] = true
         members.push(id)
         loop at in 0..<f.op.len() {
@@ -409,18 +411,18 @@ ir_entry_own: fn(m: ^IRModule) -> String {
     exit: ir_interned_name(m, "jet_std_process_exit") ?? -1
     exit_owned: if exit >= 0 { ir_intern_name(^m, "jet_std_process_exit_owned") } else { -1 }
     ^redirect: [Int]{}
-    loop _ in 0..<m.names.len() { redirect.push(-1) }
+    loop _ in 0..<name_count(m.names) { redirect.push(-1) }
     if exit >= 0 { redirect[exit] = exit_owned }
     cleanup: IRCleanupRoutes{enter: ir_interned_name(m, "jet_rt_cleanup_enter") ?? -1, leave: ir_interned_name(m, "jet_rt_cleanup_leave") ?? -1}
     ^attach: [Bool]{}
-    loop _ in 0..<m.names.len() { attach.push(false) }
+    loop _ in 0..<name_count(m.names) { attach.push(false) }
     loop route in IR_OWNED_ATTACH_ROUTES {
         row: ir_interned_name(m, route) ?? -1
         if row >= 0 { attach[row] = true }
     }
     if exit >= 0 { attach[exit_owned] = true }
     loop id in 0..<m.functions.len() {
-        if m.functions[id].asm != None { skip }
+        if m.functions[id].asm { skip }
         ir_entry_own_strip(^m.functions[id], poll, trap, turn, entry_return, redirect, cleanup)
         if m.functions[id].stack_check { m.owned_attach = true }
         loop (at, op) in m.functions[id].op {
@@ -437,7 +439,7 @@ ir_entry_own: fn(m: ^IRModule) -> String {
 // Whether a function of `m` calls the runtime route of name row `row`.
 ir_entry_calls: fn(m: IRModule, row: Int) -> Bool {
     loop f in m.functions {
-        if f.asm != None { skip }
+        if f.asm { skip }
         loop (at, op) in f.op {
             if op == .CallRuntime && f.a[at] == row { return true }
         }

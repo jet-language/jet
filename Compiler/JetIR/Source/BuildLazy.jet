@@ -110,7 +110,7 @@ ir_lazy_can_clone: fn(m: ^IRModule, p: IRProgram, ty: Type, seen: ^NameTable) ->
         cached: ir_lazy_can_clone_cached(m, row)
         if cached != 0 { return cached > 0 }
         if ir_is_handle(m, row) {
-            can_clone: m.types[row].clone != ""
+            can_clone: m.types[row].clone.id != U32{0}
             ir_lazy_can_clone_store(^m, row, can_clone)
             return can_clone
         }
@@ -195,7 +195,7 @@ ir_lazy_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, role: String, ty: 
         return known
     }
     id: ir_reserve_slot(^m, key)
-    ^a: ir_builder_new(ir_hashed_function("lazy.{role}", key, "jet_ir_lazy_{role}_", "", 0))
+    ^a: ir_builder_new(ir_hashed_function(^m, "lazy.{role}", key, "jet_ir_lazy_{role}_", "", 0))
     if role == "clone" { ir_lazy_clone_body(^m, p, ^a, ty, span) } else if role == "drop" {
         ir_lazy_drop_body(^m, p, ^a, ty, span)
     } else if role == "retire" { ir_lazy_retire_body(^m, p, ^a, ty, span) } else if role == "equal" {
@@ -439,8 +439,9 @@ ir_lazy_indexed_body: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, ty: Type, sp
     ^index_member: members[0]
     ^item_member: members[1]
     loop member in members {
-        if member.name == "idx" { index_member = member.copy() }
-        if member.name == "item" { item_member = member }
+        member_name: ir_name(m, member.name)
+        if member_name == "idx" { index_member = member.copy() }
+        if member_name == "item" { item_member = member }
     }
     _: ir_new_slot(^a, pointer_row, IRSlotKind.Param, ir_intern_name(^m, "env"))
     at: ir_new_slot(^a, pointer_row, IRSlotKind.Param, ir_intern_name(^m, "_0"))
@@ -486,7 +487,7 @@ ir_lazy_meta: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, span: Span
     descriptor: ir_temp(m, ^b, pointer_row)
     ir_emit(^b.f, IROp.StackAddress, descriptor, 72, 8, -1, b.line)
     stride: ir_list_stride(m, row)
-    has_drop: m.types[row].drop != ""
+    has_drop: m.types[row].drop.id != U32{0}
     // An inline Option carrier is no box: the runtime's iter_unbox reads its
     // word (JetRuntime Iter.jet ITER_INLINE_OPTION), whose None is the Int
     // niche, so an optional raw pointer (None null) is not a carrier yet.
@@ -2048,7 +2049,7 @@ ir_lazy_walk_source: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String
     word_row: ir_word_row(^m)
     int_row: ir_type_row(^m, Type.Int) ?? 0
     cursor_tid: ir_intern_tid(^m, p, Type.Named{name: "IterCursor"})
-    cursor_row: ir_intern_type(^m, "iter_cursor", ir_owned_layout(IRTypeKind.Pointer, cursor_tid, "jet_rt_native_iter_cursor_drop", ""))
+    cursor_row: ir_owned_row(^m, "iter_cursor", IRTypeKind.Pointer, cursor_tid, "jet_rt_native_iter_cursor_drop", "")
     storage_size: ir_align8(m.types[row].size)
     has_value: m.types[row].kind != .Unit
     ir_scope_open(^b)
@@ -2079,7 +2080,7 @@ ir_lazy_walk_source: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String
         ir_emit(^b.f, IROp.Copy, countdown, stride, -1, -1, b.line)
     }
     ^item: -1
-    owned: has_value && m.types[row].drop != ""
+    owned: has_value && m.types[row].drop.id != U32{0}
     if has_value {
         slot: ir_temp(m, ^b, pointer_row)
         ir_emit(^b.f, IROp.StackAddress, slot, storage_size, 8, -1, b.line)

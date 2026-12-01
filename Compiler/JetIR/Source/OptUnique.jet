@@ -1,4 +1,4 @@
-use jet_foundation.[CompilerThreads, Type, compiler_take_rows, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, compiler_threads_single, compiler_transfer_rows]
+use jet_foundation.[CompilerThreads, Type, compiler_take_rows, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, compiler_threads_single, compiler_transfer_rows, name_empty]
 
 // Uniqueness hoisting (O1, O2), before inlining: a call making a local list's
 // counted buffer its own (the `#unique<..>` helper, ir_make_unique) moves
@@ -127,7 +127,7 @@ ir_opt_hoist_unique: fn(m: IRModule, f: ^IRFunction, keys: [String], notes: ^[St
         }
         if place >= 0 || why != "" {
             list: ir_opt_unique_list(keys[f.a[at]])
-            row: if place >= 0 { "unique {f.name} {list}: made unique before the Loop" } else { "unique {f.name} {list}: declined ({why})" }
+            row: if place >= 0 { "unique {ir_name(m, f.name)} {list}: made unique before the Loop" } else { "unique {ir_name(m, f.name)} {list}: declined ({why})" }
             if !rows.contains(row) { rows.push(row) }
         }
         if place < 0 { skip }
@@ -398,9 +398,9 @@ ir_opt_unique_to_callers: fn(m: IRModule, functions: ^[IRFunction], keys: [Strin
     }
     addressed[m.entry] = true
     loop ty in m.types {
-        drop: if ty.drop == "" { -1 } else { ir_keyed_function(m, ty.drop) ?? -1 }
+        drop: if ty.drop == name_empty() { -1 } else { ir_named_function(m, ty.drop) ?? -1 }
         if drop >= 0 && drop < count { addressed[drop] = true }
-        clone: if ty.clone == "" { -1 } else { ir_keyed_function(m, ty.clone) ?? -1 }
+        clone: if ty.clone == name_empty() { -1 } else { ir_named_function(m, ty.clone) ?? -1 }
         if clone >= 0 && clone < count { addressed[clone] = true }
     }
     workers: compiler_threads_admit(threads, count, total, IR_OPT_MIN_INSTRUCTIONS_PER_THREAD, 0, 0)
@@ -715,10 +715,10 @@ ir_opt_unique_field_test: fn(spoil: Int) -> String {
     word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
     flag: ir_scalar_type_row(^m, Type.Bool)
     canvas_tid: ir_module_intern_tid(^m, Type.Named{name: "Canvas"})
-    canvas_row: ir_intern_type(^m, "Canvas", ir_layout(IRTypeKind.Aggregate, canvas_tid, 56, 8, IRClass.Memory, false, 0, ""))
+    canvas_row: ir_intern_type(^m, "Canvas", ir_layout(IRTypeKind.Aggregate, canvas_tid, 56, 8, IRClass.Memory, false, 0, name_empty()))
     list_tid: ir_module_intern_tid(^m, Type.Named{name: "[I64]"})
-    list_row: ir_intern_type(^m, "[I64]", ir_layout(IRTypeKind.Aggregate, list_tid, 24, 8, IRClass.Memory, false, 0, ""))
-    ^f: ir_function_new("fill", "test:fill.jet.fill", "", "fill.jet", 1)
+    list_row: ir_intern_type(^m, "[I64]", ir_layout(IRTypeKind.Aggregate, list_tid, 24, 8, IRClass.Memory, false, 0, name_empty()))
+    ^f: ir_function_new(^m, "fill", "test:fill.jet.fill", "", "fill.jet", 1)
     canvas: ir_slot(^f, canvas_row, IRSlotKind.Param, ir_intern_name(^m, "canvas"), 1)
     outside: ir_slot(^f, list_row, IRSlotKind.Temp, -1, 1)
     ^_: ir_emit(^f, IROp.Offset, outside, canvas, 32, -1, 1)
@@ -788,8 +788,8 @@ ir_opt_unique_callers_test: fn(words: Int) -> [Int] {
     ^m: ir_module_new()
     word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
     list_tid: ir_module_intern_tid(^m, Type.Named{name: "[I64]"})
-    list_row: ir_intern_type(^m, "[I64]", ir_layout(IRTypeKind.Aggregate, list_tid, 24, 8, IRClass.Memory, false, 0, ""))
-    ^main: ir_function_new("main", "test:main.jet.main", "", "main.jet", 1)
+    list_row: ir_intern_type(^m, "[I64]", ir_layout(IRTypeKind.Aggregate, list_tid, 24, 8, IRClass.Memory, false, 0, name_empty()))
+    ^main: ir_function_new(^m, "main", "test:main.jet.main", "", "main.jet", 1)
     list: ir_slot(^main, list_row, IRSlotKind.Temp, -1, 1)
     loop _ in 0..<2 {
         list_args: ir_args(^main, [Int]{list})
@@ -802,10 +802,10 @@ ir_opt_unique_callers_test: fn(words: Int) -> [Int] {
         ^_: ir_emit(^main, IROp.Call, -1, 2, word_args, 1, 1)
     }
     ^_: ir_emit(^main, IROp.Return, -1, -1, -1, -1, 1)
-    ^helper: ir_function_new("#unique", "#unique<Aggregate:24:64:false:[I64]>", "", "", 1)
+    ^helper: ir_function_new(^m, "#unique", "#unique<Aggregate:24:64:false:[I64]>", "", "", 1)
     ^_: ir_slot(^helper, list_row, IRSlotKind.Param, ir_intern_name(^m, "xs"), 1)
     ^_: ir_emit(^helper, IROp.Return, -1, -1, -1, -1, 1)
-    ^fill: ir_function_new("fill", "test:main.jet.fill", "", "main.jet", 2)
+    ^fill: ir_function_new(^m, "fill", "test:main.jet.fill", "", "main.jet", 2)
     xs: ir_slot(^fill, list_row, IRSlotKind.Param, ir_intern_name(^m, "xs"), 2)
     unique_args: ir_args(^fill, [Int]{xs})
     ^_: ir_emit(^fill, IROp.Call, -1, 1, unique_args, 1, 2)

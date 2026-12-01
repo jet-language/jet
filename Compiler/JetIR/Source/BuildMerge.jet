@@ -4,11 +4,16 @@
 // depends on what the program reaches and on the job order, never on which
 // part built a row or which memo interned it first. The walk visits the job
 // functions in job order, then each function it reached, in the order it
-// reached them: a function's slot types and names, then its instructions'
-// operands in order (IR.jet's operand table: ConstText/DataAddress a=data
-// row, ConstBigInt/CallRuntime a=name, Close b=name, Call/FunctionAddress
-// a=function); a type row reaches the module function its drop names, a
-// data row the rows its relocations name. Rows nothing reaches are dropped.
+// reached them: a function's own names (its name, key, symbol, source file,
+// host symbol and loop proof names), its slot types and names, then its
+// instructions' operands in order (IR.jet's operand table: ConstText/
+// DataAddress a=data row, ConstBigInt/CallRuntime a=name, Close b=name,
+// Call/FunctionAddress a=function); a type row reaches the module function
+// its drop names, a data row the rows its relocations name. Rows nothing
+// reaches are dropped. The merged module's names start with the walked
+// ones in walk order, so the walk's name number `n` is name id `n + 1` (id 0
+// is the empty spelling, which every part spells as 0); the names the rows
+// carry besides (drop and clone symbols, members, variants) follow.
 //
 // Parts share a row by content: a function by key (a job's body is the part
 // that built it; any other function is a helper its part built whole), a
@@ -26,7 +31,7 @@
 // steps through those short lists instead of every function's instructions;
 // a row's second use in a function finds its number already given, so the
 // numbering is the same.
-use jet_foundation.[CompilerTraceSink, Interner, InternerMarks, InternerRemap, Name, TypeID, compiler_take_rows, compiler_threads_joined, compiler_threads_taken, compiler_transfer_rows, delta_has_rows, interner_empty, interner_merge_delta, name_column_get, name_column_set, name_column_sorted, name_column_value, name_count, name_intern, name_text, type_id_remap]
+use jet_foundation.[CompilerTraceSink, Interner, InternerMarks, InternerRemap, Name, TypeID, compiler_take_rows, compiler_threads_joined, compiler_threads_taken, compiler_transfer_rows, delta_has_rows, interner_empty, interner_merge_delta, name_column_get, name_column_set, name_column_sorted, name_column_value, name_count, name_empty, name_find, name_intern, name_text, type_id_remap]
 
 // A function the walk starts from: function `local` of part `part`.
 IRMergeRoot: struct {
@@ -80,7 +85,7 @@ IR_MERGE_MIN_ROWS_FOR_THREADS: 4096
 // names and data.
 ir_merge_row_count: fn(parts: [IRModule]) -> Int {
     ^rows: 0
-    loop m in parts { rows += m.functions.len() + m.types.len() + m.names.len() + m.data.len() }
+    loop m in parts { rows += m.functions.len() + m.types.len() + name_count(m.names) + m.data_start.len() }
     rows
 }
 
@@ -241,14 +246,23 @@ ir_merge_with: fn(built: ^^[IRModule], prepared: ^^[IRMergePrep], roots: [IRMerg
 
 ir_merge_rows: fn(out: ^IRModule, parts: ^[IRModule], g: IRMerge, roots: [IRMergeRoot], entry: Int, part_remaps: [InternerRemap]) {
     if entry >= 0 { out.entry = g.sides[roots[entry].part].function_new[roots[entry].local] }
+    // The walked names first, in walk order: walk name number `n` is id
+    // `n + 1`, which the rewritten functions already hold (ir_merge_name).
+    loop (row, part) in g.name_part { _: ir_intern_name(^out, ir_name_at(parts[part], g.name_local[row])) }
     out.types.try_reserve(g.type_part.len()) !! ()
-    out.type_keys.try_reserve(g.type_part.len()) !! ()
+    out.type_key.try_reserve(g.type_part.len()) !! ()
+    out.type_next_key.try_reserve(g.type_part.len()) !! ()
     loop (row, part) in g.type_part {
         local: g.type_local[row]
         ^ty_row: parts[part].types[local].copy()
         ty_row.ty = type_id_remap(ty_row.ty, part_remaps[part])
+        ty_row.drop = ir_merge_named(^out, parts[part], ty_row.drop)
+        ty_row.clone = ir_merge_named(^out, parts[part], ty_row.clone)
         out.types.push(ty_row)
-        out.type_keys.push(parts[part].type_keys[local].copy())
+        key: ir_row_key(parts[part], local)
+        name_column_set(^out.type_rows_keys, ^out.type_rows, key, row)
+        out.type_key.push(name_find(out.type_rows_keys, key) ?? name_empty())
+        out.type_next_key.push(-1)
     }
     // Each struct or tuple row's members as its layout placed them
     // (BuildTypes.jet ir_debug_members_keep), each variant row's variants
@@ -273,16 +287,9 @@ ir_merge_rows: fn(out: ^IRModule, parts: ^[IRModule], g: IRMerge, roots: [IRMerg
             out.debug_members[row] = -1
             wanted[list] = row
         }
-        ^lists: compiler_take_rows<[IRMember]>(^parts[part].member_lists)
-        loop lists.len() > 0 {
-            list: lists.len() - 1
-            ^members: lists.pop() ?? break
+        loop list in 0..<parts[part].member_start.len() {
             row: wanted.get(list) ?? skip
-            loop index in 0..<members.len() {
-                members[index].ty = ir_merge_reached_type(g, part, members[index].ty)
-            }
-            out.debug_members[row] = out.member_lists.len()
-            out.member_lists.push(members.move())
+            out.debug_members[row] = ir_merge_members(^out, g, parts[part], part, list)
         }
         loop (local, element) in parts[part].list_elements {
             row: ir_merge_reached_type(g, part, local)
@@ -312,28 +319,32 @@ ir_merge_rows: fn(out: ^IRModule, parts: ^[IRModule], g: IRMerge, roots: [IRMerg
             out.debug_variants[row] = -1
             shaped[list] = row
         }
-        ^described: compiler_take_rows<IRDebugVariants>(^parts[part].variant_lists)
-        loop described.len() > 0 {
-            list: described.len() - 1
-            ^found: described.pop() ?? break
+        loop (list, found) in parts[part].variant_lists {
             row: shaped.get(list) ?? skip
-            loop variant in 0..<found.variants.len() {
-                loop index in 0..<found.variants[variant].members.len() {
-                    found.variants[variant].members[index].ty = ir_merge_reached_type(g, part, found.variants[variant].members[index].ty)
-                }
+            first: out.variants.len()
+            loop at in found.first..<(found.first + found.count) {
+                variant: parts[part].variants[at]
+                members: ir_merge_members(^out, g, parts[part], part, variant.members)
+                name: ir_merge_named(^out, parts[part], variant.name)
+                out.variants.push(IRDebugVariant{name: name, selector: variant.selector, members: members, end: variant.end})
             }
             out.debug_variants[row] = out.variant_lists.len()
-            out.variant_lists.push(found.move())
+            out.variant_lists.push(IRDebugVariants{selector: found.selector, first: first, count: found.count})
         }
     }
-    out.names.try_reserve(g.name_part.len()) !! ()
-    loop (row, part) in g.name_part { out.names.push(parts[part].names[g.name_local[row]].copy()) }
-    out.data.try_reserve(g.data_part.len()) !! ()
+    out.data_start.try_reserve(g.data_part.len()) !! ()
     loop (row, part) in g.data_part {
         local: g.data_local[row]
-        out.data.push(parts[part].data[local].copy())
-        if parts[part].data_relocs.get(local) == .Val(words) {
-            out.data_relocs[row] = [loop word in words { IRDataReloc{offset: word.offset, target: g.sides[part].data_new[word.target], addend: word.addend} }]
+        _: ir_data_add_from(^out, parts[part], local)
+        if ir_data_is_object(parts[part], local) {
+            start: parts[part].reloc_start[local]
+            count: parts[part].reloc_count[local]
+            out.reloc_start[row] = out.relocs.len()
+            out.reloc_count[row] = count
+            loop at in start..<(start + count) {
+                word: parts[part].relocs[at]
+                out.relocs.push(IRDataReloc{offset: word.offset, target: g.sides[part].data_new[word.target], addend: word.addend})
+            }
         }
     }
     loop group in 0..<g.data_texts {
@@ -361,17 +372,35 @@ ir_merge_rows: fn(out: ^IRModule, parts: ^[IRModule], g: IRMerge, roots: [IRMerg
     }
 }
 
+// Name `name` of `from` as a name of `out`.
+ir_merge_named: fn(out: ^IRModule, from: IRModule, name: Name) -> Name {
+    if name.id == U32{0} { return name_empty() }
+    ir_name_of(^out, ir_name(from, name))
+}
+
+// Member list `list` of part `part` (`from`) as a new member list of `out`:
+// each member's row its merged row (ir_merge_reached_type) and its name
+// one of `out`.
+ir_merge_members: fn(out: ^IRModule, g: IRMerge, from: IRModule, part: Int, list: Int) -> Int {
+    id: out.member_start.len()
+    start: from.member_start[list]
+    count: from.member_count[list]
+    out.member_start.push(out.members.len())
+    out.member_count.push(count)
+    loop at in start..<(start + count) {
+        ^member: from.members[at].copy()
+        member.ty = ir_merge_reached_type(g, part, member.ty)
+        member.name = ir_merge_named(^out, from, member.name)
+        out.members.push(member)
+    }
+    id
+}
+
 // Fills `out`'s key maps from the merged groups `g`, and stops the build when
 // two function keys hash alike.
 ir_merge_key_rows: fn(out: ^IRModule, g: IRMerge) {
-    loop (group, id) in g.type_ids {
-        if id >= 0 { name_column_set(^out.type_rows_keys, ^out.type_rows, g.type_keys[group], id) }
-    }
-    loop (group, id) in g.name_ids {
-        if id >= 0 { name_column_set(^out.name_rows_keys, ^out.name_rows, g.name_keys[group], id) }
-    }
-    loop (group, id) in g.function_ids {
-        if id >= 0 { ir_function_bind(^out, g.function_keys[group], id) }
+    loop id in g.function_ids {
+        if id >= 0 { ir_function_bind_name(^out, Name{id: out.functions[id].key.id}, id) }
     }
     // A hashed symbol ends with its key's 64-bit stable id (IR.jet
     // ir_hashed_function). If two distinct keys ever hash alike, append a
@@ -385,7 +414,8 @@ ir_merge_key_rows: fn(out: ^IRModule, g: IRMerge) {
             if out.functions[other].key != out.functions[id].key {
                 ordinal: (collisions.get(hash) ?? 0) + 1
                 collisions[hash] = ordinal
-                out.functions[id].symbol = "{out.functions[id].symbol}_{ordinal}"
+                symbol: "{ir_name(out, out.functions[id].symbol)}_{ordinal}"
+                out.functions[id].symbol = ir_name_of(^out, symbol)
             }
             skip
         }
@@ -425,11 +455,11 @@ ir_merge_new: fn(parts: [IRModule], prepared: ^^[IRMergePrep], roots: [IRMergeRo
     ^data_counts: [Int]{}
 
     loop m in parts {
-        sides.push(IRMergeSide{function_new: ir_merge_unset(m.functions.len()), type_new: ir_merge_unset(m.types.len()), name_new: ir_merge_unset(m.names.len()), data_new: ir_merge_unset(m.data.len())})
+        sides.push(IRMergeSide{function_new: ir_merge_unset(m.functions.len()), type_new: ir_merge_unset(m.types.len()), name_new: ir_merge_unset(name_count(m.names)), data_new: ir_merge_unset(m.data_start.len())})
         function_group.push(ir_merge_unset(m.functions.len()))
         type_counts.push(m.types.len())
-        name_counts.push(m.names.len())
-        data_counts.push(m.data.len())
+        name_counts.push(name_count(m.names))
+        data_counts.push(m.data_start.len())
     }
     ^preps: prepared.move()
     if preps.len() != parts.len() {
@@ -513,13 +543,19 @@ ir_merge_new: fn(parts: [IRModule], prepared: ^^[IRMergePrep], roots: [IRMergeRo
 // Part `m`'s merge input (IRMergePrep), made on the thread that built it:
 // its key runs as ir_merge_new groups them (each sorted; a constant whose
 // value is built at each read (-1) shares no row, so its run leaves it out:
-// name_column_sorted keeps rows >= 0) and its functions' uses (ir_merge_uses).
+// name_column_sorted keeps rows >= 0), every spelling of its names by id,
+// and its functions' uses (ir_merge_uses).
 ir_merge_prepare: fn(m: IRModule) -> IRMergePrep {
     ^functions: [{key: String, local: Int}]{}
-    loop (local, f) in m.functions { functions.push({key: f.key.copy(), local: local}) }
+    loop (local, f) in m.functions { functions.push({key: ir_name(m, f.key), local: local}) }
     functions.sort()
+    name_rows: name_count(m.names)
+    ^names: [{key: String, local: Int}]{}
+    names.try_reserve(name_rows) !! ()
+    loop id in 0..<name_rows { names.push({key: m.names.texts[id].copy(), local: id}) }
+    names.sort()
     fn_count: m.functions.len()
-    ^seen: IRMergeSeen{types: ir_merge_unset(m.types.len()), names: ir_merge_unset(m.names.len()), data: ir_merge_unset(m.data.len()), functions: ir_merge_unset(fn_count), calls: ir_merge_unset(fn_count), addrs: ir_merge_unset(fn_count)}
+    ^seen: IRMergeSeen{types: ir_merge_unset(m.types.len()), names: ir_merge_unset(name_rows), data: ir_merge_unset(m.data_start.len()), functions: ir_merge_unset(fn_count), calls: ir_merge_unset(fn_count), addrs: ir_merge_unset(fn_count)}
     ^use_starts: [Int]{}
     ^uses: [Int]{}
     ^call_starts: [Int]{}
@@ -537,16 +573,26 @@ ir_merge_prepare: fn(m: IRModule) -> IRMergePrep {
     use_starts.push(uses.len())
     call_starts.push(calls.len())
     addr_starts.push(addrs.len())
-    IRMergePrep{functions: functions.move(), types: name_column_sorted(m.type_rows_keys, m.type_rows), names: name_column_sorted(m.name_rows_keys, m.name_rows), texts: name_column_sorted(m.data_rows_keys, m.data_rows), constants: name_column_sorted(m.constant_rows_keys, m.constant_rows), use_starts: use_starts.move(), uses: uses.move(), call_starts: call_starts.move(), calls: calls.move(), addr_starts: addr_starts.move(), addrs: addrs.move(), has_entry_check: has_entry_check}
+    IRMergePrep{functions: functions.move(), types: name_column_sorted(m.type_rows_keys, m.type_rows), names: names.move(), texts: name_column_sorted(m.data_rows_keys, m.data_rows), constants: name_column_sorted(m.constant_rows_keys, m.constant_rows), use_starts: use_starts.move(), uses: uses.move(), call_starts: call_starts.move(), calls: calls.move(), addr_starts: addr_starts.move(), addrs: addrs.move(), has_entry_check: has_entry_check}
 }
 
 // What function `local` (`f`) uses, in the walk's order (ir_merge_scan
-// numbers them so): its slot types and names, its result type, then its
-// instructions' operands (IR.jet's operand table), each row once, as
-// (kind, row) pairs on `uses`. `seen` holds per row the function that last
+// numbers them so): its own names (name, key, symbol, source file, host
+// symbol, loop proof names), its slot types and names, its result type,
+// then its instructions' operands (IR.jet's operand table), each row once,
+// as (kind, row) pairs on `uses`. `seen` holds per row the function that last
 // used it. Also records deduplicated direct-call targets (plus -1 for
 // CallIndirect) on `calls` and FunctionAddress targets on `addrs`.
 ir_merge_uses: fn(f: IRFunction, local: Int, seen: ^IRMergeSeen, uses: ^[Int], calls: ^[Int], addrs: ^[Int]) {
+    ir_merge_use(^seen.names, IR_MERGE_USE_NAME, Int{f.name.id}, local, ^uses)
+    ir_merge_use(^seen.names, IR_MERGE_USE_NAME, Int{f.key.id}, local, ^uses)
+    ir_merge_use(^seen.names, IR_MERGE_USE_NAME, Int{f.symbol.id}, local, ^uses)
+    ir_merge_use(^seen.names, IR_MERGE_USE_NAME, Int{f.source_file.id}, local, ^uses)
+    ir_merge_use(^seen.names, IR_MERGE_USE_NAME, Int{f.host_symbol.id}, local, ^uses)
+    loop proof in f.loop_proofs {
+        ir_merge_use(^seen.names, IR_MERGE_USE_NAME, Int{proof.local.id}, local, ^uses)
+        ir_merge_use(^seen.names, IR_MERGE_USE_NAME, Int{proof.element.id}, local, ^uses)
+    }
     loop slot in 0..<f.slot_type.len() {
         ir_merge_use(^seen.types, IR_MERGE_USE_TYPE, f.slot_type[slot], local, ^uses)
         ir_merge_use(^seen.names, IR_MERGE_USE_NAME, f.slot_name[slot], local, ^uses)
@@ -746,7 +792,7 @@ ir_merge_type: fn(g: ^IRMerge, parts: [IRModule], part: Int, row: Int) -> Int {
     group: g.type_group[part][row]
     id: g.type_ids[group]
     if id >= 0 {
-        if !ir_merge_same_type(parts[g.type_part[id]].types[g.type_local[id]], parts[part].types[row]) {
+        if !ir_merge_same_type(g, g.type_part[id], parts[g.type_part[id]].types[g.type_local[id]], part, parts[part].types[row]) {
             panic("type {g.type_keys[group]} differs between build parts")
         }
         g.sides[part].type_new[row] = id
@@ -758,15 +804,22 @@ ir_merge_type: fn(g: ^IRMerge, parts: [IRModule], part: Int, row: Int) -> Int {
     g.type_ids[group] = added
     g.sides[part].type_new[row] = added
     drop: parts[part].types[row].drop
-    if drop != "" {
-        glue: ir_keyed_function(parts[part], drop) ?? -1
+    if drop.id != U32{0} {
+        glue: ir_named_function(parts[part], drop) ?? -1
         _: ir_merge_function(^g, parts, part, glue)
     }
     added
 }
 
-ir_merge_same_type: fn(a: IRType, b: IRType) -> Bool {
-    a.kind == b.kind && a.size == b.size && a.align == b.align && a.drop == b.drop && a.clone == b.clone
+// Whether type row `a` of part `a_part` and row `b` of part `b_part` lay out
+// and own alike: their drop and clone names spell alike when they share a
+// name group.
+ir_merge_same_type: fn(g: IRMerge, a_part: Int, a: IRType, b_part: Int, b: IRType) -> Bool {
+    a.kind == b.kind && a.size == b.size && a.align == b.align && ir_merge_same_name(g, a_part, a.drop, b_part, b.drop) && ir_merge_same_name(g, a_part, a.clone, b_part, b.clone)
+}
+
+ir_merge_same_name: fn(g: IRMerge, a_part: Int, a: Name, b_part: Int, b: Name) -> Bool {
+    g.name_group[a_part][Int{a.id}] == g.name_group[b_part][Int{b.id}]
 }
 
 // The merged row of type row `local` of part `part`: its sharing group's,
@@ -779,14 +832,20 @@ ir_merge_reached_type: fn(g: IRMerge, part: Int, local: Int) -> Int {
     g.type_ids[group]
 }
 
+// The merged id of name `name` of part `part`: walk name number `n` is id
+// `n + 1`, and the empty spelling stays id 0.
 ir_merge_name: fn(g: ^IRMerge, parts: [IRModule], part: Int, name: Int) -> Int {
     if name < 0 { return name }
     known: g.sides[part].name_new[name]
     if known >= 0 { return known }
+    if name == 0 {
+        g.sides[part].name_new[0] = 0
+        return 0
+    }
     group: g.name_group[part][name]
     ^id: g.name_ids[group]
     if id < 0 {
-        id = g.name_part.len()
+        id = g.name_part.len() + 1
         g.name_part.push(part)
         g.name_local.push(name)
         g.name_ids[group] = id
@@ -812,8 +871,9 @@ ir_merge_data: fn(g: ^IRMerge, parts: [IRModule], part: Int, row: Int) -> Int {
     g.data_local.push(row)
     if group >= 0 { g.data_ids[group] = id }
     g.sides[part].data_new[row] = id
-    if parts[part].data_relocs.get(row) == .Val(words) {
-        loop word in words { _: ir_merge_data(^g, parts, part, word.target) }
+    if ir_data_is_object(parts[part], row) {
+        start: parts[part].reloc_start[row]
+        loop at in start..<(start + parts[part].reloc_count[row]) { _: ir_merge_data(^g, parts, part, parts[part].relocs[at].target) }
     }
     id
 }
@@ -843,8 +903,18 @@ ir_merge_scan: fn(g: ^IRMerge, parts: [IRModule], part: Int, local: Int) {
     }
 }
 
-// Rewrites a merged function's operands from its part's rows to the merged ones.
+// Rewrites a merged function's operands and names from its part's rows to
+// the merged ones.
 ir_merge_rewrite: fn(side: IRMergeSide, f: ^IRFunction) {
+    f.name = ir_merge_renamed(side, f.name)
+    f.key = ir_merge_renamed(side, f.key)
+    f.symbol = ir_merge_renamed(side, f.symbol)
+    f.source_file = ir_merge_renamed(side, f.source_file)
+    f.host_symbol = ir_merge_renamed(side, f.host_symbol)
+    loop at in 0..<f.loop_proofs.len() {
+        f.loop_proofs[at].local = ir_merge_renamed(side, f.loop_proofs[at].local)
+        f.loop_proofs[at].element = ir_merge_renamed(side, f.loop_proofs[at].element)
+    }
     loop slot in 0..<f.slot_type.len() {
         ty: f.slot_type[slot]
         if ty >= 0 { f.slot_type[slot] = side.type_new[ty] }
@@ -877,6 +947,10 @@ ir_merge_rewrite: fn(side: IRMergeSide, f: ^IRFunction) {
         }
     }
 }
+
+// Name `name` of a merged function's part as the merged id the walk gave it
+// (ir_merge_uses walks every name a function holds).
+ir_merge_renamed: fn(side: IRMergeSide, name: Name) -> Name { Name{id: U32{side.name_new[Int{name.id}]}} }
 
 // Dead merge index tables moved onto a background drop task while the parts
 // rewrite their functions, keeping large `[[Int]]` frees off the critical path.
@@ -984,7 +1058,7 @@ ir_merge_take_functions_and_rows: fn(out: ^IRModule, parts: ^[IRModule], g: IRMe
         ir_merge_rows(^out, ^parts, g, roots, entry, part_remaps)
     }
     out.functions.try_reserve(count) !! ()
-    loop _ in 0..<count { out.functions.push(ir_function_new("", "", "", "", 0)) }
+    loop _ in 0..<count { out.functions.push(ir_function_new(^out, "", "", "", "", 0)) }
     loop {
         ^part_taken: taken.pop() ?? break
         loop {
@@ -1087,11 +1161,10 @@ ir_merge_rewrite_part: fn(functions: ^^[IRFunction], side: IRMergeSide, ids: ^^[
     ^parts: [IRModule]{}
     loop part in 0..<2 {
         ^m: ir_module_new()
-        ^f: ir_function_new("f{part}", "test:merge.jet.f{part}", "f{part}", "merge.jet", 1)
+        ^f: ir_function_new(^m, "f{part}", "test:merge.jet.f{part}", "f{part}", "merge.jet", 1)
         keys: [String]{"storage:shared", "storage:own{part}"}
         loop key in keys {
-            row: m.data.len()
-            m.data.push([U8]{U8{0}})
+            row: ir_data_add(^m, [U8]{U8{0}})
             name_column_set(^m.constant_rows_keys, ^m.constant_rows, key, row)
             _: ir_emit(^f, IROp.DataAddress, -1, row, -1, -1, 1)
         }
@@ -1101,7 +1174,7 @@ ir_merge_rewrite_part: fn(functions: ^^[IRFunction], side: IRMergeSide, ids: ^^[
     ^preps: [IRMergePrep]{}
     loop m in parts { preps.push(ir_merge_prepare(m)) }
     merged: ir_merge(parts, preps, [IRMergeRoot]{IRMergeRoot{part: 0, local: 0}, IRMergeRoot{part: 1, local: 0}}, -1, interner_empty(), None)
-    assert_eq(merged.data.len(), 3)
+    assert_eq(merged.data_start.len(), 3)
     shared: name_column_value(merged.constant_rows_keys, merged.constant_rows, "storage:shared") ?? -1
     own0: name_column_value(merged.constant_rows_keys, merged.constant_rows, "storage:own0") ?? -1
     own1: name_column_value(merged.constant_rows_keys, merged.constant_rows, "storage:own1") ?? -1

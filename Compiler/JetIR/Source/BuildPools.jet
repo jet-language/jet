@@ -391,10 +391,10 @@ ir_pool_mark_copy: fn(m: ^IRModule, p: IRProgram, row: Int) {
     }
 }
 
-// Why a store `b` makes is not the one store of its element type: "" when
-// it is made in the program entry outside every loop.
-ir_pool_new_cause: fn(p: IRProgram, b: IRBuilder) -> String {
-    if p.entry < 0 || b.f.key != p.functions[p.entry].key { return "a store of it is made outside the program entry" }
+// Why a store `b` (a body of `m`) makes is not the one store of its element
+// type: "" when it is made in the program entry outside every loop.
+ir_pool_new_cause: fn(m: IRModule, p: IRProgram, b: IRBuilder) -> String {
+    if p.entry < 0 || ir_name(m, b.f.key) != p.functions[p.entry].key { return "a store of it is made outside the program entry" }
     loop open in b.f.open {
         if b.f.op[open] == .Loop { return "a store of it is made in a loop" }
     }
@@ -412,12 +412,12 @@ ir_pool_refuted: fn(facts: IRPoolFacts, marks: ^^[IRPoolMark], m: IRModule, entr
     ^stores: [Int]{}
     loop _ in 0..<facts.facts.len() { stores.push(0) }
     ^reentered: false
-    if name_column_get(m.function_rows_keys, m.function_rows, entry_key) == .Val(entry) {
+    if ir_keyed_function(m, entry_key) == .Val(entry) {
         loop function in m.functions {
             loop (at, op) in function.op {
                 if function.a[at] != entry { skip }
                 if op == .FunctionAddress { reentered = true }
-                if op == .Call && ir_entry_wrapped_key(function.key) != .Val(entry_key) { reentered = true }
+                if op == .Call && ir_entry_wrapped_key(ir_name(m, function.key)) != .Val(entry_key) { reentered = true }
             }
         }
     }
@@ -790,7 +790,10 @@ ir_pool_id_set_index: fn(m: IRModule, b: ^IRBuilder, shape: IRPoolShape, id: Int
 // type with one lineage is marked made (ir_pool_mark), with why it may not
 // be the only one.
 ir_pool_new: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, span: Span) -> Int {
-    if ir_pool_inner(ty) == .Val(inner) { ir_pool_mark(^m, p, inner, ir_pool_new_cause(p, b)) }
+    if ir_pool_inner(ty) == .Val(inner) {
+        cause: ir_pool_new_cause(m, p, b)
+        ir_pool_mark(^m, p, inner, cause)
+    }
     row: ir_value_type(^m, p, ty) ?? return ir_type_fail(^b, span, ty)
     storage: ir_fresh_temp(m, ^b, row)
     size: m.types[row].size
@@ -841,12 +844,11 @@ ir_pool_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, receiver
 ir_pool_static_word: fn(m: ^IRModule, b: ^IRBuilder, key: String) -> Int {
     ^object: name_column_value(m.constant_rows_keys, m.constant_rows, key) ?? -1
     if object < 0 {
-        object = m.data.len()
         ^cell: [U8]{}
         loop _ in 0..<8 { cell.push(U8{0}) }
-        m.data.push(cell)
+        object = ir_data_add(^m, cell)
         // No address words; the entry marks a word-aligned static object.
-        m.data_relocs[object] = [IRDataReloc]{}
+        ir_data_object(^m, object, [IRDataReloc]{})
         name_column_set(^m.constant_rows_keys, ^m.constant_rows, key, object)
     }
     pointer_row: ir_pointer_row(^m)
@@ -937,7 +939,8 @@ ir_pool_mint: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder) -> Int {
     limit: ir_word_const(^m, ^b, 4294967295)
     spent: ir_bool_op(^m, ^b, IROp.Lt, limit, tag)
     ir_open_if(^b.f, spent, b.line)
-    ir_pool_stop(^m, p, ^b, "every Slots lineage tag is in use: this program made 4294967295 stores and store copies that added", ir_line_report(p, b))
+    report: ir_line_report(m, p, b)
+    ir_pool_stop(^m, p, ^b, "every Slots lineage tag is in use: this program made 4294967295 stores and store copies that added", report)
     ir_end(^b.f, b.line)
     shift: ir_word_const(^m, ^b, 32)
     ir_word_op(^m, ^b, IROp.Shl, tag, shift)
@@ -1262,7 +1265,7 @@ ir_pool_slot_address: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, pool_node: I
     stale: ir_temp_like(m, ^b, found.live)
     ir_emit(^b.f, IROp.Not, stale, found.live, -1, -1, b.line)
     ir_open_if(^b.f, stale, b.line)
-    report: TPanicLoc{file: b.f.source_file.copy(), source_line: source_line, line: line, column: 0, caret: 0, function: "", locals: [TPanicLocal]{}}
+    report: TPanicLoc{file: ir_name(m, b.f.source_file), source_line: source_line, line: line, column: 0, caret: 0, function: "", locals: [TPanicLocal]{}}
     ir_pool_missing_stop(^m, p, ^b, shape, entries, id, report)
     ir_end(^b.f, b.line)
     ir_release(m, ^b, id)

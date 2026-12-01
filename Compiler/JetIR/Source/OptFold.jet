@@ -14,7 +14,7 @@
 // glue, so the classes start as one and split until no class holds bodies
 // that differ: copies that only reach copies of each other stay one. A
 // function whose address is taken keeps it.
-use jet_foundation.[CompilerThreads, compiler_take_rows, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, compiler_threads_single, compiler_transfer_rows, name_hash, name_index, name_intern, name_table]
+use jet_foundation.[CompilerThreads, Name, compiler_take_rows, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, compiler_threads_single, compiler_transfer_rows, name_empty, name_hash, name_index, name_intern, name_table]
 
 // Folds the copies among `m.functions`' bodies `functions`; returns how many
 // functions nothing reaches any more.
@@ -62,7 +62,7 @@ ir_opt_fold_identical: fn(m: ^IRModule, functions: ^[IRFunction], threads: Compi
 
 // Whether ir_opt_fold_identical may fold `f`: a body the build made itself.
 ir_opt_fold_candidate: fn(f: IRFunction) -> Bool {
-    f.source_file == "" && f.asm == None && f.op.len() > 0
+    f.source_file == name_empty() && !f.asm && f.op.len() > 0
 }
 
 // Each body's shape (ir_opt_fold_shape; none for a body that is no
@@ -237,12 +237,12 @@ ir_opt_fold_bucket: fn(groups: IROptFoldGroups, bucket: Int) -> IROptFoldBucket 
 
 // The key of the function a row's routine `name` names once copies are
 // one; a name of no function stays.
-ir_opt_fold_name: fn(m: IRModule, functions: [IRFunction], name: String, first: [Int]) -> String {
-    if name == "" { return name.copy() }
-    id: ir_keyed_function(m, name) ?? return name.copy()
+ir_opt_fold_name: fn(m: IRModule, functions: [IRFunction], name: Name, first: [Int]) -> Name {
+    if name == name_empty() { return name.copy() }
+    id: ir_named_function(m, name) ?? return name.copy()
     target: ir_opt_fold_callee(first, id)
     if target == id || target >= functions.len() { return name.copy() }
-    functions[target].key.copy()
+    functions[target].key
 }
 
 // Points each direct call of `f` at the function it reaches once copies
@@ -284,9 +284,9 @@ ir_opt_fold_row: fn(m: IRModule, ty: IRType) -> String {
 
 // A routine symbol as a row names it: a runtime routine by its name, a
 // function of the module as one.
-ir_opt_fold_runtime: fn(m: IRModule, symbol: String) -> String {
-    if ir_keyed_function(m, symbol) != None { return "#" }
-    symbol.copy()
+ir_opt_fold_runtime: fn(m: IRModule, symbol: Name) -> String {
+    if ir_named_function(m, symbol) != None { return "#" }
+    ir_name(m, symbol)
 }
 
 // Body `f` as ir_opt_fold_identical compares it, apart from the functions
@@ -322,12 +322,12 @@ ir_opt_fold_shape: fn(m: IRModule, f: IRFunction, rows: [Int]) -> IROptFoldShape
         parts.push("{ir_op_name(f.op[at])} {f.dst[at]} {a} {f.b[at]} {f.c[at]}")
         if f.op[at] == .Drop && a >= 0 {
             routine: m.types[f.slot_type[a]].drop
-            if ir_keyed_function(m, routine) == {
+            if ir_named_function(m, routine) == {
                 .Val(id) -> {
                     parts.push("#")
                     reached.push(id)
                 }
-                .None -> parts.push(routine.copy())
+                .None -> parts.push(ir_name(m, routine))
             }
         }
     }
@@ -359,8 +359,8 @@ ir_opt_fold_key: fn(first: [Int], id: Int, shape: Int, reached: [Int]) -> String
     ^eight: ir_opt_slot_test_wide(12, false)
     // The callers of make are the same body, built by the build.
     loop id in 1..<one.functions.len() {
-        one.functions[id].source_file = ""
-        eight.functions[id].source_file = ""
+        one.functions[id].source_file = name_empty()
+        eight.functions[id].source_file = name_empty()
     }
     ^alone: [IRFunction]{}
     compiler_transfer_rows<IRFunction>(^alone, ^one.functions)

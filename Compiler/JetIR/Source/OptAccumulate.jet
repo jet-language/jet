@@ -59,7 +59,7 @@
 // the call's value or writes the operation's. The call graph keeps the
 // call's edge: the function stays recursive, which only keeps it from being
 // inlined.
-use jet_foundation.[Type, compiler_threads_single]
+use jet_foundation.[Type, compiler_threads_single, name_empty]
 
 // Rewrites each recursive function the header comment describes.
 ir_opt_accumulate: fn(m: ^IRModule, functions: ^[IRFunction], recursive: [Bool], keys: [String]) {
@@ -71,7 +71,7 @@ ir_opt_accumulate: fn(m: ^IRModule, functions: ^[IRFunction], recursive: [Bool],
 // Rewrites function `id` (`f`) as the header comment says; whether it did.
 ir_opt_accumulate_function: fn(m: ^IRModule, f: ^IRFunction, id: Int, keys: [String]) -> Bool {
     count: f.op.len()
-    if f.asm != None || count == 0 || f.result < 0 || !ir_opt_accumulate_value(m, f.result) {
+    if f.asm || count == 0 || f.result < 0 || !ir_opt_accumulate_value(m, f.result) {
         return false
     }
     ^int_params: false
@@ -231,7 +231,7 @@ ir_opt_accumulate_function: fn(m: ^IRModule, f: ^IRFunction, id: Int, keys: [Str
             if left { ir_opt_code_put(^code, op, ret, value, acc, overflow, at) } else {
                 ir_opt_code_put(^code, op, ret, acc, value, overflow, at)
             }
-            if f.a[k] >= f.param_count && m.types[f.result].drop != "" {
+            if f.a[k] >= f.param_count && m.types[f.result].drop != name_empty() {
                 ir_opt_code_put(^code, IROp.Drop, -1, value, -1, -1, at)
             }
             ir_opt_accumulate_release(m, f, ^code, acc, owns, [Int]{}, at)
@@ -260,7 +260,7 @@ ir_opt_accumulate_function: fn(m: ^IRModule, f: ^IRFunction, id: Int, keys: [Str
     if left { ir_opt_code_put(^code, op, step, term, acc, overflow, line) } else {
         ir_opt_code_put(^code, op, step, acc, term, overflow, line)
     }
-    owned: m.types[f.result].drop != ""
+    owned: m.types[f.result].drop != name_empty()
     if owned { ir_opt_code_put(^code, IROp.Drop, -1, acc, -1, -1, line) }
     ir_opt_code_put(^code, IROp.Move, acc, step, -1, -1, line)
     if drops_x { ir_opt_code_put(^code, IROp.Drop, -1, term, -1, -1, line) }
@@ -287,7 +287,7 @@ ir_opt_accumulate_function: fn(m: ^IRModule, f: ^IRFunction, id: Int, keys: [Str
 // word with no drop.
 ir_opt_accumulate_value: fn(m: IRModule, ty: Int) -> Bool {
     kind: m.types[ty].kind
-    kind == .Int || (kind == .Word && m.types[ty].drop == "")
+    kind == .Int || (kind == .Word && m.types[ty].drop == name_empty())
 }
 
 // Whether a parameter of type row `ty` qualifies: an exact Int, which the
@@ -295,7 +295,7 @@ ir_opt_accumulate_value: fn(m: IRModule, ty: Int) -> Bool {
 ir_opt_accumulate_param: fn(m: IRModule, ty: Int) -> Bool {
     kind: m.types[ty].kind
     if kind == .Int { return true }
-    if m.types[ty].drop != "" { return false }
+    if m.types[ty].drop != name_empty() { return false }
     kind == .Bool || kind == .Word || kind == .Float || kind == .Float32 || kind == .Char
 }
 
@@ -342,7 +342,7 @@ ir_opt_accumulate_pure: fn(m: IRModule, f: IRFunction, at: Int, clone: Int) -> B
         .CallRuntime -> clone >= 0 && f.a[at] == clone && f.c[at] == 1
         .Drop -> {
             drop_row: f.slot_type[f.a[at]]
-            m.types[drop_row].drop == "" || m.types[drop_row].kind == .Int
+            m.types[drop_row].drop == name_empty() || m.types[drop_row].kind == .Int
         }
         .Nop | .ConstText | .ConstBigInt | .Close | .Div | .Rem | .FloorDiv | .Mod | .Shl | .Shr | .Convert | .Call | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> false
     }
@@ -471,7 +471,7 @@ ir_opt_accumulate_take: fn(m: IRModule, f: ^IRFunction, code: ^IROptCode, own: I
 // The drops before a return out of the loop: the accumulator, the
 // parameters' copies and the arguments the body gave away (`pending`).
 ir_opt_accumulate_release: fn(m: IRModule, f: IRFunction, code: ^IROptCode, acc: Int, owns: [Int], pending: [Int], line: Int) {
-    if m.types[f.result].drop != "" { ir_opt_code_put(^code, IROp.Drop, -1, acc, -1, -1, line) }
+    if m.types[f.result].drop != name_empty() { ir_opt_code_put(^code, IROp.Drop, -1, acc, -1, -1, line) }
     loop own in owns {
         if m.types[f.slot_type[own]].kind == .Int {
             ir_opt_code_put(^code, IROp.Drop, -1, own, -1, -1, line)
@@ -498,7 +498,7 @@ ir_accumulate_test_guarded: fn(m: ^IRModule, int: Bool, test: IROp, bound: Int) 
     ^ty: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
     if int { ty = ir_scalar_type_row(^m, Type.Int) }
     flag: ir_scalar_type_row(^m, Type.Bool)
-    ^g: ir_function_new("g", "test:accumulate.jet.g", "", "accumulate.jet", 1)
+    ^g: ir_function_new(^m, "g", "test:accumulate.jet.g", "", "accumulate.jet", 1)
     n: ir_slot(^g, ty, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
     g.result = ty
     if test == .Nop { return g }
@@ -564,7 +564,7 @@ ir_accumulate_test_run: fn(m: ^^IRModule, g: ^^IRFunction, sum: Int, drops: [Int
     ^_: ir_emit(^f, IROp.Unreachable, -1, -1, -1, -1, 9)
     ir_opt_compact(^f)
     built.entry = 1
-    ir_function_bind(^built, f.key, 1)
+    ir_function_bind_name(^built, f.key, 1)
     built.functions.push(f)
     ^options: ir_opt_options(level)
     options.verify = true

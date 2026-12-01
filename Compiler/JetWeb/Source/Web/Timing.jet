@@ -17,7 +17,7 @@
 // timing on a host is the engine's.
 use {
     jet_foundation.[Type]
-    jet_ir.[IRFunction, IRModule, IROp, IRSlotKind, IR_OVERFLOW_WRAP, ir_emit, ir_function_new, ir_intern_name, ir_module_new, ir_slot, ir_timing_any, ir_timing_at, ir_timing_finding, ir_timing_fixed, ir_type_row, ir_x64_reads_into]
+    jet_ir.[IRFunction, IRModule, IROp, IRSlotKind, IR_OVERFLOW_WRAP, ir_emit, ir_function_new, ir_intern_name, ir_module_new, ir_name, ir_slot, ir_timing_any, ir_timing_at, ir_timing_finding, ir_timing_fixed, ir_type_row, ir_x64_reads_into]
     jet_wasm.[WasmOpTable, WasmReader, wasm_decode_body]
 }
 
@@ -65,8 +65,8 @@ web_timing_check: fn(st: ^WebState, m: IRModule, f: IRFunction, body: WebBody, m
         operand: ir_timing_any(fixed, reads)
         operands.push(operand)
         callee: f.a[at]
-        if operand && f.op[at] == .Call && callee >= 0 && callee < m.functions.len() && m.functions[callee].asm != None {
-            st.errors.push(ir_timing_finding(f, at, "a fixed operand reaches an inline-asm template, whose bytes are not checked"))
+        if operand && f.op[at] == .Call && callee >= 0 && callee < m.functions.len() && m.functions[callee].asm {
+            st.errors.push(ir_timing_finding(m, f, at, "a fixed operand reaches an inline-asm template, whose bytes are not checked"))
         }
     }
     ops: WasmOpTable.new()
@@ -79,7 +79,7 @@ web_timing_check: fn(st: ^WebState, m: IRModule, f: IRFunction, body: WebBody, m
     }
     ^reader: WasmReader.new(bytes.move())
     code: wasm_decode_body(^reader, ops, true) !! {
-        st.errors.push("{f.name}: fixed timing: its code does not decode: {err.render()}")
+        st.errors.push("{ir_name(m, f.name)}: fixed timing: its code does not decode: {err.render()}")
         return
     }
     ^mark: 0
@@ -95,7 +95,7 @@ web_timing_check: fn(st: ^WebState, m: IRModule, f: IRFunction, body: WebBody, m
         if web_timing_memory(op) && web_timing_public_address(f, fixed, at) { skip }
         ^name: "opcode {op}"
         if ops.info(op) == .Val(info) { name = info.name }
-        st.errors.push(ir_timing_finding(f, at, "a fixed operand meets `{name}`, which the wasm32 table has no row for"))
+        st.errors.push(ir_timing_finding(m, f, at, "a fixed operand meets `{name}`, which the wasm32 table has no row for"))
     }
 }
 
@@ -128,7 +128,7 @@ web_timing_public_address: fn(f: IRFunction, fixed: [Bool], at: Int) -> Bool {
 web_timing_test_errors: fn(op: IROp, code: [U8], fixups: [Int], checks: [Int], secret_right: Bool) -> [String] {
     ^m: ir_module_new()
     word: ir_type_row(^m, Type.IntN{signed: false, bits: 64}) ?? panic("no U64 row")
-    ^f: ir_function_new("mix", "test:timing.jet.mix", "", "timing.jet", 1)
+    ^f: ir_function_new(^m, "mix", "test:timing.jet.mix", "", "timing.jet", 1)
     key: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "key"), 1)
     data: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "data"), 1)
     mixed: ir_slot(^f, word, IRSlotKind.Temp, -1, 0)

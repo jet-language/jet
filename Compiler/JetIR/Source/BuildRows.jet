@@ -109,7 +109,7 @@ ir_rows_struct_members_in: fn(m: ^IRModule, p: IRProgram, elem_ty: Type, laying:
             col_ty: Type.List{element: field_ty}
             col_row: ir_value_type_in(^m, p, col_ty, laying) ?? return None
             if m.types[col_row].kind != .Aggregate || m.types[col_row].size != 24 { return None }
-            col_members.push(IRMember{name: field.name, offset: offset, ty: col_row, boxed: false, redact: field.redact})
+            col_members.push(IRMember{name: ir_name_of(^m, field.name), offset: offset, ty: col_row, boxed: false, redact: field.redact})
             offset += 24
         }
         if col_members.len() > 0 { return Val(col_members) }
@@ -158,9 +158,9 @@ ir_rows_backing_table: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, node_id: Int
 }
 
 // Index of column `name` in `info.col_members`, or -1 when absent.
-ir_rows_col_index: fn(info: IRRowsColumns, name: String) -> Int {
+ir_rows_col_index: fn(m: IRModule, info: IRRowsColumns, name: String) -> Int {
     loop (i, col) in info.col_members {
-        if col.name == name { return i }
+        if ir_name(m, col.name) == name { return i }
     }
     -1
 }
@@ -283,7 +283,7 @@ ir_rows_field_read: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int,
         table: ir_rows_backing_table(^m, p, b, base)
         if table < 0 { return None }
         info: ir_rows_columnar_of(^m, p, b, table) ?? return None
-        ci: ir_rows_col_index(info, field_name)
+        ci: ir_rows_col_index(m, info, field_name)
         if ci < 0 { return None }
         table_slot: ir_expr(^m, p, ^b, table)
         if ir_failed(b) || table_slot < 0 { return Val(-1) }
@@ -328,7 +328,7 @@ ir_rows_field_assign: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: In
         table: ir_rows_backing_table(^m, p, b, base)
         if table < 0 { return false }
         info: ir_rows_columnar_of(^m, p, b, table) ?? return false
-        ci: ir_rows_col_index(info, field_name)
+        ci: ir_rows_col_index(m, info, field_name)
         if ci < 0 { return false }
         col_elem_row: info.elem_members[ci].ty
         value_ty: ir_ty(m, p, b, value)
@@ -387,7 +387,7 @@ ir_rows_field_place_address: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, recei
         table: ir_rows_backing_table(^m, p, b, base)
         if table < 0 { return None }
         info: ir_rows_columnar_of(^m, p, b, table) ?? return None
-        ci: ir_rows_col_index(info, field_name)
+        ci: ir_rows_col_index(m, info, field_name)
         if ci < 0 { return None }
         table_addr: ir_place_address(^m, p, ^b, table, ^backs, span)
         if ir_failed(b) || table_addr < 0 { return Val(-1) }
@@ -443,7 +443,7 @@ ir_rows_column_view: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, body: [Int], 
         } else { return None }
     } else { return None }
     info: ir_rows_columnar_of(^m, p, b, table) ?? return None
-    ci: ir_rows_col_index(info, col_field)
+    ci: ir_rows_col_index(m, info, col_field)
     if ci < 0 { return None }
     table_slot: ir_expr(^m, p, ^b, table)
     if ir_failed(b) || table_slot < 0 { return Val(-1) }
@@ -504,7 +504,7 @@ ir_rows_comptime_fields: fn(m: ^IRModule, p: IRProgram, ty: Type, fields: [TComp
         loop item in items {
             if item == .Struct(_, row_fields) {
                 loop ci in 0..<info.col_members.len() {
-                    col_name: info.col_members[ci].name
+                    col_name: ir_name(m, info.col_members[ci].name)
                     ^found: false
                     loop rf in row_fields {
                         if rf.name == col_name {
@@ -517,7 +517,7 @@ ir_rows_comptime_fields: fn(m: ^IRModule, p: IRProgram, ty: Type, fields: [TComp
                 }
             } else { return None }
         }
-        out: [loop ci in 0..<info.col_members.len() { TComptimeField{name: info.col_members[ci].name, value: TComptimeValue.List{values: columns[ci]}} }]
+        out: [loop ci in 0..<info.col_members.len() { TComptimeField{name: ir_name(m, info.col_members[ci].name), value: TComptimeValue.List{values: columns[ci]}} }]
         return Val(out)
     }
     None
@@ -572,9 +572,9 @@ ir_rows_test_struct: fn(name: String, generic: [String], fields: [TypeTupleField
     assert_eq(m.types[rows_node_row].size, 48)
     info: ir_rows_columnar(^m, p, rows_node_ty) ?? panic("Rows<Node> should be columnar")
     assert_eq(info.col_members.len(), 2)
-    assert_eq(info.col_members[0].name, "line")
+    assert_eq(ir_name(m, info.col_members[0].name), "line")
     assert_eq(info.col_members[0].offset, 0)
-    assert_eq(info.col_members[1].name, "kind")
+    assert_eq(ir_name(m, info.col_members[1].name), "kind")
     assert_eq(info.col_members[1].offset, 24)
     assert_eq(m.types[info.col_members[0].ty].size, 24)
     assert_eq(m.types[info.col_members[1].ty].size, 24)

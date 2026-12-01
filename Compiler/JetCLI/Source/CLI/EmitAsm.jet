@@ -39,7 +39,7 @@ use {
         diagnostic_render_all,
         symbol_key_names,
     ]
-    jet_ir.[IRX64Result, IR_INLINE_SITE_WORDS, ir_x64_compile_module]
+    jet_ir.[IRX64Result, IR_INLINE_SITE_WORDS, ir_name, ir_x64_compile_module]
     cli_files: core.files
 }
 
@@ -105,7 +105,7 @@ jet_cli_emit_asm_reloc_target: fn(compiled: IRX64Result, reloc: X64Reloc) -> Str
     if reloc.kind == {
         X64_RELOC_FUNCTION -> {
             if reloc.target >= 0 && reloc.target < compiled.program.functions.len() {
-                return "{compiled.program.functions[reloc.target].name}"
+                return ir_name(compiled.program, compiled.program.functions[reloc.target].name)
             }
             if reloc.target >= 0 && reloc.target < compiled.functions.len() {
                 return "{compiled.functions[reloc.target].name}"
@@ -160,8 +160,8 @@ jet_cli_emit_asm_decode_function: fn(compiled: IRX64Result, row: Int) -> [JetCLI
             X64JetlineFunction{
                 low: 0,
                 high: func.code.len(),
-                name: "{ir_fn.name}",
-                file: "{ir_fn.source_file}",
+                name: ir_name(compiled.program, ir_fn.name),
+                file: ir_name(compiled.program, ir_fn.source_file),
                 dir: "",
                 decl: ir_fn.line,
                 rows: 0,
@@ -191,6 +191,7 @@ jet_cli_emit_asm_decode_function: fn(compiled: IRX64Result, row: Int) -> [JetCLI
 // `inline_sites` record inlining `wanted` (by exact key or name match).
 jet_cli_emit_asm_inlined_into: fn(compiled: IRX64Result, wanted: String) -> [String] {
     ^callers: [String]{}
+    texts: compiled.program.names.texts
     loop caller in compiled.program.functions {
         count: caller.inline_sites.len() /% IR_INLINE_SITE_WORDS
         ^matched: false
@@ -198,13 +199,15 @@ jet_cli_emit_asm_inlined_into: fn(compiled: IRX64Result, wanted: String) -> [Str
             callee_row: caller.inline_sites[site * IR_INLINE_SITE_WORDS]
             if callee_row < 0 || callee_row >= compiled.program.functions.len() { skip }
             callee: compiled.program.functions[callee_row]
-            if callee.key == wanted || callee.name == wanted || symbol_key_names(callee.key, wanted) {
+            key: texts[Int{callee.key.id}]
+            if key == wanted || texts[Int{callee.name.id}] == wanted || symbol_key_names(key, wanted) {
                 matched = true
                 break
             }
         }
-        if matched && !callers.contains(caller.key) {
-            callers.push("{caller.key}")
+        caller_key: texts[Int{caller.key.id}]
+        if matched && !callers.contains(caller_key) {
+            callers.push(ir_name(compiled.program, caller.key))
         }
     }
     callers
@@ -217,17 +220,19 @@ jet_cli_emit_asm_inlined_into: fn(compiled: IRX64Result, wanted: String) -> [Str
 //   so the caller reports ambiguity without guessing.
 jet_cli_emit_asm_select: fn(compiled: IRX64Result, package: String, symbol: String?) -> [Int] {
     prefix: "function:module:{package.len()}:{package}:"
+    texts: compiled.program.names.texts
     if symbol == .Val(wanted) {
         ^exact: [Int]{}
         ^entry_matches: [Int]{}
         ^other_matches: [Int]{}
         loop (row, candidate) in compiled.program.functions {
-            if candidate.key == wanted {
+            key: texts[Int{candidate.key.id}]
+            if key == wanted {
                 exact.push(row)
                 skip
             }
-            if candidate.name == wanted || candidate.symbol == wanted || symbol_key_names(candidate.key, wanted) {
-                if candidate.key.starts_with(prefix) { entry_matches.push(row) } else { other_matches.push(row) }
+            if texts[Int{candidate.name.id}] == wanted || texts[Int{candidate.symbol.id}] == wanted || symbol_key_names(key, wanted) {
+                if key.starts_with(prefix) { entry_matches.push(row) } else { other_matches.push(row) }
             }
         }
         if exact.len() > 0 { return exact }
@@ -236,7 +241,7 @@ jet_cli_emit_asm_select: fn(compiled: IRX64Result, package: String, symbol: Stri
     }
     ^selected: [Int]{}
     loop (row, candidate) in compiled.program.functions {
-        if candidate.key.starts_with(prefix) { selected.push(row) }
+        if texts[Int{candidate.key.id}].starts_with(prefix) { selected.push(row) }
     }
     selected
 }
@@ -395,7 +400,7 @@ jet_cli_emit_asm_result: fn(request: JetCLIEmitRequest, result: JetDriverCompile
     ^emitted_functions: [JetCLIEmitAsmFunction]{}
     if request.function == .Val(wanted) {
         if selected.len() > 1 {
-            candidates: [loop row in selected { "{compiled.program.functions[row].key}" }]
+            candidates: [loop row in selected { ir_name(compiled.program, compiled.program.functions[row].key) }]
             return jet_cli_emit_asm_ambiguous(request.file, request.source, wanted, candidates, request.color, request.json)
         }
         if selected.len() == 0 {
@@ -428,7 +433,7 @@ jet_cli_emit_asm_result: fn(request: JetCLIEmitRequest, result: JetDriverCompile
     loop row in selected {
         ir_fn: compiled.program.functions[row]
         x64_fn: compiled.functions[row]
-        inlined: if x64_fn.code.len() == 0 { jet_cli_emit_asm_inlined_into(compiled, ir_fn.key) } else { [String]{} }
+        inlined: if x64_fn.code.len() == 0 { jet_cli_emit_asm_inlined_into(compiled, compiled.program.names.texts[Int{ir_fn.key.id}]) } else { [String]{} }
         status: if {
             x64_fn.code.len() > 0 -> "emitted"
             inlined.len() > 0 -> "inlined"
@@ -436,10 +441,10 @@ jet_cli_emit_asm_result: fn(request: JetCLIEmitRequest, result: JetDriverCompile
         }
         emitted_functions.push(
             JetCLIEmitAsmFunction{
-                name: "{ir_fn.name}",
-                identity: "{ir_fn.key}",
+                name: ir_name(compiled.program, ir_fn.name),
+                identity: ir_name(compiled.program, ir_fn.key),
                 symbol: "{x64_fn.name}",
-                source_file: "{ir_fn.source_file}",
+                source_file: ir_name(compiled.program, ir_fn.source_file),
                 line: ir_fn.line,
                 status: status,
                 size: x64_fn.code.len(),

@@ -26,9 +26,11 @@ use {
         IR_OVERFLOW_TRAP,
         IR_OVERFLOW_WRAP,
         ir_args,
+        ir_data_add,
+        ir_data_object,
         ir_emit,
         ir_end,
-        ir_function_bind,
+        ir_function_bind_name,
         ir_function_new,
         ir_intern_name,
         ir_intern_text,
@@ -40,6 +42,7 @@ use {
         ir_lint_text,
         ir_module_intern_tid,
         ir_module_new,
+        ir_name_of,
         ir_op_code,
         ir_open,
         ir_open_if,
@@ -47,7 +50,7 @@ use {
         ir_opt_report,
         ir_slot,
     ]
-    jet_foundation.[TYPE_ID_BOOL, TYPE_ID_FLOAT, TYPE_ID_INT, TYPE_ID_POINTER, TYPE_ID_STRING, TYPE_ID_U32, TYPE_ID_U64, Type, compiler_threads_single]
+    jet_foundation.[TYPE_ID_BOOL, TYPE_ID_FLOAT, TYPE_ID_INT, TYPE_ID_POINTER, TYPE_ID_STRING, TYPE_ID_U32, TYPE_ID_U64, Type, compiler_threads_single, name_empty]
     process: core.process
     files: core.files
 }
@@ -74,32 +77,37 @@ lp_types: fn(m: ^IRModule) -> LPTypes {
     pair_tid: ir_module_intern_tid(^m, Type.Named{name: "Pair"})
     code_tid: ir_module_intern_tid(^m, Type.Apply{name: IR_CODE_TYPE, args: [Type]{twice_ty}})
     guard_tid: ir_module_intern_tid(^m, Type.Named{name: "Guard"})
+    int_drop: ir_name_of(^m, "jet_rt_int_drop")
+    handle_drop: ir_name_of(^m, "jet_handle_drop")
+    string_drop: ir_name_of(^m, "jet_rt_string_drop")
+    string_clone: ir_name_of(^m, "jet_rt_string_clone_into")
+    guard_drop: ir_name_of(^m, "test:lint.jet.release")
     LPTypes{
-        int: ir_intern_type(^m, "Int", IRType{ty: TYPE_ID_INT, kind: IRTypeKind.Int, size: 8, align: 8, class: IRClass.Integer, signed: true, bits: 64, drop: "jet_rt_int_drop"}),
-        bool: ir_intern_type(^m, "Bool", IRType{ty: TYPE_ID_BOOL, kind: IRTypeKind.Bool, size: 1, align: 1, class: IRClass.Integer, signed: false, bits: 8, drop: ""}),
-        float: ir_intern_type(^m, "Float", IRType{ty: TYPE_ID_FLOAT, kind: IRTypeKind.Float, size: 8, align: 8, class: IRClass.Float, signed: true, bits: 64, drop: ""}),
-        word: ir_intern_type(^m, "U64", IRType{ty: TYPE_ID_U64, kind: IRTypeKind.Word, size: 8, align: 8, class: IRClass.Integer, signed: false, bits: 64, drop: ""}),
-        narrow: ir_intern_type(^m, "U32", IRType{ty: TYPE_ID_U32, kind: IRTypeKind.Word, size: 4, align: 4, class: IRClass.Integer, signed: false, bits: 32, drop: ""}),
-        pointer: ir_intern_type(^m, "Pointer", IRType{ty: TYPE_ID_POINTER, kind: IRTypeKind.Pointer, size: 8, align: 8, class: IRClass.Pointer, signed: false, bits: 64, drop: ""}),
+        int: ir_intern_type(^m, "Int", IRType{ty: TYPE_ID_INT, kind: IRTypeKind.Int, size: 8, align: 8, class: IRClass.Integer, signed: true, bits: 64, drop: int_drop}),
+        bool: ir_intern_type(^m, "Bool", IRType{ty: TYPE_ID_BOOL, kind: IRTypeKind.Bool, size: 1, align: 1, class: IRClass.Integer, signed: false, bits: 8, drop: name_empty()}),
+        float: ir_intern_type(^m, "Float", IRType{ty: TYPE_ID_FLOAT, kind: IRTypeKind.Float, size: 8, align: 8, class: IRClass.Float, signed: true, bits: 64, drop: name_empty()}),
+        word: ir_intern_type(^m, "U64", IRType{ty: TYPE_ID_U64, kind: IRTypeKind.Word, size: 8, align: 8, class: IRClass.Integer, signed: false, bits: 64, drop: name_empty()}),
+        narrow: ir_intern_type(^m, "U32", IRType{ty: TYPE_ID_U32, kind: IRTypeKind.Word, size: 4, align: 4, class: IRClass.Integer, signed: false, bits: 32, drop: name_empty()}),
+        pointer: ir_intern_type(^m, "Pointer", IRType{ty: TYPE_ID_POINTER, kind: IRTypeKind.Pointer, size: 8, align: 8, class: IRClass.Pointer, signed: false, bits: 64, drop: name_empty()}),
         // An owned handle with a drop and no clone: a Copy of it is a second owner.
-        owned: ir_intern_type(^m, "Handle", IRType{ty: handle_tid, kind: IRTypeKind.Pointer, size: 8, align: 8, class: IRClass.Pointer, signed: false, bits: 64, drop: "jet_handle_drop"}),
-        string: ir_intern_type(^m, "String", IRType{ty: TYPE_ID_STRING, kind: IRTypeKind.Aggregate, size: 24, align: 8, class: IRClass.Pointer, signed: false, bits: 64, drop: "jet_rt_string_drop", clone: "jet_rt_string_clone_into"}),
-        pair: ir_intern_type(^m, "(Int, Int)", IRType{ty: pair_tid, kind: IRTypeKind.Aggregate, size: 16, align: 8, class: IRClass.Pointer, signed: false, bits: 64, drop: ""}),
-        code: ir_intern_type(^m, "{IR_CODE_TYPE}:twice", IRType{ty: code_tid, kind: IRTypeKind.Pointer, size: 8, align: 8, class: IRClass.Pointer, signed: false, bits: 64, drop: ""}),
+        owned: ir_intern_type(^m, "Handle", IRType{ty: handle_tid, kind: IRTypeKind.Pointer, size: 8, align: 8, class: IRClass.Pointer, signed: false, bits: 64, drop: handle_drop}),
+        string: ir_intern_type(^m, "String", IRType{ty: TYPE_ID_STRING, kind: IRTypeKind.Aggregate, size: 24, align: 8, class: IRClass.Pointer, signed: false, bits: 64, drop: string_drop, clone: string_clone}),
+        pair: ir_intern_type(^m, "(Int, Int)", IRType{ty: pair_tid, kind: IRTypeKind.Aggregate, size: 16, align: 8, class: IRClass.Pointer, signed: false, bits: 64, drop: name_empty()}),
+        code: ir_intern_type(^m, "{IR_CODE_TYPE}:twice", IRType{ty: code_tid, kind: IRTypeKind.Pointer, size: 8, align: 8, class: IRClass.Pointer, signed: false, bits: 64, drop: name_empty()}),
         // A handle whose drop is the module's `release` (function 1).
-        guard: ir_intern_type(^m, "Guard", IRType{ty: guard_tid, kind: IRTypeKind.Pointer, size: 8, align: 8, class: IRClass.Pointer, signed: false, bits: 64, drop: "test:lint.jet.release"}),
+        guard: ir_intern_type(^m, "Guard", IRType{ty: guard_tid, kind: IRTypeKind.Pointer, size: 8, align: 8, class: IRClass.Pointer, signed: false, bits: 64, drop: guard_drop}),
     }
 }
 
 lp_add: fn(m: ^IRModule, f: IRFunction) -> Int {
     row: m.functions.len()
-    ir_function_bind(^m, f.key, row)
+    ir_function_bind_name(^m, f.key, row)
     m.functions.push(f.copy())
     row
 }
 
-lp_fn: fn(name: String) -> IRFunction {
-    ir_function_new(name, "test:lint.jet.{name}", "", "lint.jet", 1)
+lp_fn: fn(m: ^IRModule, name: String) -> IRFunction {
+    ir_function_new(^m, name, "test:lint.jet.{name}", "", "lint.jet", 1)
 }
 
 lp_temp: fn(f: ^IRFunction, ty: Int) -> Int { ir_slot(^f, ty, IRSlotKind.Temp, -1, 0) }
@@ -118,7 +126,7 @@ lp_return: fn(f: ^IRFunction, slot: Int) { ^_: ir_emit(^f, IROp.Return, -1, slot
 lp_module: fn(plant: String) -> IRModule {
     ^m: ir_module_new()
     t: lp_types(^m)
-    ^twice: lp_fn("twice")
+    ^twice: lp_fn(^m, "twice")
     n: ir_slot(^twice, t.int, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
     twice.param_count = 1
     twice.result = t.int
@@ -126,11 +134,11 @@ lp_module: fn(plant: String) -> IRModule {
     ^_: ir_emit(^twice, IROp.Add, sum, n, n, IR_OVERFLOW_TRAP, 1)
     lp_return(^twice, sum)
     ^_: lp_add(^m, twice)
-    ^release: lp_fn("release")
+    ^release: lp_fn(^m, "release")
     ^_: ir_slot(^release, t.guard, IRSlotKind.Param, ir_intern_name(^m, "g"), 1)
     lp_return(^release, -1)
     ^_: lp_add(^m, release)
-    ^f: lp_fn("run")
+    ^f: lp_fn(^m, "run")
     lp_plant(plant, ^m, t, ^f)
     m.entry = lp_add(^m, f)
     m
@@ -345,13 +353,13 @@ lp_bind_half: fn(m: ^IRModule, t: LPTypes, f: ^IRFunction) {
 }
 
 lp_type_kind: fn(m: ^IRModule, t: LPTypes, f: ^IRFunction) {
-    ^_: ir_intern_type(^m, "Wrong", IRType{ty: TYPE_ID_INT, kind: IRTypeKind.Bool, size: 1, align: 1, class: IRClass.Integer, signed: false, bits: 8, drop: ""})
+    ^_: ir_intern_type(^m, "Wrong", IRType{ty: TYPE_ID_INT, kind: IRTypeKind.Bool, size: 1, align: 1, class: IRClass.Integer, signed: false, bits: 8, drop: name_empty()})
     lp_return(^f, -1)
 }
 
 lp_type_layout: fn(m: ^IRModule, t: LPTypes, f: ^IRFunction) {
     narrow_tid: ir_module_intern_tid(^m, Type.IntN{signed: false, bits: 24})
-    ^_: ir_intern_type(^m, "U24", IRType{ty: narrow_tid, kind: IRTypeKind.Word, size: 3, align: 1, class: IRClass.Integer, signed: false, bits: 24, drop: ""})
+    ^_: ir_intern_type(^m, "U24", IRType{ty: narrow_tid, kind: IRTypeKind.Word, size: 3, align: 1, class: IRClass.Integer, signed: false, bits: 24, drop: name_empty()})
     lp_return(^f, -1)
 }
 
@@ -364,8 +372,7 @@ lp_big_text: fn(m: ^IRModule, t: LPTypes, f: ^IRFunction) {
 
 // ConstText's data row is UTF-8 text: an overlong encoding of NUL is not.
 lp_bad_text: fn(m: ^IRModule, t: LPTypes, f: ^IRFunction) {
-    row: m.data.len()
-    m.data.push([U8]{U8{192}, U8{128}})
+    row: ir_data_add(^m, [U8]{U8{192}, U8{128}})
     label: lp_temp(^f, t.string)
     ^_: ir_emit(^f, IROp.ConstText, label, row, -1, -1, 1)
     lp_return(^f, -1)
@@ -373,9 +380,8 @@ lp_bad_text: fn(m: ^IRModule, t: LPTypes, f: ^IRFunction) {
 
 // ConstText's data row is text, not a static object with relocations.
 lp_object_text: fn(m: ^IRModule, t: LPTypes, f: ^IRFunction) {
-    row: m.data.len()
-    m.data.push([U8]{U8{0}, U8{0}, U8{0}, U8{0}, U8{0}, U8{0}, U8{0}, U8{0}})
-    m.data_relocs[row] = [IRDataReloc]{}
+    row: ir_data_add(^m, [U8]{U8{0}, U8{0}, U8{0}, U8{0}, U8{0}, U8{0}, U8{0}, U8{0}})
+    ir_data_object(^m, row, [IRDataReloc]{})
     label: lp_temp(^f, t.string)
     ^_: ir_emit(^f, IROp.ConstText, label, row, -1, -1, 1)
     lp_return(^f, -1)
@@ -433,7 +439,8 @@ lp_narrow_address: fn(m: ^IRModule, t: LPTypes, f: ^IRFunction) {
 // A drop whose routine is `twice`, which takes an Int and has a result.
 lp_drop_routine: fn(m: ^IRModule, t: LPTypes, f: ^IRFunction) {
     doubled_tid: ir_module_intern_tid(^m, Type.Named{name: "Doubled"})
-    wrong: ir_intern_type(^m, "Doubled", IRType{ty: doubled_tid, kind: IRTypeKind.Pointer, size: 8, align: 8, class: IRClass.Pointer, signed: false, bits: 64, drop: "test:lint.jet.twice"})
+    drop: ir_name_of(^m, "test:lint.jet.twice")
+    wrong: ir_intern_type(^m, "Doubled", IRType{ty: doubled_tid, kind: IRTypeKind.Pointer, size: 8, align: 8, class: IRClass.Pointer, signed: false, bits: 64, drop: drop})
     slot: lp_temp(^f, wrong)
     ^_: ir_emit(^f, IROp.Drop, -1, slot, -1, -1, 1)
     lp_return(^f, -1)

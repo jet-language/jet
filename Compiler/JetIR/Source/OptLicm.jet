@@ -3,7 +3,7 @@
 // the Loop header, working innermost-first to a fixed point.
 //
 // Soundness rules:
-// - Only a non-owning scalar/pointer slot (`ty.drop == ""`, not dropped or
+// - Only a non-owning scalar/pointer slot (`ty.drop == name_empty()`, not dropped or
 //   closed anywhere) written once in the entire function (`writes[dst] == 1`)
 //   is hoisted, so the move extends its single definition past the Loop entry
 //   without disturbing ownership or aliasing any other write.
@@ -15,7 +15,7 @@
 //   already loaded unconditionally at the loop header).
 // - Only instructions at top level of the loop (not inside an If or inner Loop)
 //   are hoisted, so cold error/bounds-stop paths never move into hot preheaders.
-use jet_foundation.[Type, compiler_threads_single]
+use jet_foundation.[Type, compiler_threads_single, name_empty]
 
 // Whether `op` is a pure non-trapping operation whose value depends only on
 // its operands (never traps, never reads memory, never has side effects).
@@ -247,7 +247,7 @@ ir_opt_licm_with: fn(m: IRModule, stop_keys: [Bool], safe_routes: [Int], char_le
                 dst: ir_x64_write(f, k)
                 if dst < f.param_count || writes[dst] != 1 || dropped[dst] { skip }
                 dst_row: f.slot_type[dst]
-                if m.types[dst_row].drop != "" && m.types[dst_row].kind != .Int { skip }
+                if m.types[dst_row].drop != name_empty() && m.types[dst_row].kind != .Int { skip }
 
                 // Check all slot operands are invariant in this loop.
                 ir_x64_reads_into(f, k, ^reads)
@@ -271,7 +271,7 @@ ir_opt_licm_with: fn(m: IRModule, stop_keys: [Bool], safe_routes: [Int], char_le
 
                 if op == .Load {
                     if !mem_pure { skip }
-                    if m.types[dst_row].drop != "" && !(m.types[dst_row].kind == .Int && f.c[k] == IR_LOAD_LENGTH) {
+                    if m.types[dst_row].drop != name_empty() && !(m.types[dst_row].kind == .Int && f.c[k] == IR_LOAD_LENGTH) {
                         skip
                     }
                     if !always_runs[k - loop_at] {
@@ -332,8 +332,8 @@ ir_opt_licm_with: fn(m: IRModule, stop_keys: [Bool], safe_routes: [Int], char_le
     word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
     flag: ir_scalar_type_row(^m, Type.Bool)
     agg_tid: ir_module_intern_tid(^m, Type.Named{name: "Pair"})
-    agg: ir_intern_type(^m, "test Pair", ir_layout(IRTypeKind.Aggregate, agg_tid, 16, 8, IRClass.Memory, false, 64, ""))
-    ^g: ir_function_new("scan", "test:licm.jet.scan", "", "licm.jet", 1)
+    agg: ir_intern_type(^m, "test Pair", ir_layout(IRTypeKind.Aggregate, agg_tid, 16, 8, IRClass.Memory, false, 64, name_empty()))
+    ^g: ir_function_new(^m, "scan", "test:licm.jet.scan", "", "licm.jet", 1)
     p: ir_slot(^g, agg, IRSlotKind.Param, ir_intern_name(^m, "p"), 1)
     g.result = word
     i: ir_slot(^g, word, IRSlotKind.Local, ir_intern_name(^m, "i"), 2)
@@ -358,7 +358,7 @@ ir_opt_licm_with: fn(m: IRModule, stop_keys: [Bool], safe_routes: [Int], char_le
     ir_end(^g, 4)
     ^_: ir_emit(^g, IROp.Return, -1, acc, -1, -1, 5)
     m.entry = 0
-    ir_function_bind(^m, g.key, 0)
+    ir_function_bind_name(^m, g.key, 0)
     m.functions.push(g)
     ^options: ir_opt_options(2)
     options.verify = true
@@ -387,8 +387,8 @@ ir_opt_licm_with: fn(m: IRModule, stop_keys: [Bool], safe_routes: [Int], char_le
     word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
     flag: ir_scalar_type_row(^m, Type.Bool)
     agg_tid: ir_module_intern_tid(^m, Type.Named{name: "Cell"})
-    agg: ir_intern_type(^m, "test Cell", ir_layout(IRTypeKind.Aggregate, agg_tid, 8, 8, IRClass.Memory, false, 64, ""))
-    ^g: ir_function_new("mut_scan", "test:licm.jet.mut_scan", "", "licm.jet", 1)
+    agg: ir_intern_type(^m, "test Cell", ir_layout(IRTypeKind.Aggregate, agg_tid, 8, 8, IRClass.Memory, false, 64, name_empty()))
+    ^g: ir_function_new(^m, "mut_scan", "test:licm.jet.mut_scan", "", "licm.jet", 1)
     p: ir_slot(^g, agg, IRSlotKind.Param, ir_intern_name(^m, "p"), 1)
     g.result = word
     i: ir_slot(^g, word, IRSlotKind.Local, ir_intern_name(^m, "i"), 2)
@@ -412,7 +412,7 @@ ir_opt_licm_with: fn(m: IRModule, stop_keys: [Bool], safe_routes: [Int], char_le
     ir_end(^g, 4)
     ^_: ir_emit(^g, IROp.Return, -1, i, -1, -1, 5)
     m.entry = 0
-    ir_function_bind(^m, g.key, 0)
+    ir_function_bind_name(^m, g.key, 0)
     m.functions.push(g)
     ^options: ir_opt_options(2)
     options.verify = true
@@ -436,8 +436,8 @@ ir_opt_licm_with: fn(m: IRModule, stop_keys: [Bool], safe_routes: [Int], char_le
     exact: ir_scalar_type_row(^m, Type.Int)
     flag: ir_scalar_type_row(^m, Type.Bool)
     list_tid: ir_module_intern_tid(^m, Type.List{element: Type.Int})
-    list: ir_intern_type(^m, "test [Int]", ir_layout(IRTypeKind.Aggregate, list_tid, 24, 8, IRClass.Pointer, false, 64, ""))
-    ^g: ir_function_new("len_hoist", "test:licm.jet.len_hoist", "", "licm.jet", 1)
+    list: ir_intern_type(^m, "test [Int]", ir_layout(IRTypeKind.Aggregate, list_tid, 24, 8, IRClass.Pointer, false, 64, name_empty()))
+    ^g: ir_function_new(^m, "len_hoist", "test:licm.jet.len_hoist", "", "licm.jet", 1)
     xs: ir_slot(^g, list, IRSlotKind.Param, ir_intern_name(^m, "xs"), 1)
     g.result = exact
     i: ir_slot(^g, exact, IRSlotKind.Local, ir_intern_name(^m, "i"), 2)
@@ -457,7 +457,7 @@ ir_opt_licm_with: fn(m: IRModule, stop_keys: [Bool], safe_routes: [Int], char_le
     ir_end(^g, 4)
     ^_: ir_emit(^g, IROp.Return, -1, i, -1, -1, 5)
     m.entry = 0
-    ir_function_bind(^m, g.key, 0)
+    ir_function_bind_name(^m, g.key, 0)
     m.functions.push(g)
     ^options: ir_opt_options(2)
     options.verify = true

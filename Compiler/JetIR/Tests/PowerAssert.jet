@@ -74,8 +74,11 @@ use {
         IRModule,
         IROp,
         ir_build_program,
+        ir_data_row,
         ir_lint_module,
         ir_lint_text,
+        ir_name,
+        ir_name_at,
         ir_opt_options,
         ir_optimize_module,
         ir_source_texts,
@@ -180,7 +183,7 @@ priv pa_field_val: fn(name: String, ty: Type, value: Int) -> BodyStructFieldValu
 priv pa_fn_calls_runtime: fn(m: IRModule, fn_id: Int, runtime_name: String) -> Bool {
     f: m.functions[fn_id]
     loop at in 0..<f.op.len() {
-        if f.op[at] == IROp.CallRuntime && m.names[f.a[at]] == runtime_name { return true }
+        if f.op[at] == IROp.CallRuntime && ir_name_at(m, f.a[at]) == runtime_name { return true }
     }
     false
 }
@@ -194,8 +197,8 @@ priv pa_module_calls_runtime: fn(m: IRModule, runtime_name: String) -> Bool {
 
 priv pa_module_has_text: fn(m: IRModule, needle: String) -> Bool {
     wanted: needle.bytes()
-    loop entry in m.data {
-        if entry == wanted { return true }
+    loop row in 0..<m.data_start.len() {
+        if ir_data_row(m, row) == wanted { return true }
     }
     false
 }
@@ -210,7 +213,7 @@ priv pa_runtime_only_inside_branch: fn(m: IRModule, fn_id: Int, runtime_name: St
         op: f.op[at]
         if op == IROp.If || op == IROp.Block || op == IROp.Loop { depth += 1 }
         if op == IROp.End && depth > 0 { depth -= 1 }
-        if op == IROp.CallRuntime && m.names[f.a[at]] == runtime_name {
+        if op == IROp.CallRuntime && ir_name_at(m, f.a[at]) == runtime_name {
             if depth == 0 { return false }
             seen = true
         }
@@ -382,7 +385,7 @@ priv pa_build_assert_eq: fn(composite: Bool) -> IRBuildResult {
 
 priv pa_find_fn: fn(m: IRModule, key: String) -> Int? {
     loop (idx, f) in m.functions {
-        if f.key == key { return Val(idx) }
+        if ir_name(m, f.key) == key { return Val(idx) }
     }
     None
 }
@@ -394,11 +397,11 @@ priv pa_find_fn: fn(m: IRModule, key: String) -> Int? {
         ^m: built.program
         run_id: pa_find_fn(m, "function:demo.run") ?? panic("expected function:demo.run")
         assert(pa_runtime_only_inside_branch(m, run_id, "jet_rt_assert_diagram_into"), "jet_rt_assert_diagram_into must only run inside the failing branch")
-        pre_lint: ir_lint_module(m, "pre-opt", compiler_threads_single())
+        pre_lint: ir_lint_module(^m, "pre-opt", compiler_threads_single())
         assert(pre_lint.len() == 0, "pre-opt lint failed at O{level}: {ir_lint_text(pre_lint)}")
         if level > 0 {
-            ^_: ir_optimize_module(m, ir_opt_options(level), compiler_threads_single())
-            post_lint: ir_lint_module(m, "post-opt", compiler_threads_single())
+            ^_: ir_optimize_module(^m, ir_opt_options(level), compiler_threads_single())
+            post_lint: ir_lint_module(^m, "post-opt", compiler_threads_single())
             assert(post_lint.len() == 0, "post-opt lint failed at O{level}: {ir_lint_text(post_lint)}")
         }
         m.fast_o0 = level == 0
@@ -426,11 +429,11 @@ priv pa_find_fn: fn(m: IRModule, key: String) -> Int? {
         run_id: pa_find_fn(m, "function:demo.run") ?? panic("expected function:demo.run")
         assert(pa_module_has_text(m, "diff:\n"))
         assert(pa_runtime_only_inside_branch(m, run_id, "jet_rt_assert_diff_text"), "jet_rt_assert_diff_text must only run inside the failing branch")
-        pre_lint: ir_lint_module(m, "pre-opt", compiler_threads_single())
+        pre_lint: ir_lint_module(^m, "pre-opt", compiler_threads_single())
         assert(pre_lint.len() == 0, "pre-opt lint failed at O{level}: {ir_lint_text(pre_lint)}")
         if level > 0 {
-            ^_: ir_optimize_module(m, ir_opt_options(level), compiler_threads_single())
-            post_lint: ir_lint_module(m, "post-opt", compiler_threads_single())
+            ^_: ir_optimize_module(^m, ir_opt_options(level), compiler_threads_single())
+            post_lint: ir_lint_module(^m, "post-opt", compiler_threads_single())
             assert(post_lint.len() == 0, "post-opt lint failed at O{level}: {ir_lint_text(post_lint)}")
         }
         m.fast_o0 = level == 0
@@ -471,7 +474,8 @@ priv pa_struct_def: fn(name: String, fields: [TField], methods: [String], boxed_
 priv pa_module_has_debug_helper: fn(m: IRModule, type_name: String) -> Bool {
     suffix: ".{type_name}>"
     loop f in m.functions {
-        if f.key.starts_with("#render.debug<") && f.key.ends_with(suffix) { return true }
+        key: ir_name(m, f.key)
+        if key.starts_with("#render.debug<") && key.ends_with(suffix) { return true }
     }
     false
 }
@@ -659,11 +663,11 @@ priv pa_build_render_hook_assert: fn(with_debug_impl: Bool) -> IRBuildResult {
         run_id: pa_find_fn(dm, "function:demo.run") ?? panic("expected demo.run")
         assert(pa_runtime_only_inside_branch(dm, run_id, "jet_rt_assert_diagram_into"), "deep struct assert must emit diagram in failing branch")
         assert(pa_module_has_debug_helper(dm, "L1"), "depth-6 struct L1 must be captured and rendered, not skipped at depth > 4")
-        pre_lint: ir_lint_module(dm, "pre-opt", compiler_threads_single())
+        pre_lint: ir_lint_module(^dm, "pre-opt", compiler_threads_single())
         assert(pre_lint.len() == 0, "deep pre-opt lint failed at O{level}: {ir_lint_text(pre_lint)}")
         if level > 0 {
-            ^_: ir_optimize_module(dm, ir_opt_options(level), compiler_threads_single())
-            post_lint: ir_lint_module(dm, "post-opt", compiler_threads_single())
+            ^_: ir_optimize_module(^dm, ir_opt_options(level), compiler_threads_single())
+            post_lint: ir_lint_module(^dm, "post-opt", compiler_threads_single())
             assert(post_lint.len() == 0, "deep post-opt lint failed at O{level}: {ir_lint_text(post_lint)}")
         }
         dm.fast_o0 = level == 0
@@ -677,7 +681,7 @@ priv pa_build_render_hook_assert: fn(with_debug_impl: Bool) -> IRBuildResult {
     rec_run: pa_find_fn(rm, "function:demo.run") ?? panic("expected recursive demo.run")
     assert(pa_runtime_only_inside_branch(rm, rec_run, "jet_rt_assert_diagram_into"), "recursive struct assert must emit diagram")
     assert(pa_module_has_debug_helper(rm, "Node"), "recursive Node struct must be captured via cycle-safe visiting")
-    rec_lint: ir_lint_module(rm, "pre-opt", compiler_threads_single())
+    rec_lint: ir_lint_module(^rm, "pre-opt", compiler_threads_single())
     assert(rec_lint.len() == 0, "recursive pre-opt lint failed: {ir_lint_text(rec_lint)}")
 }
 
@@ -690,7 +694,7 @@ priv pa_build_render_hook_assert: fn(with_debug_impl: Bool) -> IRBuildResult {
     s_run: pa_find_fn(sm, "function:demo.run") ?? panic("expected show_only demo.run")
     assert(pa_runtime_only_inside_branch(sm, s_run, "jet_rt_assert_diagram_into"), "show-hook struct must emit diagram")
     assert(pa_module_has_debug_helper(sm, "Badge"), "show-hook struct must render structurally under Debug")
-    s_lint: ir_lint_module(sm, "pre-opt", compiler_threads_single())
+    s_lint: ir_lint_module(^sm, "pre-opt", compiler_threads_single())
     assert(s_lint.len() == 0, "show-hook lint failed: {ir_lint_text(s_lint)}")
 
     // 2. Struct with custom `impl Debug` dispatches directly to its Debug method.
@@ -700,7 +704,7 @@ priv pa_build_render_hook_assert: fn(with_debug_impl: Bool) -> IRBuildResult {
     c_run: pa_find_fn(cm, "function:demo.run") ?? panic("expected custom_debug demo.run")
     assert(pa_runtime_only_inside_branch(cm, c_run, "jet_rt_assert_diagram_into"), "custom Debug struct must emit diagram")
     assert(pa_module_has_text(cm, "Badge#custom"), "custom Debug hook body must be lowered and reachable")
-    c_lint: ir_lint_module(cm, "pre-opt", compiler_threads_single())
+    c_lint: ir_lint_module(^cm, "pre-opt", compiler_threads_single())
     assert(c_lint.len() == 0, "custom Debug lint failed: {ir_lint_text(c_lint)}")
     cm.fast_o0 = false
     c_x64: ir_x64_compile_module(cm, compiler_threads_single())

@@ -28,7 +28,7 @@ ir_set_shape: fn(m: ^IRModule, p: IRProgram, set_row: Int) -> IRMapShape? {
     key_row: ir_value_type(^m, p, elem) ?? return None
     kind: ir_map_key_kind(m, p, key_row)
     if kind == "" { return None }
-    member: IRMember{name: "key", offset: 0, ty: key_row}
+    member: IRMember{name: ir_name_of(^m, "key"), offset: 0, ty: key_row}
     Val(IRMapShape{entry: key_row, entry_ty: elem.move(), key: member.copy(), value: member, value_ty: Type.Named{name: "Unit"}, stride: ir_list_stride(m, key_row), kind: kind})
 }
 
@@ -183,7 +183,7 @@ ir_set_helper: fn(m: ^IRModule, p: IRProgram, set_row: Int, name: String) -> Int
     shape: ir_set_shape(^m, p, set_row) ?? return None
     id: ir_reserve_slot(^m, key)
     symbol: if name == "set.find" { "find" } else if name == "set.insert" { "insert" } else if name == "set.take" { "take" } else if name == "set.remove" { "remove" } else { "equal" }
-    ^a: ir_builder_new(ir_hashed_function(name, key, "jet_ir_set_{symbol}_", "", 0))
+    ^a: ir_builder_new(ir_hashed_function(^m, name, key, "jet_ir_set_{symbol}_", "", 0))
     set: ir_new_slot(^a, set_row, IRSlotKind.Param, ir_intern_name(^m, "set"))
     if name == "set.equal" {
         other: ir_new_slot(^a, set_row, IRSlotKind.Param, ir_intern_name(^m, "other"))
@@ -232,7 +232,7 @@ ir_set_insert_body: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, shape: IRMapSh
     none: ir_word_const(^m, ^a, 0)
     present: ir_bool_op(^m, ^a, IROp.Ge, index, none)
     ir_open_if(^a.f, present, a.line)
-    if m.types[shape.key.ty].drop != "" { ir_emit(^a.f, IROp.Drop, -1, key, -1, -1, a.line) }
+    if m.types[shape.key.ty].drop.id != U32{0} { ir_emit(^a.f, IROp.Drop, -1, key, -1, -1, a.line) }
     kept: ir_int_constant(^m, ^a, bool_row, 0)
     ir_emit(^a.f, IROp.Return, -1, kept, -1, -1, a.line)
     ir_end(^a.f, a.line)
@@ -307,7 +307,7 @@ ir_set_take_body: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, shape: IRMapShap
     }
     ^boxed: -1
     if discard {
-        if m.types[shape.key.ty].drop != "" {
+        if m.types[shape.key.ty].drop.id != U32{0} {
             removed_key: ir_load_at(m, ^a, entry, shape.key.offset, shape.key.ty)
             ir_emit(^a.f, IROp.Drop, -1, removed_key, -1, -1, a.line)
         }
@@ -742,7 +742,7 @@ ir_set_builtin: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, route: S
         if operands.len() != 1 {
             return Val(ir_fail_slot(^b, span, "Set clear with {operands.len() - 1} arguments"))
         }
-        if m.types[shape.key.ty].drop != "" {
+        if m.types[shape.key.ty].drop.id != U32{0} {
             walk: ir_walk_open(^m, ^b, subject, shape.entry)
             ir_emit(^b.f, IROp.Drop, -1, walk.item, -1, -1, b.line)
             ir_walk_close(^m, ^b, walk)

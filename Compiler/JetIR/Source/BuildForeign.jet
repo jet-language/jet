@@ -6,7 +6,7 @@
 // is its assembled template.
 use {
     jet_backend.[x64_assemble_template]
-    jet_foundation.[AccessConvention, DeclTable, Span, BodyCallArg, Type, decl_table_find_symbol, name_column, name_column_get, name_column_set, name_column_table, name_intern, type_carrier_identity]
+    jet_foundation.[AccessConvention, DeclTable, Span, BodyCallArg, Type, decl_table_find_symbol, name_column, name_column_get, name_column_set, name_column_table, name_empty, name_intern, type_carrier_identity]
     jet_sema.[SEMA_GUEST_RUNTIME_ABI, SEMA_GUEST_SERVICE_ABI, SemaCheckedForeignFunction, sema_checked_foreign_array_length_name]
 }
 
@@ -119,14 +119,17 @@ ir_foreign_handle_row: fn(m: ^IRModule, p: IRProgram, ty: Type, handle: IRForeig
     }
     bare_tid: ir_intern_tid(^m, p, bare)
     if c_symbol == "" && callee < 0 {
-        return ir_intern_type(^m, identity, ir_layout(IRTypeKind.Pointer, bare_tid, 8, 8, IRClass.Pointer, false, 64, ""))
+        return ir_intern_type(^m, identity, ir_layout(IRTypeKind.Pointer, bare_tid, 8, 8, IRClass.Pointer, false, 64, name_empty()))
     }
-    symbol: if c_symbol != "" { "jet_ir_ffi_close_{c_symbol}" } else { ir_hashed_function("ffi.handle.close", handle.close_function ?? "", "jet_ir_ffi_close_fn_", "", 0).symbol }
+    symbol: if c_symbol != "" { "jet_ir_ffi_close_{c_symbol}" } else {
+        hashed: ir_hashed_function(^m, "ffi.handle.close", handle.close_function ?? "", "jet_ir_ffi_close_fn_", "", 0)
+        ir_name(m, hashed.symbol)
+    }
     if ir_keyed_function(m, symbol) == None {
         // The function key is its symbol, so x64 resolves the row's drop
         // symbol to this module function (as ir_scope_guard_row).
         id: ir_reserve_slot(^m, symbol)
-        ^a: ir_builder_new(ir_function_new("ffi.handle.close", symbol, symbol, "", 0))
+        ^a: ir_builder_new(ir_function_new(^m, "ffi.handle.close", symbol, symbol, "", 0))
         pointer_row: ir_pointer_row(^m)
         held: ir_new_slot(^a, pointer_row, IRSlotKind.Param, ir_intern_name(^m, "handle"))
         none: ir_word_const(^m, ^a, 0)
@@ -140,7 +143,8 @@ ir_foreign_handle_row: fn(m: ^IRModule, p: IRProgram, ty: Type, handle: IRForeig
         ir_emit(^a.f, IROp.Return, -1, -1, -1, -1, a.line)
         m.functions[id] = a.f.move()
     }
-    ir_intern_type(^m, identity, ir_owned_layout(IRTypeKind.Pointer, bare_tid, symbol, ""))
+    drop: ir_name_of(^m, symbol)
+    ir_intern_type(^m, identity, ir_owned_layout(IRTypeKind.Pointer, bare_tid, drop, name_empty()))
 }
 
 // A foreign call in compile-time code or a build invocation stops the
@@ -153,7 +157,7 @@ ir_foreign_stop: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, foreign: SemaChec
     text: ir_temp(m, ^b, string_row)
     ir_emit(^b.f, IROp.ConstText, text, ir_intern_text(^m, message), -1, -1, b.line)
     null: ir_word_const(^m, ^b, 0)
-    report: ir_line_report(p, b)
+    report: ir_line_report(m, p, b)
     ir_stop(^m, p, ^b, 2, text, null, null, report)
     returned: foreign.return_type ?? return -1
     ir_unreachable_value(^m, p, ^b, returned)
@@ -643,7 +647,11 @@ ir_c_callback_adapter: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, t
             result_row = ir_value_type(^m, p, ret) ?? return ir_type_fail(^b, span, ret)
         }
     }
-    ^a: ir_builder_new(ir_hashed_function("{b.f.name}.c_callback@{span.start}", ir_closure_key(^b, "c_callback"), "{b.f.symbol}__c_callback_", b.f.source_file, b.line))
+    callback_name: "{ir_name(m, b.f.name)}.c_callback@{span.start}"
+    callback_prefix: "{ir_name(m, b.f.symbol)}__c_callback_"
+    source_file: ir_name(m, b.f.source_file)
+    key: ir_closure_key(m, ^b, "c_callback")
+    ^a: ir_builder_new(ir_hashed_function(^m, callback_name, key, callback_prefix, source_file, b.line))
     a.line = b.line
     // A function's parameters are its first slots.
     received: [loop (index, param_row) in rows { ir_new_slot(^a, param_row, IRSlotKind.Param, ir_intern_name(^m, "_{index}")) }]
@@ -693,7 +701,7 @@ ir_c_callback_adapter: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, t
 // in declaration order, as C does) rounded up to its widest member's
 // alignment; None for any other element.
 ir_foreign_c_width: fn(m: ^IRModule, p: IRProgram, row: Int) -> Int? {
-    if m.types[row].drop != "" || ir_enum_def(m, p, row) != None { return None }
+    if m.types[row].drop.id != U32{0} || ir_enum_def(m, p, row) != None { return None }
     if m.types[row].kind == {
         .Word | .Float | .Float32 | .Bool -> return Val(m.types[row].size)
         .Aggregate -> {}
@@ -914,7 +922,7 @@ ir_foreign_plain_struct: fn(m: ^IRModule, p: IRProgram, row: Int) -> Bool {
     definition: ir_type_def(p, nominal) ?? return false
     members: ir_struct_members(^m, p, definition, ir_type_args(ty)) ?? return false
     loop member in members {
-        if member.boxed || m.types[member.ty].drop != "" { return false }
+        if member.boxed || m.types[member.ty].drop.id != U32{0} { return false }
         if m.types[member.ty].kind == {
             .Word | .Float | .Float32 | .Bool -> {}
             .Aggregate -> {
@@ -1014,12 +1022,17 @@ ir_asm_leaf: fn(m: ^IRModule, p: IRProgram, foreign: SemaCheckedForeignFunction,
         bytes.push(if alphanumeric { byte } else { U8{95} })
     }
     symbol: String.from_bytes(bytes) !! foreign.name.copy()
-    ^f: ir_function_new(foreign.name, key, "{symbol}__asm", foreign.source_file, line)
+    ^f: ir_function_new(^m, foreign.name, key, "{symbol}__asm", foreign.source_file, line)
     loop (index, param) in foreign.params {
         ^_: ir_slot(^f, params[index], IRSlotKind.Param, ir_intern_name(^m, param.name), line)
     }
     f.result = result
-    f.asm = Val(IRAsmLeaf{code: assembled.code, regs: assembled.regs, result: assembled.result, quiet: assembled.quiet, syscalls: assembled.syscalls})
+    f.asm = true
+    f.asm_code = assembled.code
+    f.asm_regs = assembled.regs
+    f.asm_result = assembled.result
+    f.asm_quiet = assembled.quiet
+    f.asm_syscalls = assembled.syscalls
     id: m.functions.len()
     m.functions.push(f)
     ir_function_bind(^m, key, id)
@@ -1062,7 +1075,8 @@ ir_foreign_native_companion: fn(p: IRProgram, foreign: SemaCheckedForeignFunctio
 ir_foreign_managed_unsub_thunk: fn(m: ^IRModule, b: ^IRBuilder, c_symbol: String) -> Int {
     key: "ffi.callback.unsub_thunk:{c_symbol}"
     if ir_keyed_function(m, key) == .Val(known) { return known }
-    ^a: ir_builder_new(ir_hashed_function("ffi.callback.unsub_thunk", key, "jet_ir_ffi_cb_unsub_", b.f.source_file, b.line))
+    source_file: ir_name(m, b.f.source_file)
+    ^a: ir_builder_new(ir_hashed_function(^m, "ffi.callback.unsub_thunk", key, "jet_ir_ffi_cb_unsub_", source_file, b.line))
     a.line = b.line
     pointer_row: ir_pointer_row(^m)
     word_row: ir_word_row(^m)
@@ -1084,7 +1098,8 @@ ir_foreign_managed_trampoline: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, eve
     if ir_keyed_function(m, key) == .Val(known) { return known }
     event_row: ir_value_type(^m, p, event_ty) ?? return ir_type_fail(^b, span, event_ty)
     payload_row: ir_value_type(^m, p, payload_ty) ?? return ir_type_fail(^b, span, payload_ty)
-    ^a: ir_builder_new(ir_hashed_function("ffi.callback.trampoline", key, "jet_ir_ffi_cb_tramp_", b.f.source_file, b.line))
+    source_file: ir_name(m, b.f.source_file)
+    ^a: ir_builder_new(ir_hashed_function(^m, "ffi.callback.trampoline", key, "jet_ir_ffi_cb_tramp_", source_file, b.line))
     a.line = b.line
     pointer_row: ir_pointer_row(^m)
     token: ir_new_slot(^a, pointer_row, IRSlotKind.Param, ir_intern_name(^m, "ctx"))
@@ -1166,7 +1181,8 @@ ir_foreign_task_meta: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, elem_ty: Typ
 ir_foreign_task_env_release: fn(m: ^IRModule, b: ^IRBuilder) -> Int {
     key: "ffi.callback.task_env_release"
     if ir_keyed_function(m, key) == .Val(known) { return known }
-    ^a: ir_builder_new(ir_hashed_function("ffi.callback.task_env_release", key, "jet_ir_ffi_cb_env_rel_", b.f.source_file, b.line))
+    source_file: ir_name(m, b.f.source_file)
+    ^a: ir_builder_new(ir_hashed_function(^m, "ffi.callback.task_env_release", key, "jet_ir_ffi_cb_env_rel_", source_file, b.line))
     a.line = b.line
     pointer_row: ir_pointer_row(^m)
     env: ir_new_slot(^a, pointer_row, IRSlotKind.Param, ir_intern_name(^m, "env"))
@@ -1186,7 +1202,8 @@ ir_foreign_emit_task_invoke: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, c_sym
     if ir_keyed_function(m, key) == .Val(known) { return known }
     arg_row: ir_value_type(^m, p, arg_ty) ?? return ir_type_fail(^b, span, arg_ty)
     ok_row: ir_value_type(^m, p, ok_ty) ?? return ir_type_fail(^b, span, ok_ty)
-    ^a: ir_builder_new(ir_hashed_function("ffi.callback.emit_invoke", key, "jet_ir_ffi_cb_emit_", b.f.source_file, b.line))
+    source_file: ir_name(m, b.f.source_file)
+    ^a: ir_builder_new(ir_hashed_function(^m, "ffi.callback.emit_invoke", key, "jet_ir_ffi_cb_emit_", source_file, b.line))
     a.line = b.line
     pointer_row: ir_pointer_row(^m)
     word_row: ir_word_row(^m)
@@ -1256,7 +1273,8 @@ ir_foreign_close_task_invoke: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, c_sy
     if ir_keyed_function(m, key) == .Val(known) { return known }
     err_row: ir_value_type(^m, p, err_ty) ?? return ir_type_fail(^b, span, err_ty)
     result_row: ir_value_type(^m, p, elem_ty) ?? return ir_type_fail(^b, span, elem_ty)
-    ^a: ir_builder_new(ir_hashed_function("ffi.callback.close_invoke", key, "jet_ir_ffi_cb_close_", b.f.source_file, b.line))
+    source_file: ir_name(m, b.f.source_file)
+    ^a: ir_builder_new(ir_hashed_function(^m, "ffi.callback.close_invoke", key, "jet_ir_ffi_cb_close_", source_file, b.line))
     a.line = b.line
     pointer_row: ir_pointer_row(^m)
     word_row: ir_word_row(^m)
@@ -1299,7 +1317,8 @@ ir_foreign_close_task_invoke: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, c_sy
 ir_foreign_close_task_release: fn(m: ^IRModule, b: ^IRBuilder) -> Int {
     key: "ffi.callback.close_env_release"
     if ir_keyed_function(m, key) == .Val(known) { return known }
-    ^a: ir_builder_new(ir_hashed_function("ffi.callback.close_env_release", key, "jet_ir_ffi_cb_crel_", b.f.source_file, b.line))
+    source_file: ir_name(m, b.f.source_file)
+    ^a: ir_builder_new(ir_hashed_function(^m, "ffi.callback.close_env_release", key, "jet_ir_ffi_cb_crel_", source_file, b.line))
     a.line = b.line
     pointer_row: ir_pointer_row(^m)
     env: ir_new_slot(^a, pointer_row, IRSlotKind.Param, ir_intern_name(^m, "env"))

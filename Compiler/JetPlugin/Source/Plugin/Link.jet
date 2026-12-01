@@ -12,15 +12,15 @@
 // descriptor carries so the host refuses a host import outside it at load.
 use {
     plug_files: core.files
-    jet_foundation.[foundation_byte_text, name_column_set]
-    jet_ir.[IRModule, IROp, IRSlotKind, IR_PLUGIN_GUEST_PREFIX, ir_end, ir_function_new, ir_intern_bytes, ir_intern_name, ir_open_if, ir_slot, ir_word_row]
+    jet_foundation.[foundation_byte_text]
+    jet_ir.[IRModule, IROp, IRSlotKind, IR_PLUGIN_GUEST_PREFIX, ir_end, ir_function_bind_name, ir_function_new, ir_intern_bytes, ir_intern_name, ir_name, ir_open_if, ir_slot, ir_word_row]
     jet_wasm.[WasmError, WasmFuncType, WASM_EXTERN_FUNC, WASM_FUNCREF, WASM_OP_REF_FUNC, wasm_load_component]
 }
 
 jet_plugin_link: fn(m: ^IRModule, root: String, needs: [String]) -[FS]> {
     count: m.functions.len()
     loop id in 0..<count {
-        key: m.functions[id].key
+        key: ir_name(m, m.functions[id].key)
         if !key.starts_with(IR_PLUGIN_GUEST_PREFIX) { skip }
         artifact: key.slice(IR_PLUGIN_GUEST_PREFIX.len(), key.len() - 1)
         ^detail: ""
@@ -165,23 +165,29 @@ plug_link_component: fn(m: ^IRModule, id: Int, artifact: String, name: String, b
     }
     loop (fid, func) in flat.funcs {
         if func.source < 0 {
-            m.functions.push(plug_import_stub(kit, fid, func.import, func.ty))
+            stub: plug_import_stub(^m, kit, fid, func.import, func.ty)
+            m.functions.push(stub)
             skip
         }
         wm: flat.c.modules[func.source]
         code: wm.codes[func.index - wm.imported(WASM_EXTERN_FUNC)]
-        translated: plug_translate(kit, scopes[func.instance], fid, func.ty, code) !! {
+        translated: plug_translate(^m, kit, scopes[func.instance], fid, func.ty, code) !! {
             loop m.functions.len() > base { _: m.functions.pop() }
             return Err(err)
         }
         m.functions.push(translated)
     }
-    loop fid in thunk_fids { m.functions.push(plug_thunk(kit, fid, flat.funcs[fid].ty)) }
+    loop fid in thunk_fids {
+        thunk: plug_thunk(^m, kit, fid, flat.funcs[fid].ty)
+        m.functions.push(thunk)
+    }
     loop (class, ty) in sig_types {
-        m.functions.push(plug_dispatcher(kit, class, ty, targets[class]))
+        dispatcher: plug_dispatcher(^m, kit, class, ty, targets[class])
+        m.functions.push(dispatcher)
     }
     loop made in base..<m.functions.len() {
-        name_column_set(^m.function_rows_keys, ^m.function_rows, m.functions[made].key, made)
+        key: m.functions[made].key
+        ir_function_bind_name(^m, key, made)
     }
     desc: ir_intern_bytes(^m, plug_descriptor(flat, name, bytes, thunks, sigs, needs))
     plug_guest_entry(^m, id, desc, kit.thunk_base, thunk_fids, base, flat.starts)
@@ -192,7 +198,10 @@ plug_link_component: fn(m: ^IRModule, id: Int, artifact: String, name: String, b
 // entry thunk `thunk_base` + k (one per function of `thunk_fids`).
 plug_guest_entry: fn(m: ^IRModule, id: Int, desc: Int, thunk_base: Int, thunk_fids: [Int], base: Int, starts: [Int]) {
     word: ir_word_row(^m)
-    ^f: ir_function_new(m.functions[id].name, m.functions[id].key, m.functions[id].symbol, "", 0)
+    ^f: ir_function_new(^m, "", "", "", "", 0)
+    f.name = m.functions[id].name
+    f.key = m.functions[id].key
+    f.symbol = m.functions[id].symbol
     f.symbol_hash = m.functions[id].symbol_hash
     f.result = word
     rows: plug_rows(^m)

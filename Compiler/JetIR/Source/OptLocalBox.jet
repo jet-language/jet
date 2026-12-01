@@ -38,12 +38,12 @@
 // reachable together. The heap's payload is not zeroed either, so a Load
 // before any Store reads unknown bytes in both forms. Scalar replacement
 // (OptScalar.jet) then puts the storage's fields in registers.
-use jet_foundation.[Type, compiler_threads_single]
+use jet_foundation.[Type, compiler_threads_single, name_empty]
 
 // Turns each local box of `f` into frame storage and promotes non-escaping
 // read-only `jet_reader_take` byte slices to zero-copy views; returns how many.
 ir_opt_local_boxes: fn(m: IRModule, f: ^IRFunction) -> Int {
-    if f.asm != None || f.op.len() == 0 { return 0 }
+    if f.asm || f.op.len() == 0 { return 0 }
     ^made: ir_opt_local_box_allocs(m, ^f)
     made += ir_opt_local_reader_takes(m, ^f)
     made
@@ -164,7 +164,7 @@ ir_opt_local_box_allocs: fn(m: IRModule, f: ^IRFunction) -> Int {
         loop at in 0..<f.op.len() {
             op: f.op[at]
             if dead[at] { skip }
-            if op == .Store && f.a[at] >= 0 && f.c[at] >= 0 && m.types[f.slot_type[f.c[at]]].drop != "" {
+            if op == .Store && f.a[at] >= 0 && f.c[at] >= 0 && m.types[f.slot_type[f.c[at]]].drop != name_empty() {
                 stored_drop[ir_opt_local_box_of(base, f.a[at])] = true
             }
             if op == .CopyBytes && f.a[at] >= 0 {
@@ -327,7 +327,7 @@ ir_opt_local_reader_takes: fn(m: IRModule, f: ^IRFunction) -> Int {
     release: ir_interned_name(m, "jet_rt_block_release") ?? -2
     free: ir_interned_name(m, "jet_rt_free") ?? -2
     handle_drop: ir_interned_name(m, "jet_rt_handle_drop_jet_reader") ?? -2
-    poll_fn: ir_interned_name(m, IR_STOP_POLL_KEY) ?? (ir_keyed_function(m, IR_STOP_POLL_KEY) ?? -2)
+    poll_fn: ir_keyed_function(m, IR_STOP_POLL_KEY) ?? -2
     safe_calls: ir_opt_local_take_safe_calls(m)
     facts: ir_opt_facts(f)
     ^takes: [IRLocalTake]{}
@@ -881,12 +881,12 @@ ir_opt_local_box_test_module: fn(escape: Bool, moved: Bool) -> IRModule {
     word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
     flag: ir_scalar_type_row(^m, Type.Bool)
     res_tid: ir_module_intern_tid(^m, Type.Named{name: "Res"})
-    res: ir_intern_type(^m, "Res", ir_layout(IRTypeKind.Pointer, res_tid, 8, 8, IRClass.Pointer, false, 64, ""))
+    res: ir_intern_type(^m, "Res", ir_layout(IRTypeKind.Pointer, res_tid, 8, 8, IRClass.Pointer, false, 64, name_empty()))
     boxed: ir_mark_box(^m, res)
     alloc: ir_intern_name(^m, "jet_rt_alloc")
     unique: ir_intern_name(^m, "jet_rt_block_unique")
     free: ir_intern_name(^m, "jet_rt_free")
-    ^run: ir_function_new("run", "test:box.jet.run", "", "box.jet", 1)
+    ^run: ir_function_new(^m, "run", "test:box.jet.run", "", "box.jet", 1)
     run.result = word
     size: ir_slot(^run, word, IRSlotKind.Temp, -1, 0)
     ^_: ir_emit(^run, IROp.Const, size, 16, -1, -1, 2)
@@ -940,7 +940,7 @@ ir_opt_local_box_test_module: fn(escape: Bool, moved: Bool) -> IRModule {
     ^_: ir_emit(^run, IROp.Return, -1, sum, -1, -1, 7)
     ir_opt_compact(^run)
     m.entry = 0
-    ir_function_bind(^m, run.key, 0)
+    ir_function_bind_name(^m, run.key, 0)
     m.functions.push(run)
     m
 }
@@ -1020,11 +1020,11 @@ ir_opt_local_box_join_test_module: fn(escape: Bool) -> IRModule {
     word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
     flag: ir_scalar_type_row(^m, Type.Bool)
     res_tid: ir_module_intern_tid(^m, Type.Named{name: "Res"})
-    res: ir_intern_type(^m, "Res", ir_layout(IRTypeKind.Pointer, res_tid, 8, 8, IRClass.Pointer, false, 64, ""))
+    res: ir_intern_type(^m, "Res", ir_layout(IRTypeKind.Pointer, res_tid, 8, 8, IRClass.Pointer, false, 64, name_empty()))
     boxed: ir_mark_box(^m, res)
     unique: ir_intern_name(^m, "jet_rt_block_unique")
     free: ir_intern_name(^m, "jet_rt_free")
-    ^run: ir_function_new("run", "test:join.jet.run", "", "join.jet", 1)
+    ^run: ir_function_new(^m, "run", "test:join.jet.run", "", "join.jet", 1)
     run.result = word
     left: ir_slot(^run, flag, IRSlotKind.Param, ir_intern_name(^m, "left"), 1)
     joined: ir_slot(^run, boxed, IRSlotKind.Temp, -1, 0)
@@ -1056,7 +1056,7 @@ ir_opt_local_box_join_test_module: fn(escape: Bool) -> IRModule {
     ^_: ir_emit(^run, IROp.Return, -1, sum, -1, -1, 6)
     ir_opt_compact(^run)
     m.entry = 0
-    ir_function_bind(^m, run.key, 0)
+    ir_function_bind_name(^m, run.key, 0)
     m.functions.push(run)
     m
 }
@@ -1098,16 +1098,17 @@ ir_opt_local_take_test_module: fn(escape: Bool, early_drop: Bool) -> IRModule {
     exact: ir_scalar_type_row(^m, Type.Int)
     flag: ir_scalar_type_row(^m, Type.Bool)
     ptr_tid: ir_module_intern_tid(^m, Type.Named{name: "ReaderHandle"})
-    ptr: ir_intern_type(^m, "ReaderHandle", ir_layout(IRTypeKind.Pointer, ptr_tid, 8, 8, IRClass.Pointer, false, 64, "jet_rt_handle_drop_jet_reader"))
+    reader_drop: ir_name_of(^m, "jet_rt_handle_drop_jet_reader")
+    ptr: ir_intern_type(^m, "ReaderHandle", ir_layout(IRTypeKind.Pointer, ptr_tid, 8, 8, IRClass.Pointer, false, 64, reader_drop))
     raw_ptr_tid: ir_module_intern_tid(^m, Type.Named{name: "RawBuf"})
-    raw_ptr: ir_intern_type(^m, "RawBuf", ir_layout(IRTypeKind.Pointer, raw_ptr_tid, 8, 8, IRClass.Pointer, false, 64, ""))
+    raw_ptr: ir_intern_type(^m, "RawBuf", ir_layout(IRTypeKind.Pointer, raw_ptr_tid, 8, 8, IRClass.Pointer, false, 64, name_empty()))
     list_tid: ir_module_intern_tid(^m, Type.List{element: Type.IntN{signed: false, bits: 8}})
-    list_row: ir_intern_type(^m, "[U8]", ir_layout(IRTypeKind.Aggregate, list_tid, 24, 8, IRClass.Memory, false, 0, ""))
+    list_row: ir_intern_type(^m, "[U8]", ir_layout(IRTypeKind.Aggregate, list_tid, 24, 8, IRClass.Memory, false, 0, name_empty()))
     reader_take: ir_intern_name(^m, "jet_reader_take")
     from_i64: ir_intern_name(^m, "jet_int_owned_from_i64")
     release: ir_intern_name(^m, "jet_rt_block_release")
     free: ir_intern_name(^m, "jet_rt_free")
-    ^run: ir_function_new("run", "test:take.jet.run", "", "take.jet", 1)
+    ^run: ir_function_new(^m, "run", "test:take.jet.run", "", "take.jet", 1)
     run.result = word
     handle: ir_slot(^run, ptr, IRSlotKind.Param, ir_intern_name(^m, "r"), 1)
     count: ir_slot(^run, exact, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
@@ -1185,7 +1186,7 @@ ir_opt_local_take_test_module: fn(escape: Bool, early_drop: Bool) -> IRModule {
     ^_: ir_emit(^run, IROp.Return, -1, ans, -1, -1, 7)
     ir_opt_compact(^run)
     m.entry = 0
-    ir_function_bind(^m, run.key, 0)
+    ir_function_bind_name(^m, run.key, 0)
     m.functions.push(run)
     m
 }
@@ -1231,11 +1232,11 @@ ir_opt_local_take_test_module: fn(escape: Bool, early_drop: Bool) -> IRModule {
     ^m: ir_module_new()
     word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
     res_tid: ir_module_intern_tid(^m, Type.Named{name: "NestedRes"})
-    res: ir_intern_type(^m, "NestedRes", ir_layout(IRTypeKind.Pointer, res_tid, 8, 8, IRClass.Pointer, false, 64, ""))
+    res: ir_intern_type(^m, "NestedRes", ir_layout(IRTypeKind.Pointer, res_tid, 8, 8, IRClass.Pointer, false, 64, name_empty()))
     boxed: ir_mark_box(^m, res)
     alloc: ir_intern_name(^m, "jet_rt_alloc")
     free: ir_intern_name(^m, "jet_rt_free")
-    ^run: ir_function_new("run", "test:nested.jet.run", "", "nested.jet", 1)
+    ^run: ir_function_new(^m, "run", "test:nested.jet.run", "", "nested.jet", 1)
     run.result = word
     size: ir_slot(^run, word, IRSlotKind.Temp, -1, 0)
     ^_: ir_emit(^run, IROp.Const, size, 24, -1, -1, 2)
@@ -1258,7 +1259,7 @@ ir_opt_local_take_test_module: fn(escape: Bool, early_drop: Bool) -> IRModule {
     ^_: ir_emit(^run, IROp.Return, -1, loaded, -1, -1, 6)
     ir_opt_compact(^run)
     m.entry = 0
-    ir_function_bind(^m, run.key, 0)
+    ir_function_bind_name(^m, run.key, 0)
     m.functions.push(run)
     ^options: ir_opt_options(2)
     options.inline = IROptInline.Marked
@@ -1280,16 +1281,17 @@ ir_opt_local_take_loop_test_module: fn(unsafe_br: Bool) -> IRModule {
     exact: ir_scalar_type_row(^m, Type.Int)
     flag: ir_scalar_type_row(^m, Type.Bool)
     ptr_tid: ir_module_intern_tid(^m, Type.Named{name: "ReaderHandle"})
-    ptr: ir_intern_type(^m, "ReaderHandle", ir_layout(IRTypeKind.Pointer, ptr_tid, 8, 8, IRClass.Pointer, false, 64, "jet_rt_handle_drop_jet_reader"))
+    reader_drop: ir_name_of(^m, "jet_rt_handle_drop_jet_reader")
+    ptr: ir_intern_type(^m, "ReaderHandle", ir_layout(IRTypeKind.Pointer, ptr_tid, 8, 8, IRClass.Pointer, false, 64, reader_drop))
     raw_ptr_tid: ir_module_intern_tid(^m, Type.Named{name: "RawBuf"})
-    raw_ptr: ir_intern_type(^m, "RawBuf", ir_layout(IRTypeKind.Pointer, raw_ptr_tid, 8, 8, IRClass.Pointer, false, 64, ""))
+    raw_ptr: ir_intern_type(^m, "RawBuf", ir_layout(IRTypeKind.Pointer, raw_ptr_tid, 8, 8, IRClass.Pointer, false, 64, name_empty()))
     list_tid: ir_module_intern_tid(^m, Type.List{element: Type.IntN{signed: false, bits: 8}})
-    list_row: ir_intern_type(^m, "[U8]", ir_layout(IRTypeKind.Aggregate, list_tid, 24, 8, IRClass.Memory, false, 0, ""))
+    list_row: ir_intern_type(^m, "[U8]", ir_layout(IRTypeKind.Aggregate, list_tid, 24, 8, IRClass.Memory, false, 0, name_empty()))
     reader_take: ir_intern_name(^m, "jet_reader_take")
     from_i64: ir_intern_name(^m, "jet_int_owned_from_i64")
     release: ir_intern_name(^m, "jet_rt_block_release")
     free: ir_intern_name(^m, "jet_rt_free")
-    ^run: ir_function_new("run", "test:takeloop.jet.run", "", "takeloop.jet", 1)
+    ^run: ir_function_new(^m, "run", "test:takeloop.jet.run", "", "takeloop.jet", 1)
     run.result = word
     handle: ir_slot(^run, ptr, IRSlotKind.Param, ir_intern_name(^m, "r"), 1)
     count: ir_slot(^run, exact, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
@@ -1379,7 +1381,7 @@ ir_opt_local_take_loop_test_module: fn(unsafe_br: Bool) -> IRModule {
     ^_: ir_emit(^run, IROp.Return, -1, acc, -1, -1, 10)
     ir_opt_compact(^run)
     m.entry = 0
-    ir_function_bind(^m, run.key, 0)
+    ir_function_bind_name(^m, run.key, 0)
     m.functions.push(run)
     m
 }

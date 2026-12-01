@@ -15,7 +15,7 @@
 // where the module before it ended (WebLayout).
 use {
     jet_foundation.[compiler_threads_single]
-    jet_ir.[IRFunction, IRModule, IRX64Tables, IR_STOP_POLL_KEY, IR_STOP_TRAP_KEY, IR_STOP_TURN_KEY, ir_drop_early, ir_tail_calls, ir_x64_tables]
+    jet_ir.[IRFunction, IRModule, IRX64Tables, IR_STOP_POLL_KEY, IR_STOP_TRAP_KEY, IR_STOP_TURN_KEY, ir_drop_early, ir_interned_name, ir_name, ir_tail_calls, ir_x64_tables]
     jet_wasm.[WASM_I32, WASM_I64, WASM_PAGE, wasm_put_fixed, wasm_put_signed, wasm_put_unsigned, wasm_sig_side, wat_put_name, wat_put_section, wat_put_vec_section]
 }
 
@@ -61,8 +61,9 @@ web_lower: fn(m: ^IRModule) {
 }
 
 web_find_key: fn(m: IRModule, key: String) -> Int {
+    id: ir_interned_name(m, key) ?? return -1
     loop (row, f) in m.functions {
-        if f.key == key { return row }
+        if Int{f.key.id} == id { return row }
     }
     -1
 }
@@ -265,7 +266,7 @@ web_module: fn(m: IRModule, app: Bool, layout: WebLayout, runtime: [String:Strin
     loop (row, f) in m.functions {
         st.slots.push(-1)
         st.sigs.push(web_function_sig(m, f))
-        if f.symbol != "" { st.internal[f.symbol.copy()] = row }
+        if f.symbol.id != U32{0} { st.internal[ir_name(m, f.symbol)] = row }
     }
     loop (symbol, row) in exports { st.internal[symbol.copy()] = row }
     ^bodies: [WebBody]{}
@@ -328,7 +329,7 @@ web_module: fn(m: IRModule, app: Bool, layout: WebLayout, runtime: [String:Strin
         }
         slot_callees.push(m.functions.len() + names.len())
         bodies.push(web_adapter_body(sig, row))
-        names.push("{web_function_name(m.functions[row])}__slot")
+        names.push("{web_function_name(m, m.functions[row])}__slot")
         sigs.push(web_slot_sig(sig))
     }
     defined_base: import_count
@@ -474,7 +475,7 @@ web_module: fn(m: IRModule, app: Bool, layout: WebLayout, runtime: [String:Strin
     total: m.functions.len() + names.len()
     loop row in 0..<total {
         wasm_put_unsigned(^entries, defined_base + row)
-        if row < m.functions.len() { wat_put_name(^entries, web_function_name(m.functions[row])) } else {
+        if row < m.functions.len() { wat_put_name(^entries, web_function_name(m, m.functions[row])) } else {
             wat_put_name(^entries, names[row - m.functions.len()])
         }
     }
@@ -489,10 +490,10 @@ web_module: fn(m: IRModule, app: Bool, layout: WebLayout, runtime: [String:Strin
 }
 
 // A function's name as the native object names it.
-web_function_name: fn(f: IRFunction) -> String {
-    if f.symbol != "" { return f.symbol.copy() }
-    if f.key != "" { return f.key.copy() }
-    f.name.copy()
+web_function_name: fn(m: IRModule, f: IRFunction) -> String {
+    if f.symbol.id != U32{0} { return ir_name(m, f.symbol) }
+    if f.key.id != U32{0} { return ir_name(m, f.key) }
+    ir_name(m, f.name)
 }
 
 // The program module's name (its name section's module name), which the
@@ -523,9 +524,9 @@ web_location_table: fn(m: IRModule, lines: [Int], defined_base: Int) -> [U8] {
     loop (row, f) in m.functions {
         first: cursor
         loop cursor < lines.len() && lines[cursor + 1] == row { cursor += 3 }
-        if f.source_file == "" || f.line <= 0 { skip }
+        if f.source_file.id == U32{0} || f.line <= 0 { skip }
         wasm_put_unsigned(^body, defined_base + row)
-        wat_put_name(^body, f.name)
+        wat_put_name(^body, ir_name(m, f.name))
         wasm_put_unsigned(^body, web_file_index(m, ^files, row))
         wasm_put_unsigned(^body, f.line)
         wasm_put_unsigned(^body, (cursor - first) /% 3)
@@ -542,7 +543,7 @@ web_location_table: fn(m: IRModule, lines: [Int], defined_base: Int) -> [U8] {
     ^section: [U8]{}
     wat_put_name(^section, WEB_LOCATION_SECTION)
     wasm_put_unsigned(^section, files.len())
-    loop named in files { wat_put_name(^section, m.functions[named].source_file) }
+    loop named in files { wat_put_name(^section, ir_name(m, m.functions[named].source_file)) }
     wasm_put_unsigned(^section, count)
     section.extend(body)
     section

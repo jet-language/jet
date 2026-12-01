@@ -6,6 +6,7 @@
 // (JetCLI Request.jet), read from the library as built, before the optimizer
 // inlines, as the stops receipt is (BuildLibrary.jet ir_stop_exports).
 use {
+    jet_foundation.[name_count]
     jet_backend.[X64_ASM_UNKNOWN]
     jet_sema.[SemaUnitMap, sema_unsafe_last_at]
 }
@@ -95,11 +96,11 @@ IREvalCalls: struct {
 // path (JetSema sema_unsafe_unit_map): the runtime is built as one unit.
 ir_eval_link_receipt: fn(m: IRModule, exports: [IRLibraryExport], units: [IREvalUnit]) -> [String] {
     count: m.functions.len()
-    ^name_callees: [loop _ in m.names { -1 }]
+    ^name_callees: [loop _ in 0..<name_count(m.names) { -1 }]
     loop row in exports {
         if ir_interned_name(m, row.symbol) == .Val(at) { name_callees[at] = row.function }
     }
-    ^entries: [loop f in m.functions { f.host_symbol != "" }]
+    ^entries: [loop f in m.functions { f.host_symbol.id != U32{0} }]
     loop row in exports { entries[row.function] = true }
     loop f in m.functions {
         loop (at, op) in f.op {
@@ -107,13 +108,13 @@ ir_eval_link_receipt: fn(m: IRModule, exports: [IRLibraryExport], units: [IREval
         }
     }
     files: ir_eval_function_files(m, units)
-    roots: [loop (id, f) in m.functions { ir_eval_stop_root(f, files[id]) }]
+    roots: [loop (id, f) in m.functions { ir_eval_stop_root(ir_name(m, f.name), files[id]) }]
     calls: ir_eval_calls(m, name_callees, roots)
     stubs: ir_eval_stubs(m, name_callees, calls, roots, entries, files)
     sites: ir_eval_syscalls(m, stubs, name_callees, calls)
     ^rows: [String]{}
     loop (id, f) in m.functions {
-        if stubs[id] != "" { rows.push("stub\t{f.name}\t{stubs[id]}") }
+        if stubs[id] != "" { rows.push("stub\t{ir_name(m, f.name)}\t{stubs[id]}") }
     }
     loop row in exports {
         id: row.function
@@ -133,13 +134,13 @@ ir_eval_link_receipt: fn(m: IRModule, exports: [IRLibraryExport], units: [IREval
     rows
 }
 
-// Whether `f`, whose file name is `file`, starts a stop report
-// (IR_EVAL_STOP_FILES).
-ir_eval_stop_root: fn(f: IRFunction, file: String) -> Bool {
-    if IR_EVAL_STOP_FILES.contains(file) && (f.name.ends_with("_stop") || f.name.ends_with("_exit") || f.name == "trap_header") {
+// Whether a function named `name`, whose file name is `file`, starts a stop
+// report (IR_EVAL_STOP_FILES).
+ir_eval_stop_root: fn(name: String, file: String) -> Bool {
+    if IR_EVAL_STOP_FILES.contains(file) && (name.ends_with("_stop") || name.ends_with("_exit") || name == "trap_header") {
         return true
     }
-    f.name.starts_with("jet_rt_panic_") || f.name == "rt_task_panic_publish" || IR_STOP_FATAL.contains(f.name)
+    name.starts_with("jet_rt_panic_") || name == "rt_task_panic_publish" || IR_STOP_FATAL.contains(name)
 }
 
 // A composed unit (JetSema sema_unsafe_unit_map) and the path of the source
@@ -153,11 +154,11 @@ IREvalUnit: struct {
 // name of the source whose unit lines hold the function's first line; else
 // its own file's.
 ir_eval_function_files: fn(m: IRModule, units: [IREvalUnit]) -> [String] {
-    ^files: [loop f in m.functions { ir_eval_file_name(f.source_file) }]
+    ^files: [loop f in m.functions { ir_eval_file_name(ir_name(m, f.source_file)) }]
     loop unit in units {
         starts: [loop source in unit.map.sources { source.line }]
         loop (id, f) in m.functions {
-            if f.source_file != unit.path { skip }
+            if ir_name(m, f.source_file) != unit.path { skip }
             at: sema_unsafe_last_at(starts, f.line) ?? -1
             files[id] = if at < 0 { "" } else { ir_eval_file_name(unit.map.sources[at].path) }
         }
@@ -225,8 +226,8 @@ ir_eval_stubs: fn(m: IRModule, name_callees: [Int], calls: IREvalCalls, roots: [
     loop (id, f) in m.functions {
         ^row: ""
         if IR_EVAL_STUB_FILES.contains(files[id]) { row = ir_eval_stub_file_row(files[id]) }
-        if IR_EVAL_STUB_NAMES.index_of(f.name) == .Val(at) { row = IR_EVAL_STUB_NAME_ROWS[at] }
-        if ir_stop_key(f.key) { row = "stop-poll" }
+        if IR_EVAL_STUB_NAMES.index_of(ir_name(m, f.name)) == .Val(at) { row = IR_EVAL_STUB_NAME_ROWS[at] }
+        if ir_stop_key(ir_name(m, f.key)) { row = "stop-poll" }
         stubs.push(row)
         reached.push(roots[id])
         if roots[id] { work.push(id) }
@@ -290,10 +291,10 @@ ir_eval_syscalls: fn(m: IRModule, stubs: [String], name_callees: [Int], calls: I
     ^sites: [[IREvalSyscall]]{}
     loop f in m.functions {
         ^own: [IREvalSyscall]{}
-        if f.asm == .Val(leaf) {
+        if f.asm {
             ^pair: 0
-            loop pair + 1 < leaf.syscalls.len() {
-                own.push(IREvalSyscall{number: leaf.syscalls[pair], second: leaf.syscalls[pair + 1], callee: -1, site: -1})
+            loop pair + 1 < f.asm_syscalls.len() {
+                own.push(IREvalSyscall{number: f.asm_syscalls[pair], second: f.asm_syscalls[pair + 1], callee: -1, site: -1})
                 pair += 2
             }
         }
@@ -395,14 +396,14 @@ ir_eval_syscall_refusal: fn(site: IREvalSyscall) -> String {
 // The functions from `id` to the template that makes its syscall site
 // `index`, ` > ` between their names.
 ir_eval_syscall_path: fn(m: IRModule, sites: [[IREvalSyscall]], id: Int, index: Int) -> String {
-    ^path: "{m.functions[id].name}"
+    ^path: ir_name(m, m.functions[id].name)
     ^at: id
     ^site: index
     loop sites[at][site].callee >= 0 {
         next_site: sites[at][site].site
         at = sites[at][site].callee
         site = next_site
-        path = "{path} > {m.functions[at].name}"
+        path = "{path} > {ir_name(m, m.functions[at].name)}"
     }
     path
 }

@@ -2,9 +2,9 @@
 // (structs, enums, carriers, handles), operators and comparisons, value
 // rendering (Display/Show/Debug) and numeric conversions.
 use {
-    jet_foundation.[CORE_ENUM_CASE_ROWS, IRRuntimeHandle, Interner, JET_TARGET_LAYOUT_VARIANT_INLINE_BYTES, ModuleID, NameTable, Span, SymbolID, TYPE_ID_UNIT, Type, TypeID, TypeKind, TypeTupleField, build_time_refused, delta_type_intern_syntax, delta_type_kind, delta_type_syntax, interner_fork_delta, type_b_type, type_find_syntax, type_id_well_known, type_kind, type_syntax, BinOp, TCLIBinding, TCompilerBuiltin, TComptimeValue, TDeclarationOwnership, TField, FnBody, TGenericParam, TNarrowOutcome, TNumericOp, TSerdeAttribute, TShapeFieldNames, TTextPatternPart, TTryConvert, TTypeDef, TTypeDefKind, TVariant, TVariantPayload, core_identity_module, core_module_has_type, core_record_layout_names, core_source_owns_type, core_source_part_owns_type, ir_host_value_leaf, jet_target_layout_aggregate_size, jet_target_layout_place, measure_literal_value, module_is_core, module_none, name_column, name_column_get, name_column_set, name_column_table, name_column_value, name_count, name_find, name_index, name_intern, name_table_sized, type_carrier_identity, type_carrier_identity_grouped, type_name, type_union_member_payload, type_union_member_tag, type_union_member_tag_in, type_written_head]
+    jet_foundation.[CORE_ENUM_CASE_ROWS, IRRuntimeHandle, Interner, JET_TARGET_LAYOUT_VARIANT_INLINE_BYTES, ModuleID, Name, NameTable, Span, SymbolID, TYPE_ID_UNIT, Type, TypeID, TypeKind, TypeTupleField, build_time_refused, delta_type_intern_syntax, delta_type_kind, delta_type_syntax, interner_fork_delta, type_b_type, type_find_syntax, type_id_well_known, type_kind, type_syntax, BinOp, TCLIBinding, TCompilerBuiltin, TComptimeValue, TDeclarationOwnership, TField, FnBody, TGenericParam, TNarrowOutcome, TNumericOp, TSerdeAttribute, TShapeFieldNames, TTextPatternPart, TTryConvert, TTypeDef, TTypeDefKind, TVariant, TVariantPayload, core_identity_module, core_module_has_type, core_record_layout_names, core_source_owns_type, core_source_part_owns_type, ir_host_value_leaf, jet_target_layout_aggregate_size, jet_target_layout_place, measure_literal_value, module_is_core, module_none, name_column, name_column_get, name_column_set, name_column_table, name_column_value, name_count, name_find, name_index, name_intern, name_table_sized, type_carrier_identity, type_carrier_identity_grouped, type_name, type_union_member_payload, type_union_member_tag, type_union_member_tag_in, type_written_head]
     jet_foundation.[IR_GENERATED_RECORDS, TShapeFormatName, atomic_carrier_named, core_type_modules, intrinsic_precise_type_named, ir_handle_laid_opaque, ir_record_schema, ir_record_schema_row, ir_record_variant_position, owned_operator_role, owned_trait_arithmetic, owned_trait_for_role, str_selector_style, symbol_key_leaf, symbol_key_names]
-    jet_foundation.[slots_parts]
+    jet_foundation.[name_empty, slots_parts]
     jet_sema.[JET_CORE_ERROR_FAMILY, sema_type_def_instance_type]
 }
 
@@ -186,14 +186,22 @@ ir_tid_kind: fn(m: IRModule, p: IRProgram, tid: TypeID) -> TypeKind {
     ir_module_tid_kind(m, tid)
 }
 
-ir_layout: fn(kind: IRTypeKind, ty: TypeID, size: Int, align: Int, class: IRClass, signed: Bool, bits: Int, drop: String) -> IRType {
+ir_layout: fn(kind: IRTypeKind, ty: TypeID, size: Int, align: Int, class: IRClass, signed: Bool, bits: Int, drop: Name) -> IRType {
     IRType{ty: ty, kind: kind, size: size, align: align, class: class, signed: signed, bits: bits, drop: drop}
 }
 
 // A pointer-sized owned value the runtime ends with `drop` and copies with
-// `clone` ("" when it only moves).
-ir_owned_layout: fn(kind: IRTypeKind, ty: TypeID, drop: String, clone: String) -> IRType {
+// `clone` (the empty name when it only moves).
+ir_owned_layout: fn(kind: IRTypeKind, ty: TypeID, drop: Name, clone: Name) -> IRType {
     IRType{ty: ty, kind: kind, size: 8, align: 8, class: if kind == .Int { IRClass.Integer } else { IRClass.Pointer }, signed: kind == .Int, bits: 64, drop: drop, clone: clone}
+}
+
+// The row of an owned pointer-sized value under intern key `key`
+// (ir_owned_layout), whose drop and clone symbols are `drop` and `clone`
+// ("" when it only moves), interned into `m.names`.
+ir_owned_row: fn(m: ^IRModule, key: String, kind: IRTypeKind, ty: TypeID, drop: String, clone: String) -> Int {
+    layout: ir_owned_layout(kind, ty, ir_name_of(^m, drop), ir_name_of(^m, clone))
+    ir_intern_type(^m, key, layout)
 }
 
 // The bytes an IntN of `bits` packs into: 1, 2, 4 or 8.
@@ -214,14 +222,14 @@ ir_type_row: fn(m: ^IRModule, ty: Type) -> Int? {
     }
     wk: type_id_well_known(ty)
     row: if ty == {
-        .Int -> ir_owned_layout(IRTypeKind.Int, wk, "jet_rt_int_drop", "jet_rt_int_clone")
-        .Bool -> ir_layout(IRTypeKind.Bool, wk, 1, 1, IRClass.Integer, false, 8, "")
-        .Float -> ir_layout(IRTypeKind.Float, wk, 8, 8, IRClass.Float, true, 64, "")
-        .Float32 -> ir_layout(IRTypeKind.Float32, wk, 4, 4, IRClass.Float, true, 32, "")
-        .Char -> ir_layout(IRTypeKind.Char, wk, 8, 8, IRClass.Integer, false, 32, "")
+        .Int -> ir_owned_layout(IRTypeKind.Int, wk, ir_name_of(^m, "jet_rt_int_drop"), ir_name_of(^m, "jet_rt_int_clone"))
+        .Bool -> ir_layout(IRTypeKind.Bool, wk, 1, 1, IRClass.Integer, false, 8, name_empty())
+        .Float -> ir_layout(IRTypeKind.Float, wk, 8, 8, IRClass.Float, true, 64, name_empty())
+        .Float32 -> ir_layout(IRTypeKind.Float32, wk, 4, 4, IRClass.Float, true, 32, name_empty())
+        .Char -> ir_layout(IRTypeKind.Char, wk, 8, 8, IRClass.Integer, false, 32, name_empty())
         // Layout A (audit §10.6): the 24-byte value, passed by address as an
         // aggregate; its drop and clone are the runtime's value routines.
-        .String -> IRType{ty: wk, kind: IRTypeKind.Aggregate, size: 24, align: 8, class: IRClass.Pointer, signed: false, bits: 64, drop: IR_TEXT_DROP, clone: IR_TEXT_CLONE}
+        .String -> IRType{ty: wk, kind: IRTypeKind.Aggregate, size: 24, align: 8, class: IRClass.Pointer, signed: false, bits: 64, drop: ir_name_of(^m, IR_TEXT_DROP), clone: ir_name_of(^m, IR_TEXT_CLONE)}
         .IntN(signed, bits) -> {
             if bits > 64 { return None }
             tid: if wk.id != 0 { wk } else if m.interner.len() > 0 { ir_module_intern_tid(^m, ty) } else {
@@ -229,7 +237,7 @@ ir_type_row: fn(m: ^IRModule, ty: Type) -> Int? {
             }
             // Packed in whole bytes of a power-of-two width in aggregates.
             bytes: ir_packed_bytes(bits)
-            ir_layout(IRTypeKind.Word, tid, bytes, bytes, IRClass.Integer, signed, bits, "")
+            ir_layout(IRTypeKind.Word, tid, bytes, bytes, IRClass.Integer, signed, bits, name_empty())
         }
         // A range-checked number and a dimensioned quantity are carried as
         // their base number.
@@ -242,11 +250,11 @@ ir_type_row: fn(m: ^IRModule, ty: Type) -> Int? {
         .Named(_) | .Never -> {
             if ty == .Named(name) && name != "Unit" && name != "()" { return None }
             tid: if wk.id != 0 { wk } else { TYPE_ID_UNIT }
-            ir_layout(IRTypeKind.Unit, tid, 0, 1, IRClass.Integer, false, 0, "")
+            ir_layout(IRTypeKind.Unit, tid, 0, 1, IRClass.Integer, false, 0, name_empty())
         }
         .Tuple(fields) -> {
             if fields.len() != 0 { return None }
-            ir_layout(IRTypeKind.Unit, TYPE_ID_UNIT, 0, 1, IRClass.Integer, false, 0, "")
+            ir_layout(IRTypeKind.Unit, TYPE_ID_UNIT, 0, 1, IRClass.Integer, false, 0, name_empty())
         }
         .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .FixedList(_, _) | .Union(_) | .Case(_, _) | .Measure(_) -> {
             return None
@@ -266,7 +274,7 @@ ir_type_row_in: fn(m: ^IRModule, p: IRProgram, ty: Type, tid: TypeID) -> Int? {
     if ty == .IntN(signed, bits) && bits <= 64 {
         code: ir_scalar_code(ty)
         bytes: ir_packed_bytes(bits)
-        interned: ir_intern_type(^m, type_carrier_identity(ty), ir_layout(IRTypeKind.Word, tid, bytes, bytes, IRClass.Integer, signed, bits, ""))
+        interned: ir_intern_type(^m, type_carrier_identity(ty), ir_layout(IRTypeKind.Word, tid, bytes, bytes, IRClass.Integer, signed, bits, name_empty()))
         if code >= 0 {
             loop m.scalar_rows.len() <= code { m.scalar_rows.push(-1) }
             m.scalar_rows[code] = interned
@@ -337,7 +345,8 @@ ir_value_type_laid: fn(m: ^IRModule, p: IRProgram, ty: Type, tid: TypeID, laying
         // drop is part of the key: ir_intern_type matches rows by layout, and
         // a plain pointer row of the same carrier would lose the drop.
         drop: "jet_rt_native_shared_guard_drop"
-        return Val(ir_intern_type(^m, "{drop}:{type_carrier_identity(ty)}", ir_owned_layout(IRTypeKind.Pointer, tid, drop, "")))
+        layout: ir_owned_layout(IRTypeKind.Pointer, tid, ir_name_of(^m, drop), name_empty())
+        return Val(ir_intern_type(^m, "{drop}:{type_carrier_identity(ty)}", layout))
     }
     if ty == .Apply(name, args) {
         // A `Slots<T>` or `Slots<T, N>` and its `ID<T>`s as BuildPools.jet
@@ -366,11 +375,11 @@ ir_value_type_laid: fn(m: ^IRModule, p: IRProgram, ty: Type, tid: TypeID, laying
     if ir_local_cell_inner(ty) != None {
         // A local Cell is an owned native Shared cell: every copy of the
         // handle aliases the one cell.
-        return Val(ir_intern_type(^m, type_carrier_identity(ty), ir_owned_layout(IRTypeKind.Pointer, tid, "jet_rt_native_shared_drop", "jet_rt_native_shared_clone")))
+        return Val(ir_owned_row(^m, type_carrier_identity(ty), IRTypeKind.Pointer, tid, "jet_rt_native_shared_drop", "jet_rt_native_shared_clone"))
     }
     if ir_cell_guard_editable(ty) != None {
         // An owned cell guard token with no Clone.
-        return Val(ir_intern_type(^m, type_carrier_identity(ty), ir_owned_layout(IRTypeKind.Pointer, tid, "jet_rt_native_cell_guard_drop", "")))
+        return Val(ir_owned_row(^m, type_carrier_identity(ty), IRTypeKind.Pointer, tid, "jet_rt_native_cell_guard_drop", ""))
     }
     if ty == .Option(inner) {
         if !ir_pointee_lays_out(^m, p, inner, laying) { return None }
@@ -378,7 +387,7 @@ ir_value_type_laid: fn(m: ^IRModule, p: IRProgram, ty: Type, tid: TypeID, laying
             // One word: the pointer itself when present, null when absent
             // (the null niche: no live storage lies at address 0); nothing
             // to drop or copy.
-            ^word: ir_layout(IRTypeKind.Word, tid, 8, 8, IRClass.Integer, false, 64, "")
+            ^word: ir_layout(IRTypeKind.Word, tid, 8, 8, IRClass.Integer, false, 64, name_empty())
             word.option_word = true
             word.option_null = true
             return Val(ir_intern_type(^m, type_carrier_identity(ty), word))
@@ -387,20 +396,20 @@ ir_value_type_laid: fn(m: ^IRModule, p: IRProgram, ty: Type, tid: TypeID, laying
             // One word (Build.jet IR_OPTION_INT_NONE): the Int's own when
             // present, the niche 2^62 when absent; it drops and copies as
             // the Int does.
-            ^word: ir_layout(IRTypeKind.Word, tid, 8, 8, IRClass.Integer, true, 64, "jet_rt_int_drop")
-            word.clone = "jet_rt_int_clone"
+            ^word: ir_layout(IRTypeKind.Word, tid, 8, 8, IRClass.Integer, true, 64, ir_name_of(^m, "jet_rt_int_drop"))
+            word.clone = ir_name_of(^m, "jet_rt_int_clone")
             word.option_word = true
             return Val(ir_intern_type(^m, type_carrier_identity(ty), word))
         }
         if ir_option_scalar_payload(^m, p, inner, laying) {
             // One word: the scalar's zero-extended word when present, the
             // niche 2^62 when absent; nothing to drop or copy.
-            ^word: ir_layout(IRTypeKind.Word, tid, 8, 8, IRClass.Integer, true, 64, "")
+            ^word: ir_layout(IRTypeKind.Word, tid, 8, 8, IRClass.Integer, true, 64, name_empty())
             word.option_word = true
             return Val(ir_intern_type(^m, type_carrier_identity(ty), word))
         }
         // A box pointer, null when absent; its payload lies at offset 0.
-        boxed: ir_intern_type(^m, type_carrier_identity(ty), ir_layout(IRTypeKind.Pointer, tid, 8, 8, IRClass.Pointer, false, 64, ""))
+        boxed: ir_intern_type(^m, type_carrier_identity(ty), ir_layout(IRTypeKind.Pointer, tid, 8, 8, IRClass.Pointer, false, 64, name_empty()))
         return Val(ir_mark_box(^m, boxed))
     }
     if ty == .Result(ok, err) {
@@ -412,14 +421,14 @@ ir_value_type_laid: fn(m: ^IRModule, p: IRProgram, ty: Type, tid: TypeID, laying
             return None
         }
         key: if ir_allocator_view_type(ok) { "view:{type_carrier_identity(ty)}" } else { type_carrier_identity(ty) }
-        boxed: ir_intern_type(^m, key, ir_layout(IRTypeKind.Pointer, tid, 8, 8, IRClass.Pointer, false, 64, ""))
+        boxed: ir_intern_type(^m, key, ir_layout(IRTypeKind.Pointer, tid, 8, 8, IRClass.Pointer, false, 64, name_empty()))
         return Val(ir_mark_box(^m, boxed))
     }
     if ty == .List(element) {
         // The address of an inline header: len at 0, cap at 8, element data
         // at 16; cap 0 is a frozen buffer.
         if !ir_pointee_lays_out(^m, p, element, laying) { return None }
-        interned: ir_intern_type(^m, type_carrier_identity(ty), ir_layout(IRTypeKind.Aggregate, tid, 24, 8, IRClass.Pointer, false, 64, ""))
+        interned: ir_intern_type(^m, type_carrier_identity(ty), ir_layout(IRTypeKind.Aggregate, tid, 24, 8, IRClass.Pointer, false, 64, name_empty()))
         // The element's row, for the list's DWARF type. Outside a struct's
         // layout it is the row the check above just laid out.
         if laying.len() == 0 && m.list_elements.get(interned) == None {
@@ -444,13 +453,13 @@ ir_value_type_laid: fn(m: ^IRModule, p: IRProgram, ty: Type, tid: TypeID, laying
         // A counted trait value box pointer: the concrete payload's key word
         // at 0, the payload from 8. Its last owner drops the payload
         // (BuildTraits.jet ir_trait_drop_body); a copy shares the box.
-        interned: ir_intern_type(^m, type_carrier_identity(ty), ir_layout(IRTypeKind.Pointer, tid, 8, 8, IRClass.Pointer, false, 64, ""))
+        interned: ir_intern_type(^m, type_carrier_identity(ty), ir_layout(IRTypeKind.Pointer, tid, 8, 8, IRClass.Pointer, false, 64, name_empty()))
         return Val(ir_mark_trait(^m, interned))
     }
     if ty == .Tuple(fields) {
         members: ir_tuple_members_in(^m, p, fields, laying) ?? return None
         size: ir_struct_size(m, members) ?? return None
-        interned: ir_intern_type(^m, type_carrier_identity(ty), ir_layout(IRTypeKind.Aggregate, tid, size, 8, IRClass.Pointer, false, 64, ""))
+        interned: ir_intern_type(^m, type_carrier_identity(ty), ir_layout(IRTypeKind.Aggregate, tid, size, 8, IRClass.Pointer, false, 64, name_empty()))
         marked: ir_mark_members(^m, interned, members)
         ir_debug_members_keep(^m, interned, members)
         return Val(marked)
@@ -464,7 +473,7 @@ ir_value_type_laid: fn(m: ^IRModule, p: IRProgram, ty: Type, tid: TypeID, laying
         // every part of a parallel build holds one type, and one DWARF name,
         // for one row. The layout's own type is reordered in place.
         ordered_tid: ir_intern_tid(^m, p, ir_union_layout_ordered(ty.copy()))
-        layout: ir_layout(IRTypeKind.Pointer, ordered_tid, 8, 8, IRClass.Pointer, false, 64, "")
+        layout: ir_layout(IRTypeKind.Pointer, ordered_tid, 8, 8, IRClass.Pointer, false, 64, name_empty())
         boxed: ir_intern_type(^m, "enum:{p.types[row].key}", layout)
         return Val(ir_mark_box(^m, boxed))
     }
@@ -472,7 +481,7 @@ ir_value_type_laid: fn(m: ^IRModule, p: IRProgram, ty: Type, tid: TypeID, laying
     if ir_view_element(ty) == .Val(element) {
         // A View of a List is carried as the List's header.
         if !ir_pointee_lays_out(^m, p, element, laying) { return None }
-        return Val(ir_intern_type(^m, type_carrier_identity(ty), ir_layout(IRTypeKind.Aggregate, tid, 24, 8, IRClass.Pointer, false, 64, "")))
+        return Val(ir_intern_type(^m, type_carrier_identity(ty), ir_layout(IRTypeKind.Aggregate, tid, 24, 8, IRClass.Pointer, false, 64, name_empty())))
     }
     if ty == .FixedList(element, measure) {
         // `[T#N]` of plain elements is carried inline (ir_fixed_shape); any
@@ -481,7 +490,7 @@ ir_value_type_laid: fn(m: ^IRModule, p: IRProgram, ty: Type, tid: TypeID, laying
             if ir_value_type_in(^m, p, element, laying) == .Val(element_row) {
                 if ir_fixed_plain(m, element_row) {
                     size: ir_align8(count * ir_list_stride(m, element_row))
-                    fixed_row: ir_intern_type(^m, type_carrier_identity(ty), ir_layout(IRTypeKind.Aggregate, tid, size, 8, IRClass.Pointer, false, 64, ""))
+                    fixed_row: ir_intern_type(^m, type_carrier_identity(ty), ir_layout(IRTypeKind.Aggregate, tid, size, 8, IRClass.Pointer, false, 64, name_empty()))
                     m.fixed_counts[fixed_row] = count
                     return Val(fixed_row)
                 }
@@ -491,7 +500,7 @@ ir_value_type_laid: fn(m: ^IRModule, p: IRProgram, ty: Type, tid: TypeID, laying
     }
     if ty == .Shared(inner) {
         // An owned runtime JetShared handle.
-        interned: ir_intern_type(^m, type_carrier_identity(ty), ir_owned_layout(IRTypeKind.Pointer, tid, "jet_rt_native_shared_drop", "jet_rt_native_shared_clone"))
+        interned: ir_owned_row(^m, type_carrier_identity(ty), IRTypeKind.Pointer, tid, "jet_rt_native_shared_drop", "jet_rt_native_shared_clone")
         // The value's row, for the handle's DWARF type: its cell holds the
         // value as a List's data holds an element.
         if laying.len() == 0 && m.list_elements.get(interned) == None {
@@ -503,17 +512,17 @@ ir_value_type_laid: fn(m: ^IRModule, p: IRProgram, ty: Type, tid: TypeID, laying
         // `Shared.Weak<T>`: the JetShared cell's address, owning one weak
         // count; a copy takes another (jet_rt_native_shared_downgrade of a
         // live weak), a drop gives it back.
-        return Val(ir_intern_type(^m, type_carrier_identity(ty), ir_owned_layout(IRTypeKind.Pointer, tid, "jet_rt_native_shared_weak_drop", "jet_rt_native_shared_downgrade")))
+        return Val(ir_owned_row(^m, type_carrier_identity(ty), IRTypeKind.Pointer, tid, "jet_rt_native_shared_weak_drop", "jet_rt_native_shared_downgrade"))
     }
     if ir_iter_element(ty) == .Val(element) {
         // An owned native iterator handle that only moves.
         if !ir_pointee_lays_out(^m, p, element, laying) { return None }
-        return Val(ir_intern_type(^m, type_carrier_identity(ty), ir_owned_layout(IRTypeKind.Pointer, tid, "jet_rt_native_iter_drop", "")))
+        return Val(ir_owned_row(^m, type_carrier_identity(ty), IRTypeKind.Pointer, tid, "jet_rt_native_iter_drop", ""))
     }
     if ir_bit_set_def(p, ty) != None {
         // A Set of a small fieldless enum: one word of case bits, owning
         // nothing (BuildSets.jet ir_bit_set_def).
-        return Val(ir_intern_type(^m, type_carrier_identity(ty), ir_layout(IRTypeKind.Aggregate, tid, 8, 8, IRClass.Pointer, false, 64, "")))
+        return Val(ir_intern_type(^m, type_carrier_identity(ty), ir_layout(IRTypeKind.Aggregate, tid, 8, 8, IRClass.Pointer, false, 64, name_empty())))
     }
     if ir_set_element(ty) == .Val(element) {
         // The ordered [T: Unit] header: len at 0, cap at 8, entry data at
@@ -522,7 +531,7 @@ ir_value_type_laid: fn(m: ^IRModule, p: IRProgram, ty: Type, tid: TypeID, laying
         key: ir_value_type_in(^m, p, element, laying) ?? return None
         if ir_map_key_kind(m, p, key) == "" { return None }
         size: if ir_rank_type(ty) { 32 } else { 24 }
-        interned: ir_intern_type(^m, type_carrier_identity(ty), ir_layout(IRTypeKind.Aggregate, tid, size, 8, IRClass.Pointer, false, 64, ""))
+        interned: ir_intern_type(^m, type_carrier_identity(ty), ir_layout(IRTypeKind.Aggregate, tid, size, 8, IRClass.Pointer, false, 64, name_empty()))
         return Val(ir_mark_counted(^m, interned))
     }
     if ir_priority_queue_element(ty) == .Val(element) {
@@ -531,7 +540,7 @@ ir_value_type_laid: fn(m: ^IRModule, p: IRProgram, ty: Type, tid: TypeID, laying
         // (a binary min-heap), else the key constructor's `before` function
         // value (pop order, BuildPriorityQueues.jet).
         _: ir_value_type_in(^m, p, element, laying) ?? return None
-        interned: ir_intern_type(^m, type_carrier_identity(ty), ir_layout(IRTypeKind.Aggregate, tid, 32, 8, IRClass.Pointer, false, 64, ""))
+        interned: ir_intern_type(^m, type_carrier_identity(ty), ir_layout(IRTypeKind.Aggregate, tid, 32, 8, IRClass.Pointer, false, 64, name_empty()))
         return Val(ir_mark_counted(^m, interned))
     }
     if ir_task_element(ty) != None { return Val(ir_task_row(^m, p, ty)) }
@@ -549,7 +558,7 @@ ir_value_type_laid: fn(m: ^IRModule, p: IRProgram, ty: Type, tid: TypeID, laying
     // A raw pointer `*T` is a bare address: no drop and no copy fixup. A
     // `Pin<T>` is the pinned place's address, which it never owns.
     if ir_raw_pointer(ty) || ir_pin_target(p, ty) != None {
-        return Val(ir_intern_type(^m, type_carrier_identity(ty), ir_layout(IRTypeKind.Pointer, tid, 8, 8, IRClass.Pointer, false, 64, "")))
+        return Val(ir_intern_type(^m, type_carrier_identity(ty), ir_layout(IRTypeKind.Pointer, tid, 8, 8, IRClass.Pointer, false, 64, name_empty())))
     }
     name: ir_nominal_name(ty) ?? return None
     args: ir_type_args(ty)
@@ -564,12 +573,12 @@ ir_value_type_laid: fn(m: ^IRModule, p: IRProgram, ty: Type, tid: TypeID, laying
     }
     // Compile-time code holds a TypeId as its handle (ir_type_handle).
     if ir_type_handle(p, ty) {
-        return Val(ir_intern_type(^m, "typeid:handle", ir_layout(IRTypeKind.Word, tid, 8, 8, IRClass.Integer, false, 64, "")))
+        return Val(ir_intern_type(^m, "typeid:handle", ir_layout(IRTypeKind.Word, tid, 8, 8, IRClass.Integer, false, 64, name_empty())))
     }
     // A compiler value (ir_host_value_type) is the word naming it in the
     // evaluator's host table, declared or not.
     if args.len() == 0 && ir_host_value_type(p, name) != None {
-        return Val(ir_intern_type(^m, "host:{name}", ir_layout(IRTypeKind.Word, tid, 8, 8, IRClass.Integer, false, 64, "")))
+        return Val(ir_intern_type(^m, "host:{name}", ir_layout(IRTypeKind.Word, tid, 8, 8, IRClass.Integer, false, 64, name_empty())))
     }
     row: ir_type_def(p, name) ?? return None
     definition: p.types[row]
@@ -596,18 +605,18 @@ ir_value_type_laid: fn(m: ^IRModule, p: IRProgram, ty: Type, tid: TypeID, laying
             keyed: if args.len() == 0 { Type.Named{name: key} } else { Type.Apply{name: key, args: ir_type_args(ty)} }
             keyed_tid: ir_intern_tid(^m, p, keyed)
             if definition.enum_fields.len() > 0 {
-                boxed: ir_intern_type(^m, "enum:{identity}", ir_layout(IRTypeKind.Pointer, keyed_tid, 8, 8, IRClass.Pointer, false, 64, ""))
+                boxed: ir_intern_type(^m, "enum:{identity}", ir_layout(IRTypeKind.Pointer, keyed_tid, 8, 8, IRClass.Pointer, false, 64, name_empty()))
                 return Val(ir_mark_box(^m, boxed))
             }
             loop variant in variants {
                 if variant.payload != .Unit {
                     // A heap box: discriminant word at 0, the variant's payload
                     // members from 8.
-                    boxed: ir_intern_type(^m, "enum:{identity}", ir_layout(IRTypeKind.Pointer, keyed_tid, 8, 8, IRClass.Pointer, false, 64, ""))
+                    boxed: ir_intern_type(^m, "enum:{identity}", ir_layout(IRTypeKind.Pointer, keyed_tid, 8, 8, IRClass.Pointer, false, 64, name_empty()))
                     return Val(ir_mark_box(^m, boxed))
                 }
             }
-            return Val(ir_intern_type(^m, "enum:{identity}", ir_layout(IRTypeKind.Word, keyed_tid, 8, 8, IRClass.Integer, true, 64, "")))
+            return Val(ir_intern_type(^m, "enum:{identity}", ir_layout(IRTypeKind.Word, keyed_tid, 8, 8, IRClass.Integer, true, 64, name_empty())))
         }
         .Struct(_, _) -> {
             return ir_struct_row(^m, p, ty, row, args, identity, laying)
@@ -674,8 +683,8 @@ ir_atomic_scalar: fn(ty: Type) -> Type? {
 // (ir_drop_glue).
 ir_atomic_row: fn(m: ^IRModule, p: IRProgram, ty: Type, lane: String) -> Int {
     tid: ir_intern_tid(^m, p, ty)
-    row: ir_intern_type(^m, type_carrier_identity(ty), ir_layout(IRTypeKind.Aggregate, tid, 8, 8, IRClass.Pointer, false, 64, ""))
-    if lane == "int" && m.types[row].drop == "" { m.types[row].drop = ir_drop_key(m, row) }
+    row: ir_intern_type(^m, type_carrier_identity(ty), ir_layout(IRTypeKind.Aggregate, tid, 8, 8, IRClass.Pointer, false, 64, name_empty()))
+    if lane == "int" && m.types[row].drop.id == U32{0} { m.types[row].drop = ir_drop_name(^m, row) }
     row
 }
 
@@ -717,7 +726,7 @@ ir_struct_row_laid: fn(m: ^IRModule, p: IRProgram, ty: Type, row: Int, args: [Ty
     key: p.types[row].key
     keyed: if args.len() == 0 { Type.Named{name: key} } else { Type.Apply{name: key, args: ir_type_args(ty)} }
     keyed_tid: ir_intern_tid(^m, p, keyed)
-    interned: ir_intern_type(^m, "struct:{identity}", ir_layout(IRTypeKind.Aggregate, keyed_tid, size, 8, IRClass.Pointer, false, 64, ""))
+    interned: ir_intern_type(^m, "struct:{identity}", ir_layout(IRTypeKind.Aggregate, keyed_tid, size, 8, IRClass.Pointer, false, 64, name_empty()))
     marked: ir_mark_members(^m, interned, members)
     ir_debug_members_keep(^m, interned, members)
     Val(marked)
@@ -733,8 +742,7 @@ ir_debug_members_keep: fn(m: ^IRModule, row: Int, members: ^^[IRMember]) {
     loop index in 0..<kept.len() {
         if kept[index].boxed { kept[index].ty = -1 }
     }
-    m.debug_members[row] = m.member_lists.len()
-    m.member_lists.push(kept.move())
+    m.debug_members[row] = ir_member_list_add(^m, kept)
 }
 
 // The index of instance identity `identity` in `laying`, -1 when absent:
@@ -842,7 +850,7 @@ ir_handle_row_laid: fn(m: ^IRModule, p: IRProgram, ty: Type, name: String) -> In
     // interface argument goes too: every interface's plugin shares the row.
     spelled: ir_runtime_handle_spelled(handle.jet_name) ?? handle
     spelled_tid: ir_intern_tid(^m, p, Type.Named{name: spelled.jet_name.move()})
-    Val(ir_intern_type(^m, key, ir_owned_layout(IRTypeKind.Pointer, spelled_tid, "jet_rt_handle_drop_{atom}", clone)))
+    Val(ir_owned_row(^m, key, IRTypeKind.Pointer, spelled_tid, "jet_rt_handle_drop_{atom}", clone))
 }
 
 // Whether a value of `ty` holds a compiler value host word
@@ -959,7 +967,8 @@ ir_host_method_words: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, me
     ir_emit(^b.f, IROp.ConstText, member_text, ir_intern_text(^m, member), -1, -1, b.line)
     impure: if b.impure > 0 { 1 } else { 0 }
     file_text: ir_temp(m, ^b, string_row)
-    file_key: ir_intern_text(^m, b.f.source_file)
+    source_file: ir_name(m, b.f.source_file)
+    file_key: ir_intern_text(^m, source_file)
     ir_emit(^b.f, IROp.ConstText, file_text, file_key, -1, -1, b.line)
     ^operands: [Int]{member_text, ir_word_const(^m, ^b, impure), ir_word_const(^m, ^b, span.start), ir_word_const(^m, ^b, span.end), file_text}
     loop word in words {
@@ -991,7 +1000,7 @@ ir_host_constant: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, key: S
 ir_host_literal: fn(m: ^IRModule, b: ^IRBuilder, row: Int, value: TComptimeValue) -> Int {
     string_row: ir_string_row(^m)
     key_text: ir_temp(m, ^b, string_row)
-    key: "{b.f.key}#{key_text}"
+    key: "{ir_name(m, b.f.key)}#{key_text}"
     name_column_set(^m.host_literals_keys, ^m.host_literals, key, m.host_literal_values.len())
     m.host_literal_values.push(value.copy())
     ir_emit(^b.f, IROp.ConstText, key_text, ir_intern_text(^m, key), -1, -1, b.line)
@@ -1115,7 +1124,7 @@ ir_process_member: fn(m: ^IRModule, p: IRProgram, ty: Type, name: String) -> IRM
     }
     loop (index, field) in fields {
         if field == name {
-            return Val(IRMember{name: name, offset: 8 * index, ty: row, boxed: kind == .Aggregate})
+            return Val(IRMember{name: ir_name_of(^m, name), offset: 8 * index, ty: row, boxed: kind == .Aggregate})
         }
     }
     None
@@ -1291,7 +1300,7 @@ ir_record_in_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, spa
     }
     if known >= 0 { return known }
     id: ir_reserve_slot(^m, helper_key)
-    ^a: ir_builder_new(ir_hashed_function("record.in", helper_key, "jet_ir_record_in_", "", 0))
+    ^a: ir_builder_new(ir_hashed_function(^m, "record.in", helper_key, "jet_ir_record_in_", "", 0))
     pointer_row: ir_pointer_row(^m)
     handle: ir_new_slot(^a, pointer_row, IRSlotKind.Param, ir_intern_name(^m, "handle"))
     target: ir_new_slot(^a, pointer_row, IRSlotKind.Param, ir_intern_name(^m, "target"))
@@ -1328,7 +1337,8 @@ ir_record_in_body: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, ty: Type, row: 
             if !ir_record_member_crosses(^m, p, member.ty) { return ir_fail(^a, span, unsupported) }
         }
         loop member in members {
-            ir_record_load_member(^m, p, ^a, handle, "jet_rt_record_get_{atom}_{runtime_abi_atom(member.name)}", target, member, span)
+            getter: "jet_rt_record_get_{atom}_{runtime_abi_atom(ir_name(m, member.name))}"
+            ir_record_load_member(^m, p, ^a, handle, getter, target, member, span)
         }
         return
     }
@@ -1371,7 +1381,7 @@ ir_record_in_body: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, ty: Type, row: 
         ir_emit(^a.f, IROp.Store, -1, boxed, 0, discriminant, a.line)
         single: variant.payload == .Single(_)
         loop member in payloads[index] {
-            getter: if single { "jet_rt_record_get_{atom}_{runtime_abi_atom(variant.name)}" } else { "jet_rt_record_get_{atom}_{runtime_abi_atom(variant.name)}_{runtime_abi_atom(member.name)}" }
+            getter: if single { "jet_rt_record_get_{atom}_{runtime_abi_atom(variant.name)}" } else { "jet_rt_record_get_{atom}_{runtime_abi_atom(variant.name)}_{runtime_abi_atom(ir_name(m, member.name))}" }
             ir_record_load_member(^m, p, ^a, handle, getter, boxed, member, span)
         }
         ir_end(^a.f, a.line)
@@ -1435,7 +1445,7 @@ ir_record_out: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, value: In
         if entry == "" { skip }
         field: entry.split("=").to_list()[0]
         loop member in members {
-            if member.name != field { skip }
+            if ir_name(m, member.name) != field { skip }
             arg: ir_record_member_arg(^m, p, ^b, value, member, span)
             if arg < 0 { return -1 }
             args.push(arg)
@@ -1566,7 +1576,7 @@ ir_record_member_arg: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, m
         return converted
     }
     if ir_untag(ty) == .List(item) {
-        element_record: ir_record_runtime(^m, p, item) ?? return ir_fail_slot(^b, span, "runtime record sequence member {member.name}")
+        element_record: ir_record_runtime(^m, p, item) ?? return ir_fail_slot(^b, span, "runtime record sequence member {ir_name(m, member.name)}")
         list: ir_load_at(m, ^b, holder, at, member.ty)
         return ir_record_out_records(^m, p, ^b, list, member.ty, item, runtime_abi_atom(element_record.runtime), span)
     }
@@ -1743,7 +1753,7 @@ ir_record_load_records: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, handle: In
 
 // Whether type row `row` is a runtime handle (ir_handle_row).
 ir_is_handle: fn(m: IRModule, row: Int) -> Bool {
-    m.types[row].kind == .Pointer && m.types[row].drop.starts_with("jet_rt_handle_drop_")
+    m.types[row].kind == .Pointer && ir_name(m, m.types[row].drop).starts_with("jet_rt_handle_drop_")
 }
 
 // Whether type row `row` is the handle of runtime type `runtime` (a
@@ -1752,7 +1762,7 @@ ir_is_handle: fn(m: IRModule, row: Int) -> Bool {
 // table's one spelling, keyed or bare, so its name never says which handle
 // it is, and a program's own type of the same name is never this row.
 ir_handle_row_is: fn(m: IRModule, row: Int, runtime: String) -> Bool {
-    ir_is_handle(m, row) && m.type_keys[row].ends_with(":handle:{runtime}")
+    ir_is_handle(m, row) && ir_row_key(m, row).ends_with(":handle:{runtime}")
 }
 
 // A scalar record carried as its runtime handle whose one exact-Int field
@@ -1864,7 +1874,7 @@ ir_option_scalar_payload: fn(m: ^IRModule, p: IRProgram, written: Type, laying: 
         .Int | .Float | .String | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) -> return false
     }
     row: ir_option_payload_row(^m, p, ty, laying) ?? return false
-    if m.types[row].drop != "" { return false }
+    if m.types[row].drop.id != U32{0} { return false }
     if m.types[row].kind == {
         .Bool | .Char -> true
         .Word -> (!m.types[row].signed && m.types[row].bits <= 62) || ir_enum_def(m, p, row) != None
@@ -2434,7 +2444,7 @@ ir_render_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, builde
     }
     if known >= 0 { return known }
     id: ir_reserve_slot(^m, helper_key)
-    ^a: ir_builder_new(ir_hashed_function("render", helper_key, "jet_ir_render_", "", 0))
+    ^a: ir_builder_new(ir_hashed_function(^m, "render", helper_key, "jet_ir_render_", "", 0))
     value: ir_new_slot(^a, row, IRSlotKind.Param, ir_intern_name(^m, "value"))
     builder: ir_new_slot(^a, builder_row, IRSlotKind.Param, ir_intern_name(^m, "builder"))
     ir_render_nominal(^m, p, ^a, builder, value, mode, span)
@@ -2533,12 +2543,13 @@ ir_nominal_name: fn(ty: Type) -> String? {
     }
 }
 
-// One stored struct member: its byte offset and type row.
+// One stored struct member: its name (a name of the module's
+// IRModule.names), byte offset and type row.
 // `boxed`: a recursive edge to an inline value (a struct or tuple, an
 // Aggregate row) whose storage is a wrapper box pointer holding the value
 // (ir_edge_wrapped); `redact`: Debug display hides it.
 IRMember: struct {
-    name: String,
+    name: Name,
     offset: Int,
     ty: Int,
     boxed: Bool{false},
@@ -2557,12 +2568,12 @@ ir_struct_members: fn(m: ^IRModule, p: IRProgram, row: Int, args: [Type]) -> [IR
     // Memoized by the instance's arguments in the terms of the instance
     // being built, as its member types are laid out.
     memo: ir_instance_identity(p.types[row].key, args)
-    if ir_members_memo(m, m.struct_members_keys, m.struct_members, memo) == .Val(known) {
-        return Val(known)
+    if name_column_value(m.struct_members_keys, m.struct_members, memo) == .Val(known) {
+        return Val(ir_member_list(m, known))
     }
     found: ir_struct_members_in(^m, p, row, args, [String]{}, true) ?? return None
-    name_column_set(^m.struct_members_keys, ^m.struct_members, memo, m.member_lists.len())
-    m.member_lists.push(found.copy())
+    list: ir_member_list_add(^m, found)
+    name_column_set(^m.struct_members_keys, ^m.struct_members, memo, list)
     Val(found)
 }
 
@@ -2595,7 +2606,7 @@ ir_struct_members_in: fn(m: ^IRModule, p: IRProgram, row: Int, args: [Type], lay
             boxed: edge && (!resolve || ir_edge_wrapped(m, ty))
             sizes.push(if boxed { 8 } else { m.types[ty].size })
             aligns.push(if boxed || m.types[ty].kind == .Aggregate { 8 } else { m.types[ty].align })
-            members.push(IRMember{name: field.name, offset: 0, ty: ty, boxed: boxed, redact: field.redact})
+            members.push(IRMember{name: ir_name_of(^m, field.name), offset: 0, ty: ty, boxed: boxed, redact: field.redact})
         }
         placed: jet_target_layout_place(sizes, aligns, 0, definition.layout == None) ?? return None
         loop index in 0..<members.len() { members[index].offset = placed.offsets[index] }
@@ -2639,7 +2650,7 @@ ir_tuple_members_in: fn(m: ^IRModule, p: IRProgram, fields: [TypeTupleField], la
         ty: ir_value_type_in(^m, p, field.ty, laying) ?? return None
         sizes.push(m.types[ty].size)
         aligns.push(if m.types[ty].kind == .Aggregate { 8 } else { m.types[ty].align })
-        members.push(IRMember{name: field.name, offset: 0, ty: ty})
+        members.push(IRMember{name: ir_name_of(^m, field.name), offset: 0, ty: ty})
     }
     placed: jet_target_layout_place(sizes, aligns, 0, false) ?? return None
     loop index in 0..<members.len() { members[index].offset = placed.offsets[index] }
@@ -3228,7 +3239,7 @@ ir_order_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, span: S
     known: ir_keyed_function(m, helper_key) ?? -1
     if known >= 0 { return known }
     id: ir_reserve_slot(^m, helper_key)
-    ^a: ir_builder_new(ir_hashed_function("order", helper_key, "jet_ir_order_", "", 0))
+    ^a: ir_builder_new(ir_hashed_function(^m, "order", helper_key, "jet_ir_order_", "", 0))
     left: ir_new_slot(^a, row, IRSlotKind.Param, ir_intern_name(^m, "left"))
     right: ir_new_slot(^a, row, IRSlotKind.Param, ir_intern_name(^m, "right"))
     word_row: ir_word_row(^m)
@@ -3639,7 +3650,7 @@ ir_equal_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, span: S
     known: ir_keyed_function(m, helper_key) ?? -1
     if known >= 0 { return known }
     id: ir_reserve_slot(^m, helper_key)
-    ^a: ir_builder_new(ir_hashed_function("equal", helper_key, "jet_ir_equal_", "", 0))
+    ^a: ir_builder_new(ir_hashed_function(^m, "equal", helper_key, "jet_ir_equal_", "", 0))
     left: ir_new_slot(^a, row, IRSlotKind.Param, ir_intern_name(^m, "left"))
     right: ir_new_slot(^a, row, IRSlotKind.Param, ir_intern_name(^m, "right"))
     a.f.result = ir_type_row(^m, Type.Bool) ?? 0
@@ -4494,12 +4505,12 @@ ir_variant_members: fn(m: ^IRModule, p: IRProgram, row: Int, args: [Type], index
 
 ir_variant_members_bound: fn(m: ^IRModule, p: IRProgram, row: Int, bound: [Type], identity: String, index: Int) -> [IRMember]? {
     memo: "{identity}#{index}"
-    if ir_members_memo(m, m.variant_members_keys, m.variant_members, memo) == .Val(known) {
-        return Val(known)
+    if name_column_value(m.variant_members_keys, m.variant_members, memo) == .Val(known) {
+        return Val(ir_member_list(m, known))
     }
     found: ir_variant_members_laid(^m, p, row, bound, index) ?? return None
-    name_column_set(^m.variant_members_keys, ^m.variant_members, memo, m.member_lists.len())
-    m.member_lists.push(found.copy())
+    list: ir_member_list_add(^m, found)
+    name_column_set(^m.variant_members_keys, ^m.variant_members, memo, list)
     Val(found)
 }
 
@@ -4554,7 +4565,7 @@ ir_variant_members_laid: fn(m: ^IRModule, p: IRProgram, row: Int, args: [Type], 
             boxed: (definition.boxed_edges.contains(edges[position]) && ir_edge_wrapped(m, ty)) || ir_variant_member_outsized(m, definition, ty)
             sizes.push(if boxed { 8 } else { m.types[ty].size })
             aligns.push(if boxed || m.types[ty].kind == .Aggregate { 8 } else { m.types[ty].align })
-            members.push(IRMember{name: name, offset: 0, ty: ty, boxed: boxed, redact: redacts[position]})
+            members.push(IRMember{name: ir_name_of(^m, name), offset: 0, ty: ty, boxed: boxed, redact: redacts[position]})
         }
         // The shared fields and case payload from byte 8, after the tag word,
         // in their written order: the placement of reflection's case facts
@@ -4577,7 +4588,7 @@ ir_enum_shared_member: fn(m: ^IRModule, p: IRProgram, row: Int, args: [Type], na
             members: ir_variant_members(^m, p, row, args, 0) ?? return None
             limit: if shared_count < members.len() { shared_count } else { members.len() }
             loop index in 0..<limit {
-                if members[index].name == name { return Val(members[index]) }
+                if ir_name(m, members[index].name) == name { return Val(members[index]) }
             }
         }
     }
@@ -4706,10 +4717,11 @@ ir_render_record: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, builder: Int, ba
     }
     loop (index, member) in members {
         separator: if index == 0 { " " } else { ", " }
-        if names < 0 { ir_push_static(^m, ^b, builder, "{separator}{ir_render_name(member.name)}: ") } else {
+        label: ir_render_name(ir_name(m, member.name))
+        if names < 0 { ir_push_static(^m, ^b, builder, "{separator}{label}: ") } else {
             ir_push_static(^m, ^b, builder, separator)
             ir_open_if(^b.f, names, b.line)
-            ir_push_static(^m, ^b, builder, "{ir_render_name(member.name)}: ")
+            ir_push_static(^m, ^b, builder, "{label}: ")
             ir_end(^b.f, b.line)
         }
         if mode == .Debug && member.redact {
@@ -5196,7 +5208,7 @@ ir_sequence_element: fn(ty: Type) -> Type? {
 
 // Whether an element of type row `row` is plain data `[T#N]` holds inline.
 ir_fixed_plain: fn(m: IRModule, row: Int) -> Bool {
-    if m.types[row].drop != "" || m.types[row].clone != "" { return false }
+    if m.types[row].drop.id != U32{0} || m.types[row].clone.id != U32{0} { return false }
     kind: m.types[row].kind
     kind == .Bool || kind == .Word || kind == .Float || kind == .Float32 || kind == .Char || kind == .Aggregate
 }
@@ -5761,7 +5773,7 @@ ir_fixed_fit_word: fn(m: ^IRModule, b: ^IRBuilder, value: Int, t_signed: Bool, t
     loop t_signed in widths {
         ^m: ir_module_new()
         int_row: ir_scalar_type_row(^m, Type.Int)
-        f: ir_function_new("narrow", "test:narrow.jet.narrow", "", "narrow.jet", 1)
+        f: ir_function_new(^m, "narrow", "test:narrow.jet.narrow", "", "narrow.jet", 1)
         ^b: ir_builder_new(f)
         x: ir_new_slot(^b, int_row, IRSlotKind.Param, ir_intern_name(^m, "x"))
         fits: ir_fixed_in_range(^m, ^b, x, t_signed, 64)
@@ -5775,7 +5787,7 @@ ir_fixed_fit_word: fn(m: ^IRModule, b: ^IRBuilder, value: Int, t_signed: Bool, t
             if op == .Else { cold += 1 }
             if op == .ConstBigInt { boxed += 1 }
             if op == .CallRuntime {
-                name: m.names[b.f.a[at]]
+                name: ir_name_at(m, b.f.a[at])
                 if name == "jet_int_owned_from_i64" || name == "jet_int_compare" { boxed += 1 }
                 if name == "jet_int_fixed_fits" { tested += 1 }
             }
@@ -5789,7 +5801,7 @@ ir_fixed_fit_word: fn(m: ^IRModule, b: ^IRBuilder, value: Int, t_signed: Bool, t
 #Test("U64 narrowing to a narrow signed type uses an unsigned upper-bound check") {
     ^m: ir_module_new()
     u64_row: ir_scalar_type_row(^m, Type.IntN{signed: false, bits: 64})
-    f: ir_function_new("narrow_u64_i8", "test:narrow.jet.narrow_u64_i8", "", "narrow.jet", 1)
+    f: ir_function_new(^m, "narrow_u64_i8", "test:narrow.jet.narrow_u64_i8", "", "narrow.jet", 1)
     ^b: ir_builder_new(f)
     x: ir_new_slot(^b, u64_row, IRSlotKind.Param, ir_intern_name(^m, "x"))
     _: ir_fixed_in_range(^m, ^b, x, true, 8)
@@ -5959,7 +5971,8 @@ ir_checked_widen: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, value: Int, targ
         ir_emit(^b.f, IROp.Const, flag, if single { 1 } else { 0 }, -1, -1, b.line)
         string_row: ir_string_row(^m)
         file: ir_temp(m, ^b, string_row)
-        path: ir_intern_text(^m, b.f.source_file)
+        source_file: ir_name(m, b.f.source_file)
+        path: ir_intern_text(^m, source_file)
         ir_emit(^b.f, IROp.ConstText, file, path, -1, -1, b.line)
         site: ir_word_const(^m, ^b, line)
         wide: ir_runtime(^m, ^b, ir_route_export("jet_std.jet_int_checked_widen"), [Int]{value, flag, file, site}, float_row)

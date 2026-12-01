@@ -1,6 +1,6 @@
 // The IR builder's runtime routes: Core calls and builtin methods through
 // the route table (argument and result carriers, payloads).
-use jet_foundation.[RUNTIME_GENERIC_HANDLES, AccessConvention, FunctionCallMetadata, Span, SymbolID, Type, TypeTupleField, TBuiltinOp, BodyCallArg, BodyHandleOp, TCapture, TCaptureFacts, TClosureOp, TEffectFacts, TEffectSpan, NodeKind, TFailureCarrier, BodyFnValueKind, BodyLambda, BodyLambdaBody, TTryConvert, checked_builtin_mutates_receiver, checked_generated_local, function_param_writes, type_carrier_identity, decl_id_index, ir_native_type, ir_record_schema_row, type_written_head]
+use jet_foundation.[RUNTIME_GENERIC_HANDLES, AccessConvention, FunctionCallMetadata, Span, SymbolID, Type, TypeTupleField, TBuiltinOp, BodyCallArg, BodyHandleOp, TCapture, TCaptureFacts, TClosureOp, TEffectFacts, TEffectSpan, NodeKind, TFailureCarrier, BodyFnValueKind, BodyLambda, BodyLambdaBody, TTryConvert, checked_builtin_mutates_receiver, checked_generated_local, function_param_writes, type_carrier_identity, decl_id_index, ir_native_type, ir_record_schema_row, type_written_head, name_empty]
 
 // A buffer of `bytes` bytes (a slot) for elements of row `element` to
 // replace the one of the List at `list`, null when `try` and refused. In a
@@ -216,7 +216,7 @@ ir_list_bounds_stop: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, length: Int, 
     pointer_row: ir_pointer_row(^m)
     site: ir_temp(m, ^b, pointer_row)
     register_words: if in_registers { words.len() } else { 0 }
-    descriptor: ir_bounds_site(b.f.source_file, b.line, ir_site_context(p, b, span), labels, register_words)
+    descriptor: ir_bounds_site(ir_name(m, b.f.source_file), b.line, ir_site_context(m, p, b, span), labels, register_words)
     ir_emit(^b.f, IROp.DataAddress, site, ir_intern_bytes(^m, descriptor), -1, -1, b.line)
     args.push(site)
     if {
@@ -460,7 +460,7 @@ ir_list_fill: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, list: Int, row: Int,
 ir_list_fill_span: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, list: Int, row: Int, first: Int, count: Int, source: Int, period: Int, single: Bool) {
     stride: ir_list_stride(m, row)
     data: ir_load_word(^m, ^b, list, 16)
-    if !ir_copy_needs(^m, p, row) && m.types[row].drop == "" {
+    if !ir_copy_needs(^m, p, row) && m.types[row].drop.id == U32{0} {
         width: ir_word_const(^m, ^b, stride)
         total: ir_word_op(^m, ^b, IROp.Mul, count, width)
         period_bytes: ir_word_op(^m, ^b, IROp.Mul, period, width)
@@ -474,7 +474,7 @@ ir_list_fill_span: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, list: Int, row:
     index: ir_count_open(^m, ^b, count)
     at: ir_word_op(^m, ^b, IROp.Add, first, index)
     target: ir_element_address(^m, ^b, data, at, stride)
-    if m.types[row].drop != "" {
+    if m.types[row].drop.id != U32{0} {
         old: ir_load_at(m, ^b, target, 0, row)
         ir_emit(^b.f, IROp.Drop, -1, old, -1, -1, b.line)
     }
@@ -550,8 +550,9 @@ ir_list_split_write: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, lis
     ^left_offset: members[0].offset
     ^right_offset: members[1].offset
     loop member in members {
-        if member.name == "left" { left_offset = member.offset }
-        if member.name == "right" { right_offset = member.offset }
+        member_name: ir_name(m, member.name)
+        if member_name == "left" { left_offset = member.offset }
+        if member_name == "right" { right_offset = member.offset }
     }
     pair_row: ir_value_type(^m, p, ok_ty) ?? return ir_type_fail(^b, span, ok_ty)
     view_row: ir_write_view_row(^m, p, ^b, element, span)
@@ -1058,7 +1059,7 @@ ir_allocator_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, rec
     ^drop: ir_word_const(^m, ^b, 0)
     closes: ir_close_glue(^m, p, ^b, payload_row, false, span) >= 0
     if ir_failed(b) { return -1 }
-    if closes || m.types[payload_row].drop != "" {
+    if closes || m.types[payload_row].drop.id != U32{0} {
         id: ir_lazy_helper(^m, p, ^b, "retire", payload_ty, span)
         if id < 0 { return -1 }
         drop = ir_lazy_address(^m, ^b, id)
@@ -1439,7 +1440,7 @@ ir_builtin_on: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, receiver_
                 // its elements end here and the buffer stays for refilling.
                 // A write window's elements stay its owner's.
                 zero: ir_word_const(^m, ^b, 0)
-                if m.types[element].drop != "" {
+                if m.types[element].drop.id != U32{0} {
                     capacity: ir_load_word(^m, ^b, subject, 8)
                     below: ir_word_const(^m, ^b, -1)
                     owner: ir_bool_op(^m, ^b, IROp.Lt, below, capacity)
@@ -1717,12 +1718,13 @@ IRCacheShape: struct {
 ir_cache_shape: fn(m: ^IRModule, p: IRProgram, ty: Type) -> IRCacheShape? {
     carrier: ir_cache_carrier(ty) ?? return None
     entry_ty: ir_cache_entry(ty) ?? return None
-    ^shape: IRCacheShape{capacity: -1, entries: -1, list: -1, entry: -1, key: IRMember{name: "", offset: 0, ty: -1}, value: IRMember{name: "", offset: 0, ty: -1}, stride: 0}
+    ^shape: IRCacheShape{capacity: -1, entries: -1, list: -1, entry: -1, key: IRMember{name: name_empty(), offset: 0, ty: -1}, value: IRMember{name: name_empty(), offset: 0, ty: -1}, stride: 0}
     if carrier == .Tuple(fields) {
         members: ir_tuple_members(^m, p, fields) ?? return None
         loop member in members {
-            if member.name == "capacity" { shape.capacity = member.offset }
-            if member.name == "entries" {
+            member_name: ir_name(m, member.name)
+            if member_name == "capacity" { shape.capacity = member.offset }
+            if member_name == "entries" {
                 shape.entries = member.offset
                 shape.list = member.ty
             }
@@ -1733,7 +1735,8 @@ ir_cache_shape: fn(m: ^IRModule, p: IRProgram, ty: Type) -> IRCacheShape? {
         ^members: ir_tuple_members(^m, p, fields) ?? return None
         loop members.len() > 0 {
             member: members.pop() ?? break
-            if member.name == "key" { shape.key = member } else if member.name == "value" { shape.value = member }
+            member_name: ir_name(m, member.name)
+            if member_name == "key" { shape.key = member } else if member_name == "value" { shape.value = member }
         }
     }
     if shape.capacity < 0 || shape.list < 0 || shape.entry < 0 || shape.key.ty < 0 || shape.value.ty < 0 {
@@ -1847,7 +1850,7 @@ ir_cache_builtin: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, receiv
             data: ir_load_word(^m, ^b, entries, 16)
             address: ir_element_address(^m, ^b, data, found, shape.stride)
             ir_cache_take_value(^m, ^b, shape, address, result)
-            if m.types[shape.key.ty].drop != "" {
+            if m.types[shape.key.ty].drop.id != U32{0} {
                 removed_key: ir_load_at(m, ^b, address, shape.key.offset, shape.key.ty)
                 ir_emit(^b.f, IROp.Drop, -1, removed_key, -1, -1, b.line)
             }
@@ -2006,8 +2009,9 @@ ir_list_indexed: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, iter_ty: Type, li
     ^index_offset: members[0].offset
     ^item_offset: members[1].offset
     loop member in members {
-        if member.name == "idx" { index_offset = member.offset }
-        if member.name == "item" { item_offset = member.offset }
+        member_name: ir_name(m, member.name)
+        if member_name == "idx" { index_offset = member.offset }
+        if member_name == "item" { item_offset = member.offset }
     }
     pair_row: ir_value_type(^m, p, pair_ty) ?? return ir_type_fail(^b, span, pair_ty)
     pairs_ty: Type.List{element: pair_ty}
@@ -2432,8 +2436,13 @@ ir_fn_widen: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, row: Int, 
     boxed: ir_closure_box(^m, p, ^b, row, 32, captures)
     ir_store_at(^m, p, ^b, boxed, 24, slot)
     id: m.functions.len()
-    m.functions.push(ir_hashed_function("{b.f.name}.fn_widen@{span.start}", ir_closure_key(^b, "fn_widen"), "{b.f.symbol}__fn_widen_", b.f.source_file, b.line))
-    m.lambdas.push(IRLambdaJob{lambda: lambda, captures: captures, source_file: b.f.source_file, line: b.line, instance: b.instance, row: b.row, made: b.made, next_node: b.next_node, narrows: narrows})
+    name: "{ir_name(m, b.f.name)}.fn_widen@{span.start}"
+    key: ir_closure_key(m, ^b, "fn_widen")
+    prefix: "{ir_name(m, b.f.symbol)}__fn_widen_"
+    source_file: ir_name(m, b.f.source_file)
+    function: ir_hashed_function(^m, name, key, prefix, source_file, b.line)
+    m.functions.push(function)
+    m.lambdas.push(IRLambdaJob{lambda: lambda, captures: captures, source_file: source_file, line: b.line, instance: b.instance, row: b.row, made: b.made, next_node: b.next_node, narrows: narrows})
     m.queue.push(IRQueued{row: -1, id: id, args: [Type]{}, lambda: m.lambdas.len() - 1})
     pointer_row: ir_pointer_row(^m)
     code: ir_temp(m, ^b, pointer_row)
@@ -2900,8 +2909,9 @@ ir_closure_list_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, 
             ^false_offset: -1
             ^true_offset: -1
             loop member in members {
-                if member.name == "false_" { false_offset = member.offset }
-                if member.name == "true_" { true_offset = member.offset }
+                member_name: ir_name(m, member.name)
+                if member_name == "false_" { false_offset = member.offset }
+                if member_name == "true_" { true_offset = member.offset }
             }
             if false_offset < 0 || true_offset < 0 { return ir_type_fail(^b, span, ty) }
             result: ir_fresh_temp(m, ^b, result_row)
@@ -3277,8 +3287,9 @@ ir_option_zip: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, receiver:
     ^left_offset: -1
     ^right_offset: -1
     loop member in members {
-        if member.name == fields[0].name { left_offset = member.offset }
-        if member.name == fields[1].name { right_offset = member.offset }
+        member_name: ir_name(m, member.name)
+        if member_name == fields[0].name { left_offset = member.offset }
+        if member_name == fields[1].name { right_offset = member.offset }
     }
     if left_offset < 0 || right_offset < 0 {
         return ir_fail_slot(^b, span, "Option zip tuple {ir_type_name(tuple_ty)} has no layout")
@@ -3506,7 +3517,7 @@ ir_closure_extreme_by: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_row:
     float_key: ir_float_key(m, key_row)
     kind: if float_key { "word" } else { ir_map_key_kind(m, p, key_row) }
     if kind == "" { return ir_fail_slot(^b, span, "min_by/max_by with a {ir_type_name(key_ty)} key") }
-    key_drops: m.types[key_row].drop != ""
+    key_drops: m.types[key_row].drop.id != U32{0}
     zero: ir_word_const(^m, ^b, 0)
     best_at: ir_word_const(^m, ^b, -1)
     best_key: ir_temp(m, ^b, key_row)
@@ -3597,7 +3608,7 @@ ir_closure_min_max_by: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, l
     float_key: ir_float_key(m, key_row)
     kind: if float_key { "word" } else { ir_map_key_kind(m, p, key_row) }
     if kind == "" { return ir_fail_slot(^b, span, "min_max_by with a {ir_type_name(key_ty)} key") }
-    key_drops: m.types[key_row].drop != ""
+    key_drops: m.types[key_row].drop.id != U32{0}
     aggregate_key: m.types[key_row].kind == .Aggregate
     least_key: ir_temp(m, ^b, key_row)
     greatest_key: ir_temp(m, ^b, key_row)
@@ -3673,7 +3684,7 @@ ir_key_keep: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, kept: Int, key: Int, 
         ir_copy_fixup(^m, p, ^b, key_row, kept)
         return
     }
-    if m.types[key_row].clone == "" {
+    if m.types[key_row].clone.id == U32{0} {
         ir_emit(^b.f, IROp.Copy, kept, key, -1, -1, b.line)
         return
     }
@@ -3958,7 +3969,7 @@ ir_sort_keys_close: fn(m: ^IRModule, b: ^IRBuilder, keys: Int, key_row: Int, key
 
 // Drops keys[0..count] in input order when their type drops.
 ir_sort_keys_drop: fn(m: ^IRModule, b: ^IRBuilder, keys: Int, key_row: Int, key_stride: Int, count: Int) {
-    if m.types[key_row].drop == "" {
+    if m.types[key_row].drop.id == U32{0} {
         return
     }
     at: ir_count_open(^m, ^b, count)
@@ -4910,8 +4921,9 @@ ir_min_max_pair: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, list: I
     ^least_offset: members[0].offset
     ^greatest_offset: members[1].offset
     loop member in members {
-        if member.name == "min" { least_offset = member.offset }
-        if member.name == "max" { greatest_offset = member.offset }
+        member_name: ir_name(m, member.name)
+        if member_name == "min" { least_offset = member.offset }
+        if member_name == "max" { greatest_offset = member.offset }
     }
     result_row: ir_value_type(^m, p, ty) ?? return ir_type_fail(^b, span, ty)
     pair_row: ir_value_type(^m, p, pair_ty) ?? return ir_type_fail(^b, span, pair_ty)
@@ -4949,8 +4961,9 @@ ir_list_split: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, list: Int
     ^left_at: 0
     ^right_at: 1
     loop (index, member) in members {
-        if member.name == "left" { left_at = index }
-        if member.name == "right" { right_at = index }
+        member_name: ir_name(m, member.name)
+        if member_name == "left" { left_at = index }
+        if member_name == "right" { right_at = index }
     }
     pair_row: ir_value_type(^m, p, ty) ?? return ir_type_fail(^b, span, ty)
     count: ir_native_index(^m, p, ^b, count_value, span)
@@ -5083,7 +5096,7 @@ ir_list_replace: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, list: Int, row: I
     owned: ir_own(^m, p, ^b, value)
     zero: ir_word_const(^m, ^b, 0)
     hit: ir_bool_op(^m, ^b, IROp.Ge, found, zero)
-    drops: m.types[row].drop != ""
+    drops: m.types[row].drop.id != U32{0}
     ir_open_if(^b.f, hit, b.line)
     data: ir_load_word(^m, ^b, list, 16)
     stride: ir_list_stride(m, row)
@@ -5165,7 +5178,7 @@ ir_string_cut: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, name: String, input
     }
     // Some((before, after)): the box holds the String pair at offset 0, and
     // each half goes to the pair's member of its own name.
-    swapped: members[0].name == "after"
+    swapped: ir_name(m, members[0].name) == "after"
     pair_size: m.types[pair_row].size
     boxed: ir_box_alloc(^m, ^b, pair_size, result_row)
     first: ir_address_at(^m, ^b, slot, cells[if last { 0 } else { 1 }])
@@ -6026,7 +6039,7 @@ ir_dyn_schema: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, span: Spa
                 schema[7] = m.types[element].size
                 if name == "Object" {
                     entry: ir_inline_members(^m, p, element) ?? return ir_fail_slot(^b, span, "Dyn.Object marshaling requires checked key/value entries")
-                    if entry.len() != 2 || entry[0].name != "key" || entry[1].name != "value" {
+                    if entry.len() != 2 || ir_name(m, entry[0].name) != "key" || ir_name(m, entry[1].name) != "value" {
                         return ir_fail_slot(^b, span, "Dyn.Object marshaling requires checked key/value entries")
                     }
                     schema[5] = entry[0].offset
@@ -6420,7 +6433,7 @@ ir_route_split_ok: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, split: IRRouteS
     if scalar {
         value: ir_temp(m, ^b, row)
         ir_emit(^b.f, IROp.Load, value, split.out, 0, -1, b.line)
-        b.fresh[value] = m.types[row].drop != ""
+        b.fresh[value] = m.types[row].drop.id != U32{0}
         return value
     }
     if m.types[row].kind == .Aggregate {
@@ -6430,7 +6443,7 @@ ir_route_split_ok: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, split: IRRouteS
         return storage
     }
     value: ir_route_inline_payload(^m, p, ^b, ok_ty, split.ok, split.out, span)
-    b.fresh[value] = m.types[row].drop != ""
+    b.fresh[value] = m.types[row].drop.id != U32{0}
     value
 }
 
@@ -7166,7 +7179,7 @@ ir_core_stream_store: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, args: [Int],
     if kind != .Unit {
         ir_close_disarm(^b, value)
         owned: ir_own(^m, p, ^b, value)
-        if m.types[row].drop != "" {
+        if m.types[row].drop.id != U32{0} {
             old: ir_load_at(m, ^b, address, 0, row)
             ir_emit(^b.f, IROp.Drop, -1, old, -1, -1, b.line)
         }
@@ -7211,7 +7224,7 @@ ir_plugin_guest: fn(m: ^IRModule, artifact: String) -> Int {
     key: "{IR_PLUGIN_GUEST_PREFIX}{artifact}>"
     known: ir_keyed_function(m, key) ?? -1
     if known >= 0 { return known }
-    ^a: ir_builder_new(ir_hashed_function("plugin.guest", key, "jet_ir_plugin_guest_", "", 0))
+    ^a: ir_builder_new(ir_hashed_function(^m, "plugin.guest", key, "jet_ir_plugin_guest_", "", 0))
     word_row: ir_word_row(^m)
     a.f.result = word_row
     _: ir_new_slot(^a, word_row, IRSlotKind.Param, ir_intern_name(^m, "op"))

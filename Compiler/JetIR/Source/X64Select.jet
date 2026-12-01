@@ -29,7 +29,7 @@
 // hot path proved them inline. Eq and Ne against a constant compare words.
 use {
     core.collections.[Rows]
-    jet_foundation.[Type, compiler_threads_single, name_find]
+    jet_foundation.[Type, compiler_threads_single, name_count, name_empty, name_find]
     jet_backend.[
         X64Alu,
         X64CallArgument,
@@ -413,8 +413,10 @@ ir_x64_unsigned: fn(ty: IRX64Shape) -> Bool {
     }
 }
 
+// Fails instruction `at` of `f` with `message`; ir_x64_compile_body leads
+// the error with the function's name.
 ir_x64_fail: fn(e: ^IRX64Emitter, f: IRFunction, at: Int, message: String) {
-    e.errors.push("{f.name}: instruction {at} ({ir_op_name(f.op[at])}): {message}")
+    e.errors.push("instruction {at} ({ir_op_name(f.op[at])}): {message}")
     x64_ud2(^e.code)
 }
 
@@ -694,7 +696,7 @@ ir_x64_below: fn(e: ^IRX64Emitter, bytes: Int) {
 // Whether function `id` is a stop poll, trap or turn (ir_x64_stop_poll).
 ir_x64_is_poll: fn(m: IRModule, id: Int) -> Bool {
     if id < 0 || id >= m.functions.len() { return false }
-    ir_stop_key(m.functions[id].key)
+    ir_stop_name(m, m.functions[id].key)
 }
 
 // ---------------------------------------------------------------------------
@@ -905,38 +907,38 @@ ir_x64_tail_jump: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Allo
 // writes only caller-saved registers, which a call clobbers anyway (the xmm
 // slots live there are kept as around a call), and it leaves rsp balanced.
 // False, emitting nothing, for any other call.
-ir_x64_asm_inline: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Allocation, leaf: IRAsmLeaf, args: [Int], start: Int, count: Int, dst: Int) -> Bool {
+ir_x64_asm_inline: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Allocation, leaf: IRFunction, args: [Int], start: Int, count: Int, dst: Int) -> Bool {
     if !ir_x64_asm_inlinable(m, f, leaf, args, start, count, dst) { return false }
     // Sources are callee-saved registers, r8 and r9 (a quiet template's,
     // X64Alloc.jet ir_x64_asm_silent: four operands at most, so none is
     // bound to them), frame homes and immediates.
     loop position in 0..<count {
-        ir_x64_load(^e, m, f, al, args[start + position], leaf.regs[position])
+        ir_x64_load(^e, m, f, al, args[start + position], leaf.asm_regs[position])
     }
     ir_x64_keep_xmms(^e, f, al, true)
     if e.streams { x64_sfence(^e.code) }
     x64_log(^e.code, X64EmitKind.Asm, -1, -1, -1)
-    e.code.bytes.extend(leaf.code)
+    e.code.bytes.extend(leaf.asm_code)
     ir_x64_keep_xmms(^e, f, al, false)
     if dst < 0 { return true }
     ty: ir_x64_type(m, f, dst)
-    if leaf.result > 0 { x64_mov_rr(^e.code, X64_RAX, leaf.result) }
+    if leaf.asm_result > 0 { x64_mov_rr(^e.code, X64_RAX, leaf.asm_result) }
     ir_x64_normalize(^e, ty, X64_RAX)
     ir_x64_store(^e, m, f, al, dst, X64_RAX)
     true
 }
 
-// Whether a call of `leaf` can be its template in place (ir_x64_asm_inline):
-// its operand registers are the argument registers in order, and every
-// argument and the result are general.
-ir_x64_asm_inlinable: fn(m: IRModule, f: IRFunction, leaf: IRAsmLeaf, args: [Int], start: Int, count: Int, dst: Int) -> Bool {
-    if leaf.code.len() > 128 { return false }
-    if count != leaf.regs.len() || count > IR_X64_ARGUMENT_REGISTERS.len() { return false }
-    if dst >= 0 && (leaf.result < 0 || ir_x64_class(ir_x64_type(m, f, dst)) != .General) {
+// Whether a call of the asm function `leaf` can be its template in place
+// (ir_x64_asm_inline): its operand registers are the argument registers in
+// order, and every argument and the result are general.
+ir_x64_asm_inlinable: fn(m: IRModule, f: IRFunction, leaf: IRFunction, args: [Int], start: Int, count: Int, dst: Int) -> Bool {
+    if leaf.asm_code.len() > 128 { return false }
+    if count != leaf.asm_regs.len() || count > IR_X64_ARGUMENT_REGISTERS.len() { return false }
+    if dst >= 0 && (leaf.asm_result < 0 || ir_x64_class(ir_x64_type(m, f, dst)) != .General) {
         return false
     }
     loop position in 0..<count {
-        if leaf.regs[position] != IR_X64_ARGUMENT_REGISTERS[position] || ir_x64_slot_class(m, f, args[start + position]) != .General {
+        if leaf.asm_regs[position] != IR_X64_ARGUMENT_REGISTERS[position] || ir_x64_slot_class(m, f, args[start + position]) != .General {
             return false
         }
     }
@@ -952,9 +954,8 @@ ir_x64_asm_inlinable: fn(m: IRModule, f: IRFunction, leaf: IRAsmLeaf, args: [Int
 ir_x64_asm_access_size: fn(m: IRModule, f: IRFunction, at: Int) -> Int {
     if f.op[at] != .Call || f.a[at] < 0 || f.a[at] >= m.functions.len() { return 0 }
     if at + 1 < f.op.len() && f.op[at + 1] == .Return && f.b[at + 1] == IR_TAIL_JUMP { return 0 }
-    key: m.functions[f.a[at]].key
-    if ir_stop_key(key) { return 0 }
-    leaf: m.functions[f.a[at]].asm ?? return 0
+    if !m.functions[f.a[at]].asm || ir_stop_name(m, m.functions[f.a[at]].key) { return 0 }
+    leaf: m.functions[f.a[at]]
     if !ir_x64_asm_inlinable(m, f, leaf, f.args, f.b[at], f.c[at], f.dst[at]) { return 0 }
     if f.c[at] == 2 && f.dst[at] < 0 { return ir_x64_asm_store_size(leaf) }
     if f.c[at] == 1 && f.dst[at] >= 0 { return ir_x64_asm_load_size(leaf) }
@@ -966,27 +967,27 @@ ir_x64_asm_access_size: fn(m: IRModule, f: IRFunction, at: Int) -> Int {
 // {value}` then `mov byte ptr [{address}], al` (an Intel template names a
 // byte register, never a word operand's low byte, so a byte store goes
 // through al). 0 for any other template.
-ir_x64_asm_store_size: fn(leaf: IRAsmLeaf) -> Int {
+ir_x64_asm_store_size: fn(leaf: IRFunction) -> Int {
     ^word: x64_code()
-    x64_store_indexed(^word, leaf.regs[0], -1, 1, 0, leaf.regs[1], 8)
-    if word.bytes == leaf.code { return 8 }
+    x64_store_indexed(^word, leaf.asm_regs[0], -1, 1, 0, leaf.asm_regs[1], 8)
+    if word.bytes == leaf.asm_code { return 8 }
     ^byte: x64_code()
-    x64_mov_rr(^byte, X64_RAX, leaf.regs[1])
-    x64_store_u8(^byte, leaf.regs[0], 0, X64_RAX)
-    if byte.bytes == leaf.code { return 1 }
+    x64_mov_rr(^byte, X64_RAX, leaf.asm_regs[1])
+    x64_store_u8(^byte, leaf.asm_regs[0], 0, X64_RAX)
+    if byte.bytes == leaf.asm_code { return 1 }
     0
 }
 
 // The width of a template that is exactly one zero-extending load at its
 // operand into its result: 8 for `mov rax, qword ptr [{address}]`, 1 for
 // `movzx rax, byte ptr [{address}]`. 0 for any other template.
-ir_x64_asm_load_size: fn(leaf: IRAsmLeaf) -> Int {
+ir_x64_asm_load_size: fn(leaf: IRFunction) -> Int {
     ^word: x64_code()
-    x64_load_indexed(^word, leaf.result, leaf.regs[0], -1, 1, 0, 8)
-    if word.bytes == leaf.code { return 8 }
+    x64_load_indexed(^word, leaf.asm_result, leaf.asm_regs[0], -1, 1, 0, 8)
+    if word.bytes == leaf.asm_code { return 8 }
     ^byte: x64_code()
-    x64_load_u8(^byte, leaf.result, leaf.regs[0], 0)
-    if byte.bytes == leaf.code { return 1 }
+    x64_load_u8(^byte, leaf.asm_result, leaf.asm_regs[0], 0)
+    if byte.bytes == leaf.asm_code { return 1 }
     0
 }
 
@@ -1045,7 +1046,7 @@ ir_x64_operand_drops: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, at: Int) 
         if (slot != f.a[at] && slot != f.b[at]) || slot == f.dst[at] || (drops.len() == 1 && drops[0] == slot) {
             break
         }
-        if ir_x64_type(m, f, slot).kind != .Int || m.types[f.slot_type[slot]].drop == "" { break }
+        if ir_x64_type(m, f, slot).kind != .Int || m.types[f.slot_type[slot]].drop.id == U32{0} { break }
         drops.push(slot)
         e.absorbed[next] = true
         next += 1
@@ -1062,7 +1063,7 @@ ir_x64_cold_drops: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64All
     loop (idx, slot) in drops {
         if base >= 0 { e.at = base + 1 + idx }
         reg: ir_x64_use(^e, m, f, al, slot, X64_RAX)
-        ir_x64_int_route(^e, m, f, al, m.types[f.slot_type[slot]].drop, reg)
+        ir_x64_int_route(^e, m, f, al, m.names.texts[Int{m.types[f.slot_type[slot]].drop.id}], reg)
     }
     e.at = base
 }
@@ -1088,7 +1089,6 @@ ir_x64_stop_if: fn(e: ^IRX64Emitter, f: IRFunction, tables: IRX64FunctionTables,
 ir_x64_stop_if_on: fn(e: ^IRX64Emitter, f: IRFunction, tables: IRX64FunctionTables, at: Int, cond: X64Cond, message: String, tests: Int) {
     ^cold: ir_x64_cold(IRX64ColdKind.Stop, [Int]{x64_jcc_rel32(^e.code, cond)})
     cold.text = ir_x64_text_rows_get(tables.texts, message)
-    cold.symbol = f.source_file
     cold.line = ir_code_line_source(f.code_line[at])
     cold.right = tests
     e.colds.push(cold)
@@ -1159,6 +1159,8 @@ ir_x64_emit_colds: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64All
     // The shared calls of the numeric stops (.Stop): offset, path, text
     // and edge of each, stored columnarly.
     ^stop_tails: Rows<IRX64StopTail>{}
+    // The text row of the function's source path, which every stop passes.
+    file_path: ir_x64_text_rows_get(tables.texts, m.names.texts[Int{f.source_file.id}])
     loop cold in e.colds {
         e.at = cold.at
         e.code.at = cold.at
@@ -1181,7 +1183,7 @@ ir_x64_emit_colds: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64All
                 if !cold.falls { ir_x64_jump_to(^e, cold.resume) }
             }
             .LocatedRoute -> {
-                path: ir_x64_text_rows_get(tables.texts, f.source_file)
+                path: file_path
                 ir_x64_operand(^e, m, f, al, cold.left, cold.left_imm, X64_RDI)
                 ir_x64_operand(^e, m, f, al, cold.right, cold.right_imm, X64_RSI)
                 ir_x64_lea_data(^e, X64_RDX, path)
@@ -1248,7 +1250,7 @@ ir_x64_emit_colds: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64All
                 // no xmm register, only the first lays out the call: the
                 // later ones load their line, the one argument that differs,
                 // and jump in after the first's.
-                path: ir_x64_text_rows_get(tables.texts, cold.symbol)
+                path: file_path
                 target: ir_x64_stop_target(e, cold, exit)
                 x64_mov_ri(^e.code, X64_RDX, cold.line)
                 ^shared: -1
@@ -1276,7 +1278,7 @@ ir_x64_emit_colds: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64All
                 }
             }
             .ShiftStop -> {
-                path: ir_x64_text_rows_get(tables.texts, cold.symbol)
+                path: file_path
                 x64_mov_ri(^e.code, X64_RDI, cold.direction)
                 ir_x64_operand(^e, m, f, al, cold.right, cold.right_imm, X64_RSI)
                 x64_mov_ri(^e.code, X64_RDX, cold.unsigned)
@@ -1743,7 +1745,7 @@ ir_x64_block_unique: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64A
 // (ir_x64_stop_point): each path that writes in place without the call
 // leaves edx 0. False when the call is not of that shape.
 ir_x64_unique_call: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Allocation, at: Int) -> Bool {
-    if f.c[at] != 1 || f.dst[at] >= 0 || !m.functions[f.a[at]].key.starts_with("#unique<") {
+    if f.c[at] != 1 || f.dst[at] >= 0 || !m.names.texts[Int{m.functions[f.a[at]].key.id}].starts_with("#unique<") {
         return false
     }
     header: f.args[f.b[at]]
@@ -2102,10 +2104,10 @@ ir_x64_zone_regions: fn(m: IRModule, f: IRFunction, al: IRX64Allocation, poll_in
 // Whether instruction `at` is a frame mark or plot, which records nothing
 // while zones are off.
 ir_x64_zone_call: fn(m: IRModule, f: IRFunction, at: Int) -> Bool {
-    if f.op[at] != .CallRuntime || f.dst[at] >= 0 || f.a[at] < 0 || f.a[at] >= m.names.len() {
+    if f.op[at] != .CallRuntime || f.dst[at] >= 0 || f.a[at] < 0 || f.a[at] >= name_count(m.names) {
         return false
     }
-    symbol: m.names[f.a[at]]
+    symbol: m.names.texts[f.a[at]]
     symbol == "jet_perf_plot_float" || symbol == "jet_perf_frame"
 }
 
@@ -2258,9 +2260,9 @@ ir_x64_zone_divides: fn(m: IRModule, f: IRFunction, al: IRX64Allocation, at: Int
 // that cannot fail (OptStops.jet ir_opt_widen_exact; Core Perf.jet plot
 // takes the Float as it is).
 ir_x64_zone_route: fn(m: IRModule, f: IRFunction, at: Int) -> Bool {
-    if f.a[at] < 0 || f.a[at] >= m.names.len() { return false }
+    if f.a[at] < 0 || f.a[at] >= name_count(m.names) { return false }
     if ir_x64_zone_call(m, f, at) { return true }
-    m.names[f.a[at]] == "jet_int_checked_widen" && ir_opt_widen_exact(f, at)
+    m.names.texts[f.a[at]] == "jet_int_checked_widen" && ir_opt_widen_exact(f, at)
 }
 
 // Whether instructions `start` to `end` keep their slots to themselves:
@@ -2932,7 +2934,6 @@ ir_x64_word_shift: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64All
         count_ty: ir_x64_type(m, f, f.b[at])
         cold.unsigned = if count_ty.signed { 0 } else { 1 }
         cold.width = bits
-        cold.symbol = f.source_file
         cold.line = ir_code_line_source(f.code_line[at])
         e.colds.push(cold)
     }
@@ -3698,14 +3699,14 @@ ir_x64_transfer: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Alloc
     // An aggregate slot holds its storage's address: a Copy aliases it. A
     // box or a function value is copied by its builder retaining it
     // (ir_clone); its Copy aliases too.
-    if f.op[at] == .Copy && drop != "" && ty.kind != .Aggregate && !ir_clone_shares(m.types[f.slot_type[src]].clone) {
+    if f.op[at] == .Copy && drop.id != U32{0} && ty.kind != .Aggregate && !ir_clone_shares_name(m, m.types[f.slot_type[src]].clone) {
         // An inline Int? (Build.jet IR_OPTION_INT_NONE) copies as its Int.
-        if ty.kind == .Int || m.types[f.slot_type[src]].clone == "jet_rt_int_clone" {
+        if ty.kind == .Int || ir_name_is(m, m.types[f.slot_type[src]].clone, "jet_rt_int_clone") {
             ir_x64_load(^e, m, f, al, src, X64_RAX)
             ir_x64_int_route(^e, m, f, al, "jet_rt_int_clone", X64_RAX)
             return ir_x64_store(^e, m, f, al, dst, X64_RAX)
         }
-        return ir_x64_fail(^e, f, at, "Copy of {ir_kind_name(ty.kind)} with drop {drop} has no clone route")
+        return ir_x64_fail(^e, f, at, "Copy of {ir_kind_name(ty.kind)} with drop {ir_name(m, drop)} has no clone route")
     }
     if src == dst {
         return
@@ -3725,15 +3726,16 @@ ir_x64_drop: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Allocatio
     slot: f.a[at]
     ty: ir_x64_type(m, f, slot)
     if f.op[at] == .Close {
-        if f.b[at] < 0 || f.b[at] >= m.names.len() {
+        if f.b[at] < 0 || f.b[at] >= name_count(m.names) {
             return ir_x64_fail(^e, f, at, "Close without a close routine")
         }
-        return ir_x64_call(^e, m, f, al, x64_reloc_runtime(0, m.names[f.b[at]]), -1, [Int]{slot}, 0, 1, -1, 0)
+        return ir_x64_call(^e, m, f, al, x64_reloc_runtime(0, m.names.texts[f.b[at]]), -1, [Int]{slot}, 0, 1, -1, 0)
     }
-    drop: m.types[f.slot_type[slot]].drop
-    if drop == "" {
+    dropped: m.types[f.slot_type[slot]].drop
+    if dropped.id == U32{0} {
         return
     }
+    drop: m.names.texts[Int{dropped.id}]
     if ty.kind == .Int || drop == "jet_rt_int_drop" {
         reg: ir_x64_use(^e, m, f, al, slot, X64_RAX)
         return ir_x64_int_route(^e, m, f, al, drop, reg)
@@ -3743,7 +3745,7 @@ ir_x64_drop: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Allocatio
     }
     // A drop routine the module builds itself (the ScopeGuard drop) is
     // registered under its symbol.
-    if ir_keyed_function(m, drop) == .Val(id) {
+    if ir_named_function(m, dropped) == .Val(id) {
         return ir_x64_call(^e, m, f, al, x64_reloc_function(0, id), -1, [Int]{slot}, 0, 1, -1, 0)
     }
     ir_x64_call(^e, m, f, al, x64_reloc_runtime(0, drop), -1, [Int]{slot}, 0, 1, -1, 0)
@@ -3875,7 +3877,7 @@ ir_x64_indexed: fn(m: IRModule, f: IRFunction, al: IRX64Allocation, at: Int) -> 
 // (core.mem `offset`) makes its result.
 ir_x64_pointer_copy: fn(m: IRModule, f: IRFunction, at: Int) -> Bool {
     pointer: f.dst[at]
-    if f.op[at] != .Copy || pointer < f.param_count || f.slot_kind[pointer] != .Temp || m.types[f.slot_type[pointer]].drop != "" || ir_x64_type(m, f, pointer).kind != .Pointer {
+    if f.op[at] != .Copy || pointer < f.param_count || f.slot_kind[pointer] != .Temp || m.types[f.slot_type[pointer]].drop.id != U32{0} || ir_x64_type(m, f, pointer).kind != .Pointer {
         return false
     }
     word: ir_x64_type(m, f, f.a[at])
@@ -4261,19 +4263,19 @@ ir_x64_select: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Allocat
             ir_x64_store(^e, m, f, al, dst, reg)
         }
         .ConstBigInt -> {
-            if f.a[at] < 0 || f.a[at] >= m.names.len() {
+            if f.a[at] < 0 || f.a[at] >= name_count(m.names) {
                 return ir_x64_fail(^e, f, at, "name {f.a[at]} is not interned")
             }
             // A static exact Int (X64Module.jet ir_x64_static_int) is the
             // word its data row holds.
-            word: ir_x64_text_rows_get(tables.ints, m.names[f.a[at]])
+            word: ir_x64_text_rows_get(tables.ints, m.names.texts[f.a[at]])
             if word >= 0 {
                 reg: ir_x64_home_reg(m, f, al, dst, X64_RAX)
                 ir_x64_lea_data(^e, reg, word)
                 x64_load(^e.code, reg, reg, 0)
                 return ir_x64_store(^e, m, f, al, dst, reg)
             }
-            text: ir_x64_text_rows_get(tables.texts, m.names[f.a[at]])
+            text: ir_x64_text_rows_get(tables.texts, m.names.texts[f.a[at]])
             ir_x64_helper(^e, m, f, al, "jet_rt_int_from_static", [IRX64Arg]{IRX64Arg.Data{id: text}, IRX64Arg.Imm{value: ir_x64_use_length(tables, text)}}, dst)
         }
         .Copy | .Move -> ir_x64_transfer(^e, m, f, al, at)
@@ -4295,10 +4297,10 @@ ir_x64_select: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Allocat
             }
             // A stop poll's leaf has no template (Build.jet ir_stop_poll): one
             // apart from its If (ir_x64_stop_point) is a call of its body.
-            key: m.functions[f.a[at]].key
+            callee: f.a[at]
             if ir_x64_asm_access_size(m, f, at) > 0 { return ir_x64_memory(^e, m, f, al, at) }
-            if m.functions[f.a[at]].asm == .Val(leaf) && !ir_stop_key(key) {
-                if ir_x64_asm_inline(^e, m, f, al, leaf, f.args, f.b[at], f.c[at], dst) {
+            if m.functions[callee].asm && !ir_stop_name(m, m.functions[callee].key) {
+                if ir_x64_asm_inline(^e, m, f, al, m.functions[callee], f.args, f.b[at], f.c[at], dst) {
                     return
                 }
             }
@@ -4308,10 +4310,10 @@ ir_x64_select: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Allocat
             ir_x64_call(^e, m, f, al, x64_reloc_function(0, f.a[at]), -1, f.args, f.b[at], f.c[at], dst, al.stack[at])
         }
         .CallRuntime -> {
-            if f.a[at] < 0 || f.a[at] >= m.names.len() {
+            if f.a[at] < 0 || f.a[at] >= name_count(m.names) {
                 return ir_x64_fail(^e, f, at, "runtime name {f.a[at]} is not interned")
             }
-            symbol: m.names[f.a[at]]
+            symbol: m.names.texts[f.a[at]]
             // One-argument runtime leaves with a result inline on their fast path.
             leaf: f.c[at] == 1 && dst >= 0
             entry: ir_x64_alloc_entry(f, al, at, symbol)
@@ -4376,7 +4378,7 @@ ir_x64_select: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Allocat
             if {
                 m.core_cells.get(f.a[at]) == .Val(symbol) -> {
                     reloc_at: x64_lea_rip(^e.code, reg)
-                    e.relocs.push(x64_reloc_runtime_data(reloc_at, symbol))
+                    e.relocs.push(x64_reloc_runtime_data(reloc_at, m.names.texts[Int{symbol.id}]))
                 }
                 else -> ir_x64_lea_data(^e, reg, f.a[at])
             }
@@ -4558,7 +4560,7 @@ ir_x64_stop_point: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64All
             }
             if ir_x64_in_loop(e, f) || f.stack_check {
                 spent: if counted { x64_jcc_rel32(^e.code, X64Cond.S) } else { -1 }
-                tests: ir_x64_stop_quiet(^e.code, ir_stop_attention(m.functions[f.a[at]].key))
+                tests: ir_x64_stop_quiet(^e.code, ir_stop_attention(m.names.texts[Int{m.functions[f.a[at]].key.id}]))
                 loop enter in tests.enter { ir_x64_patch(^e, enter, e.code.bytes.len()) }
                 if spent >= 0 { ir_x64_patch(^e, spent, e.code.bytes.len()) }
                 skips = tests.quiet.move()
@@ -4658,8 +4660,8 @@ ir_x64_armed_poll: fn(e: ^IRX64Emitter, at: Int, branch: Int, armed: Bool, count
 // return leaves edx 1 when it took a stop edge and 0 otherwise. An asm leaf
 // or a poll leaves edx as it is.
 ir_x64_reports_stop: fn(m: IRModule, id: Int) -> Bool {
-    if id < 0 || id >= m.functions.len() || m.functions[id].asm != None { return false }
-    !ir_stop_key(m.functions[id].key)
+    if id < 0 || id >= m.functions.len() || m.functions[id].asm { return false }
+    !ir_stop_name(m, m.functions[id].key)
 }
 
 // Whether instruction `at` is a call whose callee reports its stop in edx:
@@ -4923,7 +4925,7 @@ ir_x64_pad_token: fn(m: IRModule, f: IRFunction, al: IRX64Allocation, pad: IRX64
     loop leave > first && f.op[leave] == .Nop { leave -= 1 }
     if leave <= first { return -1 }
     if f.op[first] != .CallRuntime || f.op[leave] != .CallRuntime { return -1 }
-    if m.names[f.a[first]] != "jet_rt_cleanup_enter" || m.names[f.a[leave]] != "jet_rt_cleanup_leave" {
+    if m.names.texts[f.a[first]] != "jet_rt_cleanup_enter" || m.names.texts[f.a[leave]] != "jet_rt_cleanup_leave" {
         return -1
     }
     token: f.dst[first]
@@ -5274,12 +5276,12 @@ ir_x64_variables: fn(m: IRModule, f: IRFunction, al: IRX64Allocation, positions:
     ^formals: [Int]{}
     loop slot in 0..<f.slot_type.len() {
         name: f.slot_name[slot]
-        if name < 0 || name >= m.names.len() { skip }
+        if name < 0 || name >= name_count(m.names) { skip }
         ty: ir_x64_type(m, f, slot)
         variable: variables.len()
         indirect: m.types[f.slot_type[slot]].kind == .Aggregate
         parameter: f.slot_kind[slot] == .Param || f.slot_formal[slot]
-        variables.push(X64DebugVariable{name: m.names[name], ty: f.slot_type[slot], line: f.slot_line[slot], parameter: parameter, indirect: indirect, site: f.slot_site[slot]})
+        variables.push(X64DebugVariable{name: ir_name_at(m, name), ty: f.slot_type[slot], line: f.slot_line[slot], parameter: parameter, indirect: indirect, site: f.slot_site[slot]})
         place: held_in[slot]
         places.push(place)
         if slot < confined.len() && confined[slot] {
@@ -5309,7 +5311,7 @@ ir_x64_variables: fn(m: IRModule, f: IRFunction, al: IRX64Allocation, positions:
         stop: positions[al.ends[place] + 1]
         last_op: if al.ends[place] >= 0 && al.ends[place] < f.op.len() { f.op[al.ends[place]] } else { IROp.Nop }
         dropped_param: last_op == .Drop
-        freed: last_op == .Drop || last_op == .Move || (place >= f.param_count && m.types[f.slot_type[place]].drop != "" && m.types[f.slot_type[place]].kind != .Int)
+        freed: last_op == .Drop || last_op == .Move || (place >= f.param_count && m.types[f.slot_type[place]].drop.id != U32{0} && m.types[f.slot_type[place]].kind != .Int)
         limit: if freed && stop < end { stop } else { end }
         if al.frames[place] != 0 {
             if limit > start {
@@ -5541,7 +5543,8 @@ ir_x64_inline_ranges: fn(f: IRFunction, positions: [Int]) -> [X64InlineRange] {
 // with no line, site 1, own code, site 1 again: one run of site 1 holds the
 // run of site 2 and the lineless code, and site 1's second run is apart.
 #Test("Inline runs nest by site and pass over code with no line") {
-    ^f: ir_function_new("f", "test:inline.jet.f", "", "inline.jet", 1)
+    ^m: ir_module_new()
+    ^f: ir_function_new(^m, "f", "test:inline.jet.f", "", "inline.jet", 1)
     f.inline_sites = [Int]{7, 0, 3, 8, 1, 4}
     one: ir_code_line_at(10, 1)
     two: ir_code_line_at(20, 2)
@@ -5592,13 +5595,13 @@ ir_x64_select_function: fn(m: IRModule, row: Int, names: [String], poll: Int{-2}
 ir_x64_select_function_in: fn(m: IRModule, fast: IRX64FastModule, row: Int, names: [String], poll: Int{-2}, trap: Int{-2}, turn: Int{-2}, zone_plot: Int{-2}, zone_frame: Int{-2}, patch: ^IRPatchEmitter) -> IRX64FunctionResult {
     if m.fast_o0 {
         f: m.functions[row]
-        if f.frame_bound < 0 && f.asm == None && !ir_stop_key(f.key) && !ir_timing_marked(f) && (names.len() == 0 || !ir_x64_log_names(f, names)) {
+        if f.frame_bound < 0 && !f.asm && !ir_stop_name(m, f.key) && !ir_timing_marked(f) && (names.len() == 0 || !ir_x64_log_names(m, f, names)) {
             p_poll: if poll != -2 { poll } else { (ir_keyed_function(m, IR_STOP_POLL_KEY) ?? -1) }
             p_trap: if trap != -2 { trap } else { (ir_keyed_function(m, IR_STOP_TRAP_KEY) ?? -1) }
             p_turn: if turn != -2 { turn } else { (ir_keyed_function(m, IR_STOP_TURN_KEY) ?? -1) }
             return ir_x64_patch_function_in(m, fast, row, p_poll, p_trap, p_turn, ^patch)
         }
-        if !m.dropped_early && f.asm == None && !ir_stop_key(f.key) {
+        if !m.dropped_early && !f.asm && !ir_stop_name(m, f.key) {
             p_poll: if poll != -2 { poll } else { (ir_keyed_function(m, IR_STOP_POLL_KEY) ?? -1) }
             p_trap: if trap != -2 { trap } else { (ir_keyed_function(m, IR_STOP_TRAP_KEY) ?? -1) }
             p_turn: if turn != -2 { turn } else { (ir_keyed_function(m, IR_STOP_TURN_KEY) ?? -1) }
@@ -5641,12 +5644,12 @@ ir_x64_select_function_in: fn(m: IRModule, fast: IRX64FastModule, row: Int, name
 
 // A stop poll, an `#FFI(asm)` leaf or a body.
 ir_x64_select_row: fn(m: IRModule, tables: IRX64FunctionTables, row: Int, poll: Int{-2}, trap: Int{-2}, turn: Int{-2}, zone_plot: Int{-2}, zone_frame: Int{-2}) -> IRX64FunctionResult {
-    key: m.functions[row].key
+    key: m.names.texts[Int{m.functions[row].key.id}]
     if ir_stop_key(key) {
-        return ir_x64_stop_poll(m.functions[row], row, counted: m.step_count && key == IR_STOP_TURN_KEY)
+        return ir_x64_stop_poll(m, m.functions[row], row, counted: m.step_count && key == IR_STOP_TURN_KEY)
     }
-    if m.functions[row].asm == .Val(leaf) {
-        return ir_x64_asm_function(m, m.functions[row], leaf, row, tables)
+    if m.functions[row].asm {
+        return ir_x64_asm_function(m, m.functions[row], row, tables)
     }
     ir_x64_compile_body(m, m.functions[row], tables, row, poll, trap, turn, zone_plot, zone_frame)
 }
@@ -5661,11 +5664,11 @@ ir_x64_select_row: fn(m: IRModule, tables: IRX64FunctionTables, row: Int, poll: 
 // and `end`. Empty when not logged.
 ir_x64_log_text: fn(m: IRModule, f: IRFunction, code: X64Code) -> [String] {
     if !code.logging { return [String]{} }
-    ^lines: [String]{"x64 {f.source_file}", ir_function_text(m, f)}
+    ^lines: [String]{"x64 {ir_name(m, f.source_file)}", ir_function_text(m, f)}
     count: f.inline_sites.len() /% IR_INLINE_SITE_WORDS
     loop site in 0..<count {
         function: f.inline_sites[IR_INLINE_SITE_WORDS * site]
-        key: if function >= 0 && function < m.functions.len() { m.functions[function].key } else { "?" }
+        key: if function >= 0 && function < m.functions.len() { ir_name(m, m.functions[function].key) } else { "?" }
         lines.push("inline {site + 1} {ir_inline_site_parent(f, site + 1)} {key}")
     }
     if count > 0 {
@@ -5711,7 +5714,7 @@ IR_X64_POLL_KEEPS: [Int]{1, 2, 6, 7, 8, 9, 10, 11}
 // compile-time call that spent its steps stops there (JetRuntime
 // Scheduler.jet jet_rt_session_turn) on any thread, attached or not, and
 // with no stop asked for.
-ir_x64_stop_poll: fn(f: IRFunction, row: Int, counted: Bool{false}) -> IRX64FunctionResult {
+ir_x64_stop_poll: fn(m: IRModule, f: IRFunction, row: Int, counted: Bool{false}) -> IRX64FunctionResult {
     ^code: x64_code()
     ^relocs: [X64Reloc]{}
     ^spent: -1
@@ -5721,7 +5724,8 @@ ir_x64_stop_poll: fn(f: IRFunction, row: Int, counted: Bool{false}) -> IRX64Func
         x64_test_rr(^code, X64_RAX, X64_RAX)
         spent = x64_jcc_rel32(^code, X64Cond.S)
     }
-    tests: ir_x64_stop_quiet(^code, ir_stop_attention(f.key))
+    key: m.names.texts[Int{f.key.id}]
+    tests: ir_x64_stop_quiet(^code, ir_stop_attention(key))
     loop site in tests.enter { x64_patch_rel32(^code.bytes, site, code.bytes.len()) }
     if spent >= 0 { x64_patch_rel32(^code.bytes, spent, code.bytes.len()) }
     // The fourteen xmm registers and the eight general ones below an 8-byte
@@ -5749,8 +5753,8 @@ ir_x64_stop_poll: fn(f: IRFunction, row: Int, counted: Bool{false}) -> IRX64Func
     dwarf_cfa_def_cfa_offset(^cfi, 8 + frame)
     dwarf_cfa_advance(^cfi, framed, restored)
     dwarf_cfa_def_cfa_offset(^cfi, 8)
-    relocs.push(x64_reloc_runtime(status_at, ir_stop_routine(f.key)))
-    name: if f.symbol != "" { f.symbol } else { f.key }
+    relocs.push(x64_reloc_runtime(status_at, ir_stop_routine(key)))
+    name: ir_name(m, if f.symbol.id != U32{0} { f.symbol } else { f.key })
     IRX64FunctionResult{
         function: X64CompiledFunction{id: X64FunctionID{value: row}, name: name, code: code.bytes.move(), relocs: relocs.move(), align: X64_FUNCTION_ALIGN},
         debug: X64FunctionDebug{lines: [X64LineRow]{}, body: 0, cfi: cfi.move(), ranges: [X64VariableRange]{}, stack: 8 + frame},
@@ -5778,7 +5782,7 @@ ir_x64_simd_leaf_kind: fn(key: String) -> Int {
     return -1
 }
 
-ir_x64_asm_function: fn(m: IRModule, f: IRFunction, leaf: IRAsmLeaf, row: Int, tables: IRX64FunctionTables) -> IRX64FunctionResult {
+ir_x64_asm_function: fn(m: IRModule, f: IRFunction, row: Int, tables: IRX64FunctionTables) -> IRX64FunctionResult {
     ^code: x64_code_logged(tables.logged)
     ^cfi: [U8]{}
     x64_push(^code, X64_RBP)
@@ -5793,27 +5797,27 @@ ir_x64_asm_function: fn(m: IRModule, f: IRFunction, leaf: IRAsmLeaf, row: Int, t
     stacked: IR_X64_ARGUMENT_REGISTERS.len()
     // An unbound template's arguments go through the stack (its own code
     // leaves rsp balanced).
-    pushed: if ir_x64_asm_bound(leaf) { 0 } else { 8 * leaf.regs.len() }
-    if ir_x64_asm_bound(leaf) {
-        loop index in stacked..<leaf.regs.len() {
-            x64_load(^code, leaf.regs[index], X64_RBP, 16 + 8 * (index - stacked))
+    pushed: if ir_x64_asm_bound(f) { 0 } else { 8 * f.asm_regs.len() }
+    if ir_x64_asm_bound(f) {
+        loop index in stacked..<f.asm_regs.len() {
+            x64_load(^code, f.asm_regs[index], X64_RBP, 16 + 8 * (index - stacked))
         }
     } else {
-        loop index in 0..<leaf.regs.len() {
+        loop index in 0..<f.asm_regs.len() {
             if index < stacked { x64_push(^code, IR_X64_ARGUMENT_REGISTERS[index]) } else {
                 x64_load(^code, X64_RAX, X64_RBP, 16 + 8 * (index - stacked))
                 x64_push(^code, X64_RAX)
             }
         }
-        ^operand: leaf.regs.len() - 1
+        ^operand: f.asm_regs.len() - 1
         loop operand >= 0 {
-            x64_pop(^code, leaf.regs[operand])
+            x64_pop(^code, f.asm_regs[operand])
             operand -= 1
         }
     }
     x64_log(^code, X64EmitKind.Asm, -1, -1, -1)
     ^relocs: [X64Reloc]{}
-    simd_kind: ir_x64_simd_leaf_kind(f.key)
+    simd_kind: ir_x64_simd_leaf_kind(m.names.texts[Int{f.key.id}])
     if simd_kind >= 0 && tables.simd >= 0 {
         exact: simd_kind == IR_REDUCE_COUNT_INTS || simd_kind == IR_REDUCE_COUNT_WIDENED
         built: if simd_kind == IR_REDUCE_SUM { x64_int_sum_leaf() } else { x64_count_leaf(ir_reduce_width(simd_kind), exact) }
@@ -5823,9 +5827,9 @@ ir_x64_asm_function: fn(m: IRModule, f: IRFunction, leaf: IRAsmLeaf, row: Int, t
             relocs.push(x64_reloc_data(leaf_start + site, tables.simd))
         }
     } else {
-        loop byte in leaf.code { code.bytes.push(byte) }
+        loop byte in f.asm_code { code.bytes.push(byte) }
     }
-    if leaf.result > 0 { x64_mov_rr(^code, X64_RAX, leaf.result) }
+    if f.asm_result > 0 { x64_mov_rr(^code, X64_RAX, f.asm_result) }
     x64_pop(^code, X64_RBP)
     ret_at: code.bytes.len()
     x64_ret(^code)
@@ -5838,7 +5842,7 @@ ir_x64_asm_function: fn(m: IRModule, f: IRFunction, leaf: IRAsmLeaf, row: Int, t
         lines.push(X64LineRow{at: 0, line: f.line})
         lines.push(X64LineRow{at: body, line: f.line})
     }
-    name: if f.symbol != "" { f.symbol } else if f.key != "" { f.key } else { f.name }
+    name: ir_name(m, if f.symbol.id != U32{0} { f.symbol } else if f.key.id != U32{0} { f.key } else { f.name })
     log: ir_x64_log_text(m, f, code)
     IRX64FunctionResult{
         function: X64CompiledFunction{id: X64FunctionID{value: row}, name: name, code: code.bytes.move(), relocs: relocs.move(), align: X64_FUNCTION_ALIGN},
@@ -5850,10 +5854,11 @@ ir_x64_asm_function: fn(m: IRModule, f: IRFunction, leaf: IRAsmLeaf, row: Int, t
     }
 }
 
-// Whether `leaf`'s operand registers are the argument registers in order,
-// any operand past them in a register that is no argument register.
-ir_x64_asm_bound: fn(leaf: IRAsmLeaf) -> Bool {
-    loop (index, reg) in leaf.regs {
+// Whether the asm function `leaf`'s operand registers are the argument
+// registers in order, any operand past them in a register that is no
+// argument register.
+ir_x64_asm_bound: fn(leaf: IRFunction) -> Bool {
+    loop (index, reg) in leaf.asm_regs {
         if index < IR_X64_ARGUMENT_REGISTERS.len() {
             if reg != IR_X64_ARGUMENT_REGISTERS[index] { return false }
         } else {
@@ -6359,7 +6364,7 @@ ir_x64_compile_body: fn(m: IRModule, f: IRFunction, tables: IRX64FunctionTables,
     positions.push(e.code.bytes.len())
     if e.sunk_site >= 0 { ir_x64_patch(^e, e.sunk_site, e.code.bytes.len()) }
     if e.open.len() > 0 {
-        e.errors.push("{f.name}: {e.open.len()} structured constructs are never closed")
+        e.errors.push("{e.open.len()} structured constructs are never closed")
     }
 
     // The one epilogue. A return leaves edx 0 (no stop) for its caller's
@@ -6597,9 +6602,13 @@ ir_x64_compile_body: fn(m: IRModule, f: IRFunction, tables: IRX64FunctionTables,
     // ICE (exit 101).
     stack: 16 + 8 * al.saved.len() + al.frame_bytes + e.below
     if f.frame_bound >= 0 && stack > f.frame_bound {
-        e.errors.push("{f.name}: a frame of {stack} bytes is over sema's frame bound of {f.frame_bound} bytes")
+        e.errors.push("a frame of {stack} bytes is over sema's frame bound of {f.frame_bound} bytes")
     }
-    name: if f.symbol != "" { f.symbol } else if f.key != "" { f.key } else { f.name }
+    if e.errors.len() > 0 {
+        label: ir_name(m, f.name)
+        loop k in 0..<e.errors.len() { e.errors[k] = "{label}: {e.errors[k]}" }
+    }
+    name: ir_name(m, if f.symbol.id != U32{0} { f.symbol } else if f.key.id != U32{0} { f.key } else { f.name })
     log: if logged { ir_x64_log_text(m, f, e.code) } else { [String]{} }
     if checked { ir_timing_x64_check(m, f, e.code.log, ^e.errors) }
     IRX64FunctionResult{
@@ -6618,7 +6627,7 @@ ir_x64_compile_body: fn(m: IRModule, f: IRFunction, tables: IRX64FunctionTables,
 #Test("A frame over sema's frame bound is a selection error") {
     ^m: ir_module_new()
     word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
-    ^f: ir_function_new("twice", "test:frame.jet.twice", "", "frame.jet", 1)
+    ^f: ir_function_new(^m, "twice", "test:frame.jet.twice", "", "frame.jet", 1)
     x: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "x"), 1)
     f.result = word
     sum: ir_slot(^f, word, IRSlotKind.Temp, -1, 0)
@@ -6642,7 +6651,7 @@ ir_x64_compile_body: fn(m: IRModule, f: IRFunction, tables: IRX64FunctionTables,
 #Test("A body with a stack check compares rsp with the thread's limit first and grows onto a segment") {
     ^m: ir_module_new()
     word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
-    ^f: ir_function_new("twice", "test:grow.jet.twice", "", "grow.jet", 1)
+    ^f: ir_function_new(^m, "twice", "test:grow.jet.twice", "", "grow.jet", 1)
     x: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "x"), 1)
     f.result = word
     sum: ir_slot(^f, word, IRSlotKind.Temp, -1, 0)
@@ -6671,7 +6680,7 @@ ir_x64_compile_body: fn(m: IRModule, f: IRFunction, tables: IRX64FunctionTables,
 #Test("An element address folds into the Load that reads it") {
     ^m: ir_module_new()
     word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
-    ^f: ir_function_new("load", "test:index.jet.load", "", "index.jet", 1)
+    ^f: ir_function_new(^m, "load", "test:index.jet.load", "", "index.jet", 1)
     data: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "data"), 1)
     i: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "i"), 1)
     f.result = word
@@ -6719,7 +6728,7 @@ ir_x64_compile_body: fn(m: IRModule, f: IRFunction, tables: IRX64FunctionTables,
     ^m: ir_module_new()
     word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
     pointer_row: ir_pointer_row(^m)
-    ^f: ir_function_new("load", "test:step.jet.load", "", "step.jet", 1)
+    ^f: ir_function_new(^m, "load", "test:step.jet.load", "", "step.jet", 1)
     data: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "data"), 1)
     i: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "i"), 1)
     f.result = word
@@ -6768,7 +6777,7 @@ ir_x64_compile_body: fn(m: IRModule, f: IRFunction, tables: IRX64FunctionTables,
 #Test("A constant offset folds into the displacement of the Load that reads it") {
     ^m: ir_module_new()
     word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
-    ^f: ir_function_new("load", "test:offset.jet.load", "", "offset.jet", 1)
+    ^f: ir_function_new(^m, "load", "test:offset.jet.load", "", "offset.jet", 1)
     data: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "data"), 1)
     f.result = word
     sixteen: ir_slot(^f, word, IRSlotKind.Temp, -1, 0)
@@ -6814,7 +6823,7 @@ ir_x64_compile_body: fn(m: IRModule, f: IRFunction, tables: IRX64FunctionTables,
     factors: [Int]{24, 3}
     loop signed in signs {
         word: ir_type_row(^m, Type.IntN{signed: signed, bits: 64}) ?? panic("no 64-bit row")
-        ^f: ir_function_new("scale", "test:scale.jet.scale{signed}", "", "scale.jet", 1)
+        ^f: ir_function_new(^m, "scale", "test:scale.jet.scale{signed}", "", "scale.jet", 1)
         x: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "x"), 1)
         f.result = word
         three: ir_slot(^f, word, IRSlotKind.Temp, -1, 0)
@@ -6859,7 +6868,7 @@ ir_x64_compile_body: fn(m: IRModule, f: IRFunction, tables: IRX64FunctionTables,
     i8_row: ir_type_row(^m, Type.IntN{signed: true, bits: 8}) ?? panic("no I8 row")
     u64_row: ir_type_row(^m, Type.IntN{signed: false, bits: 64}) ?? panic("no U64 row")
     // Case 1: U8 << I8 -> count is signed (rdx = 0)
-    ^f_signed_count: ir_function_new("shl_u8_i8", "test:shift.jet.shl_u8_i8", "", "shift.jet", 1)
+    ^f_signed_count: ir_function_new(^m, "shl_u8_i8", "test:shift.jet.shl_u8_i8", "", "shift.jet", 1)
     v1: ir_slot(^f_signed_count, u8_row, IRSlotKind.Param, ir_intern_name(^m, "v"), 1)
     c1: ir_slot(^f_signed_count, i8_row, IRSlotKind.Param, ir_intern_name(^m, "c"), 1)
     f_signed_count.result = u8_row
@@ -6868,7 +6877,7 @@ ir_x64_compile_body: fn(m: IRModule, f: IRFunction, tables: IRX64FunctionTables,
     ^_: ir_emit(^f_signed_count, IROp.Return, -1, r1, -1, -1, 2)
     m.functions.push(f_signed_count)
     // Case 2: I8 << U64 -> count is unsigned (rdx = 1)
-    ^f_unsigned_count: ir_function_new("shl_i8_u64", "test:shift.jet.shl_i8_u64", "", "shift.jet", 1)
+    ^f_unsigned_count: ir_function_new(^m, "shl_i8_u64", "test:shift.jet.shl_i8_u64", "", "shift.jet", 1)
     v2: ir_slot(^f_unsigned_count, i8_row, IRSlotKind.Param, ir_intern_name(^m, "v"), 1)
     c2: ir_slot(^f_unsigned_count, u64_row, IRSlotKind.Param, ir_intern_name(^m, "c"), 1)
     f_unsigned_count.result = i8_row
@@ -6937,7 +6946,7 @@ ir_x64_compile_body: fn(m: IRModule, f: IRFunction, tables: IRX64FunctionTables,
     ^m: ir_module_new()
     word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
     byte: ir_scalar_type_row(^m, Type.IntN{signed: false, bits: 8})
-    ^f: ir_function_new("store", "test:store.jet.store", "", "store.jet", 1)
+    ^f: ir_function_new(^m, "store", "test:store.jet.store", "", "store.jet", 1)
     data: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "data"), 1)
     f.result = word
     zero: ir_slot(^f, byte, IRSlotKind.Temp, -1, 0)
@@ -7005,7 +7014,7 @@ ir_x64_code_find: fn(code: [U8], want: [U8], from: Int) -> Int {
     ^m: ir_module_new()
     word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
     half: ir_scalar_type_row(^m, Type.IntN{signed: false, bits: 16})
-    ^f: ir_function_new("stream", "test:stream.jet.stream", "", "stream.jet", 1)
+    ^f: ir_function_new(^m, "stream", "test:stream.jet.stream", "", "stream.jet", 1)
     data: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "data"), 1)
     value: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "value"), 1)
     f.result = word
@@ -7031,11 +7040,23 @@ ir_x64_code_find: fn(code: [U8], want: [U8], from: Int) -> Int {
     assert(fence > movnti && fence < ir_x64_code_find(code, [U8]{0xc3}, fence))
 }
 
-// The leaf of `source` assembled for operands `names`.
-ir_x64_test_leaf: fn(source: String, names: [String], returns: Bool) -> IRAsmLeaf {
+// Makes `f` the asm leaf of `source` assembled for operands `names`.
+ir_x64_test_leaf: fn(f: ^IRFunction, source: String, names: [String], returns: Bool) {
     assembled: x64_assemble_template(source, names, returns, false)
     assert(assembled.error == None)
-    IRAsmLeaf{code: assembled.code, regs: assembled.regs, result: assembled.result, quiet: assembled.quiet}
+    f.asm = true
+    f.asm_code = assembled.code
+    f.asm_regs = assembled.regs
+    f.asm_result = assembled.result
+    f.asm_quiet = assembled.quiet
+}
+
+// A lone asm leaf of `source` assembled for operands `names`.
+ir_x64_test_template: fn(source: String, names: [String], returns: Bool) -> IRFunction {
+    ^m: ir_module_new()
+    ^f: ir_function_new(^m, "leaf", "test:leaf.jet.leaf#asm", "leaf__asm", "leaf.jet", 1)
+    ir_x64_test_leaf(^f, source, names, returns)
+    f
 }
 
 // The OS layer's byte and word access templates are each exactly one access
@@ -7044,18 +7065,18 @@ ir_x64_test_leaf: fn(source: String, names: [String], returns: Bool) -> IRAsmLea
 #Test("A template that is exactly one byte or word access is emitted as that access") {
     pair: [String]{"address", "value"}
     one: [String]{"address"}
-    assert(ir_x64_asm_store_size(ir_x64_test_leaf("mov rax, {{value}}\nmov byte ptr [{{address}}], al", pair, false)) == 1)
-    assert(ir_x64_asm_store_size(ir_x64_test_leaf("mov qword ptr [{{address}}], {{value}}", pair, false)) == 8)
-    assert(ir_x64_asm_store_size(ir_x64_test_leaf("mov qword ptr [{{address}}+8], {{value}}", pair, false)) == 0)
-    assert(ir_x64_asm_load_size(ir_x64_test_leaf("movzx rax, byte ptr [{{address}}] ; -> return", one, true)) == 1)
-    assert(ir_x64_asm_load_size(ir_x64_test_leaf("mov rax, qword ptr [{{address}}] ; -> return", one, true)) == 8)
-    assert(ir_x64_asm_load_size(ir_x64_test_leaf("mov rax, qword ptr [{{address}}+8] ; -> return", one, true)) == 0)
+    assert(ir_x64_asm_store_size(ir_x64_test_template("mov rax, {{value}}\nmov byte ptr [{{address}}], al", pair, false)) == 1)
+    assert(ir_x64_asm_store_size(ir_x64_test_template("mov qword ptr [{{address}}], {{value}}", pair, false)) == 8)
+    assert(ir_x64_asm_store_size(ir_x64_test_template("mov qword ptr [{{address}}+8], {{value}}", pair, false)) == 0)
+    assert(ir_x64_asm_load_size(ir_x64_test_template("movzx rax, byte ptr [{{address}}] ; -> return", one, true)) == 1)
+    assert(ir_x64_asm_load_size(ir_x64_test_template("mov rax, qword ptr [{{address}}] ; -> return", one, true)) == 8)
+    assert(ir_x64_asm_load_size(ir_x64_test_template("mov rax, qword ptr [{{address}}+8] ; -> return", one, true)) == 0)
 }
 
 // The bytes one SHA-256 leaf template line assembles to, its operands bound
 // as the leaf binds them.
 ir_x64_test_sha_line: fn(line: String) -> [U8] {
-    ir_x64_test_leaf(line, [String]{"state", "data", "table"}, false).code
+    ir_x64_test_template(line, [String]{"state", "data", "table"}, false).asm_code
 }
 
 // The SHA-256, AES and GHASH leaves' SSE, SSSE3, SSE4.1, SHA, AES-NI and
@@ -7144,7 +7165,7 @@ ir_x64_test_sha_line: fn(line: String) -> [U8] {
     ^m: ir_module_new()
     word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
     truth: ir_scalar_type_row(^m, Type.Bool)
-    ^f: ir_function_new("count", "test:head.jet.count", "", "head.jet", 1)
+    ^f: ir_function_new(^m, "count", "test:head.jet.count", "", "head.jet", 1)
     n: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
     f.result = word
     i: ir_slot(^f, word, IRSlotKind.Local, ir_intern_name(^m, "i"), 2)
@@ -7181,7 +7202,7 @@ ir_x64_test_sha_line: fn(line: String) -> [U8] {
         ^m: ir_module_new()
         word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
         truth: ir_scalar_type_row(^m, Type.Bool)
-        ^f: ir_function_new("step", "test:select.jet.step", "", "select.jet", 1)
+        ^f: ir_function_new(^m, "step", "test:select.jet.step", "", "select.jet", 1)
         x: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "x"), 1)
         f.result = word
         y: ir_slot(^f, word, IRSlotKind.Local, ir_intern_name(^m, "y"), 2)
@@ -7238,7 +7259,7 @@ ir_x64_test_sha_line: fn(line: String) -> [U8] {
     ^m: ir_module_new()
     word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
     truth: ir_scalar_type_row(^m, Type.Bool)
-    ^f: ir_function_new("collatz_step", "test:select.jet.collatz_step", "", "select.jet", 1)
+    ^f: ir_function_new(^m, "collatz_step", "test:select.jet.collatz_step", "", "select.jet", 1)
     n: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
     f.result = word
     two: ir_slot(^f, word, IRSlotKind.Temp, -1, 0)
@@ -7272,7 +7293,7 @@ ir_x64_test_sha_line: fn(line: String) -> [U8] {
     ^m: ir_module_new()
     word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
     truth: ir_scalar_type_row(^m, Type.Bool)
-    ^f: ir_function_new("pad8", "test:select.jet.pad8", "", "select.jet", 1)
+    ^f: ir_function_new(^m, "pad8", "test:select.jet.pad8", "", "select.jet", 1)
     n: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
     f.result = word
     eight: ir_slot(^f, word, IRSlotKind.Temp, -1, 0)
@@ -7362,7 +7383,7 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
     loop calls in [false, true] {
         ^m: ir_module_new()
         float: ir_scalar_type_row(^m, Type.Float)
-        ^f: ir_function_new("fused", "test:fma.jet.fused", "", "fma.jet", 1)
+        ^f: ir_function_new(^m, "fused", "test:fma.jet.fused", "", "fma.jet", 1)
         a: ir_slot(^f, float, IRSlotKind.Param, ir_intern_name(^m, "a"), 1)
         b: ir_slot(^f, float, IRSlotKind.Param, ir_intern_name(^m, "b"), 1)
         c: ir_slot(^f, float, IRSlotKind.Param, ir_intern_name(^m, "c"), 1)
@@ -7422,7 +7443,7 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
     text: ir_scalar_type_row(^m, Type.String)
     word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
     symbol: "jet_int_checked_widen"
-    ^f: ir_function_new("conv", "test:bits.jet.conv", "", "bits.jet", 1)
+    ^f: ir_function_new(^m, "conv", "test:bits.jet.conv", "", "bits.jet", 1)
     x: ir_slot(^f, int_row, IRSlotKind.Param, ir_intern_name(^m, "x"), 1)
     f.result = float
     result: ir_slot(^f, f.result, IRSlotKind.Temp, -1, 0)
@@ -7463,7 +7484,7 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
     ^m: ir_module_new()
     word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
     truth: ir_scalar_type_row(^m, Type.Bool)
-    ^f: ir_function_new("early", "test:wrap.jet.early", "", "wrap.jet", 1)
+    ^f: ir_function_new(^m, "early", "test:wrap.jet.early", "", "wrap.jet", 1)
     data: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "data"), 1)
     f.result = word
     value: ir_slot(^f, word, IRSlotKind.Temp, -1, 0)
@@ -7545,7 +7566,7 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
 #Test("A leaf keeps its values in caller-saved registers") {
     ^m: ir_module_new()
     word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
-    ^f: ir_function_new("square", "test:leaf.jet.square", "", "leaf.jet", 1)
+    ^f: ir_function_new(^m, "square", "test:leaf.jet.square", "", "leaf.jet", 1)
     x: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "x"), 1)
     f.result = word
     one: ir_slot(^f, word, IRSlotKind.Temp, -1, 0)
@@ -7573,7 +7594,7 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
     ^m: ir_module_new()
     word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
     flag: ir_scalar_type_row(^m, Type.Bool)
-    ^f: ir_function_new("atomics", "test:atomics.jet.atomics", "", "atomics.jet", 1)
+    ^f: ir_function_new(^m, "atomics", "test:atomics.jet.atomics", "", "atomics.jet", 1)
     place: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "place"), 1)
     delta: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "delta"), 1)
     f.result = flag
@@ -7632,7 +7653,7 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
     ^m: ir_module_new()
     word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
     truth: ir_scalar_type_row(^m, Type.Bool)
-    ^f: ir_function_new("claim", "test:atomics.jet.claim", "", "atomics.jet", 1)
+    ^f: ir_function_new(^m, "claim", "test:atomics.jet.claim", "", "atomics.jet", 1)
     place: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "place"), 1)
     seen: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "seen"), 1)
     next: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "next"), 1)
@@ -7671,20 +7692,20 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
     assert(!x64_assemble_template("call {{target}}", [String]{"target"}, false, false).quiet)
     ^m: ir_module_new()
     word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
-    ^tls: ir_function_new("tls", "test:quiet.jet.tls#asm", "tls__asm", "quiet.jet", 1)
+    ^tls: ir_function_new(^m, "tls", "test:quiet.jet.tls#asm", "tls__asm", "quiet.jet", 1)
     tls.result = word
-    tls.asm = Val(ir_x64_test_leaf("mov rax, qword ptr gs:[0] ; -> return", [String]{}, true))
+    ir_x64_test_leaf(^tls, "mov rax, qword ptr gs:[0] ; -> return", [String]{}, true)
     m.functions.push(tls)
-    ^load: ir_function_new("load", "test:quiet.jet.load#asm", "load__asm", "quiet.jet", 2)
+    ^load: ir_function_new(^m, "load", "test:quiet.jet.load#asm", "load__asm", "quiet.jet", 2)
     ^_: ir_slot(^load, word, IRSlotKind.Param, ir_intern_name(^m, "address"), 2)
     load.result = word
-    load.asm = Val(ir_x64_test_leaf("mov rax, qword ptr [{{address}}] ; -> return", [String]{"address"}, true))
+    ir_x64_test_leaf(^load, "mov rax, qword ptr [{{address}}] ; -> return", [String]{"address"}, true)
     m.functions.push(load)
-    ^slow: ir_function_new("slow", "test:quiet.jet.slow", "", "quiet.jet", 3)
+    ^slow: ir_function_new(^m, "slow", "test:quiet.jet.slow", "", "quiet.jet", 3)
     ^_: ir_slot(^slow, word, IRSlotKind.Param, ir_intern_name(^m, "word"), 3)
     ^_: ir_emit(^slow, IROp.Return, -1, -1, -1, -1, 3)
     m.functions.push(slow)
-    ^f: ir_function_new("release", "test:quiet.jet.release", "", "quiet.jet", 4)
+    ^f: ir_function_new(^m, "release", "test:quiet.jet.release", "", "quiet.jet", 4)
     pointer: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "pointer"), 4)
     base: ir_slot(^f, word, IRSlotKind.Temp, -1, 0)
     row: ir_slot(^f, word, IRSlotKind.Temp, -1, 0)
@@ -7722,7 +7743,7 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
 #Test("A small leaf keeps its values in rsi and rdi too") {
     ^m: ir_module_new()
     word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
-    ^spill: ir_function_new("spill", "test:open.jet.spill", "", "open.jet", 1)
+    ^spill: ir_function_new(^m, "spill", "test:open.jet.spill", "", "open.jet", 1)
     x: ir_slot(^spill, word, IRSlotKind.Param, ir_intern_name(^m, "x"), 1)
     spill.result = word
     doubled: ir_slot(^spill, word, IRSlotKind.Temp, -1, 0)
@@ -7748,12 +7769,12 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
     }
     assert(wide)
 
-    ^slow: ir_function_new("slow", "test:open.jet.slow", "", "open.jet", 3)
+    ^slow: ir_function_new(^m, "slow", "test:open.jet.slow", "", "open.jet", 3)
     ^_: ir_slot(^slow, word, IRSlotKind.Param, ir_intern_name(^m, "first"), 3)
     ^_: ir_slot(^slow, word, IRSlotKind.Param, ir_intern_name(^m, "second"), 3)
     ^_: ir_emit(^slow, IROp.Return, -1, -1, -1, -1, 3)
     m.functions.push(slow)
-    ^pass: ir_function_new("pass", "test:open.jet.pass", "", "open.jet", 4)
+    ^pass: ir_function_new(^m, "pass", "test:open.jet.pass", "", "open.jet", 4)
     y: ir_slot(^pass, word, IRSlotKind.Param, ir_intern_name(^m, "y"), 4)
     a: ir_slot(^pass, word, IRSlotKind.Temp, -1, 0)
     b: ir_slot(^pass, word, IRSlotKind.Temp, -1, 0)
@@ -7792,13 +7813,13 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
 #Test("A tail call moves a source passed twice aside once") {
     ^m: ir_module_new()
     word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
-    ^slow: ir_function_new("slow", "test:twice.jet.slow", "", "twice.jet", 1)
+    ^slow: ir_function_new(^m, "slow", "test:twice.jet.slow", "", "twice.jet", 1)
     loop name in ([String]{"first", "second", "third", "fourth"}) {
         ^_: ir_slot(^slow, word, IRSlotKind.Param, ir_intern_name(^m, name), 1)
     }
     ^_: ir_emit(^slow, IROp.Return, -1, -1, -1, -1, 1)
     m.functions.push(slow)
-    ^f: ir_function_new("twice", "test:twice.jet.twice", "", "twice.jet", 2)
+    ^f: ir_function_new(^m, "twice", "test:twice.jet.twice", "", "twice.jet", 2)
     y: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "y"), 2)
     a: ir_slot(^f, word, IRSlotKind.Temp, -1, 0)
     b: ir_slot(^f, word, IRSlotKind.Temp, -1, 0)
@@ -7836,7 +7857,7 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
     loop op in ([IROp]{IROp.Add, IROp.Mul}) {
         ^m: ir_module_new()
         word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
-        ^f: ir_function_new("sum", "test:sum.jet.sum", "", "sum.jet", 1)
+        ^f: ir_function_new(^m, "sum", "test:sum.jet.sum", "", "sum.jet", 1)
         x: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "x"), 1)
         f.result = word
         a: ir_slot(^f, word, IRSlotKind.Temp, -1, 0)
@@ -7877,7 +7898,7 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
 #Test("Values live across exact Int routes take r8 and r9") {
     ^m: ir_module_new()
     int_row: ir_scalar_type_row(^m, Type.Int)
-    ^f: ir_function_new("spread", "test:spread.jet.spread", "", "spread.jet", 1)
+    ^f: ir_function_new(^m, "spread", "test:spread.jet.spread", "", "spread.jet", 1)
     n: ir_slot(^f, int_row, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
     f.result = int_row
     ^parts: [Int]{}
@@ -7935,7 +7956,7 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
 #Test("A big-integer constant is a static exact Int") {
     ^m: ir_module_new()
     int_row: ir_scalar_type_row(^m, Type.Int)
-    ^f: ir_function_new("big", "test:big.jet.big", "", "big.jet", 1)
+    ^f: ir_function_new(^m, "big", "test:big.jet.big", "", "big.jet", 1)
     f.result = int_row
     texts: [String]{"-123456789012345678901234567890", "4611686018427387904", "4611686018427387903", "-4611686018427387904", "-4611686018427387905"}
     loop text in texts {
@@ -7974,7 +7995,7 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
 #Test("A module carries only the numeric stop texts its code can name") {
     ^plain: ir_module_new()
     int_row: ir_scalar_type_row(^plain, Type.Int)
-    ^sum: ir_function_new("sum", "test:stop.jet.sum", "", "stop.jet", 1)
+    ^sum: ir_function_new(^plain, "sum", "test:stop.jet.sum", "", "stop.jet", 1)
     a: ir_slot(^sum, int_row, IRSlotKind.Param, ir_intern_name(^plain, "a"), 1)
     b: ir_slot(^sum, int_row, IRSlotKind.Param, ir_intern_name(^plain, "b"), 1)
     sum.result = int_row
@@ -7989,7 +8010,7 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
     }
     ^fixed: ir_module_new()
     word: ir_scalar_type_row(^fixed, Type.IntN{signed: true, bits: 64})
-    ^quotient: ir_function_new("quotient", "test:stop.jet.quotient", "", "stop.jet", 1)
+    ^quotient: ir_function_new(^fixed, "quotient", "test:stop.jet.quotient", "", "stop.jet", 1)
     x: ir_slot(^quotient, word, IRSlotKind.Param, ir_intern_name(^fixed, "x"), 1)
     y: ir_slot(^quotient, word, IRSlotKind.Param, ir_intern_name(^fixed, "y"), 1)
     quotient.result = word
@@ -8015,7 +8036,7 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
         flag: ir_scalar_type_row(^m, Type.Bool)
         route: ir_intern_name(^m, "jet_int_owned_to_i64")
         poll: ir_stop_poll(^m, key)
-        ^f: ir_function_new("at", "test:route.jet.at", "", "route.jet", 1)
+        ^f: ir_function_new(^m, "at", "test:route.jet.at", "", "route.jet", 1)
         x: ir_slot(^f, int_row, IRSlotKind.Param, ir_intern_name(^m, "x"), 1)
         f.result = word
         w: ir_slot(^f, word, IRSlotKind.Temp, -1, 0)
@@ -8061,12 +8082,12 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
             flag: ir_scalar_type_row(^m, Type.Bool)
             word: ir_word_row(^m)
             poll: ir_stop_poll(^m, key)
-            ^g: ir_function_new("g", "test:turn.jet.g", "", "turn.jet", 1)
+            ^g: ir_function_new(^m, "g", "test:turn.jet.g", "", "turn.jet", 1)
             n: ir_slot(^g, int_row, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
             g.result = int_row
             ^_: ir_emit(^g, IROp.Return, -1, n, -1, -1, 1)
             m.functions.push(g)
-            ^f: ir_function_new("f", "test:turn.jet.f", "", "turn.jet", 2)
+            ^f: ir_function_new(^m, "f", "test:turn.jet.f", "", "turn.jet", 2)
             x: ir_slot(^f, int_row, IRSlotKind.Param, ir_intern_name(^m, "x"), 2)
             code: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "code"), 2)
             f.result = int_row
@@ -8120,12 +8141,12 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
         int_row: ir_scalar_type_row(^m, Type.Int)
         flag: ir_scalar_type_row(^m, Type.Bool)
         poll: ir_stop_poll(^m, IR_STOP_POLL_KEY)
-        ^g: ir_function_new("g", "test:cycle.jet.g", "", "cycle.jet", 1)
+        ^g: ir_function_new(^m, "g", "test:cycle.jet.g", "", "cycle.jet", 1)
         n: ir_slot(^g, int_row, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
         g.result = int_row
         ^_: ir_emit(^g, IROp.Return, -1, n, -1, -1, 1)
         m.functions.push(g)
-        ^f: ir_function_new("f", "test:cycle.jet.f", "", "cycle.jet", 2)
+        ^f: ir_function_new(^m, "f", "test:cycle.jet.f", "", "cycle.jet", 2)
         f.stack_check = cycle
         x: ir_slot(^f, int_row, IRSlotKind.Param, ir_intern_name(^m, "x"), 2)
         f.result = int_row
@@ -8173,7 +8194,7 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
     loop key in ([String]{IR_STOP_POLL_KEY, IR_STOP_TRAP_KEY, IR_STOP_TURN_KEY}) {
         ^m: ir_module_new()
         row: ir_stop_poll(^m, key)
-        code: ir_x64_stop_poll(m.functions[row], row).function.code
+        code: ir_x64_stop_poll(m, m.functions[row], row).function.code
         bits: if key == IR_STOP_TURN_KEY { U8{7} } else { U8{3} }
         tested: [U8]{0x48, 0xf7, 0x40, 0x18, bits, 0, 0, 0}
         ^found: false
@@ -8205,7 +8226,7 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
         word: ir_word_row(^m)
         enter: ir_intern_name(^m, "jet_rt_cleanup_enter")
         leave: ir_intern_name(^m, "jet_rt_cleanup_leave")
-        ^f: ir_function_new("f", "test:share.jet.f", "", "share.jet", 2)
+        ^f: ir_function_new(^m, "f", "test:share.jet.f", "", "share.jet", 2)
         p: ir_slot(^f, float, IRSlotKind.Param, ir_intern_name(^m, "p"), 1)
         c: ir_slot(^f, flag, IRSlotKind.Param, ir_intern_name(^m, "c"), 1)
         f.result = float
@@ -8263,7 +8284,7 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
         enter: ir_intern_name(^m, "jet_rt_cleanup_enter")
         leave: ir_intern_name(^m, "jet_rt_cleanup_leave")
         closing: ir_intern_name(^m, "jet_rt_close")
-        ^f: ir_function_new("f", "test:lines.jet.f", "", "lines.jet", 2)
+        ^f: ir_function_new(^m, "f", "test:lines.jet.f", "", "lines.jet", 2)
         c: ir_slot(^f, flag, IRSlotKind.Param, ir_intern_name(^m, "c"), 1)
         ^pads: [IRX64Pad]{}
         loop edge in 0..<2 {
@@ -8295,7 +8316,7 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
         m.alloc_types = checked
         word: ir_word_row(^m)
         typed: ir_list_alloc_row(^m, ir_program_standalone(), word)
-        ^f: ir_function_new("grab", "test:alloc.jet.grab", "", "alloc.jet", 1)
+        ^f: ir_function_new(^m, "grab", "test:alloc.jet.grab", "", "alloc.jet", 1)
         n: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
         f.result = word
         block: ir_slot(^f, typed, IRSlotKind.Temp, -1, 0)
@@ -8330,13 +8351,13 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
 #Test("A call site keeps its arguments and a parameter past its range is its entry value") {
     ^m: ir_module_new()
     word: ir_word_row(^m)
-    ^report: ir_function_new("report", "test:entry.jet.report", "", "entry.jet", 1)
+    ^report: ir_function_new(^m, "report", "test:entry.jet.report", "", "entry.jet", 1)
     first: ir_slot(^report, word, IRSlotKind.Param, ir_intern_name(^m, "first"), 1)
     ^_: ir_slot(^report, word, IRSlotKind.Param, ir_intern_name(^m, "second"), 1)
     report.result = word
     ^_: ir_emit(^report, IROp.Return, -1, first, -1, -1, 1)
     m.functions.push(report)
-    ^f: ir_function_new("check", "test:entry.jet.check", "", "entry.jet", 2)
+    ^f: ir_function_new(^m, "check", "test:entry.jet.check", "", "entry.jet", 2)
     n: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "n"), 2)
     f.result = word
     three: ir_slot(^f, word, IRSlotKind.Temp, -1, 0)
@@ -8380,13 +8401,13 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
 #Test("A call's line and column are a call row, and a call keeping no argument has no call site") {
     ^m: ir_module_new()
     word: ir_word_row(^m)
-    ^ping: ir_function_new("ping", "test:rows.jet.ping", "", "rows.jet", 1)
+    ^ping: ir_function_new(^m, "ping", "test:rows.jet.ping", "", "rows.jet", 1)
     ping.result = word
     zero: ir_slot(^ping, word, IRSlotKind.Temp, -1, 0)
     ^_: ir_emit(^ping, IROp.Const, zero, 0, -1, -1, 1)
     ^_: ir_emit(^ping, IROp.Return, -1, zero, -1, -1, 1)
     m.functions.push(ping)
-    ^f: ir_function_new("run", "test:rows.jet.run", "", "rows.jet", 2)
+    ^f: ir_function_new(^m, "run", "test:rows.jet.run", "", "rows.jet", 2)
     f.result = word
     result: ir_slot(^f, word, IRSlotKind.Temp, -1, 0)
     none: ir_args(^f, [Int]{})
@@ -8417,8 +8438,8 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
     ^m: ir_module_new()
     word: ir_word_row(^m)
     pair_tid: ir_module_intern_tid(^m, Type.Named{name: "Pair"})
-    pair: ir_intern_type(^m, "Pair", IRType{ty: pair_tid, kind: IRTypeKind.Aggregate, size: 16, align: 8, class: IRClass.Pointer, signed: false, bits: 64, drop: ""})
-    ^f: ir_function_new("second", "test:entry.jet.second", "", "entry.jet", 1)
+    pair: ir_intern_type(^m, "Pair", IRType{ty: pair_tid, kind: IRTypeKind.Aggregate, size: 16, align: 8, class: IRClass.Pointer, signed: false, bits: 64, drop: name_empty()})
+    ^f: ir_function_new(^m, "second", "test:entry.jet.second", "", "entry.jet", 1)
     ^_: ir_slot(^f, pair, IRSlotKind.Param, ir_intern_name(^m, "pair"), 1)
     n: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
     f.result = word
@@ -8442,7 +8463,7 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
     ^m: ir_module_new()
     word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
     truth: ir_scalar_type_row(^m, Type.Bool)
-    ^f: ir_function_new("count", "test:split.jet.count", "", "split.jet", 1)
+    ^f: ir_function_new(^m, "count", "test:split.jet.count", "", "split.jet", 1)
     n: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
     f.result = word
     total: ir_slot(^f, word, IRSlotKind.Local, ir_intern_name(^m, "total"), 2)
@@ -8497,7 +8518,7 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
 #Test("A named slot folded into another is located in that slot's place") {
     ^m: ir_module_new()
     word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
-    ^f: ir_function_new("twice", "test:fold.jet.twice", "", "fold.jet", 1)
+    ^f: ir_function_new(^m, "twice", "test:fold.jet.twice", "", "fold.jet", 1)
     n: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
     f.result = word
     k: ir_slot(^f, word, IRSlotKind.Local, ir_intern_name(^m, "k"), 2)
@@ -8529,7 +8550,7 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
 #Test("A named slot that never lives has no location") {
     ^m: ir_module_new()
     word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
-    ^f: ir_function_new("keep", "test:dead.jet.keep", "", "dead.jet", 1)
+    ^f: ir_function_new(^m, "keep", "test:dead.jet.keep", "", "dead.jet", 1)
     n: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
     f.result = word
     ^_: ir_slot(^f, word, IRSlotKind.Local, ir_intern_name(^m, "unused"), 2)
@@ -8549,8 +8570,9 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
     bool_row: ir_scalar_type_row(^m, Type.Bool)
     int_row: ir_scalar_type_row(^m, Type.Int)
     str_row: ir_scalar_type_row(^m, Type.String)
-    m.types[str_row].drop = "jet_rt_string_drop"
-    ^f: ir_function_new("spilled_free", "test:free.jet.spilled_free", "", "free.jet", 1)
+    string_drop: ir_name_of(^m, "jet_rt_string_drop")
+    m.types[str_row].drop = string_drop
+    ^f: ir_function_new(^m, "spilled_free", "test:free.jet.spilled_free", "", "free.jet", 1)
     p0: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "p0"), 1)
     p1: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "p1"), 1)
     p2: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "p2"), 1)
@@ -8633,7 +8655,7 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
             text: ir_scalar_type_row(^m, Type.String)
             word: ir_word_row(^m)
             poll: ir_stop_poll(^m, IR_STOP_POLL_KEY)
-            ^f: ir_function_new("plotted", "test:plot.jet.plotted", "", "plot.jet", 1)
+            ^f: ir_function_new(^m, "plotted", "test:plot.jet.plotted", "", "plot.jet", 1)
             total: ir_slot(^f, int_row, IRSlotKind.Param, ir_intern_name(^m, "total"), 1)
             modulus: ir_slot(^f, int_row, IRSlotKind.Param, ir_intern_name(^m, "modulus"), 1)
             name: ir_slot(^f, text, IRSlotKind.Temp, -1, 0)
@@ -8731,7 +8753,7 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
     flag: ir_scalar_type_row(^m, Type.Bool)
     text: ir_scalar_type_row(^m, Type.String)
     poll: ir_stop_poll(^m, IR_STOP_POLL_KEY)
-    ^f: ir_function_new("marked", "test:zone.jet.marked", "", "zone.jet", 1)
+    ^f: ir_function_new(^m, "marked", "test:zone.jet.marked", "", "zone.jet", 1)
     name: ir_slot(^f, text, IRSlotKind.Temp, -1, 0)
     ^_: ir_emit(^f, IROp.ConstText, name, ir_intern_text(^m, "marked"), -1, -1, 2)
     began: ir_slot(^f, int_row, IRSlotKind.Temp, -1, 0)
@@ -8777,7 +8799,7 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
         m.zone_table = listed
         int_row: ir_scalar_type_row(^m, Type.Int)
         text: ir_scalar_type_row(^m, Type.String)
-        ^f: ir_function_new("zoned", "test:zone.jet.zoned", "", "zone.jet", 1)
+        ^f: ir_function_new(^m, "zoned", "test:zone.jet.zoned", "", "zone.jet", 1)
         name: ir_slot(^f, text, IRSlotKind.Temp, -1, 0)
         ^_: ir_emit(^f, IROp.ConstText, name, ir_intern_text(^m, "zoned"), -1, -1, 2)
         began: ir_slot(^f, int_row, IRSlotKind.Temp, -1, 0)
@@ -8823,7 +8845,7 @@ ir_x64_test_stop_edge: fn(f: ^IRFunction, flag: Int, callee: Int, exit: IROp, li
     ^m: ir_module_new()
     int_row: ir_scalar_type_row(^m, Type.Int)
     word_row: ir_word_row(^m)
-    ^f: ir_function_new("dying_r8", "test:route.jet.dying_r8", "", "route.jet", 1)
+    ^f: ir_function_new(^m, "dying_r8", "test:route.jet.dying_r8", "", "route.jet", 1)
     ptr: ir_slot(^f, word_row, IRSlotKind.Param, ir_intern_name(^m, "ptr"), 1)
     a: ir_slot(^f, int_row, IRSlotKind.Param, ir_intern_name(^m, "a"), 1)
     b: ir_slot(^f, int_row, IRSlotKind.Param, ir_intern_name(^m, "b"), 1)
@@ -8857,7 +8879,7 @@ ir_x64_test_stop_edge: fn(f: ^IRFunction, flag: Int, callee: Int, exit: IROp, li
     ^m: ir_module_new()
     m.stop_points = true
     int_row: ir_scalar_type_row(^m, Type.Int)
-    ^f: ir_function_new("div2", "test:div2.jet.div2", "", "div2.jet", 1)
+    ^f: ir_function_new(^m, "div2", "test:div2.jet.div2", "", "div2.jet", 1)
     x: ir_slot(^f, int_row, IRSlotKind.Param, ir_intern_name(^m, "x"), 1)
     f.result = int_row
     two: ir_slot(^f, int_row, IRSlotKind.Temp, -1, 0)

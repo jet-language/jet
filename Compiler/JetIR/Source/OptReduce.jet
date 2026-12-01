@@ -93,7 +93,7 @@
 // the total is inline, so the Loop's one pass leaves by its exit test.
 use {
     jet_backend.[X64_INT_SUM_DECLINED, X64_R8, X64_RAX, X64_RCX, X64_RDI, X64_RDX, X64_RSI, x64_count_code, x64_fill_code, x64_int_sum_code]
-    jet_foundation.[CompilerThreads, compiler_take_rows, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition]
+    jet_foundation.[CompilerThreads, compiler_take_rows, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, name_empty]
 }
 
 // The leaves, as an IRReduceLoop's `kind`: the int sum; the counts of
@@ -335,7 +335,7 @@ ir_opt_reduce_add_leaves: fn(m: ^IRModule, functions: ^[IRFunction], leaves: [In
         }
         if kind < 0 { break }
         name: ir_reduce_leaf_name(kind)
-        ^f: ir_function_new(name, ir_reduce_key(kind), "jet_{name}__asm", "", 0)
+        ^f: ir_function_new(^m, name, ir_reduce_key(kind), "jet_{name}__asm", "", 0)
         fill: ir_reduce_is_fill(kind)
         ^names: [String]{"data", "first", "end", if fill { "value" } else { "total" }}
         ^regs: [Int]{X64_RDI, X64_RSI, X64_RDX, X64_RCX}
@@ -353,8 +353,11 @@ ir_opt_reduce_add_leaves: fn(m: ^IRModule, functions: ^[IRFunction], leaves: [In
             fill -> x64_fill_code(ir_reduce_width(kind), exact)
             else -> x64_count_code(ir_reduce_width(kind), exact)
         }
-        f.asm = Val(IRAsmLeaf{code: code, regs: regs, result: X64_RAX})
-        ir_function_bind(^m, ir_reduce_key(kind), functions.len())
+        f.asm = true
+        f.asm_code = code
+        f.asm_regs = regs
+        f.asm_result = X64_RAX
+        ir_function_bind_name(^m, f.key, functions.len())
         functions.push(f)
     }
 }
@@ -364,7 +367,7 @@ ir_opt_reduce_add_leaves: fn(m: ^IRModule, functions: ^[IRFunction], leaves: [In
 // has a Loop.
 ir_opt_reduce_loops: fn(m: IRModule, f: ^IRFunction, report: ^IROptReport) -> [IRReduceLoop] {
     ^taken: [IRReduceLoop]{}
-    if f.asm != None { return taken }
+    if f.asm { return taken }
     ^has_loop: false
     loop op in f.op {
         if op == .Loop {
@@ -403,10 +406,10 @@ ir_opt_reduce_loops: fn(m: IRModule, f: ^IRFunction, report: ^IROptReport) -> [I
         if found.reason == "" {
             taken.push(found.plan)
             report.reduced += 1
-            report.reductions.push("{what} reduction {f.name}: vectorized")
+            report.reductions.push("{what} reduction {ir_name(m, f.name)}: vectorized")
         } else if found.reason != "-" {
             report.reductions_declined += 1
-            report.reductions.push("{what} reduction {f.name}: declined ({found.reason})")
+            report.reductions.push("{what} reduction {ir_name(m, f.name)}: declined ({found.reason})")
         }
     }
     ir_reduce_collapse_versioned(^f, latest, ^taken)
@@ -592,8 +595,8 @@ ir_reduce_loop: fn(m: IRModule, f: IRFunction, at: Int, first: [Int], latest: [I
     // The Ifs of stop points (a stop or turn poll's call, then an If with no
     // Else on what it returned), whose bodies are left out too.
     ^polls: [Int]{}
-    poll: ir_keyed_function(m, IR_STOP_POLL_KEY) ?? ir_interned_name(m, IR_STOP_POLL_KEY) ?? -2
-    turn: ir_keyed_function(m, IR_STOP_TURN_KEY) ?? ir_interned_name(m, IR_STOP_TURN_KEY) ?? -2
+    poll: ir_keyed_function(m, IR_STOP_POLL_KEY) ?? -2
+    turn: ir_keyed_function(m, IR_STOP_TURN_KEY) ?? -2
     loop ^k: at + 1, k < end - 1 {
         if f.op[k] == .Loop { return ir_reduce_declined(IR_REDUCE_SUM, "-") }
         body.push(k)
@@ -935,7 +938,7 @@ ir_reduce_fill_update: fn(m: IRModule, f: IRFunction, at: Int, end: Int, body: [
     }
     ty_row: f.slot_type[stored]
     ty_kind: m.types[ty_row].kind
-    plain: (ty_kind == .Bool || ty_kind == .Char || ty_kind == .Word) && m.types[ty_row].drop == ""
+    plain: (ty_kind == .Bool || ty_kind == .Char || ty_kind == .Word) && m.types[ty_row].drop == name_empty()
     if ty_kind != .Int && !plain {
         return ir_reduce_no_update(IR_REDUCE_FILL, "the stored value is not a Bool, a Char, an Int or a word")
     }

@@ -8,7 +8,7 @@
 // through the module table.
 use {
     jet_foundation.[Type]
-    jet_ir.[IRFunction, IRModule, IRSlotKind, ir_function_new, ir_intern_name, ir_module_new, ir_slot, ir_stop_attention, ir_stop_routine, ir_type_row]
+    jet_ir.[IRFunction, IRModule, IRSlotKind, ir_function_new, ir_intern_name, ir_module_new, ir_name, ir_slot, ir_stop_attention, ir_stop_routine, ir_type_row]
 }
 
 // The host's system call: number and six arguments.
@@ -415,8 +415,9 @@ web_leaf_body: fn(st: ^WebState, m: IRModule, f: IRFunction) -> WebBody {
     ^e: web_emitter(m, f)
     ^args: [Int]{}
     loop slot in 0..<f.param_count { args.push(e.locals[slot]) }
-    if !web_leaf(^e, ^st, f.name, args, f.result >= 0) {
-        st.errors.push("{f.name}: the web target has no form of this asm leaf")
+    name: ir_name(m, f.name)
+    if !web_leaf(^e, ^st, name, args, f.result >= 0) {
+        st.errors.push("{name}: the web target has no form of this asm leaf")
         web_op(^e, 0x00)
     }
     web_finish(e)
@@ -431,6 +432,7 @@ web_leaf_body: fn(st: ^WebState, m: IRModule, f: IRFunction) -> WebBody {
 // Bool, else 0.
 web_poll_body: fn(st: ^WebState, m: IRModule, f: IRFunction) -> WebBody {
     ^e: web_emitter(m, f)
+    key: ir_name(m, f.key)
     web_global_get(^e, WEB_GLOBAL_TLS)
     web_wrap(^e)
     web_mem(^e, 0x29, 0)
@@ -443,7 +445,7 @@ web_poll_body: fn(st: ^WebState, m: IRModule, f: IRFunction) -> WebBody {
     web_poll_quiet_unless(^e, word)
     web_at(^e, word)
     web_mem(^e, 0x29, 24)
-    web_i64(^e, ir_stop_attention(f.key))
+    web_i64(^e, ir_stop_attention(key))
     web_op(^e, 0x83)
     web_op(^e, 0x50)
     web_if(^e)
@@ -452,7 +454,7 @@ web_poll_body: fn(st: ^WebState, m: IRModule, f: IRFunction) -> WebBody {
     web_set(^e, word)
     web_poll_quiet_unless(^e, word)
     web_end(^e)
-    resolved: web_symbol(^st, ir_stop_routine(f.key), ":l")
+    resolved: web_symbol(^st, ir_stop_routine(key), ":l")
     web_call(^e, resolved.callee)
     web_i64(^e, 0)
     web_op(^e, 0x52)
@@ -476,7 +478,7 @@ web_poll_quiet_unless: fn(e: ^WebEmitter, word: Int) {
 #Test("The 64-byte equality leaf answers 1 or 0 from the eight word pairs' xors") {
     ^m: ir_module_new()
     word: ir_type_row(^m, Type.IntN{signed: false, bits: 64}) ?? panic("no U64 row")
-    ^f: ir_function_new("os_equal_64_i64", "test:leaf.jet.os_equal_64_i64", "", "leaf.jet", 1)
+    ^f: ir_function_new(^m, "os_equal_64_i64", "test:leaf.jet.os_equal_64_i64", "", "leaf.jet", 1)
     left: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "left"), 1)
     right: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "right"), 1)
     ^e: web_emitter(m, f)
@@ -501,7 +503,7 @@ web_poll_quiet_unless: fn(e: ^WebEmitter, word: Int) {
         armed: -1,
         errors: [String]{},
     }
-    assert(web_leaf(^e, ^st, f.name, [Int]{e.locals[left], e.locals[right]}, true))
+    assert(web_leaf(^e, ^st, m.names.texts[Int{f.name.id}], [Int]{e.locals[left], e.locals[right]}, true))
     a: U8{e.locals[left]}
     b: U8{e.locals[right]}
     ^expected: [U8]{}

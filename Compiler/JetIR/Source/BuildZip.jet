@@ -206,7 +206,7 @@ ir_unzip: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: Type, receive
     loop (index, column) in columns {
         ^target: members[index]
         loop candidate in members {
-            if candidate.name == columns_shape[index].name { target = candidate }
+            if ir_name(m, candidate.name) == columns_shape[index].name { target = candidate }
         }
         ir_store_at(^m, p, ^b, storage, target.offset, column)
     }
@@ -272,8 +272,13 @@ ir_zip_adapter: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, role: String, para
     }
     boxed: ir_closure_box(^m, p, ^b, row, 24, [IRCaptureSlot]{})
     id: m.functions.len()
-    m.functions.push(ir_hashed_function("{b.f.name}.{role}@{span.start}", ir_closure_key(^b, role), "{b.f.symbol}__{role}_", b.f.source_file, b.line))
-    m.lambdas.push(IRLambdaJob{lambda: lambda, captures: [IRCaptureSlot]{}, source_file: b.f.source_file, line: b.line, instance: b.instance, row: b.row, made: b.made, next_node: b.next_node})
+    name: "{ir_name(m, b.f.name)}.{role}@{span.start}"
+    key: ir_closure_key(m, ^b, role)
+    prefix: "{ir_name(m, b.f.symbol)}__{role}_"
+    source_file: ir_name(m, b.f.source_file)
+    function: ir_hashed_function(^m, name, key, prefix, source_file, b.line)
+    m.functions.push(function)
+    m.lambdas.push(IRLambdaJob{lambda: lambda, captures: [IRCaptureSlot]{}, source_file: source_file, line: b.line, instance: b.instance, row: b.row, made: b.made, next_node: b.next_node})
     m.queue.push(IRQueued{row: -1, id: id, args: [Type]{}, lambda: m.lambdas.len() - 1})
     pointer_row: ir_pointer_row(^m)
     code: ir_temp(m, ^b, pointer_row)
@@ -290,7 +295,7 @@ ir_zip_adapter: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, role: String, para
 // column and caret width; line 1, column 1 and an empty line for a function with
 // no checked source.
 ir_zip_strict_context: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, span: Span) -> [Int] {
-    file: b.f.source_file.copy()
+    file: ir_name(m, b.f.source_file)
     line: ir_source_line_of(p, file, span.start) ?? 1
     column: ir_source_column(p, file, span.start) ?? {
         ir_fail(^b, span, "strict zip span falls outside its source")
@@ -299,7 +304,7 @@ ir_zip_strict_context: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, span: Span)
     source_line: ir_source_line_text(p, file, line) ?? ""
     string_row: ir_string_row(^m)
     ^texts: [Int]{}
-    names: [String]{"strict", file, b.f.name.copy(), source_line.trim_end()}
+    names: [String]{"strict", file, ir_name(m, b.f.name), source_line.trim_end()}
     loop text in names {
         slot: ir_temp(m, ^b, string_row)
         ir_emit(^b.f, IROp.ConstText, slot, ir_intern_text(^m, text), -1, -1, b.line)

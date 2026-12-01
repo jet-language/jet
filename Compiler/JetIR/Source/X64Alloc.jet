@@ -51,7 +51,7 @@
 // `sub rsp` for the frame homes, StackAddress storage and the result storage
 // of calls that return an aggregate, rounded so rsp stays 16-byte aligned
 // at every call.
-use jet_foundation.[Type, compiler_threads_single]
+use jet_foundation.[Type, compiler_threads_single, name_count, name_empty]
 
 // Callee-saved registers handed to General slots, in preference order.
 IR_X64_SLOT_REGISTERS: [Int]{3, 12, 13, 14, 15}
@@ -260,7 +260,7 @@ ir_x64_quiet: fn(m: IRModule, f: IRFunction, consts: [Bool], values: [Int], at: 
     type_row: f.slot_type[f.a[at]]
     kind: m.types[type_row].kind
     if op == .Copy {
-        return m.types[type_row].drop == "" || kind == .Aggregate || ir_clone_shares(m.types[type_row].clone)
+        return m.types[type_row].drop.id == U32{0} || kind == .Aggregate || ir_clone_shares_name(m, m.types[type_row].clone)
     }
     wrap: f.c[at] == IR_OVERFLOW_WRAP
     float: kind == .Float || kind == .Float32
@@ -286,7 +286,7 @@ ir_x64_quiet: fn(m: IRModule, f: IRFunction, consts: [Bool], values: [Int], at: 
 // Whether `at` calls jet_rt_block_unique, which is selected inline
 // (X64Select.jet ir_x64_block_unique).
 ir_x64_inline_unique: fn(m: IRModule, f: IRFunction, at: Int) -> Bool {
-    f.op[at] == .CallRuntime && f.c[at] == 1 && f.dst[at] >= 0 && f.a[at] >= 0 && f.a[at] < m.names.len() && m.names[f.a[at]] == "jet_rt_block_unique"
+    f.op[at] == .CallRuntime && f.c[at] == 1 && f.dst[at] >= 0 && f.a[at] >= 0 && f.a[at] < name_count(m.names) && m.names.texts[f.a[at]] == "jet_rt_block_unique"
 }
 
 // The operation ("init", "load", "store", "add" or "compare_exchange") when
@@ -294,8 +294,8 @@ ir_x64_inline_unique: fn(m: IRModule, f: IRFunction, at: Int) -> Bool {
 // Atomic.jet) with its arguments, which X64Select.jet ir_x64_atomic selects
 // inline; else "".
 ir_x64_inline_atomic: fn(m: IRModule, f: IRFunction, at: Int) -> String {
-    if f.op[at] != .CallRuntime || f.a[at] < 0 || f.a[at] >= m.names.len() { return "" }
-    operation: if m.names[f.a[at]] == {
+    if f.op[at] != .CallRuntime || f.a[at] < 0 || f.a[at] >= name_count(m.names) { return "" }
+    operation: if m.names.texts[f.a[at]] == {
         "jet_rt_atomic_i64_init" | "jet_rt_atomic_u64_init" -> "init"
         "jet_rt_atomic_i64_load" | "jet_rt_atomic_u64_load" -> "load"
         "jet_rt_atomic_i64_store" | "jet_rt_atomic_u64_store" -> "store"
@@ -325,10 +325,10 @@ ir_x64_partner: fn(m: IRModule, f: IRFunction, at: Int, left_reads: [Bool]) -> I
 // so its result is not fresh: it must not take the register of the name
 // the call still reads, though the name dies at the open.
 ir_x64_zone_open: fn(m: IRModule, f: IRFunction, at: Int) -> Bool {
-    if m.zones_stripped || f.op[at] != .CallRuntime || f.dst[at] < 0 || f.a[at] < 0 || f.a[at] >= m.names.len() {
+    if m.zones_stripped || f.op[at] != .CallRuntime || f.dst[at] < 0 || f.a[at] < 0 || f.a[at] >= name_count(m.names) {
         return false
     }
-    m.names[f.a[at]] == "jet_perf_zone_open_named"
+    m.names.texts[f.a[at]] == "jet_perf_zone_open_named"
 }
 
 // Whether selecting instruction `at` makes no call, in its body or in a
@@ -371,19 +371,18 @@ ir_x64_poll_silent: fn(m: IRModule, f: IRFunction, at: Int) -> Bool {
     if f.a[at] < 0 || f.a[at] >= m.functions.len() || f.c[at] != 0 { return false }
     if at + 1 < f.op.len() && f.op[at + 1] == .Return && f.b[at + 1] == IR_TAIL_JUMP { return false }
     key: m.functions[f.a[at]].key
-    key == IR_STOP_POLL_KEY || key == IR_STOP_TURN_KEY
+    ir_name_is(m, key, IR_STOP_POLL_KEY) || ir_name_is(m, key, IR_STOP_TURN_KEY)
 }
 
 // Whether Call `at` is a quiet `#FFI(asm)` template selected in place: an
 // operand-bound template (X64Select.jet ir_x64_asm_inlinable) whose code
-// keeps r8 and r9 (IRAsmLeaf.quiet). A stop poll's leaf has no template.
+// keeps r8 and r9 (IRFunction.asm_quiet). A stop poll's leaf has no template.
 ir_x64_asm_silent: fn(m: IRModule, f: IRFunction, at: Int) -> Bool {
     if f.a[at] < 0 || f.a[at] >= m.functions.len() { return false }
     if at + 1 < f.op.len() && f.op[at + 1] == .Return && f.b[at + 1] == IR_TAIL_JUMP { return false }
-    key: m.functions[f.a[at]].key
-    if ir_stop_key(key) { return false }
-    leaf: m.functions[f.a[at]].asm ?? return false
-    leaf.quiet && leaf.code.len() > 0 && ir_x64_asm_inlinable(m, f, leaf, f.args, f.b[at], f.c[at], f.dst[at])
+    leaf: m.functions[f.a[at]]
+    if !leaf.asm || ir_stop_name(m, leaf.key) { return false }
+    leaf.asm_quiet && leaf.asm_code.len() > 0 && ir_x64_asm_inlinable(m, f, leaf, f.args, f.b[at], f.c[at], f.dst[at])
 }
 
 // Whether selecting instruction `at` makes calls only in its slow path, of
@@ -432,7 +431,7 @@ ir_x64_covered_drop: fn(m: IRModule, f: IRFunction, consts: [Bool], at: Int) -> 
             return false
         }
         type_row: f.slot_type[slot]
-        if m.types[type_row].kind != .Int || m.types[type_row].drop == "" { return false }
+        if m.types[type_row].kind != .Int || m.types[type_row].drop.id == U32{0} { return false }
         drops.push(slot)
     }
     true
@@ -1204,7 +1203,7 @@ ir_x64_allocate_fast_o0: fn(m: IRModule, f: IRFunction) -> IRX64Allocation {
                 source: f.a[at]
                 if source < 0 || source >= count || roots[source] < 0 { skip }
                 type_row: f.slot_type[source]
-                if op == .Copy && m.types[type_row].drop != "" && m.types[type_row].kind != .Aggregate {
+                if op == .Copy && m.types[type_row].drop.id != U32{0} && m.types[type_row].kind != .Aggregate {
                     skip
                 }
                 root: roots[source]
@@ -1596,7 +1595,7 @@ ir_x64_allocate: fn(m: IRModule, f: IRFunction, fast_o0: Bool{false}) -> IRX64Al
                 if source < 0 || source >= count || roots[source] < 0 { skip }
                 // A Copy that clones (ir_x64_transfer) makes a value of its own.
                 type_row: f.slot_type[source]
-                if op == .Copy && m.types[type_row].drop != "" && m.types[type_row].kind != .Aggregate {
+                if op == .Copy && m.types[type_row].drop.id != U32{0} && m.types[type_row].kind != .Aggregate {
                     skip
                 }
                 root: roots[source]
@@ -1886,7 +1885,7 @@ ir_x64_allocate: fn(m: IRModule, f: IRFunction, fast_o0: Bool{false}) -> IRX64Al
     ^m: ir_module_new()
     word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
     pointer: ir_pointer_row(^m)
-    ^f: ir_function_new("words", "test:words.jet.words", "", "words.jet", 1)
+    ^f: ir_function_new(^m, "words", "test:words.jet.words", "", "words.jet", 1)
     delta: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "delta"), 1)
     f.result = word
     wide: ir_slot(^f, pointer, IRSlotKind.Temp, -1, 0)
@@ -1934,7 +1933,7 @@ ir_x64_aliases: fn(m: IRModule, f: IRFunction, starts: [Int], ends: [Int], last_
             skip
         }
         type_row: f.slot_type[source]
-        if m.types[type_row].size != 8 || (op == .Copy && m.types[type_row].drop != "" && m.types[type_row].kind != .Aggregate && !ir_clone_shares(m.types[type_row].clone)) {
+        if m.types[type_row].size != 8 || (op == .Copy && m.types[type_row].drop.id != U32{0} && m.types[type_row].kind != .Aggregate && !ir_clone_shares_name(m, m.types[type_row].clone)) {
             skip
         }
         if starts[source] > at || ends[source] < ends[slot] { skip }
@@ -1980,7 +1979,7 @@ ir_x64_phis: fn(m: IRModule, f: IRFunction, starts: [Int], ends: [Int], last_wri
             skip
         }
         type_row: f.slot_type[source]
-        if m.types[type_row].size != 8 || (op == .Copy && m.types[type_row].drop != "" && m.types[type_row].kind != .Aggregate && !ir_clone_shares(m.types[type_row].clone)) {
+        if m.types[type_row].size != 8 || (op == .Copy && m.types[type_row].drop.id != U32{0} && m.types[type_row].kind != .Aggregate && !ir_clone_shares_name(m, m.types[type_row].clone)) {
             skip
         }
         branch: around[at]
@@ -2411,14 +2410,14 @@ ir_x64_lighter: fn(a: Int, a_end: Int, b: Int, b_end: Int) -> Bool {
 #Test("A result takes a register its instruction reads for the last time") {
     ^m: ir_module_new()
     word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
-    ^g: ir_function_new("g", "test:share.jet.g", "", "share.jet", 1)
+    ^g: ir_function_new(^m, "g", "test:share.jet.g", "", "share.jet", 1)
     v: ir_slot(^g, word, IRSlotKind.Param, ir_intern_name(^m, "v"), 1)
     g.result = word
     ^_: ir_emit(^g, IROp.Return, -1, v, -1, -1, 1)
     g_row: m.functions.len()
-    ir_function_bind(^m, g.key, g_row)
+    ir_function_bind_name(^m, g.key, g_row)
     m.functions.push(g)
-    ^f: ir_function_new("f", "test:share.jet.f", "", "share.jet", 3)
+    ^f: ir_function_new(^m, "f", "test:share.jet.f", "", "share.jet", 3)
     x: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "x"), 3)
     f.result = word
     one: ir_slot(^f, word, IRSlotKind.Temp, -1, 0)
@@ -2445,15 +2444,15 @@ ir_x64_lighter: fn(a: Int, a_end: Int, b: Int, b_end: Int) -> Bool {
     ^m: ir_module_new()
     int_row: ir_scalar_type_row(^m, Type.Int)
     loop k in 0..<16 {
-        ^filler: ir_function_new("g{k}", "test:route.jet.g{k}", "", "route.jet", 1)
+        ^filler: ir_function_new(^m, "g{k}", "test:route.jet.g{k}", "", "route.jet", 1)
         n: ir_slot(^filler, int_row, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
         filler.result = int_row
         ^_: ir_emit(^filler, IROp.Return, -1, n, -1, -1, 1)
-        ir_function_bind(^m, filler.key, m.functions.len())
+        ir_function_bind_name(^m, filler.key, m.functions.len())
         m.functions.push(filler)
     }
     callee: m.functions.len() - 1
-    ^f: ir_function_new("f", "test:route.jet.f", "", "route.jet", 2)
+    ^f: ir_function_new(^m, "f", "test:route.jet.f", "", "route.jet", 2)
     x: ir_slot(^f, int_row, IRSlotKind.Param, ir_intern_name(^m, "x"), 2)
     f.result = int_row
     one: ir_slot(^f, int_row, IRSlotKind.Temp, -1, 0)
@@ -2478,7 +2477,7 @@ ir_x64_lighter: fn(a: Int, a_end: Int, b: Int, b_end: Int) -> Bool {
 #Test("A Float result takes the xmm register its instruction reads for the last time") {
     ^m: ir_module_new()
     float: ir_scalar_type_row(^m, Type.Float)
-    ^f: ir_function_new("f", "test:share.jet.f", "", "share.jet", 2)
+    ^f: ir_function_new(^m, "f", "test:share.jet.f", "", "share.jet", 2)
     x: ir_slot(^f, float, IRSlotKind.Param, ir_intern_name(^m, "x"), 2)
     y: ir_slot(^f, float, IRSlotKind.Param, ir_intern_name(^m, "y"), 2)
     f.result = float
@@ -2507,7 +2506,7 @@ ir_x64_lighter: fn(a: Int, a_end: Int, b: Int, b_end: Int) -> Bool {
         crowded: round == 1
         ^m: ir_module_new()
         float: ir_scalar_type_row(^m, Type.Float)
-        ^f: ir_function_new("f", "test:low.jet.f", "", "low.jet", 1)
+        ^f: ir_function_new(^m, "f", "test:low.jet.f", "", "low.jet", 1)
         x: ir_slot(^f, float, IRSlotKind.Param, ir_intern_name(^m, "x"), 2)
         f.result = float
         ^squares: [Int]{}
@@ -2548,7 +2547,7 @@ ir_x64_lighter: fn(a: Int, a_end: Int, b: Int, b_end: Int) -> Bool {
     loop calls in [1, 3] {
         ^m: ir_module_new()
         float: ir_scalar_type_row(^m, Type.Float)
-        ^f: ir_function_new("f", "test:keep.jet.f", "", "keep.jet", 1)
+        ^f: ir_function_new(^m, "f", "test:keep.jet.f", "", "keep.jet", 1)
         x: ir_slot(^f, float, IRSlotKind.Param, ir_intern_name(^m, "x"), 1)
         f.result = float
         square: ir_slot(^f, float, IRSlotKind.Temp, -1, 0)
@@ -2579,7 +2578,7 @@ ir_x64_lighter: fn(a: Int, a_end: Int, b: Int, b_end: Int) -> Bool {
         word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
         flag: ir_scalar_type_row(^m, Type.Bool)
         tick: ir_intern_name(^m, "tick")
-        ^f: ir_function_new("f", "test:cold.jet.f", "", "cold.jet", 1)
+        ^f: ir_function_new(^m, "f", "test:cold.jet.f", "", "cold.jet", 1)
         rare: ir_slot(^f, flag, IRSlotKind.Param, ir_intern_name(^m, "rare"), 1)
         f.result = float
         total: ir_slot(^f, float, IRSlotKind.Local, ir_intern_name(^m, "total"), 2)
@@ -2626,8 +2625,8 @@ ir_x64_lighter: fn(a: Int, a_end: Int, b: Int, b_end: Int) -> Bool {
         ^m: ir_module_new()
         word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
         pair_tid: ir_module_intern_tid(^m, Type.Named{name: "Pair"})
-        pair: ir_intern_type(^m, "Pair", IRType{ty: pair_tid, kind: IRTypeKind.Aggregate, size: 16, align: 8, class: IRClass.Pointer, signed: false, bits: 64, drop: ""})
-        ^make: ir_function_new("make", "test:pair.jet.make", "", "pair.jet", 1)
+        pair: ir_intern_type(^m, "Pair", IRType{ty: pair_tid, kind: IRTypeKind.Aggregate, size: 16, align: 8, class: IRClass.Pointer, signed: false, bits: 64, drop: name_empty()})
+        ^make: ir_function_new(^m, "make", "test:pair.jet.make", "", "pair.jet", 1)
         x: ir_slot(^make, word, IRSlotKind.Param, ir_intern_name(^m, "x"), 1)
         make.result = pair
         built: ir_slot(^make, pair, IRSlotKind.Temp, -1, 0)
@@ -2636,9 +2635,9 @@ ir_x64_lighter: fn(a: Int, a_end: Int, b: Int, b_end: Int) -> Bool {
         ^_: ir_emit(^make, IROp.Store, -1, built, 8, x, 2)
         ^_: ir_emit(^make, IROp.Return, -1, built, -1, -1, 2)
         make_row: m.functions.len()
-        ir_function_bind(^m, make.key, make_row)
+        ir_function_bind_name(^m, make.key, make_row)
         m.functions.push(make)
-        ^swap: ir_function_new("swap", "test:pair.jet.swap", "", "pair.jet", 4)
+        ^swap: ir_function_new(^m, "swap", "test:pair.jet.swap", "", "pair.jet", 4)
         p: ir_slot(^swap, pair, IRSlotKind.Param, ir_intern_name(^m, "p"), 4)
         swap.result = pair
         left: ir_slot(^swap, word, IRSlotKind.Temp, -1, 0)
@@ -2651,9 +2650,9 @@ ir_x64_lighter: fn(a: Int, a_end: Int, b: Int, b_end: Int) -> Bool {
         ^_: ir_emit(^swap, IROp.Store, -1, swapped, 8, left, 5)
         ^_: ir_emit(^swap, IROp.Return, -1, swapped, -1, -1, 5)
         swap_row: m.functions.len()
-        ir_function_bind(^m, swap.key, swap_row)
+        ir_function_bind_name(^m, swap.key, swap_row)
         m.functions.push(swap)
-        ^run: ir_function_new("run", "test:pair.jet.run", "", "pair.jet", 7)
+        ^run: ir_function_new(^m, "run", "test:pair.jet.run", "", "pair.jet", 7)
         seed: ir_slot(^run, word, IRSlotKind.Temp, -1, 0)
         ^_: ir_emit(^run, IROp.Const, seed, 3, -1, -1, 8)
         made: ir_slot(^run, pair, IRSlotKind.Local, ir_intern_name(^m, "a"), 8)
@@ -2664,7 +2663,7 @@ ir_x64_lighter: fn(a: Int, a_end: Int, b: Int, b_end: Int) -> Bool {
         ^_: ir_emit(^run, IROp.Call, turned, swap_row, swap_args, 1, 9)
         ^_: ir_emit(^run, IROp.Return, -1, -1, -1, -1, 10)
         m.entry = m.functions.len()
-        ir_function_bind(^m, run.key, m.entry)
+        ir_function_bind_name(^m, run.key, m.entry)
         m.functions.push(run)
         if level > 0 {
             ^options: ir_opt_options(level)

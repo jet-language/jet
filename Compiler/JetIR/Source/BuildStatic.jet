@@ -1,6 +1,6 @@
 // Module constants as static data (#5001 frozen statics): a constant's value
 // is laid out once, at build time, as read-only static objects
-// (IRModule.data_relocs), and every read borrows it. A static List or Map is
+// (ir_data_object), and every read borrows it. A static List or Map is
 // frozen (capacity 0 over static storage; a Map's entries in its ascending
 // key order), a static Option/Result/enum box carries an immortal (negative)
 // count word 24 bytes before the address its readers hold, and a String is
@@ -170,15 +170,15 @@ ir_static_constant: fn(m: ^IRModule, p: IRProgram, ty: Type, key: String, value:
 // addresses becoming row addresses. The first object's row, which the rest
 // follow in order.
 ir_static_commit: fn(m: ^IRModule, s: ^^IRStaticBuild) -> Int {
-    base: m.data.len()
+    base: m.data_start.len()
     loop (object, bytes) in s.bytes {
         ^relocs: [IRDataReloc]{}
         loop reloc in s.relocs[object] {
             target: if reloc.local { base + reloc.target } else { reloc.target }
             relocs.push(IRDataReloc{offset: reloc.offset, target: target, addend: reloc.addend})
         }
-        m.data.push(bytes)
-        m.data_relocs[base + object] = relocs
+        row: ir_data_add(^m, bytes)
+        ir_data_object(^m, row, relocs)
     }
     base
 }
@@ -515,7 +515,7 @@ ir_storage_start_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, definitio
     known: ir_keyed_function(m, helper_key) ?? -1
     if known >= 0 { return known }
     id: ir_reserve_slot(^m, helper_key)
-    ^a: ir_builder_new(ir_hashed_function("storage.start", helper_key, "jet_ir_storage_start_", "", 0))
+    ^a: ir_builder_new(ir_hashed_function(^m, "storage.start", helper_key, "jet_ir_storage_start_", "", 0))
     word_row: ir_word_row(^m)
     bool_row: ir_type_row(^m, Type.Bool) ?? 0
     site: ir_shared_site_word(^m, ^a, "storage:{definition.key}")
@@ -905,7 +905,7 @@ ir_static_struct: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBuild, object: Int,
         if position >= plan.len() || plan[position].name != field.name {
             ^found: -1
             loop (index, member) in members {
-                if member.name == field.name { found = index }
+                if ir_name(m, member.name) == field.name { found = index }
             }
             if found < 0 { return false }
             field_ty: ir_declared_field_type(m, p, ty, field.name) ?? return false
@@ -1068,7 +1068,8 @@ ir_static_key_atoms: fn(m: ^IRModule, p: IRProgram, row: Int, key: TComptimeKey,
             }
             members: ir_tuple_members(^m, p, declared) ?? return false
             loop member in members {
-                if !ir_static_member_atoms(^m, p, members, member.name, fields, ^atoms) {
+                name: ir_name(m, member.name)
+                if !ir_static_member_atoms(^m, p, members, name, fields, ^atoms) {
                     return false
                 }
             }
@@ -1098,7 +1099,8 @@ ir_static_key_atoms: fn(m: ^IRModule, p: IRProgram, row: Int, key: TComptimeKey,
                 return false
             }
             loop member in members {
-                if !ir_static_member_atoms(^m, p, members, member.name, fields, ^atoms) {
+                name: ir_name(m, member.name)
+                if !ir_static_member_atoms(^m, p, members, name, fields, ^atoms) {
                     return false
                 }
             }
@@ -1112,7 +1114,7 @@ ir_static_key_atoms: fn(m: ^IRModule, p: IRProgram, row: Int, key: TComptimeKey,
 // missing.
 ir_static_member_atoms: fn(m: ^IRModule, p: IRProgram, members: [IRMember], name: String, fields: [TComptimeKeyField], atoms: ^[{n: Int, s: String}]) -> Bool {
     loop member in members {
-        if member.name != name { skip }
+        if ir_name(m, member.name) != name { skip }
         loop field in fields {
             if field.name == name { return ir_static_key_atoms(^m, p, member.ty, field.key, ^atoms) }
         }

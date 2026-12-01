@@ -23,8 +23,8 @@
 use {
     textparse: core.text.parse
     math: core.math
-    jet_foundation.[BuildDebugEvent, CompilerThreads, NameTable, Span, TComptimeValue, build_debug_ask, build_debug_on, build_debug_tell, build_debug_tracer, compiler_take_rows, compiler_threads_single, diagnostic_from_registry, diagnostic_registry_row_of, diagnostic_stop_parse, diagnostic_with_rights, name_find, name_index, name_intern, name_table_sized]
-    jet_ir.[IRFunction, IRMember, IRModule, IROp, IRProgram, IRSlotKind, IRType, IRX64Program, IR_X64_COMPTIME_STEPS_SYMBOL, ir_align8, ir_args, ir_emit, ir_function_bind, ir_function_new, ir_intern_name, ir_intern_text, ir_keyed_function, ir_module_new, ir_opt_inline_marked_module, ir_opt_report, ir_pointer_row, ir_row_ty, ir_slot, ir_word_row, ir_x64_compile_module, ir_x64_debug_program, ir_x64_object, ir_x64_program]
+    jet_foundation.[BuildDebugEvent, CompilerThreads, NameTable, Span, TComptimeValue, build_debug_ask, build_debug_on, build_debug_tell, build_debug_tracer, compiler_take_rows, compiler_threads_single, diagnostic_from_registry, diagnostic_registry_row_of, diagnostic_stop_parse, diagnostic_with_rights, name_count, name_index, name_intern, name_table_sized]
+    jet_ir.[IRDataReloc, IRFunction, IRMember, IRModule, IROp, IRProgram, IRSlotKind, IRType, IRX64Program, IR_X64_COMPTIME_STEPS_SYMBOL, ir_align8, ir_args, ir_emit, ir_function_bind_name, ir_function_new, ir_intern_name, ir_intern_text, ir_keyed_function, ir_module_new, ir_name, ir_name_at, ir_opt_inline_marked_module, ir_opt_report, ir_pointer_row, ir_row_ty, ir_slot, ir_word_row, ir_x64_compile_module, ir_x64_debug_program, ir_x64_object, ir_x64_program]
     jet_backend.[
         X64BindResult,
         X64ComptimeChild,
@@ -453,14 +453,14 @@ jet_eval_native_entry_module: fn() -> IRModule {
     ^m: ir_module_new()
     pointer: ir_pointer_row(^m)
     word: ir_word_row(^m)
-    ^refusal: ir_function_new("__jet_comptime_refusal", "__jet_comptime_refusal", "__jet_comptime_refusal", "", 0)
+    ^refusal: ir_function_new(^m, "__jet_comptime_refusal", "__jet_comptime_refusal", "__jet_comptime_refusal", "", 0)
     ^_: ir_slot(^refusal, word, IRSlotKind.Param, ir_intern_name(^m, "signal"), 0)
     info: ir_slot(^refusal, pointer, IRSlotKind.Param, ir_intern_name(^m, "info"), 0)
     context: ir_slot(^refusal, pointer, IRSlotKind.Param, ir_intern_name(^m, "context"), 0)
     refusal_args: ir_args(^refusal, [Int]{info, context})
     ^_: ir_emit(^refusal, IROp.CallRuntime, -1, ir_intern_name(^m, "jet_rt_comptime_refused"), refusal_args, 2, 0)
     ^_: ir_emit(^refusal, IROp.Return, -1, -1, -1, -1, 0)
-    ^main: ir_function_new("__jet_comptime_main", "__jet_comptime_main", "__jet_comptime_main", "", 0)
+    ^main: ir_function_new(^m, "__jet_comptime_main", "__jet_comptime_main", "__jet_comptime_main", "", 0)
     area: ir_slot(^main, pointer, IRSlotKind.Temp, -1, 0)
     ^_: ir_emit(^main, IROp.StackAddress, area, 8, 8, -1, 0)
     handler: ir_slot(^main, pointer, IRSlotKind.Temp, -1, 0)
@@ -480,7 +480,7 @@ jet_eval_native_entry_module: fn() -> IRModule {
 jet_eval_native_add: fn(m: ^IRModule, f: ^^IRFunction) -> Int {
     owned: f.move()
     id: m.functions.len()
-    ir_function_bind(^m, owned.key, id)
+    ir_function_bind_name(^m, owned.key, id)
     m.functions.push(owned)
     id
 }
@@ -547,7 +547,7 @@ jet_eval_native_load: fn(built: ^^JetEvalIRComptime, config: JetEvalConfig, thre
     jet_eval_native_missing(^code, session.value)
     // The executable's entry, which the binder requires; it names every
     // wrapper so none is dropped as unreachable.
-    ^none: ir_function_new("{JET_EVAL_NATIVE_PREFIX}none", "{JET_EVAL_NATIVE_PREFIX}none", "{JET_EVAL_NATIVE_PREFIX}none", "", 0)
+    ^none: ir_function_new(^code, "{JET_EVAL_NATIVE_PREFIX}none", "{JET_EVAL_NATIVE_PREFIX}none", "{JET_EVAL_NATIVE_PREFIX}none", "", 0)
     loop name in names {
         if name == "" { skip }
         target: ir_keyed_function(code, name) ?? skip
@@ -562,10 +562,20 @@ jet_eval_native_load: fn(built: ^^JetEvalIRComptime, config: JetEvalConfig, thre
     ir_opt_inline_marked_module(^code, ^marked_report, threads)
     // The rows outlive the code: values are read and written by them.
     functions: compiler_take_rows<IRFunction>(^code.functions)
-    data: compiler_take_rows<[U8]>(^code.data)
+    data_bytes: compiler_take_rows<U8>(^code.data_bytes)
+    data_start: compiler_take_rows<Int>(^code.data_start)
+    data_len: compiler_take_rows<Int>(^code.data_len)
+    reloc_start: compiler_take_rows<Int>(^code.reloc_start)
+    reloc_count: compiler_take_rows<Int>(^code.reloc_count)
+    relocs: compiler_take_rows<IRDataReloc>(^code.relocs)
     program.types = Shared{code.copy()}
     code.functions = functions.move()
-    code.data = data.move()
+    code.data_bytes = data_bytes.move()
+    code.data_start = data_start.move()
+    code.data_len = data_len.move()
+    code.reloc_start = reloc_start.move()
+    code.reloc_count = reloc_count.move()
+    code.relocs = relocs.move()
     // The function names by the id of the object symbol each one's code
     // goes by (JetIR X64Select.jet), for a fault's report, and each one's
     // declaration, for the listing of the batch (JetEvalNativeProgram).
@@ -575,16 +585,12 @@ jet_eval_native_load: fn(built: ^^JetEvalIRComptime, config: JetEvalConfig, thre
     ^places: [String]{}
     ^symbol_ids: [Int]{}
     loop function in code.functions {
-        id: name_index(
-            name_intern(
-                ^symbols,
-                if {
-                    function.symbol != "" -> function.symbol
-                    function.key != "" -> function.key
-                    else -> function.name
-                },
-            ),
-        )
+        named: if {
+            function.symbol.id != U32{0} -> function.symbol
+            function.key.id != U32{0} -> function.key
+            else -> function.name
+        }
+        id: name_index(name_intern(^symbols, code.names.texts[Int{named.id}]))
         symbol_ids.push(id)
         loop labels.len() <= id {
             labels.push("")
@@ -592,9 +598,10 @@ jet_eval_native_load: fn(built: ^^JetEvalIRComptime, config: JetEvalConfig, thre
             places.push("")
         }
         if labels[id] == "" {
-            labels[id] = function.name
-            files[id] = function.source_file
-            places[id] = "{function.line}\t{function.source_file}"
+            file: ir_name(code, function.source_file)
+            labels[id] = ir_name(code, function.name)
+            places[id] = "{function.line}\t{file}"
+            files[id] = file.move()
         }
     }
     code.fast_o0 = true
@@ -696,7 +703,7 @@ jet_eval_native_loaded: fn(session: JetEvalNativeSession, pid: Int, listing: Str
 // addresses are the words of `table`, in order, for more captures than a
 // call's registers hold.
 jet_eval_native_wrapper: fn(code: ^IRModule, name: String, id: Int, params: [Int], result: Int, pointer: Int, loads: Bool{false}, table: Bool{false}) -> IRFunction {
-    ^w: ir_function_new(name, name, name, "", 0)
+    ^w: ir_function_new(^code, name, name, name, "", 0)
     cell: ir_slot(^w, pointer, IRSlotKind.Param, ir_intern_name(^code, "cell"), 0)
     listed: if loads && table { ir_slot(^w, pointer, IRSlotKind.Param, ir_intern_name(^code, "table"), 0) } else { -1 }
     ^held: [Int]{}
@@ -755,10 +762,12 @@ jet_eval_native_wrapper: fn(code: ^IRModule, name: String, id: Int, params: [Int
 // asked once for each name the batch calls (x64_runtime_image_defines), as
 // its bind looks the name up.
 jet_eval_native_missing: fn(code: ^IRModule, session: JetEvalNativeSession) {
-    ^own: name_table_sized(64)
+    // Whether each name of `code` is a function's symbol or name.
+    ^own: [Bool]{}
+    loop _ in 0..<name_count(code.names) { own.push(false) }
     loop id in 0..<code.functions.len() {
-        ^_: name_intern(^own, code.functions[id].symbol)
-        ^_: name_intern(^own, code.functions[id].name)
+        own[Int{code.functions[id].symbol.id}] = true
+        own[Int{code.functions[id].name.id}] = true
     }
     ^calls: [Int]{}
     // The names asked of the image, and each one's place among them.
@@ -768,7 +777,7 @@ jet_eval_native_missing: fn(code: ^IRModule, session: JetEvalNativeSession) {
         loop at in 0..<code.functions[id].op.len() {
             if code.functions[id].op[at] != .CallRuntime { skip }
             name: code.functions[id].a[at]
-            if name_find(own, code.names[name]) != None { skip }
+            if name >= 0 && name < own.len() && own[name] { skip }
             if asked_at.get(name) == None {
                 asked_at[name] = asked.len()
                 asked.push(name)
@@ -788,7 +797,7 @@ jet_eval_native_missing: fn(code: ^IRModule, session: JetEvalNativeSession) {
     ^uncached_places: [Int]{}
     ^uncached_ids: [Int]{}
     loop (place, name_row) in asked {
-        id: name_index(name_intern(^permit.value.defined_names, code.names[name_row]))
+        id: name_index(name_intern(^permit.value.defined_names, code.names.texts[name_row]))
         loop permit.value.defined_hits.len() <= id { permit.value.defined_hits.push(0) }
         cached: permit.value.defined_hits[id]
         if cached != 0 { defined.push(cached == 2) } else {
@@ -799,7 +808,7 @@ jet_eval_native_missing: fn(code: ^IRModule, session: JetEvalNativeSession) {
         }
     }
     if uncached.len() > 0 {
-        found: x64_runtime_image_defines(^permit.value.bytes, permit.value.gap_at, permit.value.gap, code.names, uncached)
+        found: x64_runtime_image_defines(^permit.value.bytes, permit.value.gap_at, permit.value.gap, code.names.texts, uncached)
         loop (index, place) in uncached_places {
             hit: index < found.len() && found[index]
             defined[place] = hit
@@ -818,7 +827,7 @@ jet_eval_native_missing: fn(code: ^IRModule, session: JetEvalNativeSession) {
         id: sites[index]
         at: sites[index + 1]
         index += 2
-        symbol: code.names[code.functions[id].a[at]].copy()
+        symbol: ir_name_at(code, code.functions[id].a[at])
         start: code.functions[id].b[at]
         rows: [loop arg in start..<(start + code.functions[id].c[at]) { code.functions[id].slot_type[code.functions[id].args[arg]] }]
         dst: code.functions[id].dst[at]
@@ -831,7 +840,7 @@ jet_eval_native_missing: fn(code: ^IRModule, session: JetEvalNativeSession) {
 }
 
 jet_eval_native_missing_stub: fn(code: ^IRModule, name: String, symbol: String, params: [Int], result: Int) -> IRFunction {
-    ^f: ir_function_new(name, name, name, "", 0)
+    ^f: ir_function_new(^code, name, name, name, "", 0)
     loop (index, row) in params {
         ^_: ir_slot(^f, row, IRSlotKind.Param, ir_intern_name(^code, "a{index}"), 0)
     }

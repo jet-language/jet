@@ -1,7 +1,7 @@
 // The IR builder's value ownership beyond a runtime drop: a copy that owns
 // every buffer of its own, and the close of a Close value, or of a value
 // holding one, when the variable that owns it goes out of scope.
-use jet_foundation.[Span, Type, name_column_set, name_column_value]
+use jet_foundation.[Span, Type, name_column_set, name_column_value, name_empty]
 
 // The element row of a type row whose value is a List-shaped buffer header
 // (a List, a View, a Map's entries), None for any other.
@@ -32,9 +32,9 @@ ir_inline_members: fn(m: ^IRModule, p: IRProgram, row: Int) -> [IRMember]? {
 // clone, or a recursive edge's wrapper box, which is its holder's own. A
 // View windows its owner's buffer and shares it uncounted.
 ir_copy_needs: fn(m: ^IRModule, p: IRProgram, row: Int) -> Bool {
-    if m.types[row].clone != "" { return true }
+    if m.types[row].clone.id != U32{0} { return true }
     // An Atomic<Int> word owns its exact Int (ir_atomic_row).
-    if ir_atomic_scalar(ir_row_ty(m, p, row)) != None { return m.types[row].drop != "" }
+    if ir_atomic_scalar(ir_row_ty(m, p, row)) != None { return m.types[row].drop.id != U32{0} }
     if m.types[row].kind != .Aggregate { return false }
     if ir_counted_entry(^m, p, row) != None { return true }
     members: ir_inline_members(^m, p, row) ?? return false
@@ -191,6 +191,12 @@ ir_counted_entry: fn(m: ^IRModule, p: IRProgram, row: Int) -> Int? {
 // glue is built as (ir_drop_glues), named by the row's content key.
 ir_drop_key: fn(m: IRModule, row: Int) -> String { "#drop<{ir_row_key(m, row)}>" }
 
+// ir_drop_key of `row`, a name of `m`.
+ir_drop_name: fn(m: ^IRModule, row: Int) -> Name {
+    key: ir_drop_key(m, row)
+    ir_name_of(^m, key)
+}
+
 // The function name of a row's last-owner routine (ir_box_last_helper,
 // ir_buffer_last_helper): what a drop does once the count reaches zero.
 // Inlining never takes one (OptInline.jet).
@@ -198,9 +204,8 @@ IR_LAST_OWNER: "last"
 
 // `row`, a counted buffer header's row, drops through its glue.
 ir_mark_counted: fn(m: ^IRModule, row: Int) -> Int {
-    if m.types[row].drop != "" { return row }
-    key: ir_drop_key(m, row)
-    m.types[row].drop = key
+    if m.types[row].drop.id != U32{0} { return row }
+    m.types[row].drop = ir_drop_name(^m, row)
     row
 }
 
@@ -210,18 +215,17 @@ ir_mark_counted: fn(m: ^IRModule, row: Int) -> Int {
 // read out of its holder by a move the holder does not track, so the
 // holder leaves it to the reader.
 ir_glue_drops: fn(m: IRModule, row: Int) -> Bool {
-    if m.types[row].drop == "" { return false }
-    m.types[row].kind == .Aggregate || m.types[row].clone != ""
+    if m.types[row].drop.id == U32{0} { return false }
+    m.types[row].kind == .Aggregate || m.types[row].clone.id != U32{0}
 }
 
 // `row`, a tuple or struct row, drops through its glue when an inline
 // member is dropped with it or a recursive edge's wrapper is its own.
 ir_mark_members: fn(m: ^IRModule, row: Int, members: [IRMember]) -> Int {
-    if m.types[row].drop != "" { return row }
+    if m.types[row].drop.id != U32{0} { return row }
     loop member in members {
         if member.boxed || ir_glue_drops(m, member.ty) {
-            key: ir_drop_key(m, row)
-            m.types[row].drop = key
+            m.types[row].drop = ir_drop_name(^m, row)
             return row
         }
     }
@@ -240,15 +244,14 @@ ir_box_share: fn() -> String { "#box.share" }
 
 // `row`, a box row, drops through its glue and copies by sharing.
 ir_mark_box: fn(m: ^IRModule, row: Int) -> Int {
-    if m.types[row].drop == "" {
-        key: ir_drop_key(m, row)
-        m.types[row].drop = key
-        m.types[row].clone = ir_box_share()
+    if m.types[row].drop.id == U32{0} {
+        m.types[row].drop = ir_drop_name(^m, row)
+        m.types[row].clone = ir_name_of(^m, ir_box_share())
     }
     row
 }
 
-ir_box_row: fn(m: IRModule, row: Int) -> Bool { m.types[row].clone == ir_box_share() }
+ir_box_row: fn(m: IRModule, row: Int) -> Bool { ir_name(m, m.types[row].clone) == ir_box_share() }
 
 // One payload shape of a box: the members it holds while its selector word
 // at byte 0 is `selector` (-1: an Option's payload, held by every box).
@@ -265,16 +268,16 @@ ir_box_shapes: fn(m: ^IRModule, p: IRProgram, row: Int) -> [IRBoxShape]? {
     ^shapes: [IRBoxShape]{}
     if ty == .Option(inner) {
         inner_row: ir_value_type(^m, p, inner) ?? return None
-        shapes.push(IRBoxShape{selector: -1, members: ir_box_payload(m, inner_row, 0)})
+        shapes.push(IRBoxShape{selector: -1, members: ir_box_payload(^m, inner_row, 0)})
         return Val(shapes)
     }
     if ty == .Result(ok, err) {
         ok_row: ir_value_type(^m, p, ok) ?? return None
         err_row: ir_value_type(^m, p, err) ?? return None
         // A view Result's Ok is its allocator's (ir_view_result).
-        ok_members: if ir_allocator_view_type(ok) { [IRMember]{} } else { ir_box_payload(m, ok_row, 8) }
+        ok_members: if ir_allocator_view_type(ok) { [IRMember]{} } else { ir_box_payload(^m, ok_row, 8) }
         shapes.push(IRBoxShape{selector: 1, members: ok_members})
-        shapes.push(IRBoxShape{selector: 0, members: ir_box_payload(m, err_row, 8)})
+        shapes.push(IRBoxShape{selector: 0, members: ir_box_payload(^m, err_row, 8)})
         return Val(shapes)
     }
     definition: ir_enum_def(m, p, row) ?? return None
@@ -288,9 +291,9 @@ ir_box_shapes: fn(m: ^IRModule, p: IRProgram, row: Int) -> [IRBoxShape]? {
     Val(shapes)
 }
 
-ir_box_payload: fn(m: IRModule, row: Int, offset: Int) -> [IRMember] {
+ir_box_payload: fn(m: ^IRModule, row: Int, offset: Int) -> [IRMember] {
     ^members: [IRMember]{}
-    if m.types[row].kind != .Unit { members.push(IRMember{name: "value", offset: offset, ty: row}) }
+    if m.types[row].kind != .Unit { members.push(IRMember{name: ir_name_of(^m, "value"), offset: offset, ty: row}) }
     members
 }
 
@@ -314,9 +317,9 @@ ir_debug_variants: fn(m: ^IRModule, p: IRProgram) {
     loop row < m.types.len() {
         if m.debug_variants.get(row) == None {
             found: ir_debug_variants_of(^m, p, row)
-            if found.variants.len() > 0 {
+            if found.count > 0 {
                 m.debug_variants[row] = m.variant_lists.len()
-                m.variant_lists.push(found.move())
+                m.variant_lists.push(found)
             }
         }
         row += 1
@@ -324,25 +327,25 @@ ir_debug_variants: fn(m: ^IRModule, p: IRProgram) {
 }
 
 // The variants of type row `row` as its layout holds them (ir_box_shapes,
-// ir_option_none_word); none when it is no enum, union, Option or Result,
-// or a payload does not lay out.
+// ir_option_none_word), added to `m.variants`; none when it is no enum,
+// union, Option or Result, or a payload does not lay out.
 ir_debug_variants_of: fn(m: ^IRModule, p: IRProgram, row: Int) -> IRDebugVariants {
-    none: IRDebugVariants{selector: IRDebugSelector.Word, variants: [IRDebugVariant]{}}
+    none: IRDebugVariants{selector: IRDebugSelector.Word, first: 0, count: 0}
     ty: ir_untag(ir_row_ty(m, p, row))
     if ty == .Option(inner) {
         payload: ir_value_type(^m, p, inner) ?? return none
         ^members: [IRMember]{}
         if m.types[payload].kind != .Unit {
-            members.push(IRMember{name: "", offset: 0, ty: payload})
+            members.push(IRMember{name: name_empty(), offset: 0, ty: payload})
         }
-        absent: IRDebugVariant{name: "None", selector: ir_option_none_word(m, row), members: [IRMember]{}, end: 0}
+        absent: IRDebugVariant{name: ir_name_of(^m, "None"), selector: ir_option_none_word(m, row), members: ir_member_list_add(^m, [IRMember]{}), end: 0}
         end: ir_members_end(m, members)
-        present: IRDebugVariant{name: "", selector: -1, members: members, end: end}
+        present: IRDebugVariant{name: name_empty(), selector: -1, members: ir_member_list_add(^m, members), end: end}
         // An inline Option's word or a nullable one's pointer is its value;
         // a boxed one's value lies in its box.
         inline: ir_option_inline(m, row) || m.types[row].option_null
         selector: if inline { IRDebugSelector.Word } else { IRDebugSelector.Pointer }
-        return IRDebugVariants{selector: selector, variants: [IRDebugVariant]{absent, present}}
+        return ir_debug_variants_add(^m, selector, [IRDebugVariant]{absent, present})
     }
     if ty == .Result(_, _) {
         if !ir_box_row(m, row) { return none }
@@ -350,12 +353,12 @@ ir_debug_variants_of: fn(m: ^IRModule, p: IRProgram, row: Int) -> IRDebugVariant
         ^variants: [IRDebugVariant]{}
         loop shape in shapes.move() {
             ^members: shape.members.move()
-            loop at in 0..<members.len() { members[at].name = "" }
-            name: if shape.selector == 1 { "Ok" } else { "Err" }
+            loop at in 0..<members.len() { members[at].name = name_empty() }
+            name: ir_name_of(^m, if shape.selector == 1 { "Ok" } else { "Err" })
             end: ir_members_end(m, members)
-            variants.push(IRDebugVariant{name: name, selector: shape.selector, members: members.move(), end: end})
+            variants.push(IRDebugVariant{name: name, selector: shape.selector, members: ir_member_list_add(^m, members), end: end})
         }
-        return IRDebugVariants{selector: IRDebugSelector.Box, variants: variants}
+        return ir_debug_variants_add(^m, IRDebugSelector.Box, variants)
     }
     definition: ir_enum_def(m, p, row) ?? return none
     union: ty == .Union(_)
@@ -364,10 +367,11 @@ ir_debug_variants_of: fn(m: ^IRModule, p: IRProgram, row: Int) -> IRDebugVariant
         ^variants: [IRDebugVariant]{}
         if m.types[row].kind == .Word {
             // A payload-free enum: its word is the variant index.
+            no_members: ir_member_list_add(^m, [IRMember]{})
             loop (index, variant) in declared {
-                variants.push(IRDebugVariant{name: "{owner}.{variant.name}", selector: index, members: [IRMember]{}, end: 0})
+                variants.push(IRDebugVariant{name: ir_name_of(^m, "{owner}.{variant.name}"), selector: index, members: no_members, end: 0})
             }
-            return IRDebugVariants{selector: IRDebugSelector.Word, variants: variants}
+            return ir_debug_variants_add(^m, IRDebugSelector.Word, variants)
         }
         if !ir_box_row(m, row) { return none }
         shapes: ir_box_shapes(^m, p, row) ?? return none
@@ -379,16 +383,24 @@ ir_debug_variants_of: fn(m: ^IRModule, p: IRProgram, row: Int) -> IRDebugVariant
             shared_count: p.types[definition].enum_fields.len()
             positional: union || declared[index].payload == .Single(_)
             if positional {
-                loop at in shared_count..<members.len() { members[at].name = "" }
+                loop at in shared_count..<members.len() { members[at].name = name_empty() }
             }
-            name: if union { "" } else { "{owner}.{declared[index].name}" }
+            name: if union { name_empty() } else { ir_name_of(^m, "{owner}.{declared[index].name}") }
             end: ir_members_end(m, members)
-            variants.push(IRDebugVariant{name: name, selector: index, members: members.move(), end: end})
+            variants.push(IRDebugVariant{name: name, selector: index, members: ir_member_list_add(^m, members), end: end})
             index += 1
         }
-        return IRDebugVariants{selector: IRDebugSelector.Box, variants: variants}
+        return ir_debug_variants_add(^m, IRDebugSelector.Box, variants)
     }
     none
+}
+
+// `variants`, added to `m.variants` as one row's variants read through
+// `selector`.
+ir_debug_variants_add: fn(m: ^IRModule, selector: IRDebugSelector, variants: [IRDebugVariant]) -> IRDebugVariants {
+    first: m.variants.len()
+    loop variant in variants { m.variants.push(variant) }
+    IRDebugVariants{selector: selector, first: first, count: variants.len()}
 }
 
 // The bytes a box of row `row` was allocated with (ir_box_alloc sizes); for
@@ -505,7 +517,7 @@ ir_box_last_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, shap
     known: ir_keyed_function(m, helper_key) ?? -1
     if known >= 0 { return known }
     id: ir_reserve_slot(^m, helper_key)
-    ^a: ir_builder_new(ir_hashed_function(IR_LAST_OWNER, helper_key, "jet_ir_last_", "", 0))
+    ^a: ir_builder_new(ir_hashed_function(^m, IR_LAST_OWNER, helper_key, "jet_ir_last_", "", 0))
     at: ir_new_slot(^a, row, IRSlotKind.Param, ir_intern_name(^m, "value"))
     loop shape in shapes {
         ^dropped: false
@@ -579,7 +591,7 @@ ir_box_unique_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int) ->
     known: ir_keyed_function(m, helper_key) ?? -1
     if known >= 0 { return known }
     id: ir_reserve_slot(^m, helper_key)
-    ^a: ir_builder_new(ir_hashed_function("unique", helper_key, "jet_ir_box_unique_", "", 0))
+    ^a: ir_builder_new(ir_hashed_function(^m, "unique", helper_key, "jet_ir_box_unique_", "", 0))
     boxed: ir_new_slot(^a, row, IRSlotKind.Param, ir_intern_name(^m, "boxed"))
     a.f.result = row
     shapes: ir_box_shapes(^m, p, row) ?? [IRBoxShape]{}
@@ -710,14 +722,14 @@ ir_box_hand_over: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, boxed: Int, payl
     bytes: ir_word_const(^m, ^b, size)
     ir_free(^m, ^b, boxed, bytes)
     ir_else(^b.f, b.line)
-    if kind == .Aggregate { ir_copy_fixup(^m, p, ^b, row, taken) } else if m.types[row].clone != "" {
+    if kind == .Aggregate { ir_copy_fixup(^m, p, ^b, row, taken) } else if m.types[row].clone.id != U32{0} {
         copied: ir_clone(^m, ^b, taken, row)
         ir_emit(^b.f, IROp.Move, taken, copied, -1, -1, b.line)
         b.fresh[copied] = false
     }
     ir_emit(^b.f, IROp.Drop, -1, boxed, -1, -1, b.line)
     ir_end(^b.f, b.line)
-    b.fresh[taken] = kind == .Aggregate || m.types[row].drop != ""
+    b.fresh[taken] = kind == .Aggregate || m.types[row].drop.id != U32{0}
     taken
 }
 
@@ -725,7 +737,7 @@ ir_box_hand_over: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, boxed: Int, payl
 // its runtime clone, or for a box, a trait value or a function value one
 // more owner of the same box (a null box stays null).
 ir_clone: fn(m: ^IRModule, b: ^IRBuilder, slot: Int, row: Int) -> Int {
-    symbol: m.types[row].clone
+    symbol: ir_name(m, m.types[row].clone)
     if !ir_clone_shares(symbol) { return ir_runtime(^m, ^b, symbol, [Int]{slot}, row) }
     shared: ir_fresh_temp(m, ^b, row)
     ir_emit(^b.f, IROp.Move, shared, slot, -1, -1, b.line)
@@ -748,7 +760,7 @@ ir_drop_glues: fn(m: ^IRModule, p: IRProgram) {
     ^row: 0
     loop row < m.types.len() {
         drop: m.types[row].drop
-        if drop != "" && drop == ir_drop_key(m, row) && ir_keyed_function(m, drop) == None {
+        if drop.id != U32{0} && ir_named_function(m, drop) == None && ir_name(m, drop) == ir_drop_key(m, row) {
             ir_drop_glue(^m, p, row)
         }
         row += 1
@@ -763,7 +775,7 @@ ir_drop_glues: fn(m: ^IRModule, p: IRProgram) {
 ir_drop_glue: fn(m: ^IRModule, p: IRProgram, row: Int) {
     key: ir_drop_key(m, row)
     id: ir_reserve_slot(^m, key)
-    ^a: ir_builder_new(ir_hashed_function("drop", key, "jet_ir_drop_", "", 0))
+    ^a: ir_builder_new(ir_hashed_function(^m, "drop", key, "jet_ir_drop_", "", 0))
     at: ir_new_slot(^a, row, IRSlotKind.Param, ir_intern_name(^m, "value"))
     if ir_box_row(m, row) { ir_box_drop_body(^m, p, ^a, row, at) } else if ir_trait_row(m, row) {
         ir_trait_drop_body(^m, p, ^a, row, at)
@@ -844,7 +856,7 @@ ir_buffer_last_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, e
     known: ir_keyed_function(m, helper_key) ?? -1
     if known >= 0 { return known }
     id: ir_reserve_slot(^m, helper_key)
-    ^a: ir_builder_new(ir_hashed_function(IR_LAST_OWNER, helper_key, "jet_ir_last_", "", 0))
+    ^a: ir_builder_new(ir_hashed_function(^m, IR_LAST_OWNER, helper_key, "jet_ir_last_", "", 0))
     word_row: ir_word_row(^m)
     data: ir_new_slot(^a, word_row, IRSlotKind.Param, ir_intern_name(^m, "data"))
     length: ir_new_slot(^a, word_row, IRSlotKind.Param, ir_intern_name(^m, "length"))
@@ -932,7 +944,7 @@ ir_unique_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int) -> Int
     if known >= 0 { return known }
     entry: ir_counted_entry(^m, p, row) ?? return -1
     id: ir_reserve_slot(^m, helper_key)
-    ^a: ir_builder_new(ir_hashed_function("unique", helper_key, "jet_ir_unique_", "", 0))
+    ^a: ir_builder_new(ir_hashed_function(^m, "unique", helper_key, "jet_ir_unique_", "", 0))
     header: ir_new_slot(^a, row, IRSlotKind.Param, ir_intern_name(^m, "header"))
     length: ir_load_word(^m, ^a, header, 0)
     capacity: ir_load_word(^m, ^a, header, 8)
@@ -1047,8 +1059,7 @@ ir_copy_fixup_at: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, base: 
         ir_emit(^b.f, IROp.Call, -1, helper, start, 1, b.line)
         return
     }
-    clone: m.types[row].clone
-    if clone == "" {
+    if m.types[row].clone.id == U32{0} {
         return
     }
     value: ir_load_at(m, ^b, base, offset, row)
@@ -1064,7 +1075,7 @@ ir_copy_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int) -> Int {
     known: ir_keyed_function(m, helper_key) ?? -1
     if known >= 0 { return known }
     id: ir_reserve_slot(^m, helper_key)
-    ^a: ir_builder_new(ir_hashed_function("copy", helper_key, "jet_ir_copy_", "", 0))
+    ^a: ir_builder_new(ir_hashed_function(^m, "copy", helper_key, "jet_ir_copy_", "", 0))
     at: ir_new_slot(^a, row, IRSlotKind.Param, ir_intern_name(^m, "value"))
     ir_copy_fixup_body(^m, p, ^a, row, at)
     if a.error != "" {
@@ -1150,7 +1161,7 @@ ir_close_method: fn(m: IRModule, p: IRProgram, row: Int) -> Int {
 // glue (ir_glue_drops): the holder's variable ends it as one of its closing
 // parts instead, where moves out of it are tracked.
 ir_close_handle: fn(m: IRModule, row: Int) -> Bool {
-    m.types[row].kind == .Pointer && m.types[row].drop != "" && m.types[row].clone == "" && !ir_box_row(m, row)
+    m.types[row].kind == .Pointer && m.types[row].drop.id != U32{0} && m.types[row].clone.id == U32{0} && !ir_box_row(m, row)
 }
 
 // Whether a value of type row `row` holds a move-only handle (ir_close_handle)
@@ -1281,7 +1292,7 @@ ir_close_glue: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, members_o
     }
     id: ir_reserve_slot(^m, key)
     name_column_set(^m.close_glue_keys, ^m.close_glue, key, id)
-    ^a: ir_builder_new(ir_hashed_function("close", key, "jet_ir_close_", "", 0))
+    ^a: ir_builder_new(ir_hashed_function(^m, "close", key, "jet_ir_close_", "", 0))
     value: ir_new_slot(^a, row, IRSlotKind.Param, ir_intern_name(^m, "value"))
     if method >= 0 {
         method_key: p.functions[method].key
@@ -1558,7 +1569,7 @@ ir_part_close_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, me
     if known != -3 { return known }
     id: ir_reserve_slot(^m, key)
     name_column_set(^m.close_glue_keys, ^m.close_glue, key, id)
-    ^a: ir_builder_new(ir_hashed_function("close", key, "jet_ir_close_", "", 0))
+    ^a: ir_builder_new(ir_hashed_function(^m, "close", key, "jet_ir_close_", "", 0))
     value: ir_new_slot(^a, row, IRSlotKind.Param, ir_intern_name(^m, "value"))
     armed: ir_new_slot(^a, ir_word_row(^m), IRSlotKind.Param, ir_intern_name(^m, "armed"))
     ir_close_partial(^m, p, ^a, row, value, armed, parts, 0, members_only, span)

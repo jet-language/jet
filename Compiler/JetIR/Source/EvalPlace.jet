@@ -17,6 +17,8 @@
 // whose free goes back to the arena. The stop polls are placed too, and
 // their routine is a runtime call.
 
+use jet_foundation.[name_count]
+
 // Why the expression function `row` of `m` can't run in the program, "" when
 // it can: the first thing it, or a function it calls, does inline that the
 // program would see.
@@ -28,9 +30,9 @@ ir_eval_place_refusal: fn(m: IRModule, row: Int) -> String {
         if id < 0 || id >= m.functions.len() || seen.has_key(id) { skip }
         seen[id] = true
         f: m.functions[id]
-        if ir_stop_key(f.key) { skip }
-        place: if id == row { "" } else { " (in `{f.name}`)" }
-        if f.asm != None { return "it runs the `#FFI(asm)` function `{f.name}`" }
+        if ir_stop_key(ir_name(m, f.key)) { skip }
+        place: if id == row { "" } else { " (in `{ir_name(m, f.name)}`)" }
+        if f.asm { return "it runs the `#FFI(asm)` function `{ir_name(m, f.name)}`" }
         own: ir_eval_place_own(m, f, false)
         made: ir_eval_place_own(m, f, true)
         loop at in 0..<f.op.len() {
@@ -44,7 +46,7 @@ ir_eval_place_refusal: fn(m: IRModule, row: Int) -> String {
                 .CallIndirect -> return "it calls a function value{place}"
                 .Call -> pending.push(f.a[at])
                 .CallRuntime -> {
-                    symbol: if f.a[at] >= 0 && f.a[at] < m.names.len() { m.names[f.a[at]] } else { "" }
+                    symbol: if f.a[at] >= 0 && f.a[at] < name_count(m.names) { ir_name_at(m, f.a[at]) } else { "" }
                     if ir_x64_inline_atomic(m, f, at) != "" { return "it uses an atomic{place}" }
                     if symbol == "jet_rt_block_retain" { return "it takes a reference{place}" }
                     // A String's copy (IR_TEXT_CLONE(out, src)) holds its source's owner.
@@ -59,13 +61,13 @@ ir_eval_place_refusal: fn(m: IRModule, row: Int) -> String {
                     slot: f.a[at]
                     if slot >= 0 && slot < f.slot_type.len() && f.slot_type[slot] >= 0 && f.slot_type[slot] < m.types.len() {
                         ty: m.types[f.slot_type[slot]]
-                        if ty.drop == IR_TEXT_DROP && !made[slot] {
+                        if ir_name(m, ty.drop) == IR_TEXT_DROP && !made[slot] {
                             return "it copies or drops a String it did not make{place}"
                         }
                         // A drop routine the module builds (a List's, a
                         // box's) is placed and called as a function is.
-                        if f.op[at] == .Drop && ty.drop != "" {
-                            if ir_keyed_function(m, ty.drop) == .Val(glue) { pending.push(glue) }
+                        if f.op[at] == .Drop && ty.drop.id != U32{0} {
+                            if ir_named_function(m, ty.drop) == .Val(glue) { pending.push(glue) }
                         }
                     }
                 }
@@ -108,7 +110,7 @@ ir_eval_place_own: fn(m: IRModule, f: IRFunction, text: Bool) -> [Bool] {
             source: f.a[at]
             op: f.op[at]
             moved: op == IROp.Copy || op == IROp.Move || (!text && op == IROp.Offset)
-            made: if text { op == IROp.ConstText || op == IROp.CallRuntime || op == IROp.StackAddress } else { op == IROp.StackAddress || (op == IROp.CallRuntime && source >= 0 && source < m.names.len() && IR_EVAL_PLACE_ALLOCS.contains(m.names[source])) }
+            made: if text { op == IROp.ConstText || op == IROp.CallRuntime || op == IROp.StackAddress } else { op == IROp.StackAddress || (op == IROp.CallRuntime && source >= 0 && source < name_count(m.names) && IR_EVAL_PLACE_ALLOCS.contains(ir_name_at(m, source))) }
             kept: made || (moved && source >= 0 && source < count && own[source])
             if !kept {
                 own[dst] = false

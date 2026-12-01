@@ -1,7 +1,7 @@
 // The IR builder's closure boxes and Core closure calls: the counted box
 // every function value is, `task` spawns and `core.mem.scope.guard`, with the
 // owned runtime Task handle and the ScopeGuard carrier they produce.
-use jet_foundation.[Span, BodyCallArg, BodyCoreClosureKind, BodyHandleOp, BodyLambda, TAllocCtor, Type, function_param_writes, name_column_get, type_carrier_identity]
+use jet_foundation.[Span, BodyCallArg, BodyCoreClosureKind, BodyHandleOp, BodyLambda, TAllocCtor, Type, function_param_writes, name_column_get, name_empty, type_carrier_identity]
 
 // The element of a `Task<T>`.
 ir_task_element: fn(ty: Type) -> Type? {
@@ -25,7 +25,7 @@ ir_scope_guard_type: fn(ty: Type) -> Bool {
 // detaches it.
 ir_task_row: fn(m: ^IRModule, p: IRProgram, ty: Type) -> Int {
     tid: ir_intern_tid(^m, p, ty)
-    ir_intern_type(^m, type_carrier_identity(ty), ir_owned_layout(IRTypeKind.Pointer, tid, "jet_rt_native_task_drop", ""))
+    ir_owned_row(^m, type_carrier_identity(ty), IRTypeKind.Pointer, tid, "jet_rt_native_task_drop", "")
 }
 
 // The row of a ScopeGuard: the callback's closure box, whose drop (the
@@ -36,7 +36,7 @@ ir_scope_guard_row: fn(m: ^IRModule, p: IRProgram, ty: Type) -> Int {
         // The function key is its symbol, so x64 resolves the row's drop
         // symbol to this module function.
         id: ir_reserve_slot(^m, symbol)
-        ^a: ir_builder_new(ir_function_new("scope.guard.drop", symbol, symbol, "", 0))
+        ^a: ir_builder_new(ir_function_new(^m, "scope.guard.drop", symbol, symbol, "", 0))
         pointer_row: ir_pointer_row(^m)
         guard: ir_new_slot(^a, pointer_row, IRSlotKind.Param, ir_intern_name(^m, "guard"))
         _: ir_call_closure(^m, p, ^a, guard, [Int]{}, -1)
@@ -45,7 +45,7 @@ ir_scope_guard_row: fn(m: ^IRModule, p: IRProgram, ty: Type) -> Int {
         m.functions[id] = a.f.move()
     }
     tid: ir_intern_tid(^m, p, ty)
-    ir_intern_type(^m, "ScopeGuard", ir_owned_layout(IRTypeKind.Pointer, tid, symbol, ""))
+    ir_owned_row(^m, "ScopeGuard", IRTypeKind.Pointer, tid, symbol, "")
 }
 
 // Retires one reference to the closure box `boxed`; the last owner runs the
@@ -85,7 +85,7 @@ ir_closure_row: fn(m: ^IRModule, p: IRProgram, ty: Type) -> Int {
         // The function key is its symbol, so x64 resolves the row's drop
         // symbol to this module function.
         id: ir_reserve_slot(^m, symbol)
-        ^a: ir_builder_new(ir_function_new("closure.drop", symbol, symbol, "", 0))
+        ^a: ir_builder_new(ir_function_new(^m, "closure.drop", symbol, symbol, "", 0))
         pointer_row: ir_pointer_row(^m)
         boxed: ir_new_slot(^a, pointer_row, IRSlotKind.Param, ir_intern_name(^m, "boxed"))
         none: ir_word_const(^m, ^a, 0)
@@ -97,7 +97,7 @@ ir_closure_row: fn(m: ^IRModule, p: IRProgram, ty: Type) -> Int {
         m.functions[id] = a.f.move()
     }
     tid: ir_intern_tid(^m, p, ty)
-    ir_intern_type(^m, type_carrier_identity(ty), ir_owned_layout(IRTypeKind.Pointer, tid, symbol, ir_closure_share()))
+    ir_owned_row(^m, type_carrier_identity(ty), IRTypeKind.Pointer, tid, symbol, ir_closure_share())
 }
 
 // The row of the code word a function value of type `ty` holds at 8: a
@@ -114,14 +114,14 @@ ir_code_row: fn(m: ^IRModule, p: IRProgram, ty: Type) -> Int {
             if function_param_writes(metadata, index) { written = "{written}&{index}" }
         }
         code_tid: ir_intern_tid(^m, p, code_ty)
-        return ir_intern_type(^m, "{IR_CODE_TYPE}:{type_carrier_identity(ty)}{written}", ir_layout(IRTypeKind.Pointer, code_tid, 8, 8, IRClass.Pointer, false, 64, ""))
+        return ir_intern_type(^m, "{IR_CODE_TYPE}:{type_carrier_identity(ty)}{written}", ir_layout(IRTypeKind.Pointer, code_tid, 8, 8, IRClass.Pointer, false, 64, name_empty()))
     }
     ir_pointer_row(^m)
 }
 
 // Whether the value in `slot` is a function value.
 ir_closure_slot: fn(m: IRModule, b: IRBuilder, slot: Int) -> Bool {
-    slot >= 0 && m.types[b.f.slot_type[slot]].clone == ir_closure_share()
+    slot >= 0 && ir_name(m, m.types[b.f.slot_type[slot]].clone) == ir_closure_share()
 }
 
 // The word of a task body's box that the body sets as it starts: a task
@@ -175,7 +175,7 @@ ir_closure_release: fn(m: ^IRModule, p: IRProgram, bytes: Int, captures: [IRCapt
     ^key: "#closure.release<{ir_align8(bytes)}"
     loop capture in captures {
         if capture.body_owned {
-            if capture.close < 0 && m.types[capture.row].drop == "" { skip }
+            if capture.close < 0 && m.types[capture.row].drop.id == U32{0} { skip }
             key = "{key}|{capture.offset}~{ir_row_key(m, capture.row)}"
             unstarted.push(capture.copy())
             skip
@@ -190,7 +190,7 @@ ir_closure_release: fn(m: ^IRModule, p: IRProgram, bytes: Int, captures: [IRCapt
     known: ir_keyed_function(m, key) ?? -1
     if known >= 0 { return known }
     id: ir_reserve_slot(^m, key)
-    ^a: ir_builder_new(ir_hashed_function("closure.release", key, "jet_ir_closure_release_", "", 0))
+    ^a: ir_builder_new(ir_hashed_function(^m, "closure.release", key, "jet_ir_closure_release_", "", 0))
     boxed: ir_new_slot(^a, ir_pointer_row(^m), IRSlotKind.Param, ir_intern_name(^m, "boxed"))
     if unstarted.len() > 0 {
         word_row: ir_word_row(^m)
@@ -205,7 +205,7 @@ ir_closure_release: fn(m: ^IRModule, p: IRProgram, bytes: Int, captures: [IRCapt
                 _: ir_runtime(^m, ^a, "jet_rt_native_sender_take", [Int]{value}, -1)
             }
             if capture.close >= 0 { ir_close_call(^a, capture.close, value) }
-            if m.types[capture.row].drop != "" { ir_emit(^a.f, IROp.Drop, -1, value, -1, -1, a.line) }
+            if m.types[capture.row].drop.id != U32{0} { ir_emit(^a.f, IROp.Drop, -1, value, -1, -1, a.line) }
         }
         ir_end(^a.f, a.line)
     }
@@ -286,7 +286,7 @@ ir_task_spawn: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, task_ty: Type, grou
         if ir_failed(b) || group_slot < 0 { return -1 }
     }
     int_row: ir_type_row(^m, Type.Int) ?? 0
-    ordinal: name_column_get(p.spawn_sites_keys, p.spawn_sites, "{b.f.source_file}:{executable.source_span.start}") ?? site
+    ordinal: name_column_get(p.spawn_sites_keys, p.spawn_sites, "{ir_name(m, b.f.source_file)}:{executable.source_span.start}") ?? site
     site_slot: ir_int_constant(^m, ^b, int_row, ordinal)
     string_row: ir_string_row(^m)
     label_slot: ir_temp(m, ^b, string_row)

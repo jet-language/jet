@@ -59,7 +59,7 @@
 //
 // Each site taken is one IROptReport.inlines row with the reason it was
 // taken; `jet inspect choices` lists them as its inlining choices.
-use jet_foundation.[CompilerThreads, Type, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, compiler_threads_single, name_column_set]
+use jet_foundation.[CompilerThreads, Type, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, compiler_threads_single, name_count, name_empty]
 
 IR_OPT_INLINE_CALLEE_O1: 40
 
@@ -137,16 +137,16 @@ ir_opt_inline_build: fn(m: IRModule, bodies: [[IRFunction]], caller: IRFunction,
         // A selected site is spliced below: its row goes to the report now.
         if selected {
             any = true
-            report.inlines.push(IROptInlined{file: caller.source_file.copy(), line: ir_code_line_source(caller.code_line[at]), caller: caller.name.copy(), callee: bodies[caller.a[at]][0].name.copy(), reason: reason.move()})
+            report.inlines.push(IROptInlined{file: ir_name(m, caller.source_file), line: ir_code_line_source(caller.code_line[at]), caller: ir_name(m, caller.name), callee: ir_name(m, bodies[caller.a[at]][0].name), reason: reason.move()})
         }
         selected_sites.push(selected)
     }
     if !any { return None }
-    ^out: ir_function_new(caller.name, caller.key, caller.symbol, caller.source_file, caller.line)
+    ^out: ir_function_named(caller.name, caller.key, caller.symbol, caller.source_file, caller.line)
     out.inline_always = caller.inline_always
     out.symbol_hash = caller.symbol_hash
     out.cold = caller.cold
-    out.host_symbol = caller.host_symbol.copy()
+    out.host_symbol = caller.host_symbol
     out.frame_bound = caller.frame_bound
     out.max_depth = caller.max_depth
     out.stack_check = caller.stack_check
@@ -163,7 +163,7 @@ ir_opt_inline_build: fn(m: IRModule, bodies: [[IRFunction]], caller: IRFunction,
     loop value in caller.args { out.args.push(value) }
     loop value in caller.binds { out.binds.push(value) }
     loop value in caller.scattered { out.scattered.push(value) }
-    poll: ir_interned_name(m, IR_STOP_POLL_KEY) ?? -2
+    poll: ir_keyed_function(m, IR_STOP_POLL_KEY) ?? -2
     // The stop point after a quiet site goes (its poll through its If's End).
     ^skip_from: -1
     ^skip_to: -1
@@ -175,7 +175,7 @@ ir_opt_inline_build: fn(m: IRModule, bodies: [[IRFunction]], caller: IRFunction,
             ^after: at + 1
             loop after < caller.op.len() && caller.op[after] == .Drop { after += 1 }
             callee: caller.a[at]
-            if ir_opt_stops_any_poll(caller, poll, poll, after) && ir_opt_inline_quiet(m, bodies[callee][0]) && !ir_opt_glue_site(m, caller, bodies[callee][0].key, at) {
+            if ir_opt_stops_any_poll(caller, poll, poll, after) && ir_opt_inline_quiet(m, bodies[callee][0]) && !ir_opt_glue_site(m, caller, callee, at) {
                 skip_from = after
                 skip_to = caller.c[after + 1]
             }
@@ -201,14 +201,14 @@ ir_opt_inline_size: fn(m: IRModule, bodies: [[IRFunction]], caller: IRFunction, 
         return -1
     }
     callee: bodies[callee_id][0]
-    if callee.asm != None { return -1 }
-    if callee.host_symbol != "" { return -1 }
+    if callee.asm { return -1 }
+    if callee.host_symbol != name_empty() { return -1 }
     // A last-owner routine stays one shared copy (BuildOwn.jet IR_LAST_OWNER).
-    if callee.name == IR_LAST_OWNER && callee.source_file == "" { return -1 }
+    if callee.source_file == name_empty() && ir_name(m, callee.name) == IR_LAST_OWNER { return -1 }
     // A generated entry function (Build.jet ir_entry_function) keeps its call
     // of the entry: a stop's backtrace names the entry's own frame, which the
     // generated function's synthetic `entry` frame would hide.
-    if ir_entry_wrapped_key(caller.key) != None && !callee.inline_always { return -1 }
+    if !callee.inline_always && ir_name(m, caller.key).ends_with(IR_ENTRY_WRAPPER_SUFFIX) { return -1 }
     if caller.c[at] != callee.param_count { return -1 }
     if caller.dst[at] >= 0 && (callee.result < 0 || !ir_opt_inline_rows_fit(m, callee, caller.slot_type[caller.dst[at]], callee.result)) {
         return -1
@@ -260,9 +260,9 @@ ir_opt_inline_rows_fit: fn(m: IRModule, callee: IRFunction, row: Int, wanted: In
 // pass through the code runs them, so a small checked helper costs what its
 // hot path does. ir_opt_inline_build caps the real growth they add.
 ir_opt_inline_cost: fn(m: IRModule, f: IRFunction) -> Int {
-    poll: ir_interned_name(m, IR_STOP_POLL_KEY) ?? -2
-    trap: ir_interned_name(m, IR_STOP_TRAP_KEY) ?? -2
-    turn: ir_interned_name(m, IR_STOP_TURN_KEY) ?? -2
+    poll: ir_keyed_function(m, IR_STOP_POLL_KEY) ?? -2
+    trap: ir_keyed_function(m, IR_STOP_TRAP_KEY) ?? -2
+    turn: ir_keyed_function(m, IR_STOP_TURN_KEY) ?? -2
     ^cost: 0
     ^at: 0
     loop at < f.op.len() {
@@ -327,7 +327,7 @@ ir_opt_inline_marked_module: fn(m: ^IRModule, report: ^IROptReport, threads: Com
     bodies.try_reserve(count) !! ()
     loop _ in 0..<count { bodies.push([IRFunction]{}) }
     loop id in marked_ids { bodies[id].push(m.functions[id]) }
-    ^view: ir_opt_view(^m, [String]{})
+    ^view: ir_opt_lend(^m)
     ^state: [Int]{}
     ^recursive: [Bool]{}
     state.try_reserve(count) !! ()
@@ -367,7 +367,7 @@ ir_opt_inline_marked_module: fn(m: ^IRModule, report: ^IROptReport, threads: Com
         }
     }
     if callers.len() == 0 {
-        ir_opt_unview(^m, ^view)
+        ir_opt_lend_into(^m, ^view)
         return
     }
     if workers <= 1 || callers.len() < 32 {
@@ -391,7 +391,7 @@ ir_opt_inline_marked_module: fn(m: ^IRModule, report: ^IROptReport, threads: Com
             }
         }
     }
-    ir_opt_unview(^m, ^view)
+    ir_opt_lend_into(^m, ^view)
 }
 
 IROptMarkedRebuilt: struct {
@@ -458,7 +458,7 @@ ir_opt_marked_build_ranges: fn(view: IRModule, bodies: [[IRFunction]], functions
 // Per name row of `m`, whether any function calls it via CallRuntime, scanned
 // in parallel over consecutive function ranges.
 ir_opt_runtime_called: fn(m: IRModule, threads: CompilerThreads) -> [Bool] {
-    name_count: m.names.len()
+    names: name_count(m.names)
     fn_count: m.functions.len()
     ^weights: [Int]{}
     weights.try_reserve(fn_count) !! ()
@@ -469,12 +469,12 @@ ir_opt_runtime_called: fn(m: IRModule, threads: CompilerThreads) -> [Bool] {
         total += w
     }
     workers: compiler_threads_admit(threads, fn_count, total, IR_OPT_MIN_INSTRUCTIONS_PER_THREAD, 0, 0)
-    if workers <= 1 { return ir_opt_runtime_called_range(m.functions, 0, fn_count, name_count) }
+    if workers <= 1 { return ir_opt_runtime_called_range(m.functions, 0, fn_count, names) }
     bounds: compiler_threads_partition(weights, workers)
-    parts: ir_opt_runtime_called_ranges(m.functions, bounds, name_count, 0)
+    parts: ir_opt_runtime_called_ranges(m.functions, bounds, names, 0)
     ^called: [Bool]{}
-    called.try_reserve(name_count) !! ()
-    loop _ in 0..<name_count { called.push(false) }
+    called.try_reserve(names) !! ()
+    loop _ in 0..<names { called.push(false) }
     loop part in parts {
         loop (row, hit) in part {
             if hit { called[row] = true }
@@ -483,10 +483,10 @@ ir_opt_runtime_called: fn(m: IRModule, threads: CompilerThreads) -> [Bool] {
     called
 }
 
-ir_opt_runtime_called_range: fn(functions: [IRFunction], start: Int, end: Int, name_count: Int) -> [Bool] {
+ir_opt_runtime_called_range: fn(functions: [IRFunction], start: Int, end: Int, names: Int) -> [Bool] {
     ^called: [Bool]{}
-    called.try_reserve(name_count) !! ()
-    loop _ in 0..<name_count { called.push(false) }
+    called.try_reserve(names) !! ()
+    loop _ in 0..<names { called.push(false) }
     loop index in start..<end {
         f: functions[index]
         loop (at, op) in f.op {
@@ -496,17 +496,17 @@ ir_opt_runtime_called_range: fn(functions: [IRFunction], start: Int, end: Int, n
     called
 }
 
-ir_opt_runtime_called_ranges: fn(functions: [IRFunction], bounds: [Int], name_count: Int, at: Int) -> [[Bool]] {
+ir_opt_runtime_called_ranges: fn(functions: [IRFunction], bounds: [Int], names: Int, at: Int) -> [[Bool]] {
     ^done: [[Bool]]{}
     last: bounds.len() - 2
     if at > last { return done }
     if at == last {
-        done.push(ir_opt_runtime_called_range(functions, bounds[at], bounds[at + 1], name_count))
+        done.push(ir_opt_runtime_called_range(functions, bounds[at], bounds[at + 1], names))
         return done
     }
     task.group ir_opt_runtime_called_group {
-        head: task ir_opt_runtime_called_range(functions, bounds[at], bounds[at + 1], name_count)
-        rest: ir_opt_runtime_called_ranges(functions, bounds, name_count, at + 1)
+        head: task ir_opt_runtime_called_range(functions, bounds[at], bounds[at + 1], names)
+        rest: ir_opt_runtime_called_ranges(functions, bounds, names, at + 1)
         done.push(compiler_threads_joined(head))
         loop rows in rest.move() { done.push(rows) }
     }
@@ -674,7 +674,7 @@ ir_opt_splice: fn(m: IRModule, f: ^IRFunction, caller: IRFunction, at: Int, call
             f.slot_fixed[own] = callee.slot_fixed[slot]
             f.slot_site[own] = sites[0]
             f.slot_formal[own] = true
-            transfer: if m.types[callee.slot_type[slot]].drop == "" { IROp.Copy } else { IROp.Move }
+            transfer: if m.types[callee.slot_type[slot]].drop == name_empty() { IROp.Copy } else { IROp.Move }
             ^_: ir_emit(^f, transfer, own, argument, -1, -1, site_line)
             map.push(own)
             skip
@@ -765,10 +765,9 @@ ir_opt_emit_mapped: fn(f: ^IRFunction, callee: IRFunction, k: Int, map: [Int], l
 #Test("The inline cost leaves out fail arms and stop edges, not other Ifs") {
     ^m: ir_module_new()
     poll: ir_stop_poll(^m, IR_STOP_POLL_KEY)
-    name_column_set(^m.name_rows_keys, ^m.name_rows, IR_STOP_POLL_KEY, poll)
     int: ir_scalar_type_row(^m, Type.Int)
     flag: ir_scalar_type_row(^m, Type.Bool)
-    ^f: ir_function_new("f", "test:cost.jet.f", "", "cost.jet", 1)
+    ^f: ir_function_new(^m, "f", "test:cost.jet.f", "", "cost.jet", 1)
     n: ir_slot(^f, int, IRSlotKind.Param, -1, 1)
     f.result = int
     bad: ir_slot(^f, flag, IRSlotKind.Temp, -1, 0)
@@ -801,16 +800,15 @@ ir_opt_emit_mapped: fn(f: ^IRFunction, callee: IRFunction, k: Int, map: [Int], l
 ir_opt_inline_test_calls_left: fn(op: IROp) -> Int? {
     ^m: ir_module_new()
     poll: ir_stop_poll(^m, IR_STOP_POLL_KEY)
-    name_column_set(^m.name_rows_keys, ^m.name_rows, IR_STOP_POLL_KEY, poll)
     int: ir_scalar_type_row(^m, Type.Int)
     flag: ir_scalar_type_row(^m, Type.Bool)
-    ^g: ir_function_new("g", "test:quiet.jet.g", "", "quiet.jet", 1)
+    ^g: ir_function_new(^m, "g", "test:quiet.jet.g", "", "quiet.jet", 1)
     n: ir_slot(^g, int, IRSlotKind.Param, -1, 1)
     g.result = int
     v: ir_slot(^g, int, IRSlotKind.Temp, -1, 0)
     ^_: ir_emit(^g, op, v, n, n, -1, 2)
     ^_: ir_emit(^g, IROp.Return, -1, v, -1, -1, 2)
-    ^f: ir_function_new("f", "test:quiet.jet.f", "", "quiet.jet", 4)
+    ^f: ir_function_new(^m, "f", "test:quiet.jet.f", "", "quiet.jet", 4)
     x: ir_slot(^f, int, IRSlotKind.Param, -1, 4)
     f.result = int
     r: ir_slot(^f, int, IRSlotKind.Temp, -1, 0)
@@ -847,18 +845,18 @@ ir_opt_inline_test_calls_left: fn(op: IROp) -> Int? {
 #Test("An inlined glue leaves the stop point after it to the call before the Drop") {
     ^m: ir_module_new()
     poll: ir_stop_poll(^m, IR_STOP_POLL_KEY)
-    name_column_set(^m.name_rows_keys, ^m.name_rows, IR_STOP_POLL_KEY, poll)
     text: ir_scalar_type_row(^m, Type.String)
     flag: ir_scalar_type_row(^m, Type.Bool)
     zone_tid: ir_module_intern_tid(^m, Type.Named{name: "Zone"})
-    zone: ir_intern_type(^m, "Zone", ir_layout(IRTypeKind.Aggregate, zone_tid, 8, 8, IRClass.Memory, false, 0, "#drop<Zone>"))
-    ^glue: ir_hashed_function("drop", "#drop<Zone>", "jet_ir_drop_", "", 0)
+    zone_drop: ir_name_of(^m, "#drop<Zone>")
+    zone: ir_intern_type(^m, "Zone", ir_layout(IRTypeKind.Aggregate, zone_tid, 8, 8, IRClass.Memory, false, 0, zone_drop))
+    ^glue: ir_hashed_function(^m, "drop", "#drop<Zone>", "jet_ir_drop_", "", 0)
     held: ir_slot(^glue, zone, IRSlotKind.Param, ir_intern_name(^m, "value"), 0)
     name: ir_slot(^glue, text, IRSlotKind.Temp, -1, 0)
     ^_: ir_emit(^glue, IROp.Load, name, held, 0, -1, 0)
     ^_: ir_emit(^glue, IROp.Drop, -1, name, -1, -1, 0)
     ^_: ir_emit(^glue, IROp.Return, -1, -1, -1, -1, 0)
-    ^keep: ir_function_new("keep", "test:glue.jet.keep", "", "glue.jet", 1)
+    ^keep: ir_function_new(^m, "keep", "test:glue.jet.keep", "", "glue.jet", 1)
     z: ir_slot(^keep, zone, IRSlotKind.Param, ir_intern_name(^m, "z"), 1)
     stopped: ir_slot(^keep, flag, IRSlotKind.Temp, -1, 0)
     none: ir_args(^keep, [Int]{})
@@ -881,10 +879,10 @@ ir_opt_inline_test_calls_left: fn(op: IROp) -> Int? {
     assert_eq(polls, 1)
 }
 
-// Function `name` of marked.jet, marked `#Inline(Always)`: its Int
+// Function `name` of marked.jet in `m`, marked `#Inline(Always)`: its Int
 // parameter passed to function `callee`, whose result it returns.
-ir_opt_inline_test_caller: fn(name: String, callee: Int, int: Int) -> IRFunction {
-    ^f: ir_function_new(name, "test:marked.jet.{name}", "", "marked.jet", 4)
+ir_opt_inline_test_caller: fn(m: ^IRModule, name: String, callee: Int, int: Int) -> IRFunction {
+    ^f: ir_function_new(^m, name, "test:marked.jet.{name}", "", "marked.jet", 4)
     f.inline_always = true
     x: ir_slot(^f, int, IRSlotKind.Param, -1, 4)
     f.result = int
@@ -906,7 +904,7 @@ ir_opt_inline_test_calls: fn(f: IRFunction) -> Int {
 #Test("Every marked call is inlined, each marked callee first; a cycle of marked calls stays a call") {
     ^m: ir_module_new()
     int: ir_scalar_type_row(^m, Type.Int)
-    ^g: ir_function_new("g", "test:marked.jet.g", "", "marked.jet", 1)
+    ^g: ir_function_new(^m, "g", "test:marked.jet.g", "", "marked.jet", 1)
     g.inline_always = true
     n: ir_slot(^g, int, IRSlotKind.Param, -1, 1)
     g.result = int
@@ -916,12 +914,15 @@ ir_opt_inline_test_calls: fn(f: IRFunction) -> Int {
     m.functions.push(g)
     // Marked h calls marked g, unmarked f calls h, and marked a and b call
     // each other.
-    m.functions.push(ir_opt_inline_test_caller("h", 0, int))
-    ^f: ir_opt_inline_test_caller("f", 1, int)
+    h: ir_opt_inline_test_caller(^m, "h", 0, int)
+    m.functions.push(h)
+    ^f: ir_opt_inline_test_caller(^m, "f", 1, int)
     f.inline_always = false
     m.functions.push(f)
-    m.functions.push(ir_opt_inline_test_caller("a", 4, int))
-    m.functions.push(ir_opt_inline_test_caller("b", 3, int))
+    a: ir_opt_inline_test_caller(^m, "a", 4, int)
+    m.functions.push(a)
+    b: ir_opt_inline_test_caller(^m, "b", 3, int)
+    m.functions.push(b)
     ^report: ir_opt_report(0)
     // h calls g, f calls h, and a and b call each other.
     assert_eq(ir_opt_marked_calls(m), 4)
@@ -1001,14 +1002,14 @@ ir_opt_inline_test_module: fn(file: String, body: IROp, write_param: Bool, param
     ^m: ir_module_new()
     row: ir_type_row(^m, param) ?? return None
     passed: ir_type_row(^m, arg) ?? return None
-    ^g: ir_function_new("g", "test:{file}.g", "", file, 1)
+    ^g: ir_function_new(^m, "g", "test:{file}.g", "", file, 1)
     n: ir_slot(^g, row, IRSlotKind.Param, -1, 1)
     g.result = row
     v: ir_slot(^g, row, IRSlotKind.Temp, -1, 0)
     ^_: ir_emit(^g, body, if write_param { n } else { v }, n, n, -1, 2)
     ^_: ir_emit(^g, IROp.Return, -1, if write_param { n } else { v }, -1, -1, 3)
     m.functions.push(g)
-    ^f: ir_opt_inline_test_caller("f", 0, passed)
+    ^f: ir_opt_inline_test_caller(^m, "f", 0, passed)
     f.inline_always = false
     m.functions.push(f)
     Val(m)
@@ -1056,15 +1057,16 @@ ir_opt_inline_test_module: fn(file: String, body: IROp, write_param: Bool, param
     int: ir_scalar_type_row(^m, Type.Int)
     // Made as BuildOwn.jet makes every last-owner routine: one shared copy
     // the drop sites call, unmarked.
-    ^last: ir_hashed_function(IR_LAST_OWNER, "#box.last<test>", "jet_ir_last_", "", 0)
+    ^last: ir_hashed_function(^m, IR_LAST_OWNER, "#box.last<test>", "jet_ir_last_", "", 0)
     assert(!last.inline_always)
     n: ir_slot(^last, int, IRSlotKind.Param, -1, 0)
     last.result = int
     ^_: ir_emit(^last, IROp.Return, -1, n, -1, -1, 0)
     m.functions.push(last)
     // Marked h calls the routine, and unmarked f calls h.
-    m.functions.push(ir_opt_inline_test_caller("h", 0, int))
-    ^f: ir_opt_inline_test_caller("f", 1, int)
+    h: ir_opt_inline_test_caller(^m, "h", 0, int)
+    m.functions.push(h)
+    ^f: ir_opt_inline_test_caller(^m, "f", 1, int)
     f.inline_always = false
     m.functions.push(f)
     ^report: ir_opt_report(0)
@@ -1082,7 +1084,7 @@ ir_opt_inline_test_module: fn(file: String, body: IROp, write_param: Bool, param
 ir_opt_inline_test_located: fn(divisor: Int?) -> Bool {
     ^m: ir_module_new()
     int: ir_scalar_type_row(^m, Type.Int)
-    ^g: ir_function_new("g", "test:kernel.jet.g", "", "kernel.jet", 1)
+    ^g: ir_function_new(^m, "g", "test:kernel.jet.g", "", "kernel.jet", 1)
     n: ir_slot(^g, int, IRSlotKind.Param, -1, 1)
     g.result = int
     ^by: n
@@ -1113,7 +1115,7 @@ ir_opt_inline_test_located: fn(divisor: Int?) -> Bool {
     loop level in 1..<3 {
         ^m: ir_module_new()
         word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
-        ^g: ir_function_new("bump", "test:bump.jet.bump", "", "bump.jet", 1)
+        ^g: ir_function_new(^m, "bump", "test:bump.jet.bump", "", "bump.jet", 1)
         by: ir_slot(^g, word, IRSlotKind.Param, ir_intern_name(^m, "by"), 1)
         g.result = word
         eight: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
@@ -1123,7 +1125,7 @@ ir_opt_inline_test_located: fn(divisor: Int?) -> Bool {
         total: ir_slot(^g, word, IRSlotKind.Local, ir_intern_name(^m, "total"), 2)
         ^_: ir_emit(^g, IROp.Move, total, sum, -1, -1, 2)
         ^_: ir_emit(^g, IROp.Return, -1, total, -1, -1, 3)
-        ^f: ir_function_new("run", "test:bump.jet.run", "", "bump.jet", 5)
+        ^f: ir_function_new(^m, "run", "test:bump.jet.run", "", "bump.jet", 5)
         n: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "n"), 5)
         f.result = word
         one: ir_slot(^f, word, IRSlotKind.Temp, -1, 0)
@@ -1137,8 +1139,8 @@ ir_opt_inline_test_located: fn(divisor: Int?) -> Bool {
         ^_: ir_emit(^f, IROp.Call, got, 0, passed, 1, 7)
         ^_: ir_emit(^f, IROp.Return, -1, got, -1, -1, 7)
         m.entry = 1
-        ir_function_bind(^m, g.key, 0)
-        ir_function_bind(^m, f.key, 1)
+        ir_function_bind_name(^m, g.key, 0)
+        ir_function_bind_name(^m, f.key, 1)
         m.functions.push(g)
         m.functions.push(f)
         ^options: ir_opt_options(level)
@@ -1170,13 +1172,13 @@ ir_opt_inline_test_located: fn(divisor: Int?) -> Bool {
         ^m: ir_module_new()
         word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
         truth: ir_scalar_type_row(^m, Type.Bool)
-        ^g: ir_function_new("square", "test:sum.jet.square", "", "sum.jet", 1)
+        ^g: ir_function_new(^m, "square", "test:sum.jet.square", "", "sum.jet", 1)
         i: ir_slot(^g, word, IRSlotKind.Param, ir_intern_name(^m, "i"), 1)
         g.result = word
         product: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
         ^_: ir_emit(^g, IROp.Mul, product, i, i, IR_OVERFLOW_WRAP, 1)
         ^_: ir_emit(^g, IROp.Return, -1, product, -1, -1, 1)
-        ^f: ir_function_new("sum", "test:sum.jet.sum", "", "sum.jet", 3)
+        ^f: ir_function_new(^m, "sum", "test:sum.jet.sum", "", "sum.jet", 3)
         n: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "n"), 3)
         f.result = word
         total: ir_slot(^f, word, IRSlotKind.Local, ir_intern_name(^m, "total"), 4)
@@ -1200,8 +1202,8 @@ ir_opt_inline_test_located: fn(divisor: Int?) -> Bool {
         ^_: ir_emit(^f, IROp.End, -1, 2, -1, -1, 5)
         ^_: ir_emit(^f, IROp.Return, -1, total, -1, -1, 9)
         m.entry = 1
-        ir_function_bind(^m, g.key, 0)
-        ir_function_bind(^m, f.key, 1)
+        ir_function_bind_name(^m, g.key, 0)
+        ir_function_bind_name(^m, f.key, 1)
         m.functions.push(g)
         m.functions.push(f)
         ^options: ir_opt_options(level)
@@ -1269,8 +1271,8 @@ ir_opt_inline_stop_frames: fn(m: ^IRModule) {
                 call_line: m.functions[fi].inline_sites[base + 2]
                 caller_id: if parent_site == 0 { fi } else { m.functions[fi].inline_sites[IR_INLINE_SITE_WORDS * (parent_site - 1)] }
                 if caller_id >= 0 && caller_id < m.functions.len() {
-                    caller_name: m.functions[caller_id].name
-                    caller_file: m.functions[caller_id].source_file
+                    caller_name: ir_name(m, m.functions[caller_id].name)
+                    caller_file: ir_name(m, m.functions[caller_id].source_file)
                     if caller_file != "" && !caller_file.starts_with("<corelib>/") && caller_name != "entry" && !caller_name.starts_with("__jet_") && !caller_name.starts_with("test.") && !caller_name.contains(".lambda@") {
                         text = "{text}  {caller_name} at {caller_file}:{call_line}\n"
                     }
@@ -1352,7 +1354,7 @@ ir_opt_inline_stop_frames_rewrite: fn(f: ^IRFunction, pointer_row: Int, word_row
     word: ir_word_row(^m)
     stop_name: ir_intern_name(^m, "jet_rt_require_stop")
     // inner (id 0): calls jet_rt_require_stop at line 4
-    ^inner: ir_function_new("inner", "test:t06.jet.inner", "", "t06.jet", 1)
+    ^inner: ir_function_new(^m, "inner", "test:t06.jet.inner", "", "t06.jet", 1)
     desc: ir_slot(^inner, ptr, IRSlotKind.Temp, -1, 0)
     zero: ir_slot(^inner, word, IRSlotKind.Temp, -1, 0)
     kind: ir_slot(^inner, word, IRSlotKind.Temp, -1, 0)
@@ -1365,17 +1367,17 @@ ir_opt_inline_stop_frames_rewrite: fn(f: ^IRFunction, pointer_row: Int, word_row
     ^_: ir_emit(^inner, IROp.CallRuntime, -1, stop_name, stop_args, 6, 4)
     ^_: ir_emit(^inner, IROp.Unreachable, -1, -1, -1, -1, 4)
     // middle (id 1): calls inner at line 9
-    ^middle: ir_function_new("middle", "test:t06.jet.middle", "", "t06.jet", 7)
+    ^middle: ir_function_new(^m, "middle", "test:t06.jet.middle", "", "t06.jet", 7)
     ^_: ir_emit(^middle, IROp.Call, -1, 0, 0, 0, 9)
     ^_: ir_emit(^middle, IROp.Return, -1, -1, -1, -1, 10)
     // run (id 2): calls middle at line 13
-    ^run_fn: ir_function_new("run", "test:t06.jet.run", "", "t06.jet", 12)
+    ^run_fn: ir_function_new(^m, "run", "test:t06.jet.run", "", "t06.jet", 12)
     ^_: ir_emit(^run_fn, IROp.Call, -1, 1, 0, 0, 13)
     ^_: ir_emit(^run_fn, IROp.Return, -1, -1, -1, -1, 14)
     m.entry = 2
-    ir_function_bind(^m, inner.key, 0)
-    ir_function_bind(^m, middle.key, 1)
-    ir_function_bind(^m, run_fn.key, 2)
+    ir_function_bind_name(^m, inner.key, 0)
+    ir_function_bind_name(^m, middle.key, 1)
+    ir_function_bind_name(^m, run_fn.key, 2)
     m.functions.push(inner)
     m.functions.push(middle)
     m.functions.push(run_fn)
@@ -1387,7 +1389,7 @@ ir_opt_inline_stop_frames_rewrite: fn(f: ^IRFunction, pointer_row: Int, word_row
     loop at in 0..<m.functions[2].op.len() {
         if m.functions[2].op[at] == .DataAddress {
             id: m.functions[2].a[at]
-            text: String.from_bytes_lossy(m.data[id])
+            text: String.from_bytes_lossy(ir_data_row(m, id))
             if text.contains("middle at t06.jet:9") { found_text = text }
         }
     }

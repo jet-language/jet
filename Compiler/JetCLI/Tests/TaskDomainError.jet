@@ -50,9 +50,10 @@ priv task_domain_verify_ir_and_x64: fn(entry: String, mode: String) Err! {
             if mode == "domain" {
                 ^domain_lambdas: 0
                 loop f in built.program.functions {
-                    if f.key.contains(".spawn_validate#lambda") || f.key.contains(".spawn_direct#lambda") || f.key.contains(".spawn_explicit#lambda") {
+                    key: built.program.names.texts[Int{f.key.id}]
+                    if key.contains(".spawn_validate#lambda") || key.contains(".spawn_direct#lambda") || key.contains(".spawn_explicit#lambda") {
                         text: ir_function_text(built.program, f)
-                        assert(!text.contains("jet_rt_require_stop"), "domain task lambda must not trap as TaskFailure.Panicked: {f.key}\n{text}")
+                        assert(!text.contains("jet_rt_require_stop"), "domain task lambda must not trap as TaskFailure.Panicked: {key}\n{text}")
                         domain_lambdas += 1
                     }
                 }
@@ -60,22 +61,26 @@ priv task_domain_verify_ir_and_x64: fn(entry: String, mode: String) Err! {
             } else if mode == "control_tiers" {
                 ^stop_lambdas: 0
                 loop f in built.program.functions {
-                    if f.key.contains("#lambda") {
+                    if built.program.names.texts[Int{f.key.id}].contains("#lambda") {
                         text: ir_function_text(built.program, f)
                         if text.contains("jet_rt_require_stop") { stop_lambdas += 1 }
                     }
                 }
                 assert(stop_lambdas > 0, "expected plain task failure lambda to emit jet_rt_require_stop")
             } else if mode == "unique_ids" {
-                ^seen_keys: [String:Bool]{}
-                ^seen_lambda_symbols: [String:Bool]{}
+                // One module NameTable: two functions share a key or a symbol
+                // exactly when they share its Name id.
+                ^seen_keys: [Int:Bool]{}
+                ^seen_lambda_symbols: [Int:Bool]{}
                 ^lambda_count: 0
                 loop f in built.program.functions {
-                    assert(seen_keys.get(f.key) == None, "duplicate JetIR function key: {f.key}")
-                    seen_keys[f.key] = true
-                    if f.key.contains("#lambda") {
-                        assert(seen_lambda_symbols.get(f.symbol) == None, "duplicate JetIR lambda symbol: {f.symbol} (key={f.key})")
-                        seen_lambda_symbols[f.symbol] = true
+                    key: built.program.names.texts[Int{f.key.id}]
+                    symbol: built.program.names.texts[Int{f.symbol.id}]
+                    assert(seen_keys.get(Int{f.key.id}) == None, "duplicate JetIR function key: {key}")
+                    seen_keys[Int{f.key.id}] = true
+                    if key.contains("#lambda") {
+                        assert(seen_lambda_symbols.get(Int{f.symbol.id}) == None, "duplicate JetIR lambda symbol: {symbol} (key={key})")
+                        seen_lambda_symbols[Int{f.symbol.id}] = true
                         lambda_count += 1
                     }
                 }

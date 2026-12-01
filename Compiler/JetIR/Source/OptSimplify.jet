@@ -48,7 +48,7 @@
 // them once per function, last (ir_opt_sink_addresses).
 use {
     jet_backend.[X64_RDI, X64_RSI]
-    jet_foundation.[Type, compiler_threads_single]
+    jet_foundation.[Type, compiler_threads_single, name_empty]
 }
 
 IR_OPT_SIMPLIFY_ROUNDS: 8
@@ -220,15 +220,15 @@ ir_opt_set_copy: fn(f: ^IRFunction, at: Int, source: Int) {
     f.c[at] = -1
 }
 
-// The Unicode scalars of UTF-8 text `bytes`: its bytes less its
-// continuation bytes, as JetRuntime Text.jet rt_text_scalars counts them.
-ir_opt_text_scalars: fn(bytes: [U8]) -> Int {
+// The Unicode scalars of UTF-8 text `bytes[start..<end]`: its bytes less
+// its continuation bytes, as JetRuntime Text.jet rt_text_scalars counts them.
+ir_opt_text_scalars: fn(bytes: [U8], start: Int, end: Int) -> Int {
     ^continuations: 0
-    loop byte in bytes {
-        code: Int{byte}
+    loop at in start..<end {
+        code: Int{bytes[at]}
         if code >= 128 && code < 192 { continuations += 1 }
     }
-    bytes.len() - continuations
+    end - start - continuations
 }
 
 // The scalar count of an immortal String is the count of its data row,
@@ -237,13 +237,14 @@ ir_opt_text_scalars: fn(bytes: [U8]) -> Int {
 ir_opt_fold_text: fn(m: IRModule, f: ^IRFunction, facts: OptFacts, scalars: Int, at: Int, report: ^IROptReport) -> Bool {
     if f.a[at] != scalars || f.c[at] != 1 || f.dst[at] < 0 { return false }
     row: ir_opt_text_at(f, facts, f.args[f.b[at]], at) ?? return false
-    if row >= m.data.len() { return false }
+    if row >= m.data_len.len() { return false }
     kind: ir_opt_type(m, f, f.dst[at]).kind
     if kind != .Int && kind != .Word { return false }
-    count: ir_opt_text_scalars(m.data[row])
+    start: m.data_start[row]
+    count: ir_opt_text_scalars(m.data_bytes, start, start + m.data_len[row])
     if kind == .Int && !ir_int_inline(count) { return false }
     ir_opt_set_const(^f, at, count)
-    report.text_lengths.push("text length {f.name}: the scalar count of a {m.data[row].len()}-byte text folds to {count}")
+    report.text_lengths.push("text length {ir_name(m, f.name)}: the scalar count of a {m.data_len[row]}-byte text folds to {count}")
     true
 }
 
@@ -959,7 +960,7 @@ ir_opt_propagate: fn(m: IRModule, f: ^IRFunction, facts: OptFacts, report: ^IROp
         y: f.a[at]
         if x == y || x < f.param_count || facts.defs[x] != 1 { skip }
         if f.slot_type[x] != f.slot_type[y] { skip }
-        if op == .Copy && m.types[f.slot_type[y]].drop != "" { skip }
+        if op == .Copy && m.types[f.slot_type[y]].drop != name_empty() { skip }
         // y keeps the value it had at the Move for as long as x is read.
         if !ir_opt_propagate_adjacent(m, f, facts, at, x, y) {
             if y >= f.param_count && ir_opt_reaching_def(f, facts, y, at) < 0 { skip }
@@ -1011,7 +1012,7 @@ ir_opt_propagate: fn(m: IRModule, f: ^IRFunction, facts: OptFacts, report: ^IROp
 // replaces y itself) and its type has no drop.
 ir_opt_propagate_adjacent: fn(m: IRModule, f: IRFunction, facts: OptFacts, at: Int, x: Int, y: Int) -> Bool {
     if facts.uses[x] != 1 || facts.defs[y] == 1 || at + 1 >= f.op.len() { return false }
-    if m.types[f.slot_type[y]].drop != "" { return false }
+    if m.types[f.slot_type[y]].drop != name_empty() { return false }
     ^reads: [Int]{}
     ir_x64_reads_into(f, at + 1, ^reads)
     reads.contains(x)
@@ -1132,7 +1133,7 @@ ir_opt_common_key: fn(m: IRModule, f: IRFunction, facts: OptFacts, at: Int) -> I
     code: ir_opt_common_code(f.op[at])
     if code == 0 { return -1 }
     x: f.dst[at]
-    if x < f.param_count || facts.defs[x] != 1 || m.types[f.slot_type[x]].drop != "" { return -1 }
+    if x < f.param_count || facts.defs[x] != 1 || m.types[f.slot_type[x]].drop != name_empty() { return -1 }
     a: f.a[at]
     b: f.b[at]
     c: f.c[at]
@@ -1610,7 +1611,7 @@ ir_opt_unwrap: fn(f: ^IRFunction) -> Int {
         ^m: ir_module_new()
         exact: ir_scalar_type_row(^m, Type.Int)
         flag: ir_scalar_type_row(^m, Type.Bool)
-        ^g: ir_function_new("even", "test:even.jet.even", "", "even.jet", 1)
+        ^g: ir_function_new(^m, "even", "test:even.jet.even", "", "even.jet", 1)
         x: ir_slot(^g, exact, IRSlotKind.Param, ir_intern_name(^m, "x"), 1)
         g.result = flag
         two: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
@@ -1627,7 +1628,7 @@ ir_opt_unwrap: fn(f: ^IRFunction) -> Int {
         ^_: ir_emit(^g, IROp.Drop, -1, twice, -1, -1, 2)
         ^_: ir_emit(^g, IROp.Return, -1, same, -1, -1, 2)
         m.entry = 0
-        ir_function_bind(^m, g.key, 0)
+        ir_function_bind_name(^m, g.key, 0)
         m.functions.push(g)
         ^options: ir_opt_options(level)
         options.verify = true
@@ -1649,7 +1650,7 @@ ir_opt_unwrap: fn(f: ^IRFunction) -> Int {
 #Test("A bind follows its slot's replacement only to a slot written once") {
     ^m: ir_module_new()
     word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
-    ^f: ir_function_new("pick", "test:pick.jet.pick", "", "pick.jet", 1)
+    ^f: ir_function_new(^m, "pick", "test:pick.jet.pick", "", "pick.jet", 1)
     p: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "p"), 1)
     a: ir_slot(^f, word, IRSlotKind.Local, ir_intern_name(^m, "a"), 2)
     b: ir_slot(^f, word, IRSlotKind.Temp, -1, 0)
@@ -1679,7 +1680,7 @@ ir_opt_unwrap: fn(f: ^IRFunction) -> Int {
     loop level in 1..<3 {
         ^m: ir_module_new()
         float: ir_scalar_type_row(^m, Type.Float)
-        ^g: ir_function_new("hyp", "test:hyp.jet.hyp", "", "hyp.jet", 1)
+        ^g: ir_function_new(^m, "hyp", "test:hyp.jet.hyp", "", "hyp.jet", 1)
         x: ir_slot(^g, float, IRSlotKind.Param, ir_intern_name(^m, "x"), 1)
         y: ir_slot(^g, float, IRSlotKind.Param, ir_intern_name(^m, "y"), 1)
         g.result = float
@@ -1699,7 +1700,7 @@ ir_opt_unwrap: fn(f: ^IRFunction) -> Int {
         ^_: ir_emit(^g, IROp.Mul, out, sums[0], root, -1, 2)
         ^_: ir_emit(^g, IROp.Return, -1, out, -1, -1, 2)
         m.entry = 0
-        ir_function_bind(^m, g.key, 0)
+        ir_function_bind_name(^m, g.key, 0)
         m.functions.push(g)
         ^options: ir_opt_options(level)
         options.verify = true
@@ -1725,7 +1726,7 @@ ir_opt_unwrap: fn(f: ^IRFunction) -> Int {
         ^m: ir_module_new()
         exact: ir_scalar_type_row(^m, Type.Int)
         flag: ir_scalar_type_row(^m, Type.Bool)
-        ^g: ir_function_new("pick", "test:pick.jet.pick", "", "pick.jet", 1)
+        ^g: ir_function_new(^m, "pick", "test:pick.jet.pick", "", "pick.jet", 1)
         p: ir_slot(^g, flag, IRSlotKind.Param, ir_intern_name(^m, "p"), 1)
         q: ir_slot(^g, flag, IRSlotKind.Param, ir_intern_name(^m, "q"), 1)
         g.result = exact
@@ -1755,7 +1756,7 @@ ir_opt_unwrap: fn(f: ^IRFunction) -> Int {
         ^_: ir_emit(^g, IROp.Const, zero, 0, -1, -1, 4)
         ^_: ir_emit(^g, IROp.Return, -1, zero, -1, -1, 4)
         m.entry = 0
-        ir_function_bind(^m, g.key, 0)
+        ir_function_bind_name(^m, g.key, 0)
         m.functions.push(g)
         ^options: ir_opt_options(level)
         options.verify = true
@@ -1779,7 +1780,7 @@ ir_opt_unwrap: fn(f: ^IRFunction) -> Int {
         ^m: ir_module_new()
         exact: ir_scalar_type_row(^m, Type.Int)
         flag: ir_scalar_type_row(^m, Type.Bool)
-        ^g: ir_function_new("any", "test:any.jet.any", "", "any.jet", 1)
+        ^g: ir_function_new(^m, "any", "test:any.jet.any", "", "any.jet", 1)
         p: ir_slot(^g, flag, IRSlotKind.Param, ir_intern_name(^m, "p"), 1)
         q: ir_slot(^g, flag, IRSlotKind.Param, ir_intern_name(^m, "q"), 1)
         s: ir_slot(^g, flag, IRSlotKind.Param, ir_intern_name(^m, "s"), 1)
@@ -1807,7 +1808,7 @@ ir_opt_unwrap: fn(f: ^IRFunction) -> Int {
         ^_: ir_emit(^g, IROp.Const, zero, 0, -1, -1, 3)
         ^_: ir_emit(^g, IROp.Return, -1, zero, -1, -1, 3)
         m.entry = 0
-        ir_function_bind(^m, g.key, 0)
+        ir_function_bind_name(^m, g.key, 0)
         m.functions.push(g)
         ^options: ir_opt_options(level)
         options.verify = true
@@ -1830,7 +1831,7 @@ ir_opt_unwrap: fn(f: ^IRFunction) -> Int {
     loop level in 1..<3 {
         ^m: ir_module_new()
         word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
-        ^g: ir_function_new("copy", "test:copy.jet.copy", "", "copy.jet", 1)
+        ^g: ir_function_new(^m, "copy", "test:copy.jet.copy", "", "copy.jet", 1)
         p: ir_slot(^g, word, IRSlotKind.Param, ir_intern_name(^m, "p"), 1)
         q: ir_slot(^g, word, IRSlotKind.Param, ir_intern_name(^m, "q"), 1)
         i: ir_slot(^g, word, IRSlotKind.Param, ir_intern_name(^m, "i"), 1)
@@ -1847,14 +1848,16 @@ ir_opt_unwrap: fn(f: ^IRFunction) -> Int {
         args: ir_args(^g, [Int]{both, value})
         ^_: ir_emit(^g, IROp.Call, -1, 1, args, 2, 3)
         ^_: ir_emit(^g, IROp.Return, -1, value, -1, -1, 3)
-        ^put: ir_function_new("put", "test:put#asm", "", "copy.jet", 1)
+        ^put: ir_function_new(^m, "put", "test:put#asm", "", "copy.jet", 1)
         ^_: ir_slot(^put, word, IRSlotKind.Param, ir_intern_name(^m, "address"), 1)
         ^_: ir_slot(^put, word, IRSlotKind.Param, ir_intern_name(^m, "value"), 1)
-        put.asm = Val(IRAsmLeaf{code: [U8]{0x48, 0x89, 0x37}, regs: [Int]{X64_RDI, X64_RSI}, result: -1})
+        put.asm = true
+        put.asm_code = [U8]{0x48, 0x89, 0x37}
+        put.asm_regs = [Int]{X64_RDI, X64_RSI}
         m.entry = 0
-        ir_function_bind(^m, g.key, 0)
+        ir_function_bind_name(^m, g.key, 0)
         m.functions.push(g)
-        ir_function_bind(^m, put.key, 1)
+        ir_function_bind_name(^m, put.key, 1)
         m.functions.push(put)
         ^options: ir_opt_options(level)
         options.verify = true
@@ -1882,7 +1885,7 @@ ir_opt_unwrap: fn(f: ^IRFunction) -> Int {
         ^m: ir_module_new()
         word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
         pointer_row: ir_pointer_row(^m)
-        ^g: ir_function_new("step", "test:step.jet.step", "", "step.jet", 1)
+        ^g: ir_function_new(^m, "step", "test:step.jet.step", "", "step.jet", 1)
         p: ir_slot(^g, word, IRSlotKind.Param, ir_intern_name(^m, "p"), 1)
         q: ir_slot(^g, word, IRSlotKind.Param, ir_intern_name(^m, "q"), 1)
         i: ir_slot(^g, word, IRSlotKind.Param, ir_intern_name(^m, "i"), 1)
@@ -1903,7 +1906,7 @@ ir_opt_unwrap: fn(f: ^IRFunction) -> Int {
         ^_: ir_emit(^g, IROp.Add, both, first, second, IR_OVERFLOW_WRAP, 3)
         ^_: ir_emit(^g, IROp.Return, -1, both, -1, -1, 3)
         m.entry = 0
-        ir_function_bind(^m, g.key, 0)
+        ir_function_bind_name(^m, g.key, 0)
         m.functions.push(g)
         ^options: ir_opt_options(level)
         options.verify = true
@@ -1931,7 +1934,7 @@ ir_opt_unwrap: fn(f: ^IRFunction) -> Int {
     ^m: ir_module_new()
     word: ir_scalar_type_row(^m, Type.IntN{signed: false, bits: 64})
     flag: ir_scalar_type_row(^m, Type.Bool)
-    ^f: ir_function_new("run", "test:run.jet.run", "", "run.jet", 1)
+    ^f: ir_function_new(^m, "run", "test:run.jet.run", "", "run.jet", 1)
     diff: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "diff"), 1)
     f.result = flag
     f.inline_sites = [Int]{0, 0, 2}

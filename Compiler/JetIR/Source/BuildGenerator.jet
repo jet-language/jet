@@ -50,7 +50,7 @@ ir_build_generator: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, function: FnBo
             return ir_fail(^b, span, "generator `{function.name}` with a write parameter `{binding.name}`")
         }
         row: b.f.slot_type[binding.slot]
-        if !binding.owned && m.types[row].drop != "" && m.types[row].kind != .Aggregate && m.types[row].clone == "" {
+        if !binding.owned && m.types[row].drop.id != U32{0} && m.types[row].kind != .Aggregate && m.types[row].clone.id == U32{0} {
             return ir_fail(^b, span, "generator `{function.name}` reads parameter `{binding.name}` of {ir_type_name(ir_row_ty(m, p, row))}, which has no copy; take it by move (`^^`)")
         }
         captures.push(IRGeneratorCapture{name: binding.name.copy(), row: row, offset: offset, moved: index < moves.len() && moves[index]})
@@ -118,7 +118,10 @@ ir_build_generator: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, function: FnBo
 // generator's child task over the parameters it takes from the env, with
 // `#Effect Emit<element>` installed as the active generator emitter.
 ir_generator_producer: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, function: FnBody, captures: [IRGeneratorCapture], element: Type) -> Int {
-    ^a: ir_builder_new(ir_hashed_function("{b.f.name}.generator", "{b.f.key}#generator", "jet_ir_generator_", b.f.source_file, function.line))
+    name: "{ir_name(m, b.f.name)}.generator"
+    key: "{ir_name(m, b.f.key)}#generator"
+    source_file: ir_name(m, b.f.source_file)
+    ^a: ir_builder_new(ir_hashed_function(^m, name, key, "jet_ir_generator_", source_file, function.line))
     a.instance = b.instance.copy()
     a.row = b.row
     a.bounds = b.bounds
@@ -143,7 +146,7 @@ ir_generator_producer: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, function: F
             }
             layout.kind != .Unit -> ir_emit(^a.f, IROp.Load, slot, env, capture.offset, -1, a.line)
         }
-        a.bindings.push(IRBinding{name: capture.name.copy(), slot: slot, owned: layout.drop != ""})
+        a.bindings.push(IRBinding{name: capture.name.copy(), slot: slot, owned: layout.drop.id != U32{0}})
     }
     ir_arm_params(^m, p, ^a, function)
     captured: ir_mutable_captures(p, a, function.body)
@@ -174,10 +177,12 @@ ir_generator_producer: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, function: F
 // left the parameters in the env, so they close and drop here; the env,
 // `bytes` bytes, is freed either way.
 ir_generator_release: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, function: FnBody, captures: [IRGeneratorCapture], bytes: Int) -> Int {
-    key: "{b.f.key}#generator.release"
+    key: "{ir_name(m, b.f.key)}#generator.release"
     known: ir_keyed_function(m, key) ?? -1
     if known >= 0 { return known }
-    ^r: ir_builder_new(ir_hashed_function("{b.f.name}.generator.release", key, "jet_ir_generator_release_", b.f.source_file, function.line))
+    name: "{ir_name(m, b.f.name)}.generator.release"
+    source_file: ir_name(m, b.f.source_file)
+    ^r: ir_builder_new(ir_hashed_function(^m, name, key, "jet_ir_generator_release_", source_file, function.line))
     r.instance = b.instance.copy()
     r.line = function.line
     pointer_row: ir_pointer_row(^m)
@@ -196,7 +201,7 @@ ir_generator_release: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, function: Fn
             glue: ir_close_glue(^m, p, ^r, capture.row, false, function.source_span)
             if glue >= 0 { ir_close_call(^r, glue, value) }
         }
-        if layout.drop != "" { ir_emit(^r.f, IROp.Drop, -1, value, -1, -1, r.line) }
+        if layout.drop.id != U32{0} { ir_emit(^r.f, IROp.Drop, -1, value, -1, -1, r.line) }
     }
     ir_end(^r.f, r.line)
     size: ir_word_const(^m, ^r, ir_align8(bytes))

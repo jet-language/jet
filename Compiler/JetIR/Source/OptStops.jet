@@ -15,17 +15,13 @@
 // drops of Int and word slots move (no code of theirs can publish or mask
 // a stop), and only into an edge E that never comes back
 // (OptUnique.jet ir_opt_dead_end), so each path drops once.
-use jet_foundation.[CompilerThreads, Type, compiler_take_rows, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, compiler_transfer_rows, name_intern]
+use jet_foundation.[CompilerThreads, Type, compiler_take_rows, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, compiler_transfer_rows, name_count, name_intern]
 
 ir_opt_stops_after_calls: fn(f: ^IRFunction, m: IRModule, keys: [String]) {
-    ^poll: ir_interned_name(m, IR_STOP_POLL_KEY) ?? -1
-    ^turn: ir_interned_name(m, IR_STOP_TURN_KEY) ?? -1
+    poll: ir_keyed_function(m, IR_STOP_POLL_KEY) ?? -1
+    turn: ir_keyed_function(m, IR_STOP_TURN_KEY) ?? -1
     if poll < 0 && turn < 0 {
-        poll = ir_keyed_function(m, IR_STOP_POLL_KEY) ?? -1
-        turn = ir_keyed_function(m, IR_STOP_TURN_KEY) ?? -1
-        if poll < 0 && turn < 0 {
-            return
-        }
+        return
     }
     count: f.op.len()
     // A moved call's poll (-1: none), and the call whose drops follow each End.
@@ -144,12 +140,12 @@ ir_opt_stops_drops: fn(code: ^IROptCode, f: IRFunction, start: Int, end: Int) {
 // entry versions, OptReduce.jet) read them, so a loop they left alone
 // before stays so.
 ir_opt_stops_hand_off: fn(f: ^IRFunction, m: IRModule) {
-    poll: ir_interned_name(m, IR_STOP_POLL_KEY) ?? -1
-    turn: ir_interned_name(m, IR_STOP_TURN_KEY) ?? -1
+    poll: ir_keyed_function(m, IR_STOP_POLL_KEY) ?? -1
+    turn: ir_keyed_function(m, IR_STOP_TURN_KEY) ?? -1
     if poll < 0 && turn < 0 {
         return
     }
-    trap: ir_interned_name(m, IR_STOP_TRAP_KEY) ?? -1
+    trap: ir_keyed_function(m, IR_STOP_TRAP_KEY) ?? -1
     count: f.op.len()
     // The poll whose drops and edge replace each handing Br (-1: none).
     ^into: [Int]{}
@@ -260,8 +256,9 @@ ir_opt_stop_facts: fn(m: IRModule, functions: ^[IRFunction], threads: CompilerTh
     ^weights: [Int]{}
     ^total: 0
     loop f in functions {
-        keys.push(f.key.copy())
-        bodies.push(f.asm == None && !ir_stop_key(f.key))
+        key: ir_name(m, f.key)
+        bodies.push(!f.asm && !ir_stop_key(key))
+        keys.push(key)
         weights.push(1 + f.op.len())
         total += 1 + f.op.len()
     }
@@ -522,14 +519,14 @@ ir_opt_stops_unreported: fn(f: ^IRFunction, keys: [String], bodies: [Bool], repo
 // before the widening, which publishes no stop: so a loop's turn passes it
 // and a zone site's arguments around it may be skipped (X64Select.jet
 // ir_x64_zone_regions). The stop points' and the widening's ids are the
-// module's (ir_opt_view names them in `m`).
+// module's, found by key and by name.
 ir_opt_fold_polls: fn(f: ^IRFunction, m: IRModule) {
-    poll: ir_interned_name(m, IR_STOP_POLL_KEY) ?? -1
-    turn: ir_interned_name(m, IR_STOP_TURN_KEY) ?? -1
+    poll: ir_keyed_function(m, IR_STOP_POLL_KEY) ?? -1
+    turn: ir_keyed_function(m, IR_STOP_TURN_KEY) ?? -1
     if poll < 0 && turn < 0 {
         return
     }
-    trap: ir_interned_name(m, IR_STOP_TRAP_KEY) ?? -1
+    trap: ir_keyed_function(m, IR_STOP_TRAP_KEY) ?? -1
     widen: ir_interned_name(m, "jet_int_checked_widen") ?? -2
     ^folded: false
     loop at in 0..<f.op.len() {
@@ -622,7 +619,7 @@ ir_opt_polls_checked: fn(m: IRModule, f: IRFunction, poll: Int, trap: Int, turn:
 // Whether runtime route `id` (of `m`'s names) publishes no stop
 // (Build.jet ir_route_can_stop).
 ir_opt_route_quiet: fn(m: IRModule, id: Int) -> Bool {
-    id >= 0 && id < m.names.len() && !ir_route_can_stop(m, m.names[id])
+    id >= 0 && id < name_count(m.names) && !ir_route_can_stop(m, ir_name_at(m, id))
 }
 
 // Whether a stop edge (an If testing what a call just returned) from
@@ -736,7 +733,7 @@ IRStripMineLoop: struct {
 }
 
 ir_opt_strip_mine: fn(m: IRModule, f: ^IRFunction) -> Int {
-    if f.asm != None || f.cold || f.op.len() == 0 { return 0 }
+    if f.asm || f.cold || f.op.len() == 0 { return 0 }
     poll: ir_keyed_function(m, IR_STOP_POLL_KEY) ?? -1
     trap: ir_keyed_function(m, IR_STOP_TRAP_KEY) ?? -1
     turn: ir_keyed_function(m, IR_STOP_TURN_KEY) ?? -1
@@ -744,7 +741,7 @@ ir_opt_strip_mine: fn(m: IRModule, f: ^IRFunction) -> Int {
 }
 
 ir_opt_strip_mine_with: fn(m: IRModule, f: ^IRFunction, poll: Int, trap: Int, turn: Int) -> Int {
-    if f.asm != None || f.cold || f.op.len() == 0 || turn < 0 { return 0 }
+    if f.asm || f.cold || f.op.len() == 0 || turn < 0 { return 0 }
     ^has_turn: false
     loop at in 0..<f.op.len() {
         if f.op[at] == .Call && f.a[at] == turn {
@@ -1047,7 +1044,7 @@ ir_opt_strip_mine_emit: fn(f: ^IRFunction, code: ^IROptCode, plan: IRStripMineLo
         turn: ir_stop_poll(^m, IR_STOP_TURN_KEY)
         widen: ir_intern_name(^m, "jet_int_checked_widen")
         plot: ir_intern_name(^m, "jet_perf_plot_float")
-        ^f: ir_function_new("spin", "test:spin.jet.spin", "", "spin.jet", 1)
+        ^f: ir_function_new(^m, "spin", "test:spin.jet.spin", "", "spin.jet", 1)
         total: ir_slot(^f, int_row, IRSlotKind.Param, ir_intern_name(^m, "total"), 1)
         ^_: ir_open(^f, IROp.Loop, 2)
         ^divisor: total
@@ -1078,7 +1075,7 @@ ir_opt_strip_mine_emit: fn(f: ^IRFunction, code: ^IROptCode, plan: IRStripMineLo
         ^_: ir_emit(^f, IROp.Br, -1, 0, -1, -1, 4)
         ir_end(^f, 4)
         ^_: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 5)
-        view: ir_opt_view(^m, [String]{})
+        view: ir_opt_lend(^m)
         ir_opt_fold_polls(^f, view)
         ^turns: [Int]{}
         loop at in 0..<f.op.len() {
@@ -1101,7 +1098,7 @@ ir_opt_strip_mine_emit: fn(f: ^IRFunction, code: ^IROptCode, plan: IRStripMineLo
         flag: ir_scalar_type_row(^m, Type.Bool)
         word: ir_word_row(^m)
         poll: ir_stop_poll(^m, IR_STOP_POLL_KEY)
-        ^f: ir_function_new("f", "test:fold.jet.f", "", "fold.jet", 1)
+        ^f: ir_function_new(^m, "f", "test:fold.jet.f", "", "fold.jet", 1)
         x: ir_slot(^f, int_row, IRSlotKind.Param, ir_intern_name(^m, "x"), 1)
         code: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "code"), 1)
         f.result = int_row
@@ -1111,7 +1108,7 @@ ir_opt_strip_mine_emit: fn(f: ^IRFunction, code: ^IROptCode, plan: IRStripMineLo
         ^_: if indirect { ir_emit(^f, IROp.CallIndirect, r, code, passed, 1, 2) } else { ir_emit(^f, IROp.Add, r, x, x, 0, 2) }
         ir_x64_test_stop_edge(^f, flag, poll, IROp.Return, 2)
         ^_: ir_emit(^f, IROp.Return, -1, r, -1, -1, 3)
-        ir_opt_fold_polls(^f, ir_opt_view(^m, [String]{}))
+        ir_opt_fold_polls(^f, ir_opt_lend(^m))
         ^polls: 0
         loop (at, op) in f.op {
             if op == .Call && f.a[at] == poll { polls += 1 }
@@ -1131,8 +1128,9 @@ ir_opt_strip_mine_emit: fn(f: ^IRFunction, code: ^IROptCode, plan: IRStripMineLo
             flag: ir_scalar_type_row(^m, Type.Bool)
             word: ir_word_row(^m)
             poll: ir_stop_poll(^m, key)
-            m.functions.push(ir_function_new("g", "test:moves.jet.g", "", "moves.jet", 1))
-            ^f: ir_function_new("f", "test:moves.jet.f", "", "moves.jet", 2)
+            callee: ir_function_new(^m, "g", "test:moves.jet.g", "", "moves.jet", 1)
+            m.functions.push(callee)
+            ^f: ir_function_new(^m, "f", "test:moves.jet.f", "", "moves.jet", 2)
             x: ir_slot(^f, int_row, IRSlotKind.Param, ir_intern_name(^m, "x"), 2)
             code: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "code"), 2)
             f.result = int_row
@@ -1144,7 +1142,7 @@ ir_opt_strip_mine_emit: fn(f: ^IRFunction, code: ^IROptCode, plan: IRStripMineLo
             ^_: ir_emit(^f, IROp.Drop, -1, t, -1, -1, 3)
             ir_x64_test_stop_edge(^f, flag, poll, IROp.Return, 3)
             ^_: ir_emit(^f, IROp.Return, -1, r, -1, -1, 4)
-            keys: [loop g in m.functions { g.key }]
+            keys: [loop g in m.functions { ir_name(m, g.key) }]
             ir_opt_stops_after_calls(^f, m, keys)
             assert(f.op[call + 1] == .Call && f.a[call + 1] == poll)
             assert(f.op[call + 2] == .If && f.op[call + 3] == .Drop && f.a[call + 3] == t)
@@ -1169,7 +1167,7 @@ ir_opt_strip_mine_emit: fn(f: ^IRFunction, code: ^IROptCode, plan: IRStripMineLo
     word: ir_word_row(^m)
     poll: ir_stop_poll(^m, IR_STOP_POLL_KEY)
     turn: ir_stop_poll(^m, IR_STOP_TURN_KEY)
-    ^f: ir_function_new("f", "test:handoff.jet.f", "", "handoff.jet", 1)
+    ^f: ir_function_new(^m, "f", "test:handoff.jet.f", "", "handoff.jet", 1)
     x: ir_slot(^f, int_row, IRSlotKind.Param, ir_intern_name(^m, "x"), 1)
     code: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "code"), 1)
     f.result = int_row
@@ -1184,7 +1182,7 @@ ir_opt_strip_mine_emit: fn(f: ^IRFunction, code: ^IROptCode, plan: IRStripMineLo
     ^_: ir_emit(^f, IROp.Drop, -1, t, -1, -1, 3)
     ir_x64_test_stop_edge(^f, flag, turn, IROp.Return, 3)
     ^_: ir_emit(^f, IROp.Return, -1, r, -1, -1, 4)
-    view: ir_opt_view(^m, [String]{})
+    view: ir_opt_lend(^m)
     // The turn's call: its If, the edge's Return, the End and the Return follow.
     assert(ir_opt_polls_checks_call(view, f, poll, -1, turn, f.op.len() - 5))
     ir_opt_stops_hand_off(^f, view)
@@ -1217,7 +1215,7 @@ ir_opt_strip_mine_emit: fn(f: ^IRFunction, code: ^IROptCode, plan: IRStripMineLo
     turn: ir_stop_poll(^m, IR_STOP_TURN_KEY)
     enter: ir_intern_name(^m, "jet_rt_cleanup_enter")
     leave: ir_intern_name(^m, "jet_rt_cleanup_leave")
-    ^f: ir_function_new("f", "test:handoff.jet.f", "", "handoff.jet", 1)
+    ^f: ir_function_new(^m, "f", "test:handoff.jet.f", "", "handoff.jet", 1)
     x: ir_slot(^f, int_row, IRSlotKind.Param, ir_intern_name(^m, "x"), 1)
     code: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "code"), 1)
     f.result = int_row
@@ -1238,7 +1236,7 @@ ir_opt_strip_mine_emit: fn(f: ^IRFunction, code: ^IROptCode, plan: IRStripMineLo
     ^_: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 3)
     ir_end(^f, 3)
     ^_: ir_emit(^f, IROp.Return, -1, r, -1, -1, 4)
-    ir_opt_stops_hand_off(^f, ir_opt_view(^m, [String]{}))
+    ir_opt_stops_hand_off(^f, ir_opt_lend(^m))
     ^starts: [Int]{}
     loop (at, op) in f.op {
         if op != .CallRuntime || f.a[at] != leave { skip }
@@ -1259,7 +1257,7 @@ ir_opt_strip_mine_emit: fn(f: ^IRFunction, code: ^IROptCode, plan: IRStripMineLo
     word: ir_word_row(^m)
     poll: ir_stop_poll(^m, IR_STOP_POLL_KEY)
     turn: ir_stop_poll(^m, IR_STOP_TURN_KEY)
-    ^f: ir_function_new("f", "test:handoff.jet.f", "", "handoff.jet", 1)
+    ^f: ir_function_new(^m, "f", "test:handoff.jet.f", "", "handoff.jet", 1)
     x: ir_slot(^f, int_row, IRSlotKind.Param, ir_intern_name(^m, "x"), 1)
     code: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "code"), 1)
     f.result = int_row
@@ -1281,7 +1279,7 @@ ir_opt_strip_mine_emit: fn(f: ^IRFunction, code: ^IROptCode, plan: IRStripMineLo
     ir_x64_test_stop_edge(^f, flag, turn, IROp.Return, 3)
     ^_: ir_emit(^f, IROp.Return, -1, r, -1, -1, 4)
     count: f.op.len()
-    ir_opt_stops_hand_off(^f, ir_opt_view(^m, [String]{}))
+    ir_opt_stops_hand_off(^f, ir_opt_lend(^m))
     ^brs: 0
     loop op in f.op {
         if op == .Br { brs += 1 }
@@ -1291,8 +1289,8 @@ ir_opt_strip_mine_emit: fn(f: ^IRFunction, code: ^IROptCode, plan: IRStripMineLo
 }
 
 // A poll after a runtime route checks it unless the module's stops receipt
-// proves the route quiet; the optimizer's view names no route, so there
-// every route counts.
+// proves the route quiet; the optimizer's lent rows hold no receipt, so
+// there every route counts.
 #Test("A poll after a quiet runtime route checks no call") {
     loop quiet in ([Bool]{false, true}) {
         ^m: ir_module_new()
@@ -1301,7 +1299,7 @@ ir_opt_strip_mine_emit: fn(f: ^IRFunction, code: ^IROptCode, plan: IRStripMineLo
         poll: ir_stop_poll(^m, IR_STOP_POLL_KEY)
         route: ir_intern_name(^m, "jet_rt_alloc")
         if quiet { ^_: name_intern(^m.quiet_routes, "jet_rt_alloc") }
-        ^f: ir_function_new("f", "test:quiet.jet.f", "", "quiet.jet", 1)
+        ^f: ir_function_new(^m, "f", "test:quiet.jet.f", "", "quiet.jet", 1)
         size: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "size"), 1)
         box: ir_slot(^f, word, IRSlotKind.Temp, -1, 0)
         sizes: ir_args(^f, [Int]{size, size})
@@ -1310,7 +1308,7 @@ ir_opt_strip_mine_emit: fn(f: ^IRFunction, code: ^IROptCode, plan: IRStripMineLo
         ir_x64_test_stop_edge(^f, flag, poll, IROp.Return, 2)
         ^_: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 3)
         assert_eq(ir_opt_polls_checks_call(m, f, poll, -1, -1, at), !quiet)
-        assert(ir_opt_polls_checks_call(ir_opt_view(^m, [String]{}), f, poll, -1, -1, at))
+        assert(ir_opt_polls_checks_call(ir_opt_lend(^m), f, poll, -1, -1, at))
     }
 }
 
@@ -1322,7 +1320,7 @@ ir_opt_strip_mine_emit: fn(f: ^IRFunction, code: ^IROptCode, plan: IRStripMineLo
     flag: ir_scalar_type_row(^m, Type.Bool)
     word: ir_word_row(^m)
     turn: ir_stop_poll(^m, IR_STOP_TURN_KEY)
-    ^f: ir_function_new("scan", "test:strip.jet.scan", "", "strip.jet", 1)
+    ^f: ir_function_new(^m, "scan", "test:strip.jet.scan", "", "strip.jet", 1)
     n: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
     f.result = word
     i: ir_slot(^f, word, IRSlotKind.Local, ir_intern_name(^m, "i"), 2)

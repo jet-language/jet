@@ -15,15 +15,18 @@
 // `flag` local that point reads.
 use {
     jet_backend.[LINK_FAULT_REPORT]
-    jet_ir.[IRFunction, IRModule, IROp, IRSlotKind, IRType, IRX64Tables, IR_INT_INLINE_BITS, IR_OVERFLOW_WRAP, IR_STOP_TURN_KEY, IR_TAIL_JUMP, IR_X64_DIVIDED_BY_ZERO, ir_args, ir_clone_shares, ir_code_line_source, ir_emit, ir_end, ir_function_new, ir_keyed_function, ir_kind_name, ir_module_new, ir_op_name, ir_open, ir_open_if, ir_opt_polls_checks_call, ir_overflow_wraps, ir_slot, ir_stop_key, ir_stop_poll, ir_text_row, ir_timing_marked, ir_type_row, ir_word_row, ir_x64_overflow_message, ir_x64_tables, ir_x64_text_rows_get]
-    jet_foundation.[Type]
+    jet_ir.[IRFunction, IRModule, IROp, IRSlotKind, IRType, IRX64Tables, IR_INT_INLINE_BITS, IR_OVERFLOW_WRAP, IR_STOP_TURN_KEY, IR_TAIL_JUMP, IR_X64_DIVIDED_BY_ZERO, ir_args, ir_clone_shares_name, ir_code_line_source, ir_emit, ir_end, ir_function_new, ir_kind_name, ir_module_new, ir_name, ir_name_at, ir_name_is, ir_named_function, ir_op_name, ir_open, ir_open_if, ir_opt_polls_checks_call, ir_overflow_wraps, ir_slot, ir_stop_name, ir_stop_poll, ir_text_row, ir_timing_marked, ir_type_row, ir_word_row, ir_x64_overflow_message, ir_x64_tables, ir_x64_text_rows_get]
+    jet_foundation.[Type, name_count]
     jet_wasm.[WASM_F32, WASM_F64, WASM_I32, WASM_I64, wasm_put_unsigned, wasm_sig_type]
 }
 
 WEB_INT_MIN: #run { -9223372036854775807 - 1 }
 
+// Fails instruction `at` of `f` with `message`; web_select_body leads the
+// error with the function's name (WebEmitter.failed).
 web_fail: fn(e: ^WebEmitter, st: ^WebState, f: IRFunction, at: Int, message: String) {
-    st.errors.push("{f.name}: instruction {at} ({ir_op_name(f.op[at])}): {message}")
+    e.failed.push(st.errors.len())
+    st.errors.push("instruction {at} ({ir_op_name(f.op[at])}): {message}")
     web_op(^e, 0x00)
 }
 
@@ -51,12 +54,12 @@ web_slot_letter: fn(e: WebEmitter, slot: Int) -> String {
 // Whether function `id` is a stop poll, trap or turn.
 web_is_poll: fn(m: IRModule, id: Int) -> Bool {
     if id < 0 || id >= m.functions.len() { return false }
-    ir_stop_key(m.functions[id].key)
+    ir_stop_name(m, m.functions[id].key)
 }
 
 // Whether function `id` is a selected body, whose return sets WEB_GLOBAL_EDX.
 web_reports_stop: fn(m: IRModule, id: Int) -> Bool {
-    if id < 0 || id >= m.functions.len() || m.functions[id].asm != None { return false }
+    if id < 0 || id >= m.functions.len() || m.functions[id].asm { return false }
     !web_is_poll(m, id)
 }
 
@@ -113,7 +116,7 @@ web_layout_frame: fn(e: ^WebEmitter, m: IRModule, f: IRFunction) {
 web_select_function: fn(st: ^WebState, m: IRModule, tables: IRX64Tables, row: Int) -> WebBody {
     f: m.functions[row]
     if web_is_poll(m, row) { return web_poll_body(^st, m, f) }
-    if f.asm != None { return web_leaf_body(^st, m, f) }
+    if f.asm { return web_leaf_body(^st, m, f) }
     web_select_body(^st, m, f, tables)
 }
 
@@ -125,6 +128,7 @@ web_select_function: fn(st: ^WebState, m: IRModule, tables: IRX64Tables, row: In
 // instruction's.
 web_select_body: fn(st: ^WebState, m: IRModule, f: IRFunction, tables: IRX64Tables) -> WebBody {
     ^e: web_emitter(m, f)
+    e.file_text = ir_x64_text_rows_get(tables.texts, m.names.texts[Int{f.source_file.id}])
     web_layout_frame(^e, m, f)
     frame_size: e.frame_size
     frame: e.frame
@@ -160,7 +164,12 @@ web_select_body: fn(st: ^WebState, m: IRModule, f: IRFunction, tables: IRX64Tabl
         at += 1
     }
     if e.pad_ends.len() > 0 {
-        st.errors.push("{f.name}: {e.pad_ends.len()} stop edges are never closed")
+        e.failed.push(st.errors.len())
+        st.errors.push("{e.pad_ends.len()} stop edges are never closed")
+    }
+    if e.failed.len() > 0 {
+        name: ir_name(m, f.name)
+        loop row in e.failed { st.errors[row] = "{name}: {st.errors[row]}" }
     }
     if checked {
         marks.push(e.code.len())
@@ -303,7 +312,12 @@ web_stop_action: fn(e: ^WebEmitter, st: WebState) {
 
 // Pushes the address and byte length of selector text `text`.
 web_text: fn(e: ^WebEmitter, st: WebState, tables: IRX64Tables, text: String) {
-    row: ir_x64_text_rows_get(tables.texts, text)
+    web_text_row(^e, st, tables, ir_x64_text_rows_get(tables.texts, text))
+}
+
+// Pushes the address and byte length of selector text row `row`, two zeros
+// for -1.
+web_text_row: fn(e: ^WebEmitter, st: WebState, tables: IRX64Tables, row: Int) {
     if row < 0 {
         web_i64(^e, 0)
         web_i64(^e, 0)
@@ -339,7 +353,7 @@ web_stop_if: fn(e: ^WebEmitter, st: ^WebState, f: IRFunction, tables: IRX64Table
 }
 
 web_numeric_stop: fn(e: ^WebEmitter, st: ^WebState, f: IRFunction, tables: IRX64Tables, at: Int, message: String) {
-    web_text(^e, st, tables, f.source_file)
+    web_text_row(^e, st, tables, e.file_text)
     web_i64(^e, ir_code_line_source(f.code_line[at]))
     web_text(^e, st, tables, message)
     web_runtime(^e, ^st, f, at, "jet_rt_numeric_stop", "lllll", "")
@@ -352,7 +366,7 @@ web_numeric_stop: fn(e: ^WebEmitter, st: ^WebState, f: IRFunction, tables: IRX64
 web_located: fn(e: ^WebEmitter, st: ^WebState, f: IRFunction, tables: IRX64Tables, at: Int, symbol: String, left: Int, right: Int, dst: Int) {
     web_get(^e, left)
     web_get(^e, right)
-    web_text(^e, st, tables, f.source_file)
+    web_text_row(^e, st, tables, e.file_text)
     web_i64(^e, ir_code_line_source(f.code_line[at]))
     web_runtime(^e, ^st, f, at, symbol, "lllll", "l")
     if !st.stop_points { return web_set(^e, dst) }
@@ -386,10 +400,10 @@ web_select: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, tables
             web_store(^e, dst)
         }
         .ConstBigInt -> {
-            if f.a[at] < 0 || f.a[at] >= m.names.len() {
+            if f.a[at] < 0 || f.a[at] >= name_count(m.names) {
                 return web_fail(^e, ^st, f, at, "name {f.a[at]} is not interned")
             }
-            web_text(^e, st, tables, m.names[f.a[at]])
+            web_text(^e, st, tables, m.names.texts[f.a[at]])
             web_runtime(^e, ^st, f, at, "jet_rt_int_from_static", "ll", "l")
             web_store(^e, dst)
         }
@@ -413,7 +427,7 @@ web_select: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, tables
         .Convert -> { web_convert(^e, ^st, m, f, at) }
         .Call -> { web_direct_call(^e, ^st, m, f, at) }
         .CallRuntime -> {
-            if f.a[at] < 0 || f.a[at] >= m.names.len() {
+            if f.a[at] < 0 || f.a[at] >= name_count(m.names) {
                 return web_fail(^e, ^st, f, at, "runtime name {f.a[at]} is not interned")
             }
             // The native fault report the static linker writes into each image
@@ -421,15 +435,15 @@ web_select: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, tables
             // signal handler; the web host delivers no signals (a fault is a
             // wasm trap the host reports), so reaching it is a trap.
             if {
-                m.names[f.a[at]] == LINK_FAULT_REPORT -> {
+                m.names.texts[f.a[at]] == LINK_FAULT_REPORT -> {
                     web_op(^e, 0x00)
                     web_call_result(^e, ^st, m, f, at, "l")
                 }
                 else -> {
                     letters: web_push_args(^e, m, f, at)
-                    resolved: web_symbol(^st, m.names[f.a[at]], "{letters}:{web_site_result(e, m, f, dst)}")
+                    resolved: web_symbol(^st, m.names.texts[f.a[at]], "{letters}:{web_site_result(e, m, f, dst)}")
                     if web_sig_params(resolved.sig) != letters {
-                        return web_fail(^e, ^st, f, at, "`{m.names[f.a[at]]}` takes ({web_sig_params(resolved.sig)}), not ({letters})")
+                        return web_fail(^e, ^st, f, at, "`{ir_name_at(m, f.a[at])}` takes ({web_sig_params(resolved.sig)}), not ({letters})")
                     }
                     web_call(^e, resolved.callee)
                     web_call_result(^e, ^st, m, f, at, web_sig_result(resolved.sig))
@@ -598,29 +612,30 @@ web_direct_call: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, a
         return web_fail(^e, ^st, f, at, "function {callee} is not in the module")
     }
     target: m.functions[callee]
-    if target.asm != None && !web_is_poll(m, callee) {
+    if target.asm && !web_is_poll(m, callee) {
         ^args: [Int]{}
         loop position in f.b[at]..<(f.b[at] + f.c[at]) {
             slot: f.args[position]
             if web_slot_letter(e, slot) != "l" {
-                return web_fail(^e, ^st, f, at, "asm leaf `{target.name}` takes machine words")
+                return web_fail(^e, ^st, f, at, "asm leaf `{ir_name(m, target.name)}` takes machine words")
             }
             args.push(e.locals[slot])
         }
-        if !web_leaf(^e, ^st, target.name, args, target.result >= 0) {
-            return web_fail(^e, ^st, f, at, "the web target has no form of the asm leaf `{target.name}`")
+        if !web_leaf(^e, ^st, m.names.texts[Int{target.name.id}], args, target.result >= 0) {
+            return web_fail(^e, ^st, f, at, "the web target has no form of the asm leaf `{ir_name(m, target.name)}`")
         }
         return web_call_result(^e, ^st, m, f, at, if target.result >= 0 { "l" } else { "" })
     }
     sig: st.sigs[callee]
     // A runtime export the host defines in its place (JetIR IR_HOST_PROVIDER)
     // is called as the host's C function.
-    replaced: target.host_symbol != "" && (st.hosts.get(target.host_symbol) ?? false)
-    called: if replaced { web_ref(^st, "c", target.host_symbol, sig) } else { callee }
+    host: target.host_symbol
+    replaced: host.id != U32{0} && (st.hosts.get(m.names.texts[Int{host.id}]) ?? false)
+    called: if replaced { web_ref(^st, "c", m.names.texts[Int{host.id}], sig) } else { callee }
     tail: at + 1 < f.op.len() && f.op[at + 1] == .Return && f.b[at + 1] == IR_TAIL_JUMP
     letters: web_push_args(^e, m, f, at)
     if letters != web_sig_params(sig) {
-        return web_fail(^e, ^st, f, at, "`{target.name}` takes ({web_sig_params(sig)}), not ({letters})")
+        return web_fail(^e, ^st, f, at, "`{ir_name(m, target.name)}` takes ({web_sig_params(sig)}), not ({letters})")
     }
     if tail {
         if web_sig_result(sig) == e.result {
@@ -662,11 +677,11 @@ web_transfer: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, at: 
     ty: m.types[f.slot_type[src]]
     // An aggregate slot holds its storage's address: a Copy aliases it, as a
     // box or function value's Copy does (its builder retained it).
-    if f.op[at] == .Copy && ty.drop != "" && ty.kind != .Aggregate && !ir_clone_shares(ty.clone) {
-        if ty.kind == .Int || ty.clone == "jet_rt_int_clone" {
+    if f.op[at] == .Copy && ty.drop.id != U32{0} && ty.kind != .Aggregate && !ir_clone_shares_name(m, ty.clone) {
+        if ty.kind == .Int || ir_name_is(m, ty.clone, "jet_rt_int_clone") {
             return web_int_route(^e, ^st, f, at, "jet_rt_int_clone", src, dst)
         }
-        return web_fail(^e, ^st, f, at, "Copy of {ir_kind_name(ty.kind)} with drop {ty.drop} has no clone route")
+        return web_fail(^e, ^st, f, at, "Copy of {ir_kind_name(ty.kind)} with drop {ir_name(m, ty.drop)} has no clone route")
     }
     from: e.locals[src]
     to: e.locals[dst]
@@ -697,30 +712,31 @@ web_int_route: fn(e: ^WebEmitter, st: ^WebState, f: IRFunction, at: Int, symbol:
 web_drop: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, at: Int) {
     slot: f.a[at]
     if f.op[at] == .Close {
-        if f.b[at] < 0 || f.b[at] >= m.names.len() {
+        if f.b[at] < 0 || f.b[at] >= name_count(m.names) {
             return web_fail(^e, ^st, f, at, "Close without a close routine")
         }
         web_load(^e, slot)
         letter: web_slot_letter(e, slot)
-        return web_runtime(^e, ^st, f, at, m.names[f.b[at]], letter, "")
+        return web_runtime(^e, ^st, f, at, m.names.texts[f.b[at]], letter, "")
     }
     ty: m.types[f.slot_type[slot]]
-    if ty.drop == "" || e.locals[slot] < 0 {
+    if ty.drop.id == U32{0} || e.locals[slot] < 0 {
         return
     }
-    if ty.kind == .Int || ty.drop == "jet_rt_int_drop" {
-        return web_int_route(^e, ^st, f, at, ty.drop, slot, -1)
+    drop: m.names.texts[Int{ty.drop.id}]
+    if ty.kind == .Int || drop == "jet_rt_int_drop" {
+        return web_int_route(^e, ^st, f, at, drop, slot, -1)
     }
     web_load(^e, slot)
     // A drop routine the module builds itself (the ScopeGuard drop) is
     // registered under its symbol.
-    if ir_keyed_function(m, ty.drop) == .Val(id) {
+    if ir_named_function(m, ty.drop) == .Val(id) {
         web_call(^e, id)
         if web_sig_result(st.sigs[id]) != "" { web_op(^e, 0x1a) }
         return
     }
     letter: web_slot_letter(e, slot)
-    web_runtime(^e, ^st, f, at, ty.drop, letter, "")
+    web_runtime(^e, ^st, f, at, drop, letter, "")
 }
 
 // ---------------------------------------------------------------------------
@@ -1143,7 +1159,7 @@ web_word_binary: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, t
             web_get(^e, right)
             web_i64(^e, if m.types[f.slot_type[f.b[at]]].signed { 0 } else { 1 })
             web_i64(^e, bits)
-            web_text(^e, st, tables, f.source_file)
+            web_text_row(^e, st, tables, e.file_text)
             web_i64(^e, ir_code_line_source(f.code_line[at]))
             web_runtime(^e, ^st, f, at, "jet_rt_fixed_shift_stop", "lllllll", "")
             web_stop_action(^e, st)
@@ -1568,7 +1584,7 @@ web_select_test_spin: fn(armed: Int) -> [U8] {
     ^m: ir_module_new()
     flag: ir_type_row(^m, Type.Bool) ?? panic("no Bool row")
     turn: ir_stop_poll(^m, IR_STOP_TURN_KEY)
-    ^f: ir_function_new("spin", "test:spin.jet.spin", "", "spin.jet", 1)
+    ^f: ir_function_new(^m, "spin", "test:spin.jet.spin", "", "spin.jet", 1)
     stopped: ir_slot(^f, flag, IRSlotKind.Temp, -1, 0)
     ^_: ir_open(^f, IROp.Loop, 2)
     no_args: ir_args(^f, [Int]{})
@@ -1593,12 +1609,12 @@ web_select_test_turn_after_call: fn(armed: Int, indirect: Bool) -> [U8] {
     flag: ir_type_row(^m, Type.Bool) ?? panic("no Bool row")
     word: ir_word_row(^m)
     turn: ir_stop_poll(^m, IR_STOP_TURN_KEY)
-    ^g: ir_function_new("g", "test:turn.jet.g", "", "turn.jet", 1)
+    ^g: ir_function_new(^m, "g", "test:turn.jet.g", "", "turn.jet", 1)
     n: ir_slot(^g, int_row, IRSlotKind.Param, -1, 1)
     g.result = int_row
     ^_: ir_emit(^g, IROp.Return, -1, n, -1, -1, 1)
     m.functions.push(g)
-    ^f: ir_function_new("f", "test:turn.jet.f", "", "turn.jet", 2)
+    ^f: ir_function_new(^m, "f", "test:turn.jet.f", "", "turn.jet", 2)
     x: ir_slot(^f, int_row, IRSlotKind.Param, -1, 2)
     code: ir_slot(^f, word, IRSlotKind.Param, -1, 2)
     f.result = int_row
@@ -1655,7 +1671,7 @@ web_select_test_before_turn: fn(m: IRModule, row: Int, turn: Int, armed: Int) ->
         loop k in 0..<call { before.push(body.code[k]) }
         return before
     }
-    panic("{m.functions[row].name} calls no poll")
+    panic("{ir_name(m, m.functions[row].name)} calls no poll")
 }
 
 // Whether `code` ends with `tail`.

@@ -3,7 +3,7 @@
 // module build keeps going and reports every failure (collect-all).
 use {
     jet_backend.[X64_DEBUG_ITEMS_DROP_SYMBOL]
-    jet_foundation.[CORE_BUILTINS_MODULE, MODULE_CORE_PREFIX, CompilerThreads, CompilerTraceSink, DeclID, DeclTable, Interner, TYPE_ID_POINTER, TypeID, decl_table_find, ModuleID, SourceFile, Span, SymbolID, SymbolTable, Type, TypeTupleField, TConstantDef, NodeKind, TExprType, TFailureCarrier, FnBody, TFuncKind, TGenericParam, TImplDef, BodyLambda, TLocal, TTryConvert, TTypeDef, NameVisibility, compiler_take_rows, compiler_threads_admit, compiler_threads_joined, compiler_threads_taken, compiler_threads_partition, compiler_threads_single, compiler_transfer_rows, interner_empty, symbol_table, type_carrier_identity, type_structural_args, type_structural_head_names, BodyNode, BodyTree, StmtKind, body_fixed_timing, body_node, body_node_index, body_tree_new, module_none, BodyParameter, TEffectFacts, TEffectSpan, TWebParamReconstruction, body_stmt, body_type, body_type_id, symbol_is_local, symbol_local_keys_text, symbol_none, symbol_table_key, NameTable, name_column, name_column_get, name_column_set, name_column_set_first, name_column_table, name_column_value, name_count, name_find, name_index, name_intern, name_pair_find_slot, name_pair_slot, name_table_sized, OWNED_TRAITS, owned_trait_arithmetic, owned_trait_operator_hook, ir_host_value_name, builtin_carrier_declaration, type_written_head]
+    jet_foundation.[CORE_BUILTINS_MODULE, MODULE_CORE_PREFIX, CompilerThreads, CompilerTraceSink, DeclID, DeclTable, Interner, TYPE_ID_POINTER, TypeID, decl_table_find, ModuleID, SourceFile, Span, SymbolID, SymbolTable, Type, TypeTupleField, TConstantDef, NodeKind, TExprType, TFailureCarrier, FnBody, TFuncKind, TGenericParam, TImplDef, BodyLambda, TLocal, TTryConvert, TTypeDef, NameVisibility, compiler_take_rows, compiler_threads_admit, compiler_threads_joined, compiler_threads_taken, compiler_threads_partition, compiler_threads_single, compiler_transfer_rows, interner_empty, symbol_table, type_carrier_identity, type_structural_args, type_structural_head_names, BodyNode, BodyTree, StmtKind, body_fixed_timing, body_node, body_node_index, body_tree_new, module_none, BodyParameter, TEffectFacts, TEffectSpan, TWebParamReconstruction, body_stmt, body_type, body_type_id, symbol_is_local, symbol_local_keys_text, symbol_none, symbol_table_key, NameTable, name_column, name_column_get, name_column_set, name_column_set_first, name_column_table, name_column_value, name_count, name_empty, name_find, name_index, name_intern, name_pair_find_slot, name_pair_slot, name_table_sized, OWNED_TRAITS, owned_trait_arithmetic, owned_trait_operator_hook, ir_host_value_name, builtin_carrier_declaration, type_written_head]
     jet_sema.[SemaCheckedForeignFunction, sema_inference_substitute_type]
 }
 
@@ -2028,7 +2028,7 @@ ir_function_row_id: fn(m: ^IRModule, p: IRProgram, row: Int, type_args: [Type]) 
     if type_args.len() == 0 || (p.functions[row].generic_params.len() == 0 && ir_owner_binders(p, p.functions[row]).len() == 0) {
         if m.ids[row] >= 0 { return Val(m.ids[row]) }
         id: m.functions.len()
-        ^made: ir_function_new(p.functions[row].name, p.functions[row].key, ir_symbol_name(p.functions[row]), p.functions[row].source_file, p.functions[row].line)
+        ^made: ir_function_new(^m, p.functions[row].name, p.functions[row].key, ir_symbol_name(p.functions[row]), p.functions[row].source_file, p.functions[row].line)
         made.inline_always = p.functions[row].is_inline_always
         made.frame_bound = p.functions[row].frame_bound
         made.max_depth = p.functions[row].max_depth
@@ -2046,7 +2046,7 @@ ir_function_row_id: fn(m: ^IRModule, p: IRProgram, row: Int, type_args: [Type]) 
         return Val(known)
     }
     id: m.functions.len()
-    ^made: ir_hashed_function(p.functions[row].name, instance, "{ir_symbol_name(p.functions[row])}__", p.functions[row].source_file, p.functions[row].line)
+    ^made: ir_hashed_function(^m, p.functions[row].name, instance, "{ir_symbol_name(p.functions[row])}__", p.functions[row].source_file, p.functions[row].line)
     made.inline_always = p.functions[row].is_inline_always
     made.max_depth = p.functions[row].max_depth
     m.functions.push(made)
@@ -2287,18 +2287,18 @@ ir_build_program: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolT
     ^built: waves.result.move()
     loop kept in roots {
         if kept == row { skip }
-        at: name_column_get(built.program.function_rows_keys, built.program.function_rows, waves.program.functions[kept].key) ?? skip
+        at: ir_keyed_function(built.program, waves.program.functions[kept].key) ?? skip
         built.program.kept.push(at)
     }
     loop hook in waves.program.checks.hooks.move() {
-        at: name_column_get(built.program.function_rows_keys, built.program.function_rows, hook.key) ?? skip
+        at: ir_keyed_function(built.program, hook.key) ?? skip
         built.program.hooks.push(IRLibraryExport{function: at, symbol: hook.symbol, init_priority: -1, fini_priority: -1, guards: [Int]{}})
     }
     if waves.program.checks.debug_views {
         loop view in waves.program.trait_methods.rows[ir_trait_method_slot(waves.program.trait_methods, "DebugView", "debug_view")] {
-            at: name_column_get(built.program.function_rows_keys, built.program.function_rows, waves.program.functions[view].key) ?? skip
+            at: ir_keyed_function(built.program, waves.program.functions[view].key) ?? skip
             items: built.program.functions[at].result
-            if items >= 0 && built.program.types[items].drop != "" {
+            if items >= 0 && built.program.types[items].drop.id != U32{0} {
                 built.program.kept.push(ir_cell_drop(^built.program, X64_DEBUG_ITEMS_DROP_SYMBOL, items))
             }
             break
@@ -2537,9 +2537,10 @@ ir_entry_function: fn(m: ^IRModule, p: IRProgram, entry: Int, failures: ^[IRBuil
         return entry
     }
     ty: if row >= 0 { ir_row_ty(m, p, row) } else { Type.Named{name: "Unit"} }
-    key: "{m.functions[entry].key}{IR_ENTRY_WRAPPER_SUFFIX}"
-    source_file: m.functions[entry].source_file
-    ^b: ir_builder_new(ir_function_new("entry", key, "{m.functions[entry].symbol}__entry", source_file, m.functions[entry].line))
+    key: "{ir_name(m, m.functions[entry].key)}{IR_ENTRY_WRAPPER_SUFFIX}"
+    source_file: ir_name(m, m.functions[entry].source_file)
+    symbol: "{ir_name(m, m.functions[entry].symbol)}__entry"
+    ^b: ir_builder_new(ir_function_new(^m, "entry", key, symbol, source_file, m.functions[entry].line))
     b.line = m.functions[entry].line
     span: Span{start: 0, end: 0}
     ir_sentry_release_link(^m, p, ^b)
@@ -2805,7 +2806,7 @@ ir_build_queued: fn(m: ^IRModule, p: IRProgram, failures: ^[IRBuildFailure], que
         b.made = job.made
         b.next_node = job.next_node
         ir_build_lambda(^m, p, ^b, job)
-        ir_keep_failures(^failures, b, m.functions[queued.id].key, m.functions[queued.id].name, job.source_file, job.lambda.source_span)
+        ir_keep_failures(^failures, b, m, queued.id, job.source_file, job.lambda.source_span)
         ir_resolve_deferred(^m, p, ^b)
         m.functions[queued.id] = b.f.move()
         return
@@ -2817,15 +2818,18 @@ ir_build_queued: fn(m: ^IRModule, p: IRProgram, failures: ^[IRBuildFailure], que
     ir_builder_from(p, ^b, Val(queued.row))
     b.entry = queued.row == p.entry && b.instance.args.len() == 0
     ir_build_function(^m, p, ^b, p.functions[queued.row])
-    ir_keep_failures(^failures, b, m.functions[queued.id].key, p.functions[queued.row].name, p.functions[queued.row].source_file, p.functions[queued.row].source_span)
+    ir_keep_failures(^failures, b, m, queued.id, p.functions[queued.row].source_file, p.functions[queued.row].source_span)
     ir_resolve_deferred(^m, p, ^b)
     m.functions[queued.id] = b.f.move()
 }
 
-// One IRBuildFailure per failure of body `b` (IRBuilder.failures, then the
-// failure that ended its build); `whole` is the span of a failure that names
-// none.
-ir_keep_failures: fn(failures: ^[IRBuildFailure], b: IRBuilder, key: String, name: String, source_file: String, whole: Span) {
+// One IRBuildFailure per failure of body `b` of function `id` of `m`
+// (IRBuilder.failures, then the failure that ended its build); `whole` is
+// the span of a failure that names none.
+ir_keep_failures: fn(failures: ^[IRBuildFailure], b: IRBuilder, m: IRModule, id: Int, source_file: String, whole: Span) {
+    if b.failures.len() == 0 && b.error == "" { return }
+    key: ir_name(m, m.functions[id].key)
+    name: ir_name(m, m.functions[id].name)
     loop row in b.failures {
         failures.push(IRBuildFailure{key: key.copy(), name: name.copy(), message: row.message.copy(), source_file: source_file.copy(), span: if row.span.end > 0 { row.span } else { whole }})
     }
@@ -2838,7 +2842,7 @@ ir_keep_failures: fn(failures: ^[IRBuildFailure], b: IRBuilder, key: String, nam
 // take ownership of the fresh IRFunction directly without copying the header.
 ir_reserve_slot: fn(m: ^IRModule, key: String) -> Int {
     id: m.functions.len()
-    m.functions.push(ir_function_new("", "", "", "", 0))
+    m.functions.push(ir_function_new(^m, "", "", "", "", 0))
     ir_function_bind(^m, key, id)
     id
 }
@@ -3242,7 +3246,7 @@ ir_bind_pending: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder) {
         // A recursive edge's counted wrapper may be shared by copies of
         // the struct holding it: a window writes through its holder's own.
         if row.window && row.boxed && !row.loaded {
-            _: ir_wrapper_unique(^m, p, ^b, row.subject, IRMember{name: "", offset: row.offset, ty: row_type, boxed: true})
+            _: ir_wrapper_unique(^m, p, ^b, row.subject, IRMember{name: name_empty(), offset: row.offset, ty: row_type, boxed: true})
         }
         if row.window && !row.loaded && m.types[row_type].kind != .Aggregate {
             pointer_row: ir_pointer_row(^m)
@@ -3432,7 +3436,7 @@ ir_drop_binding: fn(m: IRModule, b: ^IRBuilder, binding: IRBinding) {
 ir_own: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int) -> Int {
     if slot < 0 || b.fresh[slot] || !ir_has_drop(m, b, slot) { return slot }
     row: b.f.slot_type[slot]
-    if m.types[row].kind == .Aggregate && m.types[row].drop == ir_drop_key(m, row) {
+    if m.types[row].kind == .Aggregate && ir_name(m, m.types[row].drop) == ir_drop_key(m, row) {
         if ir_movable_binding(b, slot) {
             ir_disown(^b, slot)
             b.fresh[slot] = true
@@ -3463,8 +3467,7 @@ ir_own: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int) -> Int {
         }
         return ir_copy_value(^m, p, ^b, slot, Span{start: 0, end: 0})
     }
-    symbol: m.types[row].clone
-    if symbol == "" {
+    if m.types[row].clone.id == U32{0} {
         ir_disown(^b, slot)
         return slot
     }
@@ -3521,7 +3524,7 @@ ir_move_member: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, place: Int, span: 
     if node == .Field(receiver, field) {
         member: ir_owned_member(^m, p, b, receiver, field.name) ?? return -2
         row: member.ty
-        if m.types[row].drop == "" || !ir_zeroable(^m, p, row) { return -2 }
+        if m.types[row].drop.id == U32{0} || !ir_zeroable(^m, p, row) { return -2 }
         base: ir_expr(^m, p, ^b, receiver)
         if ir_failed(b) || base < 0 { return -1 }
         read: ir_member_read(^m, ^b, base, member)
@@ -3584,11 +3587,11 @@ ir_owned_member: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, receiver: Int, nam
 // (jet_ir_closure_drop) a null box.
 ir_zeroable: fn(m: ^IRModule, p: IRProgram, row: Int) -> Bool {
     kind: m.types[row].kind
-    if m.types[row].drop == "" || kind == .Int || ir_text_row(m, row) || m.types[row].drop == "jet_rt_int_drop" {
+    if m.types[row].drop.id == U32{0} || kind == .Int || ir_text_row(m, row) || ir_name(m, m.types[row].drop) == "jet_rt_int_drop" {
         return true
     }
     if kind == .Pointer {
-        return ir_box_row(m, row) || ir_trait_row(m, row) || ir_is_handle(m, row) || m.types[row].drop == "jet_rt_native_shared_drop" || m.types[row].clone == ir_closure_share()
+        return ir_box_row(m, row) || ir_trait_row(m, row) || ir_is_handle(m, row) || ir_name(m, m.types[row].drop) == "jet_rt_native_shared_drop" || ir_name(m, m.types[row].clone) == ir_closure_share()
     }
     if kind != .Aggregate || ir_atomic_scalar(ir_row_ty(m, p, row)) != None { return false }
     if ir_counted_entry(^m, p, row) != None { return true }
@@ -3603,7 +3606,7 @@ ir_zeroable: fn(m: ^IRModule, p: IRProgram, row: Int) -> Bool {
 // `base` would end (ir_zeroable): its words, and a counted buffer's length
 // and capacity.
 ir_zero_drops: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, offset: Int, row: Int) {
-    if m.types[row].drop == "" {
+    if m.types[row].drop.id == U32{0} {
         return
     }
     if m.types[row].kind != .Aggregate {
@@ -3935,7 +3938,7 @@ ir_kind_of: fn(m: IRModule, b: IRBuilder, slot: Int) -> IRTypeKind {
 }
 
 ir_has_drop: fn(m: IRModule, b: IRBuilder, slot: Int) -> Bool {
-    m.types[b.f.slot_type[slot]].drop != ""
+    m.types[b.f.slot_type[slot]].drop.id != U32{0}
 }
 
 // Drops `slot` when it is a fresh temporary of a type with a drop.
@@ -4622,7 +4625,7 @@ ir_slot_renamed: fn(renamed: [Int], role: IRLintRole, value: Int) -> Int {
             ^m: ir_module_new()
             m.stop_points = stops
             loop id in 0..<5 {
-                ^f: ir_function_new("f{id}", "test:recursion.jet.f{id}", "f{id}", "recursion.jet", 1)
+                ^f: ir_function_new(^m, "f{id}", "test:recursion.jet.f{id}", "f{id}", "recursion.jet", 1)
                 if id < 4 {
                     f.entry_check = ir_emit(^f, IROp.Call, 0, 4, -1, 0, 1)
                     _: ir_emit(^f, IROp.If, -1, 0, -1, 2, 1)
@@ -4659,10 +4662,11 @@ ir_slot_renamed: fn(renamed: [Int], role: IRLintRole, value: Int) -> Int {
     ^m: ir_module_new()
     loop id in 0..<3 {
         if id == 1 {
-            m.functions.push(ir_function_new("f1", "test:slots.jet.f1", "f1", "slots.jet", 1))
+            poll: ir_function_new(^m, "f1", "test:slots.jet.f1", "f1", "slots.jet", 1)
+            m.functions.push(poll)
             skip
         }
-        ^f: ir_function_new("f{id}", "test:slots.jet.f{id}", "f{id}", "slots.jet", 1)
+        ^f: ir_function_new(^m, "f{id}", "test:slots.jet.f{id}", "f{id}", "slots.jet", 1)
         param: ir_slot(^f, 0, IRSlotKind.Param, -1, 1)
         stopped: ir_slot(^f, 0, IRSlotKind.Temp, -1, 2)
         status: ir_slot(^f, 0, IRSlotKind.Temp, -1, 3)
@@ -4701,11 +4705,12 @@ ir_slot_renamed: fn(renamed: [Int], role: IRLintRole, value: Int) -> Int {
 #Test("a call through a function value takes the stack check only on a cycle") {
     ^m: ir_module_new()
     m.stop_points = true
-    ^caller: ir_function_new("apply", "test:apply.jet.apply", "apply", "apply.jet", 1)
+    ^caller: ir_function_new(^m, "apply", "test:apply.jet.apply", "apply", "apply.jet", 1)
     _: ir_emit(^caller, IROp.FunctionAddress, 0, 1, -1, -1, 1)
     _: ir_emit(^caller, IROp.CallIndirect, -1, 0, -1, 0, 1)
     m.functions.push(caller)
-    m.functions.push(ir_function_new("leaf", "test:apply.jet.leaf", "leaf", "apply.jet", 1))
+    leaf: ir_function_new(^m, "leaf", "test:apply.jet.leaf", "leaf", "apply.jet", 1)
+    m.functions.push(leaf)
     ir_recursion_checks_parted(^m, 1)
     assert(!m.functions[0].stack_check)
     assert(!m.functions[1].stack_check)
@@ -4804,10 +4809,11 @@ ir_stop_poll: fn(m: ^IRModule, key: String) -> Int {
         key == IR_STOP_TURN_KEY -> "jet_ir_stop_turn"
         else -> "jet_ir_stop_poll"
     }
-    ^f: ir_function_new(name, key, name, "", 0)
+    ^f: ir_function_new(^m, name, key, name, "", 0)
     f.result = ir_type_row(^m, Type.Bool) ?? 0
     // An asm leaf with no template: never inlined.
-    f.asm = Val(IRAsmLeaf{code: [U8]{}, regs: [Int]{}, result: 0})
+    f.asm = true
+    f.asm_result = 0
     id: m.functions.len()
     m.functions.push(f)
     ir_function_bind(^m, key, id)
@@ -4820,7 +4826,7 @@ ir_stop_poll: fn(m: ^IRModule, key: String) -> Int {
 // once it has read the result the function left in `cell`, so the
 // references the result holds are given back.
 ir_cell_drop: fn(m: ^IRModule, name: String, ty: Int) -> Int {
-    ^d: ir_function_new(name, name, name, "", 0)
+    ^d: ir_function_new(^m, name, name, name, "", 0)
     cell: ir_slot(^d, ir_pointer_row(^m), IRSlotKind.Param, ir_intern_name(^m, "cell"), 0)
     value: ir_slot(^d, ty, IRSlotKind.Temp, -1, 0)
     ^_: ir_emit(^d, if m.types[ty].kind == .Aggregate { IROp.Offset } else { IROp.Load }, value, cell, 0, -1, 0)
@@ -4842,9 +4848,10 @@ ir_stack_mark: fn(m: ^IRModule) -> Int {
     found: ir_keyed_function(m, IR_STACK_MARK_KEY) ?? -1
     if found >= 0 { return found }
     name: "jet_ir_stack_mark"
-    ^f: ir_function_new(name, IR_STACK_MARK_KEY, name, "", 0)
+    ^f: ir_function_new(^m, name, IR_STACK_MARK_KEY, name, "", 0)
     f.result = ir_word_row(^m)
-    f.asm = Val(IRAsmLeaf{code: [U8]{U8{72}, U8{141}, U8{69}, U8{16}}, regs: [Int]{}, result: -1})
+    f.asm = true
+    f.asm_code = [U8]{U8{72}, U8{141}, U8{69}, U8{16}}
     id: m.functions.len()
     m.functions.push(f)
     ir_function_bind(^m, IR_STACK_MARK_KEY, id)
@@ -4927,7 +4934,7 @@ ir_static_text: fn(m: ^IRModule, b: ^IRBuilder, text: String) -> [Int] {
 }
 
 ir_pointer_row: fn(m: ^IRModule) -> Int {
-    ir_intern_type(^m, "pointer", ir_layout(IRTypeKind.Pointer, TYPE_ID_POINTER, 8, 8, IRClass.Pointer, false, 64, ""))
+    ir_intern_type(^m, "pointer", ir_layout(IRTypeKind.Pointer, TYPE_ID_POINTER, 8, 8, IRClass.Pointer, false, 64, name_empty()))
 }
 
 ir_word_row: fn(m: ^IRModule) -> Int {
@@ -5034,7 +5041,7 @@ IR_TEXT_CLONE: "jet_rt_string_clone_into"
 // Whether type row `row` is a String's: the 24-byte layout A value (audit
 // §10.6), an aggregate the builder passes by address.
 ir_text_row: fn(m: IRModule, row: Int) -> Bool {
-    row >= 0 && row < m.types.len() && m.types[row].kind == .Aggregate && m.types[row].drop == IR_TEXT_DROP
+    row >= 0 && row < m.types.len() && m.types[row].kind == .Aggregate && ir_name(m, m.types[row].drop) == IR_TEXT_DROP
 }
 
 // Whether `slot` holds a String (ir_text_row).
@@ -5044,7 +5051,7 @@ ir_text_slot: fn(m: IRModule, b: IRBuilder, slot: Int) -> Bool {
 
 // A source location argument triple: (path address, path length, line).
 ir_location: fn(m: ^IRModule, b: ^IRBuilder, line: Int) -> [Int] {
-    path: b.f.source_file
+    path: ir_name(m, b.f.source_file)
     ^args: ir_static_text(^m, ^b, path)
     word_row: ir_word_row(^m)
     slot: ir_temp(m, ^b, word_row)
@@ -5114,7 +5121,7 @@ ir_member_of_row: fn(m: ^IRModule, p: IRProgram, row: Int, name: String) -> IRMe
         members = ir_struct_members(^m, p, definition, ir_type_args(ty)) ?? return None
     }
     loop member in members {
-        if member.name == name { return Val(member) }
+        if ir_name(m, member.name) == name { return Val(member) }
     }
     None
 }
@@ -5223,7 +5230,7 @@ ir_box_alloc_sized: fn(m: ^IRModule, b: ^IRBuilder, bytes: Int, row: Int) -> Int
     align: ir_word_const(^m, ^b, 8)
     symbol: if m.user_values && ir_box_row(m, row) { "jet_rt_alloc_value" } else { "jet_rt_alloc" }
     boxed: ir_runtime(^m, ^b, symbol, [Int]{bytes, align}, row)
-    b.fresh[boxed] = m.types[row].drop != ""
+    b.fresh[boxed] = m.types[row].drop.id != U32{0}
     boxed
 }
 
@@ -5260,7 +5267,7 @@ ir_box_replica_sized: fn(m: ^IRModule, b: ^IRBuilder, bytes: Int, old: Int, row:
         return ir_box_alloc_sized(^m, ^b, bytes, row)
     }
     replica: ir_runtime(^m, ^b, "jet_rt_alloc_value_grow", [Int]{bytes, old, old}, row)
-    b.fresh[replica] = m.types[row].drop != ""
+    b.fresh[replica] = m.types[row].drop.id != U32{0}
     replica
 }
 
@@ -5461,7 +5468,7 @@ ir_record_reorder: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, have
             if candidate.name == member.name {
                 break candidate
             }
-        } ?? return ir_fail_slot(^b, span, "record member {member.name} of {ir_type_name(ir_row_ty(m, p, row))}")
+        } ?? return ir_fail_slot(^b, span, "record member {ir_name(m, member.name)} of {ir_type_name(ir_row_ty(m, p, row))}")
         loaded: ir_load_at(m, ^b, slot, source.offset, source.ty)
         owned: ir_own(^m, p, ^b, loaded)
         ir_member_write(^m, p, ^b, storage, member, owned, -1)
@@ -5610,7 +5617,7 @@ ir_option_unbox: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, boxed: Int, row: 
     out: ir_fresh_temp(m, ^b, row)
     ir_option_none(m, ^b, out)
     ^item_row: row
-    if m.types[row].drop == "" && ir_untag(ir_row_ty(m, p, row)) == .Option(inner) {
+    if m.types[row].drop.id == U32{0} && ir_untag(ir_row_ty(m, p, row)) == .Option(inner) {
         item_row = ir_value_type(^m, p, inner) ?? row
     }
     zero: ir_word_const(^m, ^b, 0)
@@ -5870,9 +5877,9 @@ ir_index_order: fn(m: ^IRModule, b: ^IRBuilder, op: IROp, native: Int, length: I
 ir_copy_value: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, span: Span) -> Int {
     row: b.f.slot_type[slot]
     kind: m.types[row].kind
-    clone: m.types[row].clone
+    clones: m.types[row].clone.id != U32{0}
     ir_close_disarm(^b, slot)
-    if clone != "" { return ir_clone(^m, ^b, slot, row) }
+    if clones { return ir_clone(^m, ^b, slot, row) }
     if kind == .Aggregate {
         storage: ir_fresh_temp(m, ^b, row)
         ir_emit(^b.f, IROp.StackAddress, storage, m.types[row].size, 8, -1, b.line)

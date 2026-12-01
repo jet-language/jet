@@ -32,7 +32,7 @@
 // would run that Drop before the callee instead of after it,
 // so a call after which one is dropped stays a call (ir_tail_memory_only).
 // A panic unwinding a variant does not drop its owned parameters.
-use jet_foundation.[CompilerThreads, NameTable, compiler_threads_admit, compiler_threads_joined, name_column, name_column_set, name_column_table, name_column_value]
+use jet_foundation.[CompilerThreads, NameTable, compiler_threads_admit, compiler_threads_joined, name_column, name_column_set, name_column_table, name_column_value, name_empty]
 
 // Return.b of the Return after a tail Call: the Call is the jump.
 IR_TAIL_JUMP: 1
@@ -137,12 +137,13 @@ ir_tail_calls: fn(m: ^IRModule, threads: CompilerThreads) {
     loop variant in 0..<variant_sources.len() {
         source: variant_sources[variant]
         ^v: m.functions[source].copy()
-        base: if v.symbol != "" { v.symbol.copy() } else { v.key.copy() }
-        v.key = "{v.key}#own<{variant_masks[variant]}>"
-        v.symbol = "{base}.own{variant_masks[variant]}"
+        key: "{ir_name(m, v.key)}#own<{variant_masks[variant]}>"
+        symbol: "{ir_name(m, if v.symbol != name_empty() { v.symbol } else { v.key })}.own{variant_masks[variant]}"
+        v.key = ir_name_of(^m, key)
+        v.symbol = ir_name_of(^m, symbol)
         v.symbol_hash = U64{0}
         ir_tail_rewrite(^v, variant_plans[variant], variant_masks[variant])
-        ir_function_bind(^m, v.key, m.functions.len())
+        ir_function_bind_name(^m, v.key, m.functions.len())
         m.functions.push(v)
     }
     loop idx in 0..<found.len() { ir_tail_rewrite(^m.functions[found[idx].id], found[idx].plan, 0) }
@@ -152,7 +153,7 @@ ir_tail_calls: fn(m: ^IRModule, threads: CompilerThreads) {
 // Drops, Moves, Copies and stop polls) by a direct Call to a non-asm body
 // with matching arity.
 ir_tail_has_candidate: fn(m: IRModule, f: IRFunction, poll: Int, trap: Int) -> Bool {
-    if f.asm != None { return false }
+    if f.asm { return false }
     n: f.op.len()
     fn_count: m.functions.len()
     loop ret in 0..<n {
@@ -176,7 +177,7 @@ ir_tail_has_candidate: fn(m: IRModule, f: IRFunction, poll: Int, trap: Int) -> B
         if !ok || at < 0 || f.op[at] != .Call { skip }
         callee: f.a[at]
         if callee < 0 || callee >= fn_count || callee == poll || callee == trap { skip }
-        if m.functions[callee].asm != None || m.functions[callee].op.len() == 0 { skip }
+        if m.functions[callee].asm || m.functions[callee].op.len() == 0 { skip }
         if f.c[at] == m.functions[callee].param_count { return true }
     }
     false
@@ -218,7 +219,7 @@ ir_tail_ownable_cached: fn(m: IRModule, callee: Int, ownable: ^[Int:Int]) -> Int
 // Aggregate and no instruction writes it.
 ir_tail_ownable: fn(m: IRModule, f: IRFunction) -> Int {
     pc: f.param_count
-    if pc <= 0 || f.asm != None || pc > 62 { return 0 }
+    if pc <= 0 || f.asm || pc > 62 { return 0 }
     ^candidates: 0
     loop slot in 0..<pc {
         if m.types[f.slot_type[slot]].kind != .Aggregate { candidates |= ir_tail_bit(slot) }
@@ -241,7 +242,7 @@ ir_tail_ownable: fn(m: IRModule, f: IRFunction) -> Int {
 // its callee until ir_tail_targets names the variants.
 ir_tail_sites: fn(m: IRModule, f: IRFunction, owned: Int, poll: Int, trap: Int, ownable: ^[Int:Int]) -> IRTailPlan {
     ^plan: IRTailPlan{calls: [Int]{}, returns: [Int]{}, targets: [Int]{}, masks: [Int]{}, polls: [Int]{}, drop_start: [Int]{0}, drops: [Int]{}}
-    if f.asm != None { return plan }
+    if f.asm { return plan }
     loop at in 0..<f.op.len() {
         if f.op[at] != .Return { skip }
         site: ir_tail_site(m, f, at, owned, poll, trap, ^ownable)
@@ -303,7 +304,7 @@ ir_tail_site: fn(m: IRModule, f: IRFunction, ret: Int, owned: Int, poll: Int, tr
     if callee < 0 || callee >= m.functions.len() || callee == poll || callee == trap {
         return ir_tail_none()
     }
-    if m.functions[callee].asm != None || m.functions[callee].op.len() == 0 { return ir_tail_none() }
+    if m.functions[callee].asm || m.functions[callee].op.len() == 0 { return ir_tail_none() }
     if f.c[call] != m.functions[callee].param_count { return ir_tail_none() }
     // Forward: the result's Moves, the Drops (of values other than it).
     dst: f.dst[call]
@@ -387,7 +388,7 @@ ir_tail_site: fn(m: IRModule, f: IRFunction, ret: Int, owned: Int, poll: Int, tr
 // an Int. Every other Drop (a handle's, an Aggregate's glue, which may reach
 // one) may close or stop something, and keeps its place after the call.
 ir_tail_memory_only: fn(m: IRModule, ty: Int) -> Bool {
-    m.types[ty].drop == "" || m.types[ty].drop == IR_TEXT_DROP || m.types[ty].kind == .Int
+    m.types[ty].kind == .Int || m.types[ty].drop == name_empty() || ir_name(m, m.types[ty].drop) == IR_TEXT_DROP
 }
 
 ir_tail_bit: fn(index: Int) -> Int { 1 << index }
@@ -407,7 +408,7 @@ ir_tail_poll: fn(m: IRModule, f: IRFunction, opener: Int, end: Int, poll: Int, t
     if end - 1 <= opener || f.op[end - 1] != .Return || f.a[end - 1] >= 0 { return false }
     loop at in (opener + 1)..<(end - 1) {
         if f.op[at] == .Drop { skip }
-        if f.op[at] == .CallRuntime && (m.names[f.a[at]] == "jet_rt_cleanup_enter" || m.names[f.a[at]] == "jet_rt_cleanup_leave") {
+        if f.op[at] == .CallRuntime && (ir_name_at(m, f.a[at]) == "jet_rt_cleanup_enter" || ir_name_at(m, f.a[at]) == "jet_rt_cleanup_leave") {
             skip
         }
         return false

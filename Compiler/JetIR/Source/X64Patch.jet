@@ -11,7 +11,7 @@
 // epoch-stamped per-block constant table preserves immediate/align-8 fast
 // paths, and out-of-line stop edges keep hot code dense in L1I.
 use {
-    jet_foundation.[Type, compiler_take_rows]
+    jet_foundation.[Type, compiler_take_rows, name_count]
     jet_backend.[
         X64CallSite,
         X64CompiledFunction,
@@ -407,9 +407,11 @@ patch_use_len: fn(p: IRPatchEmitter, local_id: Int) -> Int {
     p.use_lengths[local_id - IR_X64_LOCAL_DATA]
 }
 
-patch_file_text: fn(p: ^IRPatchEmitter, f: IRFunction) -> Int {
+patch_file_text: fn(p: ^IRPatchEmitter, m: IRModule, f: IRFunction) -> Int {
     if p.file_text_row >= 0 { return p.file_text_row }
-    id: patch_add_use(^p, IRX64UseKind.Text, -1, "{f.source_file}", f.source_file.bytes().len())
+    path: ir_name(m, f.source_file)
+    length: path.bytes().len()
+    id: patch_add_use(^p, IRX64UseKind.Text, -1, path.move(), length)
     p.file_text_row = id
     id
 }
@@ -481,7 +483,7 @@ patch_bigint_rows: fn(p: ^IRPatchEmitter, name_row: Int, text: String) -> {text_
 
 #Inline(Always) patch_make_rt_name: fn(fast: IRX64FastModule, m: IRModule, at: Int, name_row: Int) -> X64Reloc {
     sid: fast.name_rt_sym_id[name_row]
-    if sid >= 0 { patch_make_rt(fast, at, sid) } else { x64_reloc_runtime(at, m.names[name_row]) }
+    if sid >= 0 { patch_make_rt(fast, at, sid) } else { x64_reloc_runtime(at, ir_name_at(m, name_row)) }
 }
 
 // ---------------------------------------------------------------------------
@@ -1120,7 +1122,7 @@ patch_tail_jump: fn(p: ^IRPatchEmitter, fast: IRX64FastModule, f: IRFunction, at
         if cls == O0_CLS_EMPTY { skip }
         if cls == O0_CLS_FLOAT {
             if floats >= 8 {
-                p.errors.push("{f.name}: tail call with a stack argument")
+                p.errors.push("tail call with a stack argument")
                 return
             }
             patch_load_xmm(^p, fast.type_kind[trow] == O0_KIND_FLOAT32, floats, p.homes[slot])
@@ -1128,7 +1130,7 @@ patch_tail_jump: fn(p: ^IRPatchEmitter, fast: IRX64FastModule, f: IRFunction, at
             skip
         }
         if general >= 6 {
-            p.errors.push("{f.name}: tail call with a stack argument")
+            p.errors.push("tail call with a stack argument")
             return
         }
         patch_load_slot(^p, IR_X64_ARGUMENT_REGISTERS[general], slot)
@@ -1152,7 +1154,7 @@ patch_emit_load: fn(p: ^IRPatchEmitter, fast: IRX64FastModule, f: IRFunction, at
     }
     off: f.b[at]
     if !x64_fits_i32(off) {
-        p.errors.push("{f.name}: offset {off} does not fit a displacement")
+        p.errors.push("offset {off} does not fit a displacement")
         return
     }
     patch_load_slot(^p, 0, f.a[at])
@@ -1209,7 +1211,7 @@ patch_emit_store: fn(p: ^IRPatchEmitter, fast: IRX64FastModule, f: IRFunction, a
     }
     off: f.b[at]
     if !x64_fits_i32(off) {
-        p.errors.push("{f.name}: offset {off} does not fit a displacement")
+        p.errors.push("offset {off} does not fit a displacement")
         return
     }
     patch_load_slot(^p, 0, f.a[at])
@@ -2016,7 +2018,7 @@ patch_transfer: fn(p: ^IRPatchEmitter, fast: IRX64FastModule, m: IRModule, f: IR
             return
         }
         ty: m.types[trow]
-        p.errors.push("{f.name}: Copy of {ir_kind_name(ty.kind)} with drop {ty.drop} has no clone route")
+        p.errors.push("Copy of {ir_kind_name(ty.kind)} with drop {ir_name(m, ty.drop)} has no clone route")
         return
     }
     if src == dst || k == O0_KIND_UNIT {
@@ -2410,7 +2412,7 @@ patch_ctrl_push_end: fn(p: ^IRPatchEmitter, row: Int, site: Int) {
 patch_ctrl_branch: fn(p: ^IRPatchEmitter, f: IRFunction, at: Int, depth: Int, conditional: Bool, cond_slot: Int) {
     row: p.ctrl_open.len() - 1 - depth
     if row < 0 {
-        p.errors.push("{f.name}: branch depth {depth} leaves the function")
+        p.errors.push("branch depth {depth} leaves the function")
         return
     }
     ^site: -1
@@ -2452,7 +2454,7 @@ patch_ctrl_branch: fn(p: ^IRPatchEmitter, f: IRFunction, at: Int, depth: Int, co
 
 patch_ctrl_end: fn(p: ^IRPatchEmitter, f: IRFunction, at: Int) {
     if p.ctrl_open.len() == 0 {
-        p.errors.push("{f.name}: End without an open construct")
+        p.errors.push("End without an open construct")
         return
     }
     patch_cf_barrier(^p)
@@ -2509,8 +2511,8 @@ patch_emit_op: fn(p: ^IRPatchEmitter, fast: IRX64FastModule, m: IRModule, f: IRF
         }
         .ConstText -> {
             data_row: f.a[at]
-            if data_row < 0 || data_row >= m.data.len() {
-                p.errors.push("{f.name}: data row {data_row} has no text header")
+            if data_row < 0 || data_row >= m.data_start.len() {
+                p.errors.push("data row {data_row} has no text header")
                 return
             }
             hdr: patch_header_row(^p, data_row)
@@ -2526,11 +2528,11 @@ patch_emit_op: fn(p: ^IRPatchEmitter, fast: IRX64FastModule, m: IRModule, f: IRF
         }
         .ConstBigInt -> {
             name_row: f.a[at]
-            if name_row < 0 || name_row >= m.names.len() {
-                p.errors.push("{f.name}: name {name_row} is not interned")
+            if name_row < 0 || name_row >= name_count(m.names) {
+                p.errors.push("name {name_row} is not interned")
                 return
             }
-            rows: patch_bigint_rows(^p, name_row, m.names[name_row])
+            rows: patch_bigint_rows(^p, name_row, ir_name_at(m, name_row))
             hd: p.homes[dst]
             if rows.static_id >= 0 {
                 patch_ensure(^p, 20)
@@ -2564,7 +2566,7 @@ patch_emit_op: fn(p: ^IRPatchEmitter, fast: IRX64FastModule, m: IRModule, f: IRF
             } else if ir_text_row(m, trow) { patch_string_binary(^p, fast, f, at) } else if k == O0_KIND_WORD || k == O0_KIND_BOOL || k == O0_KIND_CHAR || k == O0_KIND_POINTER {
                 patch_word_binary(^p, fast, f, at, k, fast.type_signed[trow], fast.type_bits[trow], false)
             } else {
-                p.errors.push("{f.name}: no arithmetic on {ir_kind_name(m.types[trow].kind)}")
+                p.errors.push("no arithmetic on {ir_kind_name(m.types[trow].kind)}")
             }
         }
         .Neg -> { patch_neg(^p, fast, f, at) }
@@ -2575,7 +2577,7 @@ patch_emit_op: fn(p: ^IRPatchEmitter, fast: IRX64FastModule, m: IRModule, f: IRF
         .Call -> {
             callee: f.a[at]
             if callee < 0 || callee >= m.functions.len() {
-                p.errors.push("{f.name}: function {callee} is not in the module")
+                p.errors.push("function {callee} is not in the module")
                 return
             }
             if at + 1 < f.op.len() && f.op[at + 1] == .Return && f.b[at + 1] == IR_TAIL_JUMP {
@@ -2611,21 +2613,22 @@ patch_emit_op: fn(p: ^IRPatchEmitter, fast: IRX64FastModule, m: IRModule, f: IRF
             }
             // G2: preserve inline #FFI(asm) call sites for normal callers.
             if fast.fn_has_asm[callee] && !fast.fn_is_stop[callee] {
-                if m.functions[callee].asm == .Val(leaf) && ir_x64_asm_inlinable(m, f, leaf, f.args, f.b[at], f.c[at], dst) {
+                if m.functions[callee].asm && ir_x64_asm_inlinable(m, f, m.functions[callee], f.args, f.b[at], f.c[at], dst) {
+                    leaf: m.functions[callee]
                     loop pos in 0..<f.c[at] {
-                        patch_load_slot(^p, leaf.regs[pos], f.args[f.b[at] + pos])
+                        patch_load_slot(^p, leaf.asm_regs[pos], f.args[f.b[at] + pos])
                     }
-                    patch_ensure(^p, leaf.code.len() + 12)
+                    patch_ensure(^p, leaf.asm_code.len() + 12)
                     if p.has_stream { p.pos = o0_st_sfence(^p.code, p.pos) }
                     p.rax_slot = -1
-                    loop b_byte in leaf.code {
+                    loop b_byte in leaf.asm_code {
                         p.code[p.pos] = b_byte
                         p.pos += 1
                     }
                     if dst >= 0 {
-                        if leaf.result > 0 {
+                        if leaf.asm_result > 0 {
                             patch_ensure(^p, 4)
-                            p.pos = if leaf.result == {
+                            p.pos = if leaf.asm_result == {
                                 1 -> o0_st_mov_rax_rcx(^p.code, p.pos)
                                 2 -> o0_st_mov_rax_rdx(^p.code, p.pos)
                                 6 -> o0_st_mov_rax_rsi(^p.code, p.pos)
@@ -2746,7 +2749,7 @@ patch_emit_op: fn(p: ^IRPatchEmitter, fast: IRX64FastModule, m: IRModule, f: IRF
         }
         .Else -> {
             if p.ctrl_open.len() == 0 {
-                p.errors.push("{f.name}: Else without an If")
+                p.errors.push("Else without an If")
                 return
             }
             row: p.ctrl_open.len() - 1
@@ -2969,7 +2972,7 @@ patch_stop_point: fn(p: ^IRPatchEmitter, fast: IRX64FastModule, m: IRModule, f: 
             spent = b + 9
         }
         has_quiet: patch_in_loop(p, f) || f.stack_check
-        if has_quiet { patch_emit_stop_quiet(^p, ir_stop_attention(m.functions[f.a[at]].key)) }
+        if has_quiet { patch_emit_stop_quiet(^p, ir_stop_attention(ir_name(m, m.functions[f.a[at]].key))) }
         if spent >= 0 { patch_rel32(^p.code, spent, p.pos) }
         patch_call_out(^p, f, x64_reloc_function(0, f.a[at]), false, -1)
         patch_ensure(^p, 10)
@@ -3422,7 +3425,7 @@ patch_emit_colds: fn(p: ^IRPatchEmitter, fast: IRX64FastModule, m: IRModule, f: 
                 if !cold.falls { patch_jmp_to(^p, cold.resume) }
             }
             .LocatedRoute -> {
-                path: patch_file_text(^p, f)
+                path: patch_file_text(^p, m, f)
                 patch_load_slot(^p, 7, cold.left)
                 patch_load_slot(^p, 6, cold.right)
                 site: patch_lea_rip(^p, 2)
@@ -3477,7 +3480,7 @@ patch_emit_colds: fn(p: ^IRPatchEmitter, fast: IRX64FastModule, m: IRModule, f: 
                 if !cold.falls { patch_jmp_to(^p, cold.resume) }
             }
             .Stop -> {
-                path: patch_file_text(^p, f)
+                path: patch_file_text(^p, m, f)
                 s_path: patch_lea_rip(^p, 7)
                 patch_reloc_data(^p, s_path, path)
                 path_len: patch_use_len(p, path)
@@ -3495,7 +3498,7 @@ patch_emit_colds: fn(p: ^IRPatchEmitter, fast: IRX64FastModule, m: IRModule, f: 
                 }
             }
             .ShiftStop -> {
-                path: patch_file_text(^p, f)
+                path: patch_file_text(^p, m, f)
                 patch_mov_ri(^p, 7, cold.direction)
                 patch_load_slot(^p, 6, cold.right)
                 patch_mov_ri(^p, 2, cold.unsigned)
@@ -3681,6 +3684,16 @@ ir_x64_patch_function: fn(m: IRModule, row: Int, poll: Int, trap: Int, turn: Int
     ir_x64_patch_function_in(m, fast, row, poll, trap, turn, ^p)
 }
 
+// The errors `p` recorded compiling function `f` of `m`, each led by the
+// function's name.
+ir_x64_patch_errors: fn(m: IRModule, f: IRFunction, p: ^IRPatchEmitter) -> [String] {
+    ^errors: compiler_take_rows<String>(^p.errors)
+    if errors.len() == 0 { return errors }
+    name: ir_name(m, f.name)
+    loop at in 0..<errors.len() { errors[at] = "{name}: {errors[at]}" }
+    errors
+}
+
 ir_x64_patch_function_in: fn(m: IRModule, fast: IRX64FastModule, row: Int, poll: Int, trap: Int, turn: Int, p: ^IRPatchEmitter) -> IRX64FunctionResult {
     f: m.functions[row]
     slot_count: f.slot_type.len()
@@ -3823,7 +3836,7 @@ ir_x64_patch_function_in: fn(m: IRModule, fast: IRX64FastModule, row: Int, poll:
     }
     p.at = -1
     if p.ctrl_open.len() > 0 {
-        p.errors.push("{f.name}: {p.ctrl_open.len()} structured constructs are never closed")
+        p.errors.push("{p.ctrl_open.len()} structured constructs are never closed")
     }
     // 6. Epilogue & stop exit stencils.
     patch_ensure(^p, 24)
@@ -3854,7 +3867,7 @@ ir_x64_patch_function_in: fn(m: IRModule, fast: IRX64FastModule, row: Int, poll:
             patch_cf_barrier(^p)
             patch_rel32(^p.code, stub.site, p.pos)
             p.at = stub.at
-            reloc: if stub.sym_id >= 0 { patch_make_rt(fast, 0, stub.sym_id) } else { x64_reloc_runtime(0, m.names[stub.name_row]) }
+            reloc: if stub.sym_id >= 0 { patch_make_rt(fast, 0, stub.sym_id) } else { x64_reloc_runtime(0, ir_name_at(m, stub.name_row)) }
             patch_call(^p, fast, f, reloc, -1, f.args, f.b[stub.at], f.c[stub.at], stub.dst, -1)
             patch_jmp_to(^p, stub.resume)
             p.stub_ends.push(p.pos)
@@ -3952,7 +3965,7 @@ ir_x64_patch_function_in: fn(m: IRModule, fast: IRX64FastModule, row: Int, poll:
         var_id: variables.len()
         variables.push(
             X64DebugVariable{
-                name: m.names[name_id],
+                name: ir_name_at(m, name_id),
                 ty: f.slot_type[slot],
                 parameter: slot < f.param_count || f.slot_formal[slot],
                 line: f.slot_line[slot],
@@ -3980,11 +3993,12 @@ ir_x64_patch_function_in: fn(m: IRModule, fast: IRX64FastModule, row: Int, poll:
     ^code_out: [U8]{}
     code_out.try_reserve(p.pos) !! ()
     code_out.extend(p.code[0..<p.pos])
-    name: if {
-        f.symbol != "" -> f.symbol
-        f.key != "" -> f.key
+    named: if {
+        f.symbol.id != U32{0} -> f.symbol
+        f.key.id != U32{0} -> f.key
         else -> f.name
     }
+    name: ir_name(m, named)
     IRX64FunctionResult{
         function: X64CompiledFunction{
             id: X64FunctionID{value: row},
@@ -4007,7 +4021,7 @@ ir_x64_patch_function_in: fn(m: IRModule, fast: IRX64FastModule, row: Int, poll:
             calls: [X64CallSite]{},
         },
         variables: variables.move(),
-        errors: compiler_take_rows<String>(^p.errors),
+        errors: ir_x64_patch_errors(m, f, ^p),
         log: [String]{},
         uses: IRX64Uses{
             kinds: compiler_take_rows<IRX64UseKind>(^p.uses.kinds),
@@ -4023,7 +4037,7 @@ ir_x64_patch_function_in: fn(m: IRModule, fast: IRX64FastModule, row: Int, poll:
     m.fast_o0 = true
     i64_row: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
     bool_row: ir_scalar_type_row(^m, Type.Bool)
-    ^f: ir_function_new("sum", "test:patch.jet.sum", "", "patch.jet", 1)
+    ^f: ir_function_new(^m, "sum", "test:patch.jet.sum", "", "patch.jet", 1)
     a: ir_slot(^f, i64_row, IRSlotKind.Param, ir_intern_name(^m, "a"), 1)
     b: ir_slot(^f, i64_row, IRSlotKind.Param, ir_intern_name(^m, "b"), 1)
     f.result = i64_row
@@ -4053,8 +4067,8 @@ ir_x64_patch_function_in: fn(m: IRModule, fast: IRX64FastModule, row: Int, poll:
     word_row: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
     int_row: ir_scalar_type_row(^m, Type.Int)
     str_row: ir_scalar_type_row(^m, Type.String)
-    m.types[str_row].drop = "jet_rt_string_drop"
-    ^f: ir_function_new("free_points", "test:patch.jet.free_points", "", "patch.jet", 1)
+    m.types[str_row].drop = ir_name_of(^m, "jet_rt_string_drop")
+    ^f: ir_function_new(^m, "free_points", "test:patch.jet.free_points", "", "patch.jet", 1)
     seed: ir_slot(^f, word_row, IRSlotKind.Param, ir_intern_name(^m, "seed"), 1)
     f.result = word_row
     a: ir_slot(^f, str_row, IRSlotKind.Local, ir_intern_name(^m, "a"), 2)

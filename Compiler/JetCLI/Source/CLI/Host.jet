@@ -187,6 +187,7 @@ use {
         CompilerThreads,
         CompilerTraceSink,
         NameTable,
+        name_count,
         name_find,
         name_column_set,
         name_intern,
@@ -204,6 +205,8 @@ use {
     jet_ir.[
         IRFunction,
         ir_keyed_function,
+        ir_name,
+        ir_name_of,
         IROp,
         IROutputCheck,
         IRChecks,
@@ -1101,7 +1104,7 @@ jet_cli_ice_trap: fn(census: ^[JetDriverIceRow], program: ^IRModule, key: String
         jet_driver_ice_record(^census, "[{key}]", pass, rule, message)
         return
     }
-    jet_driver_ice_record(^census, "{program.functions[id].name} [{key}]", pass, rule, message)
+    jet_driver_ice_record(^census, "{ir_name(program, program.functions[id].name)} [{key}]", pass, rule, message)
     jet_cli_ir_trap(^program.functions[id])
 }
 
@@ -1737,9 +1740,9 @@ jet_cli_runtime_quiet_routes: fn(runtime: JetCLIRuntimeExports) -> NameTable {
 jet_cli_single_thread: fn(m: IRModule, runtime: JetCLIRuntimeExports, foreign: [String:Bool]) -> Bool {
     if runtime.threads == None { return false }
     ^called: [Bool]{}
-    loop _ in 0..<m.names.len() { called.push(false) }
+    loop _ in 0..<name_count(m.names) { called.push(false) }
     loop f in m.functions {
-        if (f.asm != None && f.source_file != "") || f.key.starts_with(IR_PLUGIN_GUEST_PREFIX) {
+        if (f.asm && f.source_file.id != U32{0}) || m.names.texts[Int{f.key.id}].starts_with(IR_PLUGIN_GUEST_PREFIX) {
             return false
         }
         loop (at, op) in f.op {
@@ -1752,7 +1755,7 @@ jet_cli_single_thread: fn(m: IRModule, runtime: JetCLIRuntimeExports, foreign: [
 jet_cli_single_thread_called: fn(m: IRModule, called: [Bool], runtime: JetCLIRuntimeExports, foreign: [String:Bool]) -> Bool {
     if runtime.threads == None { return false }
     loop f in m.functions {
-        if (f.asm != None && f.source_file != "") || f.key.starts_with(IR_PLUGIN_GUEST_PREFIX) {
+        if (f.asm && f.source_file.id != U32{0}) || m.names.texts[Int{f.key.id}].starts_with(IR_PLUGIN_GUEST_PREFIX) {
             return false
         }
     }
@@ -1767,7 +1770,7 @@ jet_cli_single_thread_check: fn(m: IRModule, called: [Bool], runtime: JetCLIRunt
     ^core_calls: false
     loop (row, calls) in called {
         if !calls { skip }
-        name: m.names[row]
+        name: m.names.texts[row]
         if {
             foreign.get(name) == None -> {
                 starts[name.copy()] = false
@@ -1972,7 +1975,7 @@ jet_cli_native_program: fn(result: JetDriverCompileResult, inputs: ^^JetDriverLo
     ^core_calls: 0
     loop (row, calls) in called {
         if !calls { skip }
-        name: built.program.names[row]
+        name: built.program.names.texts[row]
         if {
             runtime.core != None && name.starts_with(IR_CORE_FUNCTION_PREFIX) -> core_calls += 1
             closure_symbols.get(name) == None -> exported[name.copy()] = false
@@ -1984,7 +1987,7 @@ jet_cli_native_program: fn(result: JetDriverCompileResult, inputs: ^^JetDriverLo
     ^unexported: [Bool]{}
     ^any_unexported: false
     loop (row, calls) in called {
-        bad: calls && !(exported.get(built.program.names[row]) ?? true)
+        bad: calls && !(exported.get(built.program.names.texts[row]) ?? true)
         unexported.push(bad)
         if bad { any_unexported = true }
     }
@@ -1993,12 +1996,12 @@ jet_cli_native_program: fn(result: JetDriverCompileResult, inputs: ^^JetDriverLo
             ^missing: String?{None}
             loop (at, op) in built.program.functions[index].op {
                 if op == .CallRuntime && unexported[built.program.functions[index].a[at]] {
-                    missing = Val(built.program.names[built.program.functions[index].a[at]].copy())
+                    missing = Val(built.program.names.texts[built.program.functions[index].a[at]].copy())
                     break
                 }
             }
             symbol: missing ?? skip
-            key: built.program.functions[index].key.copy()
+            key: ir_name(built.program, built.program.functions[index].key)
             jet_cli_ice_trap(^census, ^built.program, key, "ir.build", "runtime-route", "runtime route {symbol}: the Jet runtime {runtime.key} exports no `{symbol}`")
         }
     }
@@ -2013,7 +2016,8 @@ jet_cli_native_program: fn(result: JetDriverCompileResult, inputs: ^^JetDriverLo
         sink.progress("counters.ir.opt.marked_calls", ir_opt_marked_calls(built.program), -1)
     }
     built.program.single_thread = if level <= 0 && !any_unexported { jet_cli_single_thread_called(built.program, called, runtime, closure_symbols) } else { jet_cli_single_thread(built.program, runtime, closure_symbols) }
-    built.program.debug_directory = jet_cli_debug_directory(file, entry_source, cli_files.cwd() !! "")
+    directory: jet_cli_debug_directory(file, entry_source, cli_files.cwd() !! "")
+    built.program.debug_directory = ir_name_of(^built.program, directory)
     built.program.debug_level = level
     built.program.fast_o0 = level <= 0 && !opt_options.verify && !opt_options.stress
     // A field move shares the module's rows with `built`, which would keep

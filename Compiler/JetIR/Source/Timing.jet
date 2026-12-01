@@ -102,7 +102,7 @@ ir_timing_x64_row: fn(m: IRModule, f: IRFunction, at: Int) -> String {
             .Unit | .Int | .Float | .Float32 | .Pointer | .Aggregate -> ""
         }
         .Call | .CallRuntime | .CallIndirect | .Return -> "MOV"
-        .Drop -> if m.types[f.slot_type[f.a[at]]].drop == "" { "none" } else { "" }
+        .Drop -> if m.types[f.slot_type[f.a[at]]].drop.id == U32{0} { "none" } else { "" }
         .Nop | .Const | .ConstText | .ConstBigInt | .Close | .Div | .Rem | .FloorDiv | .Mod | .FunctionAddress | .DataAddress | .Load | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Unreachable | .Sqrt | .IntBig | .StreamStore -> ""
     }
 }
@@ -121,11 +121,11 @@ ir_timing_x64_check: fn(m: IRModule, f: IRFunction, log: [X64EmitRow], errors: ^
         ir_x64_reads_into(f, at, ^reads)
         if !ir_timing_any(fixed, reads) { skip }
         if ir_timing_x64_row(m, f, at) == "" {
-            errors.push(ir_timing_finding(f, at, "a fixed operand meets an instruction the x86-64 table has no row for"))
+            errors.push(ir_timing_finding(m, f, at, "a fixed operand meets an instruction the x86-64 table has no row for"))
         }
         callee: f.a[at]
-        if f.op[at] == .Call && callee >= 0 && callee < m.functions.len() && m.functions[callee].asm != None {
-            errors.push(ir_timing_finding(f, at, "a fixed operand reaches an inline-asm template, whose bytes are not checked"))
+        if f.op[at] == .Call && callee >= 0 && callee < m.functions.len() && m.functions[callee].asm {
+            errors.push(ir_timing_finding(m, f, at, "a fixed operand reaches an inline-asm template, whose bytes are not checked"))
         }
     }
     loop row in log {
@@ -149,7 +149,7 @@ ir_timing_x64_check: fn(m: IRModule, f: IRFunction, log: [X64EmitRow], errors: ^
             .Jmp | .Call -> ""
         }
         if what != "" {
-            errors.push(ir_timing_finding(f, at, "{what} (`{x64_emit_row_text(row)}`)"))
+            errors.push(ir_timing_finding(m, f, at, "{what} (`{x64_emit_row_text(row)}`)"))
         }
     }
 }
@@ -178,16 +178,16 @@ ir_timing_x64_memory: fn(f: IRFunction, fixed: [Bool], row: X64EmitRow, operand:
 // Whether register `reg` addresses the frame: rbp, rsp or none.
 ir_timing_frame: fn(reg: Int) -> Bool { reg < 0 || reg == X64_RBP || reg == X64_RSP }
 
-// A finding at instruction `at` of `f`, with its source line.
-ir_timing_finding: fn(f: IRFunction, at: Int, message: String) -> String {
+// A finding at instruction `at` of `f` (of `m`), with its source line.
+ir_timing_finding: fn(m: IRModule, f: IRFunction, at: Int, message: String) -> String {
     line: if at < f.code_line.len() { ir_code_line_source(f.code_line[at]) } else { 0 }
-    "{f.name}: instruction {at} ({ir_op_name(f.op[at])}) at {f.source_file}:{line}: fixed timing: {message}"
+    "{ir_name(m, f.name)}: instruction {at} ({ir_op_name(f.op[at])}) at {ir_name(m, f.source_file)}:{line}: fixed timing: {message}"
 }
 
 // mix(key, data) = (key ^ data) + data, wrapping, with `key` fixed.
 ir_timing_test_function: fn(m: ^IRModule, op: IROp, overflow: Int) -> IRFunction {
     word: ir_scalar_type_row(^m, Type.IntN{signed: false, bits: 64})
-    ^f: ir_function_new("mix", "test:timing.jet.mix", "", "timing.jet", 1)
+    ^f: ir_function_new(^m, "mix", "test:timing.jet.mix", "", "timing.jet", 1)
     key: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "key"), 1)
     data: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "data"), 1)
     f.result = word

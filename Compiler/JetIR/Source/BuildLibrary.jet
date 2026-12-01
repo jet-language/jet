@@ -10,7 +10,7 @@
 // builds each call of one as its machine operation (ir_intrinsic_call).
 use {
     jet_backend.[LINK_FAULT_REPORT, X64DataExport, X64_ALLOC_ROOT_SYMBOL, X64_DEBUG_EVAL_STORAGE, X64_OBSERVE_ROOT_SYMBOL, x64_debug_eval_symbol]
-    jet_foundation.[Interner, AccessConvention, CompilerThreads, DeclTable, NameTable, RUNTIME_PROVIDER_HOOKS, Span, BodyCallArg, SymbolTable, TConstantDef, FnBody, TImplDef, TTypeDef, Type, foundation_json_quote, name_column, name_column_get, name_column_set, name_column_table, name_column_value]
+    jet_foundation.[Interner, AccessConvention, CompilerThreads, DeclTable, NameTable, RUNTIME_PROVIDER_HOOKS, Span, BodyCallArg, SymbolTable, TConstantDef, FnBody, TImplDef, TTypeDef, Type, foundation_json_quote, name_column, name_column_get, name_column_set, name_column_table, name_column_value, name_count]
     jet_sema.[SemaCheckedForeignFunction]
 }
 
@@ -425,7 +425,7 @@ ir_build_library: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolT
     // Each export's function in the merged module.
     ^roots: [Int]{}
     loop row in exports {
-        id: name_column_get(m.function_rows_keys, m.function_rows, row.key) ?? return ir_library_failed([String]{"export {row.symbol} names a missing checked function"})
+        id: ir_keyed_function(m, row.key) ?? return ir_library_failed([String]{"export {row.symbol} names a missing checked function"})
         roots.push(id)
     }
     // No export reaches its own runtime route: that would be a construct in
@@ -455,7 +455,8 @@ ir_build_library: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolT
         }
         globals.push(IRLibraryExport{function: roots[index], symbol: row.symbol, init_priority: hook.init_priority, fini_priority: hook.fini_priority, guards: guards.move()})
         if IR_HOST_PROVIDER.contains(row.symbol) || RUNTIME_PROVIDER_HOOKS.contains(row.symbol) {
-            m.functions[roots[index]].host_symbol = row.symbol.copy()
+            host: ir_name_of(^m, row.symbol)
+            m.functions[roots[index]].host_symbol = host
         }
         abis.push(ir_export_abi(m, roots[index], row.symbol))
     }
@@ -571,7 +572,7 @@ ir_thread_exports: fn(m: IRModule, exports: [IRLibraryExport], receipt: [String]
     // none; -2: not looked up yet) and whether it can start a thread.
     ^name_callees: [Int]{}
     ^name_starts: [Bool]{}
-    loop _ in m.names {
+    loop _ in 0..<name_count(m.names) {
         name_callees.push(-2)
         name_starts.push(false)
     }
@@ -583,14 +584,14 @@ ir_thread_exports: fn(m: IRModule, exports: [IRLibraryExport], receipt: [String]
     ^reaches: [Bool]{}
     ^work: [Int]{}
     loop (id, f) in m.functions {
-        ^starts: f.asm != None && IR_THREAD_START_SYMBOLS.contains(f.name)
+        ^starts: f.asm && IR_THREAD_START_SYMBOLS.contains(ir_name(m, f.name))
         loop (at, op) in f.op {
             ^callee: -1
             if op == .Call || op == .FunctionAddress { callee = f.a[at] }
             if op == .CallRuntime {
                 name: f.a[at]
                 if name_callees[name] == -2 {
-                    text: m.names[name]
+                    text: ir_name_at(m, name)
                     name_starts[name] = IR_THREAD_START_SYMBOLS.contains(text) || receipt.contains(text)
                     name_callees[name] = name_column_get(defined_keys, defined, text) ?? -1
                 }
@@ -743,7 +744,7 @@ ir_stop_exports: fn(m: IRModule, exports: [IRLibraryExport]) -> [String] {
     count: m.functions.len()
     // Per name row, the export function a CallRuntime of it reaches (-1: a
     // C symbol).
-    ^name_callees: [loop _ in m.names { -1 }]
+    ^name_callees: [loop _ in 0..<name_count(m.names) { -1 }]
     loop row in exports {
         if ir_interned_name(m, row.symbol) == .Val(at) { name_callees[at] = row.function }
     }
@@ -753,7 +754,7 @@ ir_stop_exports: fn(m: IRModule, exports: [IRLibraryExport]) -> [String] {
     ^uses: [[[Int]]]{}
     loop f in m.functions {
         ^params: [loop _ in 0..<f.param_count { [Int]{} }]
-        if f.asm != None && f.name.starts_with(IR_ADDRESS_CALL_PREFIX) && f.param_count > 0 {
+        if f.asm && ir_name(m, f.name).starts_with(IR_ADDRESS_CALL_PREFIX) && f.param_count > 0 {
             params[0].push(IR_CODE_CALLED)
         }
         uses.push(params.move())
@@ -775,11 +776,11 @@ ir_stop_exports: fn(m: IRModule, exports: [IRLibraryExport]) -> [String] {
         if !grown { break }
     }
     ^callers: [loop _ in 0..<count { [Int]{} }]
-    ^roots: [loop f in m.functions { f.host_symbol != "" }]
-    ^entries: [loop f in m.functions { f.host_symbol != "" }]
+    ^roots: [loop f in m.functions { f.host_symbol.id != U32{0} }]
+    ^entries: [loop f in m.functions { f.host_symbol.id != U32{0} }]
     loop row in exports { entries[row.function] = true }
-    ^installs: [loop _ in m.data { [Int]{} }]
-    ^tainted: [loop _ in m.data { false }]
+    ^installs: [loop _ in 0..<m.data_start.len() { [Int]{} }]
+    ^tainted: [loop _ in 0..<m.data_start.len() { false }]
     ^reads: [Int]{}
     loop (id, f) in m.functions {
         loop (at, op) in f.op {
@@ -800,7 +801,7 @@ ir_stop_exports: fn(m: IRModule, exports: [IRLibraryExport]) -> [String] {
         }
     }
     // An IR_STOP_LEAF_CODE function's code word call is a leaf.
-    leaf_code: [loop f in m.functions { IR_STOP_LEAF_CODE.contains(f.name) }]
+    leaf_code: [loop f in m.functions { IR_STOP_LEAF_CODE.contains(ir_name(m, f.name)) }]
     // A function that calls the code word a rail cell holds, and beside it
     // the cell's data row.
     ^called_by: [Int]{}
@@ -848,12 +849,12 @@ ir_stop_exports: fn(m: IRModule, exports: [IRLibraryExport]) -> [String] {
         }
     }
     // A route reaches no stop through a fatal function or a deferred hook.
-    fatal: [loop f in m.functions { IR_STOP_FATAL.contains(f.name) || IR_STOP_DEFERRED.contains(f.name) }]
+    fatal: [loop f in m.functions { IR_STOP_FATAL.contains(ir_name(m, f.name)) || IR_STOP_DEFERRED.contains(ir_name(m, f.name)) }]
     ^published: false
     ^reaches: [Bool]{}
     ^work: [Int]{}
     loop (id, f) in m.functions {
-        sink: f.name == IR_STOP_PUBLISH
+        sink: ir_name(m, f.name) == IR_STOP_PUBLISH
         if sink { published = true }
         starts: (sink || roots[id]) && !fatal[id]
         reaches.push(starts)

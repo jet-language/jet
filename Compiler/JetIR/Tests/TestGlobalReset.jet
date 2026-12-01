@@ -64,6 +64,8 @@ use {
         ir_build_tests,
         ir_lint_module,
         ir_lint_text,
+        ir_name,
+        ir_name_at,
         ir_opt_options,
         ir_optimize_module,
         ir_x64_compile_module,
@@ -146,8 +148,8 @@ priv tgr_build: fn(as_tests: Bool) -> IRBuildResult {
 
     int_list_ty: Type.List{element: Type.Int}
     shared_int_ty: Type.Shared{inner: Type.Int}
-    int_list_tid: type_intern_syntax(types, int_list_ty)
-    shared_int_tid: type_intern_syntax(types, shared_int_ty)
+    int_list_tid: type_intern_syntax(^types, int_list_ty)
+    shared_int_tid: type_intern_syntax(^types, shared_int_ty)
 
     score_key: "constant:demo.score"
     items_key: "constant:demo.items"
@@ -156,16 +158,16 @@ priv tgr_build: fn(as_tests: Bool) -> IRBuildResult {
     memo_key: "function:demo.cost"
     entry_key: "function:demo.test_one"
 
-    score_sym: symbol_intern(symbols, score_key)
-    items_sym: symbol_intern(symbols, items_key)
-    cell_sym: symbol_intern(symbols, cell_key)
-    counter_sym: symbol_intern(symbols, counter_key)
-    memo_sym: symbol_intern(symbols, memo_key)
-    entry_sym: symbol_intern(symbols, entry_key)
+    score_sym: symbol_intern(^symbols, score_key)
+    items_sym: symbol_intern(^symbols, items_key)
+    cell_sym: symbol_intern(^symbols, cell_key)
+    counter_sym: symbol_intern(^symbols, counter_key)
+    memo_sym: symbol_intern(^symbols, memo_key)
+    entry_sym: symbol_intern(^symbols, entry_key)
 
-    memo_decl: decl_table_add(decls, Symbol{id: memo_sym, kind: SymbolKind.Function, name: "cost", module_identity: module_none(), owner: None, span: span, ty: None, visibility: 0})
-    _: decl_table_add(decls, Symbol{id: entry_sym, kind: SymbolKind.Function, name: "test_one", module_identity: module_none(), owner: None, span: span, ty: None, visibility: 0})
-    decl_table_index(decls)
+    memo_decl: decl_table_add(^decls, Symbol{id: memo_sym, kind: SymbolKind.Function, name: "cost", module_identity: module_none(), owner: None, span: span, ty: None, visibility: 0})
+    _: decl_table_add(^decls, Symbol{id: entry_sym, kind: SymbolKind.Function, name: "test_one", module_identity: module_none(), owner: None, span: span, ty: None, visibility: 0})
+    decl_table_index(^decls)
 
     // #Memo(16) cost: fn(x: Int) -[]> Int { return x }
     x_local: TLocal{name: "x", symbol_id: None, span: span, ty: Type.Int, generated: false, deref: false, address_lifetime: None, persist_key: None, persist_ty: None, mutable: false, string_bytes_source: None, integer_bounds: None, uninit_scalar: false, uninit_fixed: false}
@@ -277,7 +279,7 @@ priv tgr_build: fn(as_tests: Bool) -> IRBuildResult {
 
 priv tgr_find_fn: fn(m: IRModule, key: String) -> Int? {
     loop (index, f) in m.functions {
-        if f.key == key { return Val(index) }
+        if ir_name(m, f.key) == key { return Val(index) }
     }
     None
 }
@@ -285,7 +287,7 @@ priv tgr_find_fn: fn(m: IRModule, key: String) -> Int? {
 priv tgr_fn_calls_runtime: fn(m: IRModule, fn_id: Int, runtime_name: String) -> Bool {
     f: m.functions[fn_id]
     loop at in 0..<f.op.len() {
-        if f.op[at] == IROp.CallRuntime && m.names[f.a[at]] == runtime_name { return true }
+        if f.op[at] == IROp.CallRuntime && ir_name_at(m, f.a[at]) == runtime_name { return true }
     }
     false
 }
@@ -317,7 +319,7 @@ priv tgr_fn_calls_fn: fn(m: IRModule, fn_id: Int, target_id: Int) -> Bool {
     loop id in 0..<m.functions.len() {
         assert(!tgr_fn_calls_runtime(m, id, "jet_rt_global_reset_registered"))
     }
-    lint: ir_lint_module(m, "shipped", compiler_threads_single())
+    lint: ir_lint_module(^m, "shipped", compiler_threads_single())
     assert(lint.len() == 0, "shipped IR lint failed: {ir_lint_text(lint)}")
 }
 
@@ -338,12 +340,12 @@ priv tgr_fn_calls_fn: fn(m: IRModule, fn_id: Int, target_id: Int) -> Bool {
         assert(tgr_fn_calls_runtime(m, reset_id, "jet_rt_memo_unlock"))
         assert(tgr_fn_has_op(m, reset_id, IROp.Drop))
 
-        pre_lint: ir_lint_module(m, "pre-opt", compiler_threads_single())
+        pre_lint: ir_lint_module(^m, "pre-opt", compiler_threads_single())
         assert(pre_lint.len() == 0, "pre-opt lint failed at O{level}: {ir_lint_text(pre_lint)}")
 
         if level > 0 {
-            ^_: ir_optimize_module(m, ir_opt_options(level), compiler_threads_single())
-            post_lint: ir_lint_module(m, "post-opt", compiler_threads_single())
+            ^_: ir_optimize_module(^m, ir_opt_options(level), compiler_threads_single())
+            post_lint: ir_lint_module(^m, "post-opt", compiler_threads_single())
             assert(post_lint.len() == 0, "post-opt lint failed at O{level}: {ir_lint_text(post_lint)}")
         }
 

@@ -19,7 +19,7 @@
 // copies and moves of scalars and the runtime's Int clone, none of which
 // writes a parameter or can publish a stop. E is the edge as built: drops
 // and Returns, no branch, so its nesting one level deeper changes nothing.
-use jet_foundation.[Type, compiler_threads_single]
+use jet_foundation.[Type, compiler_threads_single, name_empty]
 
 // The most instructions a head (its test, If, arm and Return) may have.
 IR_OPT_ENTRY_LIMIT: 8
@@ -53,7 +53,7 @@ ir_opt_entry: fn(m: IRModule, functions: ^[IRFunction], recursive: [Bool], keys:
 // the End of the If that returns, each reading only parameters and what an
 // instruction before it wrote; None when g does not start so.
 ir_opt_entry_guard: fn(m: IRModule, g: IRFunction, clone: Int) -> IRFunction? {
-    if g.asm != None || g.op.len() == 0 { return None }
+    if g.asm || g.op.len() == 0 { return None }
     ^known: [Bool]{}
     loop slot in 0..<g.slot_type.len() { known.push(slot < g.param_count) }
     ^at: 0
@@ -81,7 +81,7 @@ ir_opt_entry_guard: fn(m: IRModule, g: IRFunction, clone: Int) -> IRFunction? {
     if value >= 0 && (!ir_opt_entry_known(known, value) || !ir_opt_entry_scalar(m, g, value) || (value < g.param_count && m.types[g.slot_type[value]].kind == .Int)) {
         return None
     }
-    ^guard: ir_function_new(g.name, g.key, "", g.source_file, g.line)
+    ^guard: ir_function_named(g.name, g.key, name_empty(), g.source_file, g.line)
     ^map: [Int]{}
     loop slot in 0..<g.slot_type.len() {
         map.push(if slot < g.param_count { ir_slot(^guard, g.slot_type[slot], IRSlotKind.Param, -1, 0) } else { -1 })
@@ -156,11 +156,11 @@ ir_opt_entry_build: fn(caller: IRFunction, guards: [[IRFunction]], keys: [String
         if last >= 0 { any = true }
     }
     if !any { return None }
-    ^out: ir_function_new(caller.name, caller.key, caller.symbol, caller.source_file, caller.line)
+    ^out: ir_function_named(caller.name, caller.key, caller.symbol, caller.source_file, caller.line)
     out.inline_always = caller.inline_always
     out.symbol_hash = caller.symbol_hash
     out.cold = caller.cold
-    out.host_symbol = caller.host_symbol.copy()
+    out.host_symbol = caller.host_symbol
     out.frame_bound = caller.frame_bound
     out.max_depth = caller.max_depth
     out.stack_check = caller.stack_check
@@ -265,7 +265,7 @@ ir_opt_entry_splice: fn(f: ^IRFunction, caller: IRFunction, guard: IRFunction, a
         ^m: ir_module_new()
         word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
         flag: ir_scalar_type_row(^m, Type.Bool)
-        ^g: ir_function_new("g", "test:entry.jet.g", "", "entry.jet", 1)
+        ^g: ir_function_new(^m, "g", "test:entry.jet.g", "", "entry.jet", 1)
         n: ir_slot(^g, word, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
         g.result = word
         two: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
@@ -287,7 +287,7 @@ ir_opt_entry_splice: fn(f: ^IRFunction, caller: IRFunction, guard: IRFunction, a
         ^_: ir_emit(^g, IROp.Return, -1, sum, -1, -1, 3)
         ir_opt_compact(^g)
         m.entry = 0
-        ir_function_bind(^m, g.key, 0)
+        ir_function_bind_name(^m, g.key, 0)
         m.functions.push(g)
         ^options: ir_opt_options(level)
         options.verify = true

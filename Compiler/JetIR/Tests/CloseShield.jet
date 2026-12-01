@@ -63,6 +63,8 @@ use {
         ir_build_program,
         ir_lint_module,
         ir_lint_text,
+        ir_name,
+        ir_name_at,
         ir_opt_options,
         ir_optimize_module,
         ir_x64_compile_module,
@@ -126,18 +128,18 @@ priv cs_build: fn() -> IRBuildResult {
     entry_key: "function:demo.run"
 
     resource_ty: Type.Named{name: resource_key}
-    resource_tid: type_intern_syntax(types, resource_ty)
+    resource_tid: type_intern_syntax(^types, resource_ty)
 
-    resource_sym: symbol_intern(symbols, resource_key)
-    close_trait_sym: symbol_intern(symbols, close_trait_key)
-    close_fn_sym: symbol_intern(symbols, close_fn_key)
-    entry_sym: symbol_intern(symbols, entry_key)
+    resource_sym: symbol_intern(^symbols, resource_key)
+    close_trait_sym: symbol_intern(^symbols, close_trait_key)
+    close_fn_sym: symbol_intern(^symbols, close_fn_key)
+    entry_sym: symbol_intern(^symbols, entry_key)
 
-    _: decl_table_add(decls, Symbol{id: resource_sym, kind: SymbolKind.Type, name: "Resource", module_identity: module_none(), owner: None, span: span, ty: None, visibility: 0})
-    _: decl_table_add(decls, Symbol{id: close_trait_sym, kind: SymbolKind.Trait, name: "Close", module_identity: module_none(), owner: None, span: span, ty: None, visibility: 0})
-    _: decl_table_add(decls, Symbol{id: close_fn_sym, kind: SymbolKind.Function, name: "close", module_identity: module_none(), owner: Val(resource_key), span: span, ty: None, visibility: 0})
-    _: decl_table_add(decls, Symbol{id: entry_sym, kind: SymbolKind.Function, name: "run", module_identity: module_none(), owner: None, span: span, ty: None, visibility: 0})
-    decl_table_index(decls)
+    _: decl_table_add(^decls, Symbol{id: resource_sym, kind: SymbolKind.Type, name: "Resource", module_identity: module_none(), owner: None, span: span, ty: None, visibility: 0})
+    _: decl_table_add(^decls, Symbol{id: close_trait_sym, kind: SymbolKind.Trait, name: "Close", module_identity: module_none(), owner: None, span: span, ty: None, visibility: 0})
+    _: decl_table_add(^decls, Symbol{id: close_fn_sym, kind: SymbolKind.Function, name: "close", module_identity: module_none(), owner: Val(resource_key), span: span, ty: None, visibility: 0})
+    _: decl_table_add(^decls, Symbol{id: entry_sym, kind: SymbolKind.Function, name: "run", module_identity: module_none(), owner: None, span: span, ty: None, visibility: 0})
+    decl_table_index(^decls)
 
     // Resource.close: fn(^^self) { print(1) }
     ^close_tree: body_tree_new()
@@ -219,14 +221,14 @@ priv cs_build: fn() -> IRBuildResult {
 
 priv cs_find_close_glue: fn(m: IRModule) -> Int? {
     loop (index, f) in m.functions {
-        if f.key.starts_with("#close<") { return Val(index) }
+        if ir_name(m, f.key).starts_with("#close<") { return Val(index) }
     }
     None
 }
 
 priv cs_find_fn: fn(m: IRModule, key: String) -> Int? {
     loop (index, f) in m.functions {
-        if f.key == key { return Val(index) }
+        if ir_name(m, f.key) == key { return Val(index) }
     }
     None
 }
@@ -238,13 +240,13 @@ priv cs_assert_shielded_close_glue: fn(m: IRModule, glue_id: Int, close_id: Int,
     ^leave_at: -1
     loop at in 0..<f.op.len() {
         if f.op[at] == IROp.CallRuntime {
-            name: m.names[f.a[at]]
+            name: ir_name_at(m, f.a[at])
             if name == "jet_rt_cleanup_enter" { enter_at = at }
             if name == "jet_rt_cleanup_leave" { leave_at = at }
         }
         if f.op[at] == IROp.Call {
             if f.a[at] == close_id { call_at = at }
-            assert(m.functions[f.a[at]].key != "jet_ir_stop_poll#asm", "{label}: #close glue must not emit a stop poll")
+            assert(ir_name(m, m.functions[f.a[at]].key) != "jet_ir_stop_poll#asm", "{label}: #close glue must not emit a stop poll")
         }
     }
     assert(enter_at >= 0, "{label}: #close glue must enter a cleanup frame")
@@ -258,7 +260,7 @@ priv cs_has_cleanup_frame: fn(m: IRModule, fn_id: Int) -> Bool {
     ^leave_at: -1
     loop at in 0..<f.op.len() {
         if f.op[at] == IROp.CallRuntime {
-            name: m.names[f.a[at]]
+            name: ir_name_at(m, f.a[at])
             if name == "jet_rt_cleanup_enter" { enter_at = at }
             if name == "jet_rt_cleanup_leave" { leave_at = at }
         }
@@ -275,12 +277,12 @@ priv cs_has_cleanup_frame: fn(m: IRModule, fn_id: Int) -> Bool {
         close_id: cs_find_fn(m, "function:demo.Resource.close") ?? panic("expected Resource.close")
         cs_assert_shielded_close_glue(m, glue_id, close_id, "pre-opt O{level}")
 
-        pre_lint: ir_lint_module(m, "pre-opt", compiler_threads_single())
+        pre_lint: ir_lint_module(^m, "pre-opt", compiler_threads_single())
         assert(pre_lint.len() == 0, "pre-opt lint failed at O{level}: {ir_lint_text(pre_lint)}")
 
         if level > 0 {
-            ^_: ir_optimize_module(m, ir_opt_options(level), compiler_threads_single())
-            post_lint: ir_lint_module(m, "post-opt", compiler_threads_single())
+            ^_: ir_optimize_module(^m, ir_opt_options(level), compiler_threads_single())
+            post_lint: ir_lint_module(^m, "post-opt", compiler_threads_single())
             assert(post_lint.len() == 0, "post-opt lint failed at O{level}: {ir_lint_text(post_lint)}")
             assert(cs_has_cleanup_frame(m, glue_id) || cs_has_cleanup_frame(m, m.entry), "post-opt O{level} must preserve cleanup frame around Close.close")
         }
