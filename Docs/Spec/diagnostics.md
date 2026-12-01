@@ -332,7 +332,9 @@ Registry-supplied machine next actions must apply to the actual diagnostic,
 not leak a registry example's names. E0104's `no_fix_reason.next` directs the
 learner to the called function or method's parameters and argument count;
 an arity error for `List.pop`, `String.split` or `Map.get` never points to an
-unrelated `show` definition.
+unrelated `show` definition. A row that writes no `fix_next` has no next step
+of its own: its `no_fix_reason.next` is the diagnostic's `fix`, as the report
+fills it, never the row's text with its holes.
 
 Bundle checks retain the owning source snapshot when a later phase reports
 against a module-local span. In particular, solved-effect boundary diagnostics
