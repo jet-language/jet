@@ -183,12 +183,25 @@ sema_stmt_for_in_type_requires_owned_iteration: fn(ty: Type) -> Bool {
 // `impl Trait { … }` block in the nominal's own body, whose methods the
 // nominal registers. The associated types, parallel names and types,
 // include those the trait infers from a method's failure
-// (sema_owned_bind_failure).
+// (sema_owned_bind_failure). The methods' symbol keys are parallel to their
+// names too.
 SemaForInTraitImpl: struct {
     module_index: Int,
     associated_names: [String],
     associated_types: [Type],
-    method_keys: [String:String],
+    method_names: [String],
+    method_keys: [String],
+}
+
+// The symbol key of the impl's method `name`; a later method of that name
+// wins.
+sema_stmt_for_in_method_key: fn(implementation: SemaForInTraitImpl, name: String) -> String? {
+    ^index: implementation.method_names.len() - 1
+    loop index >= 0 {
+        if implementation.method_names[index] == name { return Val(implementation.method_keys[index]) }
+        index -= 1
+    }
+    None
 }
 
 sema_stmt_for_in_trait_impl: fn(graph: SemaRegistrationGraph, trait_name: String, identity: String) -> SemaForInTraitImpl? {
@@ -200,12 +213,14 @@ sema_stmt_for_in_trait_impl: fn(graph: SemaRegistrationGraph, trait_name: String
             }
             ^names: [loop declared in graph.modules[module_index].impls[implementation_index].associated_types { declared.declaration.name }]
             ^types: [loop declared in graph.modules[module_index].impls[implementation_index].associated_types { declared.declaration.ty.copy() }]
-            ^keys: [String:String]{}
+            ^method_names: [String]{}
+            ^method_keys: [String]{}
             loop method in graph.modules[module_index].impls[implementation_index].methods {
-                keys[method.declaration.name] = symbol_table_key(graph.symbols, method.symbol.id)
+                method_names.push(method.declaration.name)
+                method_keys.push(symbol_table_key(graph.symbols, method.symbol.id))
                 sema_owned_bind_failure(trait_name, method.declaration, ^names, ^types)
             }
-            found = Val(SemaForInTraitImpl{module_index: module_index, associated_names: names, associated_types: types, method_keys: keys})
+            found = Val(SemaForInTraitImpl{module_index: module_index, associated_names: names, associated_types: types, method_names: method_names, method_keys: method_keys})
         }
     }
     if found != None { return found }
@@ -215,11 +230,13 @@ sema_stmt_for_in_trait_impl: fn(graph: SemaRegistrationGraph, trait_name: String
             if graph.modules[module_index].nominals[nominal_index].source == .SourceAST(item) {
                 loop block in sema_registration_item_trait_blocks(item) {
                     if block.trait_name != trait_name { skip }
-                    ^keys: [String:String]{}
+                    ^method_names: [String]{}
+                    ^method_keys: [String]{}
                     loop method in graph.modules[module_index].nominals[nominal_index].methods {
                         loop written in block.methods {
                             if written.span == method.declaration.span {
-                                keys[method.declaration.name] = symbol_table_key(graph.symbols, method.symbol.id)
+                                method_names.push(method.declaration.name)
+                                method_keys.push(symbol_table_key(graph.symbols, method.symbol.id))
                             }
                         }
                     }
@@ -228,7 +245,7 @@ sema_stmt_for_in_trait_impl: fn(graph: SemaRegistrationGraph, trait_name: String
                     loop written in block.methods {
                         sema_owned_bind_failure(trait_name, written, ^names, ^types)
                     }
-                    return Val(SemaForInTraitImpl{module_index: module_index, associated_names: names, associated_types: types, method_keys: keys})
+                    return Val(SemaForInTraitImpl{module_index: module_index, associated_names: names, associated_types: types, method_names: method_names, method_keys: method_keys})
                 }
             }
         }
@@ -275,8 +292,8 @@ sema_stmt_for_in_iterable_fact: fn(program: SemaProgramTables, environment: Sema
         }
     }
     item: item_type ?? return None
-    iter_key: iterable.method_keys.get("iter") ?? return None
-    next_key: iterator.method_keys.get("next") ?? return None
+    iter_key: sema_stmt_for_in_method_key(iterable, "iter") ?? return None
+    next_key: sema_stmt_for_in_method_key(iterator, "next") ?? return None
     ^failure: TTryConvert.Never
     ^routed: true
     if error_type == .Val(error) && error != (Type.Never) {

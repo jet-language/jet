@@ -1,5 +1,5 @@
 use {
-    jet_foundation.[CompilerThreads, Item, ModuleID, NameTable, Span, UnitFamilyDef, UnitFamilyMember, compiler_threads_admit, compiler_threads_joined, compiler_threads_heaviest_first, compiler_transfer_rows, name_intern, name_table]
+    jet_foundation.[CompilerThreads, Item, ModuleID, NameTable, Span, UnitFamilyDef, UnitFamilyMember, compiler_threads_admit, compiler_threads_joined, compiler_threads_heaviest_first, compiler_transfer_rows, name_column, name_column_get, name_column_set, name_column_table, name_intern, name_table]
     jet_parser.[parse_generated_source]
 }
 
@@ -61,24 +61,34 @@ sema_units_catalog_suffixes: fn(family_name: String, uppercase_head: Bool, max_s
     names
 }
 
-// The names `items` declares (`occupied`) and the unit families it declares
-// itself (`local_families`); each item is read in place.
-sema_units_local_names: fn(items: [Item], occupied: ^[String:Bool], local_families: ^[String:Bool]) {
+// The names a module's items declare (`occupied`) and the unit families it
+// declares itself (`families`), each a set of names with a row in its table.
+SemaUnitsLocalNames: struct {
+    occupied: NameTable{name_column_table()},
+    occupied_rows: [Int]{name_column()},
+    families: NameTable{name_column_table()},
+    family_rows: [Int]{name_column()},
+}
+
+// Each item is read in place.
+sema_units_local_names: fn(items: [Item]) -> SemaUnitsLocalNames {
+    ^local: SemaUnitsLocalNames{}
     loop item in items {
         if item == {
             .UnitFamily(family) -> {
-                local_families[family.family] = true
+                name_column_set(^local.families, ^local.family_rows, family.family, 0)
                 loop named in sema_registration_unit_family_type_names(family) {
-                    occupied[named.name] = true
+                    name_column_set(^local.occupied, ^local.occupied_rows, named.name, 0)
                 }
             }
-            .Distinct(definition) -> { occupied[definition.name] = true }
-            .Struct(definition) -> { occupied[definition.name] = true }
-            .Enum(definition) -> { occupied[definition.name] = true }
-            .TypeAlias(definition) -> occupied[definition.name] = true
+            .Distinct(definition) -> name_column_set(^local.occupied, ^local.occupied_rows, definition.name, 0)
+            .Struct(definition) -> name_column_set(^local.occupied, ^local.occupied_rows, definition.name, 0)
+            .Enum(definition) -> name_column_set(^local.occupied, ^local.occupied_rows, definition.name, 0)
+            .TypeAlias(definition) -> name_column_set(^local.occupied, ^local.occupied_rows, definition.name, 0)
             .Func(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
+    local
 }
 
 // What each module's unit scan reads, built once per graph from the catalog:
@@ -298,14 +308,14 @@ sema_units_inject: fn(input: ^SemaRegistrationModuleInput, catalog: [UnitFamilyD
     if input.program.no_prelude {
         return
     }
-    ^occupied: [String:Bool]{}
-    ^local_families: [String:Bool]{}
-    sema_units_local_names(input.program.items, ^occupied, ^local_families)
-    ^rows: [String:Int]{}
-    ^selected: [String:Bool]{}
+    local: sema_units_local_names(input.program.items)
+    // Each catalog family's index by its name, and whether the module uses it.
+    ^family_names: name_column_table()
+    ^family_rows: name_column()
+    ^selected: [loop _ in catalog { false }]
     ^queue: [Int]{}
     loop (index, family) in catalog {
-        rows[family.family] = index
+        name_column_set(^family_names, ^family_rows, family.family, index)
         ^used: sema_units_identifier(mentions, family.family)
         if !used {
             loop (member_index, member) in family.members {
@@ -316,7 +326,7 @@ sema_units_inject: fn(input: ^SemaRegistrationModuleInput, catalog: [UnitFamilyD
             }
         }
         if used {
-            selected[family.family] = true
+            selected[index] = true
             queue.push(index)
         }
     }
@@ -330,9 +340,10 @@ sema_units_inject: fn(input: ^SemaRegistrationModuleInput, catalog: [UnitFamilyD
                 ^dependencies: [String]{}
                 sema_units_dimension_dependencies(expression, ^dependencies)
                 loop dependency in dependencies {
-                    if selected.get(dependency) != None { skip }
-                    selected[dependency] = true
-                    if rows.get(dependency) == .Val(index) { queue.push(index) }
+                    row: name_column_get(family_names, family_rows, dependency) ?? skip
+                    if selected[row] { skip }
+                    selected[row] = true
+                    queue.push(row)
                 }
             }
         }
@@ -341,7 +352,7 @@ sema_units_inject: fn(input: ^SemaRegistrationModuleInput, catalog: [UnitFamilyD
         // A module's own declaration of the family's name (a unit family, or
         // a type such as `Percent: distinct Int(0..100)`) shadows the catalog
         // family, as an occupied member type name drops that member below.
-        if local_families.get(standard.family) != None || occupied.get(standard.family) != None || selected.get(standard.family) == None {
+        if name_column_get(local.families, local.family_rows, standard.family) != None || name_column_get(local.occupied, local.occupied_rows, standard.family) != None || !selected[family_index] {
             skip
         }
         ^family: standard
@@ -351,7 +362,7 @@ sema_units_inject: fn(input: ^SemaRegistrationModuleInput, catalog: [UnitFamilyD
         loop (member_index, member) in family.members {
             base: if family.base == .Val(value) { value.name == member.name } else { false }
             type_name: names.type_names[family_index][member_index]
-            if (base || sema_units_member(mentions, member.name, type_name)) && occupied.get(type_name) == None {
+            if (base || sema_units_member(mentions, member.name, type_name)) && name_column_get(local.occupied, local.occupied_rows, type_name) == None {
                 members.push(member)
                 member_types.push(type_name.copy())
             }

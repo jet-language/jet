@@ -1,7 +1,7 @@
 // Lifecycle is a projection of resolved name/call sites. Adapted
 // deprecation_from_markers. Payloads belong to written markers or the checked
 // Core registry, never a name table.
-use jet_foundation.[ASTTables, AccessConvention, BinOp, Call, CallArg, CoreMarkerApplication, Diagnostic, Expr, MARKER_DEPRECATED, Marker, Param, StrPart, StructureFact, StructureFactKind, Span, SymbolID, SymbolKind, TextEdit, Type, diagnostic_with_edit, expr_source_end, expr_source_span, expr_source_start, expr_span, symbol_is_local, symbol_kind_name, symbol_table_key, type_identity_equal]
+use jet_foundation.[ASTTables, AccessConvention, BinOp, Call, CallArg, CoreMarkerApplication, Diagnostic, Expr, MARKER_DEPRECATED, Marker, Param, StrPart, StructureFact, StructureFactKind, Span, SymbolID, SymbolKind, TextEdit, Type, diagnostic_with_edit, expr_source_end, expr_source_span, expr_source_start, expr_span, name_column, name_column_get, name_column_set, name_column_table, symbol_is_local, symbol_kind_name, symbol_table_key, type_identity_equal]
 
 SemaLifecycleResult: struct {
     diagnostics: [Diagnostic],
@@ -535,8 +535,10 @@ sema_lifecycle_structure: fn(graph: SemaRegistrationGraph, modules: [SemaGraphMo
     ^result: SemaLifecycleResult{diagnostics: [Diagnostic]{}, facts: [StructureFact]{}}
     ^payloads: [U32:CoreMarkerApplication]{}
     ^inlines: [U32:Bool]{}
-    ^editions: [String:String]{}
-    loop policy in policies { editions[policy.package_identity] = policy.edition }
+    // Each package's policy, by its row in `policies`; a later row wins.
+    ^edition_names: name_column_table()
+    ^edition_rows: name_column()
+    loop (row, policy) in policies { name_column_set(^edition_names, ^edition_rows, policy.package_identity, row) }
     loop graph_module_index in 0..<graph.modules.len() {
         sema_lifecycle_functions(graph.modules[graph_module_index].functions, ^payloads, ^inlines)
         loop implementation_index in 0..<graph.modules[graph_module_index].impls.len() {
@@ -562,7 +564,7 @@ sema_lifecycle_structure: fn(graph: SemaRegistrationGraph, modules: [SemaGraphMo
     loop (index, checked) in modules {
         if index >= graph.modules.len() { break }
         graph_module: graph.modules[index]
-        edition: editions.get(graph_module.package_identity) ?? "2026"
+        edition: if name_column_get(edition_names, edition_rows, graph_module.package_identity) == .Val(row) { policies[row].edition } else { "2026" }
         start: result.diagnostics.len()
         // Only a site written in this module's sources is a use; references
         // inside compiler-generated members have no source location.

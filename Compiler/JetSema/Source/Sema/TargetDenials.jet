@@ -23,6 +23,10 @@ use jet_foundation.[
     jet_target_machine_validate,
     jet_target_allocator_provides_heap,
     module_is_core,
+    name_column,
+    name_column_get,
+    name_column_set,
+    name_column_table,
     name_find,
     name_index,
     name_intern,
@@ -36,26 +40,30 @@ sema_target_denial_check: fn(modules: [SemaGraphModuleResult], graph: SemaRegist
     if denied.len() == 0 {
         return
     }
-    // Each checked function by key: its module result and its row there.
-    ^slots: [String:SemaTargetSlot]{}
+    // Each checked function by key: its module result and its row there. A
+    // key's row in `slots` is its first function's.
+    ^slot_names: name_column_table()
+    ^slot_rows: name_column()
+    ^slots: [SemaTargetSlot]{}
     loop module_index in 0..<modules.len() {
         loop (row, function) in modules[module_index].functions {
-            if slots.get(function.key) != None { skip }
-            slots[function.key] = SemaTargetSlot{module_index: module_index, row: row}
+            if name_column_get(slot_names, slot_rows, function.key) != None { skip }
+            name_column_set(^slot_names, ^slot_rows, function.key, slots.len())
+            slots.push(SemaTargetSlot{module_index: module_index, row: row})
         }
     }
     roots: sema_target_entry_keys(modules, graph)
     // The functions the entry reaches through calls and function values,
-    // in the order the walk first meets them.
+    // in the order the walk first meets them; `seen` by slot.
     ^reached_modules: [Int]{}
     ^reached_rows: [Int]{}
-    ^seen: [String:Bool]{}
+    ^seen: [loop _ in slots { false }]
     loop key in roots {
-        if seen.get(key) != None { skip }
-        slot: slots.get(key) ?? skip
-        seen[key] = true
-        reached_modules.push(slot.module_index)
-        reached_rows.push(slot.row)
+        slot: name_column_get(slot_names, slot_rows, key) ?? skip
+        if seen[slot] { skip }
+        seen[slot] = true
+        reached_modules.push(slots[slot].module_index)
+        reached_rows.push(slots[slot].row)
     }
     ^at: 0
     loop at < reached_modules.len() {
@@ -65,18 +73,18 @@ sema_target_denial_check: fn(modules: [SemaGraphModuleResult], graph: SemaRegist
         effects: modules[module_index].functions[row].effects
         if sema_effect_covered(effects.solved, denied).len() == 0 { skip }
         loop edge in effects.call_edges {
-            if seen.get(edge) != None { skip }
-            next_slot: slots.get(edge) ?? skip
-            seen[edge] = true
-            reached_modules.push(next_slot.module_index)
-            reached_rows.push(next_slot.row)
+            next_slot: name_column_get(slot_names, slot_rows, edge) ?? skip
+            if seen[next_slot] { skip }
+            seen[next_slot] = true
+            reached_modules.push(slots[next_slot].module_index)
+            reached_rows.push(slots[next_slot].row)
         }
         loop edge in effects.value_edges {
-            if seen.get(edge) != None { skip }
-            next_slot: slots.get(edge) ?? skip
-            seen[edge] = true
-            reached_modules.push(next_slot.module_index)
-            reached_rows.push(next_slot.row)
+            next_slot: name_column_get(slot_names, slot_rows, edge) ?? skip
+            if seen[next_slot] { skip }
+            seen[next_slot] = true
+            reached_modules.push(slots[next_slot].module_index)
+            reached_rows.push(slots[next_slot].row)
         }
     }
     target: graph.target_machine.triple
@@ -98,8 +106,8 @@ sema_target_denial_check: fn(modules: [SemaGraphModuleResult], graph: SemaRegist
             if call.caller_key != function.key { skip }
             callee: call.callee ?? skip
             if symbol_is_local(callee) { skip }
-            callee_slot: slots.get(symbol_table_key(graph.symbols, callee)) ?? skip
-            callee_function: modules[callee_slot.module_index].functions[callee_slot.row]
+            callee_slot: name_column_get(slot_names, slot_rows, symbol_table_key(graph.symbols, callee)) ?? skip
+            callee_function: modules[slots[callee_slot].module_index].functions[slots[callee_slot].row]
             // A call into a program function reports inside that function.
             if !module_is_core(callee_function.module_identity) { skip }
             loop effect_name in callee_function.effects.solved {

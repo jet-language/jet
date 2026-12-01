@@ -28,6 +28,7 @@ use jet_foundation.[
     MarkerCallArg,
     expr_span,
     NamedSpan,
+    NameTable,
     Span,
     Symbol,
     TraitImplBlock,
@@ -41,6 +42,10 @@ use jet_foundation.[
     sema_casing_acronym_name,
     sema_casing_pascal_words,
     module_text,
+    name_column,
+    name_column_get,
+    name_column_set,
+    name_column_table,
     compiler_threads_joined,
 ]
 
@@ -435,12 +440,14 @@ sema_failure_project_returns: fn(graph: ^SemaRegistrationGraph, projections: [Se
         return
     }
     // Projected symbol id -> its new symbol and item; per declaring module
-    // (slot `declaring_slot[module]`), its projected ids and name -> id, for
-    // the rows of that module.
+    // (slot `declaring_slot[module]`), its projected ids and each name's
+    // row in `projected_ids`, for the rows of that module.
     ^symbols: [U32:Symbol]{}
     ^items: [U32:Item]{}
     ^slot_keys: [[U32:Bool]]{}
-    ^slot_names: [[String:U32]]{}
+    ^slot_names: [NameTable]{}
+    ^slot_rows: [[Int]]{}
+    ^projected_ids: [U32]{}
     ^declaring: [Int]{}
     ^declaring_slot: [Int]{}
     loop _ in 0..<graph.modules.len() { declaring_slot.push(-1) }
@@ -456,13 +463,15 @@ sema_failure_project_returns: fn(graph: ^SemaRegistrationGraph, projections: [Se
             declaring_slot[module_index] = declaring.len()
             declaring.push(module_index)
             slot_keys.push([U32:Bool]{})
-            slot_names.push([String:U32]{})
+            slot_names.push(name_column_table())
+            slot_rows.push(name_column())
         }
         slot: declaring_slot[module_index]
         id: row.symbol.id.id
         symbols[id] = Symbol{id: row.symbol.id, kind: row.symbol.kind, name: row.symbol.name, module_identity: row.symbol.module_identity, owner: row.symbol.owner, span: row.symbol.span, ty: Val(row.signature), visibility: row.symbol.visibility}
         slot_keys[slot][id] = true
-        slot_names[slot][updated.name] = id
+        name_column_set(^slot_names[slot], ^slot_rows[slot], updated.name, projected_ids.len())
+        projected_ids.push(id)
         items[id] = Item.Func{value: updated.move()}
         trail.entries.push(SemaGraphUndo.FunctionRow{module_index: module_index, row: projection.row, old: graph.modules[module_index].functions[projection.row]})
         graph.modules[module_index].functions[projection.row] = row.move()
@@ -477,7 +486,7 @@ sema_failure_project_returns: fn(graph: ^SemaRegistrationGraph, projections: [Se
         loop index in 0..<graph.modules[module_index].declarations.len() {
             ^found: U32?{None}
             if graph.modules[module_index].declarations[index] == .Func(declared) {
-                found = slot_names[slot].get(declared.name)
+                if name_column_get(slot_names[slot], slot_rows[slot], declared.name) == .Val(at) { found = Val(projected_ids[at]) }
             }
             key: found ?? skip
             item: items.get(key) ?? skip
@@ -487,7 +496,7 @@ sema_failure_project_returns: fn(graph: ^SemaRegistrationGraph, projections: [Se
         loop index in 0..<graph.modules[module_index].program.items.len() {
             ^found: U32?{None}
             if graph.modules[module_index].program.items[index] == .Func(declared) {
-                found = slot_names[slot].get(declared.name)
+                if name_column_get(slot_names[slot], slot_rows[slot], declared.name) == .Val(at) { found = Val(projected_ids[at]) }
             }
             key: found ?? skip
             item: items.get(key) ?? skip
@@ -550,8 +559,9 @@ sema_failure_union_infer: fn(graph: ^SemaRegistrationGraph, modules: [SemaGraphM
     }
     // Edge targets resolve through one key -> row map (the last row of a key,
     // as the per-edge scan found), not a scan of every row per edge.
-    ^row_slots: [String:Int]{}
-    loop (row_index, row) in rows { row_slots[modules[row.result_index].failure_facts[row.fact_index].function_key] = row_index }
+    ^row_names: name_column_table()
+    ^row_slots: name_column()
+    loop (row_index, row) in rows { name_column_set(^row_names, ^row_slots, modules[row.result_index].failure_facts[row.fact_index].function_key, row_index) }
     ^settled: false
     ^round: 0
     loop round < JET_FAILURE_UNION_JOIN_ROUND_CAP {
@@ -560,7 +570,7 @@ sema_failure_union_infer: fn(graph: ^SemaRegistrationGraph, modules: [SemaGraphM
             facts: modules[rows[row_index].result_index].failure_facts[rows[row_index].fact_index]
             loop edge in facts.union_edges {
                 if edge == facts.function_key { skip }
-                if row_slots.get(edge) == .Val(other) {
+                if name_column_get(row_names, row_slots, edge) == .Val(other) {
                     if other != row_index {
                         loop member_index in 0..<rows[other].members.len() {
                             ^known: false

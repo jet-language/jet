@@ -54,6 +54,10 @@ use jet_foundation.[
     symbol_key_text,
     symbol_table_key,
     checked_symbol_local,
+    name_column,
+    name_column_get,
+    name_column_set,
+    name_column_table,
     name_count,
     name_intern,
     name_table_sized,
@@ -156,9 +160,12 @@ sema_expression_panic_locals: fn(scopes: SemaScopeTable, span: Span) -> [TPanicL
         if scopes.frames[frame].owner.starts_with("lambda@") { break }
         frame = scopes.frames[frame].parent
     }
-    ^seen: [String:Bool]{}
+    ^seen_names: name_column_table()
+    ^seen_rows: name_column()
     ^names: [String]{}
-    ^rows: [String:Int]{}
+    // Each reported name's binding row, by the name's row in `local_names`.
+    ^local_names: name_column_table()
+    ^local_rows: name_column()
     ^index: scopes.bindings.len() - 1
     loop index >= 0 {
         row: index
@@ -166,8 +173,8 @@ sema_expression_panic_locals: fn(scopes: SemaScopeTable, span: Span) -> [TPanicL
         binding: scopes.bindings[row]
         if chain.get(binding.frame) == None || binding.symbol.span.start > span.start { skip }
         name: binding.symbol.name
-        if name == "_" || name.starts_with("__") || name.starts_with("\u{0}") || seen.get(name) != None { skip }
-        seen[name] = true
+        if name == "_" || name.starts_with("__") || name.starts_with("\u{0}") || name_column_get(seen_names, seen_rows, name) != None { skip }
+        name_column_set(^seen_names, ^seen_rows, name, 0)
         if binding.symbol.kind != SymbolKind.Local && binding.symbol.kind != SymbolKind.Parameter {
             skip
         }
@@ -176,14 +183,14 @@ sema_expression_panic_locals: fn(scopes: SemaScopeTable, span: Span) -> [TPanicL
         }
         if ty != Type.Int && ty != Type.Float && ty != Type.Bool { skip }
         names.push(name.copy())
-        rows[name] = row
+        name_column_set(^local_names, ^local_rows, name, row)
     }
     names.sort()
     names.reverse()
     ^locals: [TPanicLocal]{}
     loop names.len() > 0 {
         name: names.pop() ?? break
-        row: rows.get(name) ?? {
+        row: name_column_get(local_names, local_rows, name) ?? {
             skip
         }
         symbol: scopes.bindings[row].symbol

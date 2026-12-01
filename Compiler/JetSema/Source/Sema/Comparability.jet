@@ -10,6 +10,7 @@ use jet_foundation.[
     Span,
     SymbolKind,
     ModuleID,
+    NameTable,
     TTypeDef,
     Type,
     type_identity_equal,
@@ -27,6 +28,10 @@ use jet_foundation.[
     core_enum_variant_payload,
     module_is_core,
     module_text,
+    name_column,
+    name_column_get,
+    name_column_set,
+    name_column_table,
     symbol_key_leaf,
     type_written_head,
 ]
@@ -39,9 +44,12 @@ use jet_foundation.[
 // failure. So a visited type answers `true`, and each type is walked once per
 // query. Without the guard a recursive type never terminates and a shared
 // graph costs exponential time. Checked declarations are read through the
-// environment's keyed index, built once per pass.
+// environment's keyed index, built once per pass. `answers` holds each
+// visited type's answer by its row in `names`.
 SemaComparabilityQuery: struct {
-    visited: [String:Bool],
+    names: NameTable{name_column_table()},
+    rows: [Int]{name_column()},
+    answers: [Bool]{[Bool]{}},
 }
 
 // A comparison operator the comparability rule decided. `handled` is false when
@@ -53,7 +61,24 @@ SemaComparabilityBinary: struct {
 }
 
 sema_comparability_query: fn() -> SemaComparabilityQuery {
-    SemaComparabilityQuery{visited: [String:Bool]{}}
+    SemaComparabilityQuery{}
+}
+
+// The answer the query recorded for the type `key`, or None when the walk
+// hasn't reached it.
+priv sema_comparability_answer: fn(query: SemaComparabilityQuery, key: String) -> Bool? {
+    row: name_column_get(query.names, query.rows, key) ?? return None
+    Val(query.answers[row])
+}
+
+// Records `answer` for the type `key`, in place of an answer recorded before.
+priv sema_comparability_record: fn(query: ^SemaComparabilityQuery, key: String, answer: Bool) {
+    if name_column_get(query.names, query.rows, key) == .Val(row) {
+        query.answers[row] = answer
+        return
+    }
+    name_column_set(^query.names, ^query.rows, key, query.answers.len())
+    query.answers.push(answer)
 }
 
 // Shared encoding value types compare by value.
@@ -448,8 +473,8 @@ sema_comparability_structural: fn(environment: SemaScopeEnvironment, program: Se
 sema_comparability_named_fields: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, module_identity: ModuleID, name: String, query: ^SemaComparabilityQuery) -> Bool {
     definition: sema_comparability_definition(environment, program, module_identity, name) ?? return false
     if !sema_comparability_ordering_selected(program, module_identity, name) { return false }
-    if query.visited.get(definition.key) != None { return true }
-    query.visited[definition.key] = true
+    if sema_comparability_answer(query, definition.key) != None { return true }
+    sema_comparability_record(^query, definition.key, true)
     sema_comparability_definition_incomparable_field(environment, program, definition, ^query) == None
 }
 
@@ -516,7 +541,7 @@ sema_comparability_incomparable_field: fn(program: SemaProgramTables, environmen
         .Named(_) | .Never -> {
             name: type_written_head(ty)
             definition: sema_comparability_definition(environment, program, module_identity, name) ?? return None
-            if query.visited.get(definition.key) == None { query.visited[definition.key] = true }
+            if sema_comparability_answer(query, definition.key) == None { sema_comparability_record(^query, definition.key, true) }
             sema_comparability_definition_incomparable_field(environment, program, definition, ^query)
         }
         .Option(inner) -> sema_comparability_incomparable_field(program, environment, check, module_identity, inner, ^query)
@@ -810,10 +835,10 @@ sema_comparability_map_key: fn(environment: SemaScopeEnvironment, program: SemaP
             name: type_written_head(ty)
             if sema_serde_named_leaf(name) == "U8" { return true }
             definition: sema_comparability_definition(environment, program, module_identity, name) ?? return false
-            if query.visited.get(definition.key) == .Val(answer) { return answer }
-            query.visited[definition.key] = false
+            if sema_comparability_answer(query, definition.key) == .Val(answer) { return answer }
+            sema_comparability_record(^query, definition.key, false)
             eligible: sema_comparability_definition_map_key(environment, program, definition, ^query)
-            query.visited[definition.key] = eligible
+            sema_comparability_record(^query, definition.key, eligible)
             eligible
         }
         .Float | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
@@ -1019,10 +1044,10 @@ sema_comparability_hashable: fn(environment: SemaScopeEnvironment, program: Sema
             name: type_written_head(ty)
             if sema_serde_named_leaf(name) == "U8" { return true }
             definition: sema_comparability_definition(environment, program, module_identity, name) ?? return false
-            if query.visited.get(definition.key) == .Val(answer) { return answer }
-            query.visited[definition.key] = false
+            if sema_comparability_answer(query, definition.key) == .Val(answer) { return answer }
+            sema_comparability_record(^query, definition.key, false)
             eligible: sema_comparability_definition_hashable(environment, program, definition, ty, [SemaInferenceBinding]{}, ^query)
-            query.visited[definition.key] = eligible
+            sema_comparability_record(^query, definition.key, eligible)
             eligible
         }
         .Apply(name, args) -> {
@@ -1034,11 +1059,11 @@ sema_comparability_hashable: fn(environment: SemaScopeEnvironment, program: Sema
             definition: sema_comparability_definition(environment, program, module_identity, name) ?? return false
             if definition.generic_params.len() != args.len() { return false }
             key: "<{type_name(ty)}>"
-            if query.visited.get(key) == .Val(answer) { return answer }
-            query.visited[key] = false
+            if sema_comparability_answer(query, key) == .Val(answer) { return answer }
+            sema_comparability_record(^query, key, false)
             bindings: [loop (index, param) in definition.generic_params { SemaInferenceBinding{name: param.name, ty: args[index], source: "hashable owner"} }]
             eligible: sema_comparability_definition_hashable(environment, program, definition, ty, bindings, ^query)
-            query.visited[key] = eligible
+            sema_comparability_record(^query, key, eligible)
             eligible
         }
         .Float | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Float32 | .Measure(_) -> false

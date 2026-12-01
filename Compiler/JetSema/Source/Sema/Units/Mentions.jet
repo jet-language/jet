@@ -1,6 +1,6 @@
 use {
     units_unicode: core.text
-    jet_foundation.[NameTable, Span, name_find, name_find_bytes, name_index, name_intern_bytes, name_table_sized]
+    jet_foundation.[NameTable, Span, name_column, name_column_get, name_column_set, name_column_table, name_find, name_find_bytes, name_index, name_intern_bytes, name_table_sized]
 }
 
 // Offsets are UTF-8 bytes, never String scalar indices. The source is indexed
@@ -55,16 +55,21 @@ sema_units_scalar_end: fn(bytes: [U8], at: Int) -> Int {
 // A suffix is kept only when a catalog member name is a prefix of it: those
 // are the only suffixes sema_units_member and sema_units_member_span read,
 // and leaving the others out changes neither answer (the suffixes a member
-// prefixes sit together in the sorted list).
-sema_units_mention_suffix: fn(rows: ^[String:SemaUnitSuffixMention], names: SemaUnitsCatalogNames, bytes: [U8], start: Int, end: Int, from: Bool) {
+// prefixes sit together in the sorted list). Each suffix text has one row in
+// `rows`, found by the text's row in `suffix_names`.
+sema_units_mention_suffix: fn(suffix_names: ^NameTable, suffix_rows: ^[Int], rows: ^[SemaUnitSuffixMention], names: SemaUnitsCatalogNames, bytes: [U8], start: Int, end: Int, from: Bool) {
     if start == end || !sema_units_member_prefixed(names, bytes, start, end) {
         return
     }
     text: String.from_bytes(bytes[start..<end]) !! return
-    ^row: rows.get(text) ?? SemaUnitSuffixMention{text: text, from_span: None, digit_span: None}
-    if from && row.from_span == None { row.from_span = Val(Span{start: start, end: end}) }
-    if !from && row.digit_span == None { row.digit_span = Val(Span{start: start, end: end}) }
-    rows[text] = row
+    existing: name_column_get(suffix_names, suffix_rows, text)
+    if existing == None {
+        name_column_set(^suffix_names, ^suffix_rows, text, rows.len())
+        rows.push(SemaUnitSuffixMention{text: text, from_span: None, digit_span: None})
+    }
+    row: existing ?? rows.len() - 1
+    if from && rows[row].from_span == None { rows[row].from_span = Val(Span{start: start, end: end}) }
+    if !from && rows[row].digit_span == None { rows[row].digit_span = Val(Span{start: start, end: end}) }
 }
 
 // Whether a catalog member name is a prefix of bytes[start..<end], looked up
@@ -91,7 +96,9 @@ sema_units_source_mentions: fn(source: String, names: SemaUnitsCatalogNames) -> 
     ^identifiers: name_table_sized(16)
     ^spans: [Span]{Span{start: 0, end: 0}}
     ^unqualified: [Bool]{false}
-    ^suffixes: [String:SemaUnitSuffixMention]{}
+    ^suffix_names: name_column_table()
+    ^suffix_rows: name_column()
+    ^suffixes: [SemaUnitSuffixMention]{}
     ^at: 0
     loop at < count {
         byte: bytes[at]
@@ -156,19 +163,17 @@ sema_units_source_mentions: fn(source: String, names: SemaUnitsCatalogNames) -> 
             loop offset < at {
                 here: bytes[offset]
                 if offset > start && bytes[offset - 1] >= (U8{48}) && bytes[offset - 1] <= (U8{57}) && (here < (U8{48}) || here > (U8{57})) {
-                    sema_units_mention_suffix(^suffixes, names, bytes, offset, at, false)
+                    sema_units_mention_suffix(^suffix_names, ^suffix_rows, ^suffixes, names, bytes, offset, at, false)
                 }
                 if here == (U8{102}) && offset + 5 <= at && bytes[offset + 1] == (U8{114}) && bytes[offset + 2] == (U8{111}) && bytes[offset + 3] == (U8{109}) && bytes[offset + 4] == (U8{95}) {
-                    sema_units_mention_suffix(^suffixes, names, bytes, offset + 5, at, true)
+                    sema_units_mention_suffix(^suffix_names, ^suffix_rows, ^suffixes, names, bytes, offset + 5, at, true)
                 }
                 offset = if here < (U8{128}) { offset + 1 } else { sema_units_scalar_end(bytes, offset) }
             }
         }
     }
-    ^sorted: [SemaUnitSuffixMention]{}
-    loop (_, row) in suffixes { sorted.push(row) }
-    sorted.sort_by(fn(left: SemaUnitSuffixMention, right: SemaUnitSuffixMention) { left.text <=> right.text })
-    SemaUnitSourceMentions{names: identifiers.move(), spans: spans.move(), unqualified: unqualified.move(), suffixes: sorted.move()}
+    suffixes.sort_by(fn(left: SemaUnitSuffixMention, right: SemaUnitSuffixMention) { left.text <=> right.text })
+    SemaUnitSourceMentions{names: identifiers.move(), spans: spans.move(), unqualified: unqualified.move(), suffixes: suffixes.move()}
 }
 
 sema_units_identifier: fn(mentions: SemaUnitSourceMentions, name: String) -> Bool {
