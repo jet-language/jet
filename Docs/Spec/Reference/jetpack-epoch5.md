@@ -33,7 +33,7 @@ explicit writer, and a one-shot `--trust` never persists a grant.
 
 `package.jet` is the canonical package manifest. A migration-era `pkg.jet` can
 be folded into it by the transition journal; it is not a second package model.
-`jetpack.toml` is not a supported project input and is rejected with E1225.
+`jetpack.toml` is not a project input.
 Package identity, outputs, dependencies, policies, and root-only membership
 belong to the Package root.
 

@@ -242,7 +242,7 @@ array order, shortest decimal integers, no floats or negative zero, NFC schema
 and extension keys, exact user/source Unicode scalars, and the specified
 shortest JSON escapes. Duplicate keys after normalization fail. Version-1
 readers preserve unknown envelope and ProofReport members as complete JSON
-values; unknown enums are unsupported and an unknown major version is E3613.
+values; unknown enums and an unknown major version are unsupported.
 
 **Reason.** Hashes and artifact identity must be independent of map iteration,
 platform JSON libraries, and harmless formatting choices.
@@ -262,19 +262,17 @@ or non-regular final path is E3614. Failure removes only the owned temporary.
 **Reason.** A proof artifact is evidence, so a crash or a concurrent writer must
 not expose a partial or substituted report.
 
-**Consequence.** E3611–E3614 remain disjoint proof-artifact diagnostics:
-corrupt/hash/canonical failure, wrong target, unsupported artifact version, and
+**Consequence.** E3611 and E3614 are disjoint proof-artifact diagnostics:
+corrupt/hash/canonical failure and
 unsafe path. They exit 1; malformed CLI is 2, runtime stop is 70, and ICE is
 101. The registered copy, UI snapshots, `jet explain`, generated references,
 and I4 coverage are part of the artifact contract. (D-JPROOF1=A)
 
-The reserved artifact copy is:
+The artifact copy is:
 
 | Code | What | Why | Fix |
 |---|---|---|---|
 | E3611 | `proof artifact is corrupt` | report hash or canonical bytes do not match | move the corrupt artifact aside and run `jet prove TARGET` again |
-| E3612 | `proof artifact names a different target` | the embedded root differs from the resolved target | move the other artifact aside |
-| E3613 | `proof artifact version {version} is not supported` | this reader does not support that `jet.jproof` version | use the writing Jet version or generate the supported version |
 | E3614 | `proof artifact path is unsafe` | a parent or final path is a symlink or otherwise unsafe | replace it with a regular project directory or file |
 
 The pinned refinements proof fixture retains report ID

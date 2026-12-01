@@ -199,7 +199,7 @@ The header lexer decides in three stages:
 
 **Adversarial gaps.**
 - **G5.1.** Stage 1 is adjacency-based, the same as Law 2.3. The build must prove
-  no false E0637 on the corpus sweep, and the formatter must never insert a space
+  no false literal opener on the corpus sweep, and the formatter must never insert a space
   between `Type` and `{`.
 - **G5.2.** `if x == Point {…}` (spaced, a unit-like named value followed by the
   body) must keep working under stage 2. This needs a snapshot.

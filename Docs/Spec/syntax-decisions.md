@@ -155,7 +155,6 @@ that writes no contract is E2429, once per function at its first failure,
 with an edit that writes `Err!`. Only the program entry `run` and `#Test`
 bodies may fail without writing a contract; a library function named `run`
 and the helpers of a test file do not.
-The retired `Jet.RetiredBareFailure` identity stays retired.
 
 **Owner ruling on the inferred spelling, `Err!` everywhere** *(2026-11-28,
 card #7054)*: the owner ruled "no put it everywhere for consistency. no plain
@@ -278,7 +277,7 @@ decision reopens with card #1588's architecture result.
 Control flow).
 **S25 — comparison distribution**: retired by D-S25-RETIRE1; use `|`.
 **S29 — dotless struct literal**: restored and canonicalized by D-LIT-DOT1 as
-`T{ }`; the retired dotted form is E0320.
+`T{ }`.
 **S35 — `or` fallback**: superseded by `??` (S71).
 **S43 — `test` blocks**: superseded by `#Test("name")` (see Testing).
 **S53 — concurrency**: superseded as a deferral. Concurrency is live ratified

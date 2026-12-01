@@ -1,18 +1,16 @@
 use greenfield_files: core.files
 
 // The greenfield ratchet. Jet is greenfield until 1.0 (AGENTS.md,
-// "Greenfield cutover"): no retired or reserved diagnostic rows, no tests,
-// syntax data or migrations kept for removed forms, and no retired wording.
-// What is left is counted here, item by item, against the ledger's rows. A
-// count only falls: an item over its row's ceiling, or with no row, fails
-// and names the item; an item under its row's ceiling fails until the patch
-// that removed it lowers the row, or deletes it once nothing is left.
+// "Greenfield cutover"): no diagnostic rows named for removed forms, no
+// tests, syntax data or migrations kept for removed forms, and no retired
+// wording. What is left is counted here, item by item, against the ledger's
+// rows. A count only falls: an item over its row's ceiling, or with no row,
+// fails and names the item; an item under its row's ceiling fails until the
+// patch that removed it lowers the row, or deletes it once nothing is left.
 //
 // The categories, the ledger's first column; the item, its second:
-// - status: a Compiler/Prelude/Diagnostics.jet row whose status is not
-//   Active, by code;
-// - name: a diagnostic in that file whose name or code says Retired, Legacy
-//   or Removed, by name (or code);
+// - name: a Compiler/Prelude/Diagnostics.jet diagnostic whose name or code
+//   says Retired, Legacy or Removed, by name (or code);
 // - test-path: a file under Tests/UI or Tests/Cases with a file or folder
 //   name below the corpus that says retired or legacy in any case, counted
 //   by the path to the first such name (a folder holds all its files);
@@ -34,11 +32,10 @@ GREENFIELD_SPEC: "Docs/Spec"
 
 GREENFIELD_MIGRATIONS: "Compiler/Migrations"
 
-GREENFIELD_CATEGORIES: [String]{"status", "name", "test-path", "constant", "word", "migration"}
+GREENFIELD_CATEGORIES: [String]{"name", "test-path", "constant", "word", "migration"}
 
 // What removes an item of each category, said when one rises.
 greenfield_advice: fn(category: String) -> String {
-    if category == "status" { return "delete the row instead of keeping a code that is not Active" }
     if category == "name" { return "name a diagnostic for what it reports, never for a removed form" }
     if category == "test-path" { return "test the current language; a removed form is a plain parse or check error" }
     if category == "constant" { return "delete the spelling instead of keeping it as a constant" }
@@ -47,7 +44,7 @@ greenfield_advice: fn(category: String) -> String {
 }
 
 // The hits, `category\titem` to its count, and to the detail a message
-// names beside the item (a file, a status, line numbers).
+// names beside the item (a file, line numbers).
 GreenfieldHits: struct {
     counts: [String:Int],
     details: [String:String],
@@ -65,16 +62,12 @@ greenfield_retired_name: fn(text: String) -> Bool {
     lower.contains("retired") || lower.contains("legacy")
 }
 
-// The status and name hits of the diagnostic declarations `text`: each
-// top-level `Name: struct {` is one diagnostic, its `code:` and `status:`
-// lines inside it.
+// The name hits of the diagnostic declarations `text`: each top-level
+// `Name: struct {` is one diagnostic, its `code:` line inside it.
 greenfield_diagnostic_hits: fn(text: String, hits: ^GreenfieldHits) {
-    ^name: ""
-    ^code: ""
     loop line in text.lines() {
         if line.ends_with(": struct {{") && !line.starts_with(" ") && !line.starts_with("\t") {
-            name = line.removesuffix(": struct {{")
-            code = ""
+            name: line.removesuffix(": struct {{")
             if name.contains("Retired") || name.contains("Legacy") || name.contains("Removed") {
                 greenfield_add(^hits, "name", name, 1, "")
             }
@@ -82,16 +75,9 @@ greenfield_diagnostic_hits: fn(text: String, hits: ^GreenfieldHits) {
         }
         trimmed: line.trim()
         if trimmed.starts_with("code: \"") {
-            code = trimmed.removeprefix("code: \"").removesuffix(",").removesuffix("\"")
+            code: trimmed.removeprefix("code: \"").removesuffix(",").removesuffix("\"")
             if code.contains("Retired") || code.contains("Legacy") || code.contains("Removed") {
                 greenfield_add(^hits, "name", code, 1, "")
-            }
-            skip
-        }
-        if trimmed.starts_with("status: .") {
-            status: trimmed.removeprefix("status: .").removesuffix(",")
-            if status != "Active" {
-                greenfield_add(^hits, "status", code, 1, "{name} is {status}")
             }
         }
     }
@@ -251,7 +237,7 @@ greenfield_problems: fn(hits: GreenfieldHits, ledger: String) -> [String] {
             problems.push("{category} {named}: {found} under its ceiling of {ceiling}; lower its row in {GREENFIELD_LEDGER} to {found} in this patch")
         }
     }
-    loop (key, ceiling) in ceilings {
+    loop key in ceilings.keys() {
         if hits.counts.get(key) == None {
             parts: key.split("\t").to_list()
             problems.push("{parts[0]} {parts[1]}: none left; delete its row from {GREENFIELD_LEDGER} in this patch")
@@ -284,7 +270,7 @@ greenfield_totals: fn(hits: GreenfieldHits) -> String {
 
 #Test("greenfield_ratchet_reads_each_category_and_reports_rises_drops_and_bad_rows") {
     ^hits: GreenfieldHits{counts: [String:Int]{}, details: [String:String]{}}
-    diagnostics: "Live: struct {{\n    impl Diagnostic {{\n        code: \"E0001\",\n        status: .Active,\n    }}\n}}\n\nRemovedThing: struct {{\n    impl Diagnostic {{\n        code: \"E0002\",\n        status: .Retired,\n    }}\n}}\n\nHeld: struct {{\n    impl Diagnostic {{\n        code: \"E0003\",\n        status: .Reserved,\n    }}\n}}\n"
+    diagnostics: "Live: struct {{\n    impl Diagnostic {{\n        code: \"E0001\",\n    }}\n}}\n\nRemovedThing: struct {{\n    impl Diagnostic {{\n        code: \"E0002\",\n    }}\n}}\n"
     greenfield_diagnostic_hits(diagnostics, ^hits)
     assert_eq(greenfield_constant("KW_DROP_RETIRED: \"drop\""), "KW_DROP_RETIRED")
     assert_eq(greenfield_constant("    KW_DROP_RETIRED: \"drop\""), "")
@@ -294,21 +280,21 @@ greenfield_totals: fn(hits: GreenfieldHits) -> String {
     assert(!greenfield_retired_name("Parser/Arrow/main.jet"), "a plain path is no hit")
     greenfield_word_hits("Docs/Spec/a.md", "retired\nnone\nretire", ^hits)
     greenfield_add(^hits, "test-path", "Tests/UI/retired_probe.jet", 1, "")
-    ledger: "# comment\nstatus\tE0002\t1\nstatus\tE0003\t1\nstatus\tE0009\t1\nname\tRemovedThing\t1\nword\tDocs/Spec/a.md\t3\n"
+    ledger: "# comment\nname\tRemovedThing\t1\nname\tLegacyGone\t1\nword\tDocs/Spec/a.md\t3\n"
     assert_eq(
         greenfield_problems(hits, ledger),
         [String]{
-            "status E0009: none left; delete its row from Tests/Guards/greenfield/ceilings.tsv in this patch",
+            "name LegacyGone: none left; delete its row from Tests/Guards/greenfield/ceilings.tsv in this patch",
             "test-path Tests/UI/retired_probe.jet: 1 over its ceiling of 0; test the current language; a removed form is a plain parse or check error",
             "word Docs/Spec/a.md (lines 1, 3): 2 under its ceiling of 3; lower its row in Tests/Guards/greenfield/ceilings.tsv to 2 in this patch",
         },
     )
     assert_eq(
-        greenfield_problems(GreenfieldHits{counts: [String:Int]{}, details: [String:String]{}}, "status\tE0001\tx\nstatus\tE0001\t0\nnone\tE0001\t1\nmigration\tA.jet\t1\nmigration\tA.jet\t1\n"),
+        greenfield_problems(GreenfieldHits{counts: [String:Int]{}, details: [String:String]{}}, "name\tE0001\tx\nname\tE0001\t0\nnone\tE0001\t1\nmigration\tA.jet\t1\nmigration\tA.jet\t1\n"),
         [String]{
-            "ledger row `none\tE0001\t1`: `none` is no category; write one of status, name, test-path, constant, word, migration",
-            "malformed ledger row `status\tE0001\t0`: write the category, a tab, the item, a tab and a ceiling above zero",
-            "malformed ledger row `status\tE0001\tx`: write the category, a tab, the item, a tab and a ceiling above zero",
+            "ledger row `none\tE0001\t1`: `none` is no category; write one of name, test-path, constant, word, migration",
+            "malformed ledger row `name\tE0001\t0`: write the category, a tab, the item, a tab and a ceiling above zero",
+            "malformed ledger row `name\tE0001\tx`: write the category, a tab, the item, a tab and a ceiling above zero",
             "migration A.jet: none left; delete its row from Tests/Guards/greenfield/ceilings.tsv in this patch",
             "migration A.jet: the ledger names it twice",
         },

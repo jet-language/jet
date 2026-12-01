@@ -1,12 +1,5 @@
 use diagnostic_unicode: core.text
 
-// A retired row is never reported; it stays so `jet explain` reads old logs.
-DiagnosticRegistryStatus: enum {
-    Active,
-    Reserved,
-    Retired,
-}
-
 // Which commands a row's report fails: a copy of Core's `DiagnosticTier`
 // (Core/Prelude/Prelude.jet is its one home; the closed-list mirror ledger
 // holds the copy to the home's members in order). A compiler row may state
@@ -57,7 +50,6 @@ DiagnosticRegistryRow: struct {
     severity: Int,
     tier: DiagnosticTier,
     moment: DiagnosticMoment,
-    status: DiagnosticRegistryStatus,
     meaning: String,
     what: String,
     why: String,
@@ -491,7 +483,7 @@ diagnostic_is_warning: fn(diagnostic: Diagnostic) -> Bool {
     diagnostic.severity == DIAGNOSTIC_LINT && !diagnostic_is_tidy(diagnostic)
 }
 
-// Every registry row in source order, retired rows included.
+// Every registry row in source order.
 diagnostic_registry_rows: fn() -> [DiagnosticRegistryRow] { DIAGNOSTIC_ROWS }
 
 diagnostic_registry_static_edit: fn(row: DiagnosticRegistryRow, span: Span) -> TextEdit? {
@@ -543,22 +535,18 @@ diagnostic_from_registry: fn(code: String, span: Span?, what: String, why: Strin
         why: diagnostic_sentence_case_line(diagnostic_display_identities(why, clashes)),
         fix: diagnostic_sentence_case_line(diagnostic_display_identities(fix, clashes)),
     }
-    projected: diagnostic_registry_project_row(diagnostic, row)
-    if row.status == DiagnosticRegistryStatus.Retired {
-        return diagnostic_registry_contract_broken(projected, "is retired and is never reported")
-    }
-    projected
+    diagnostic_registry_project_row(diagnostic, row)
 }
 
 // The prefix of the note a diagnostic carries when its raise site broke the
-// contract of its generated registry row: a retired code, or an edit the row
-// does not authorize or grade. The report keeps its prose without that edit
-// and the note renders after it, so a broken contract still reaches the
-// user, and the diagnostics snapshot guard fails on any snapshot holding it.
+// contract of its generated registry row: an edit the row does not authorize
+// or grade. The report keeps its prose without that edit and the note renders
+// after it, so a broken contract still reaches the user, and the diagnostics
+// snapshot guard fails on any snapshot holding it.
 DIAGNOSTIC_REGISTRY_CONTRACT: "Registry contract: "
 
 // `diagnostic` with the registry-contract note that its code `reason`
-// (`is retired and is never reported`), before any detail it carries.
+// (`has no registry-owned edit channel`), before any detail it carries.
 diagnostic_registry_contract_broken: fn(diagnostic: ^^Diagnostic, reason: String) -> Diagnostic {
     ^updated: diagnostic
     note: " {DIAGNOSTIC_REGISTRY_CONTRACT}`{updated.code}` {reason}"

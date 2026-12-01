@@ -10,9 +10,8 @@ use dc_files: core.files
 // keeps them out of raise sites and reports.
 DC_RUSTC_CODES: [String]{"E0061", "E0277", "E0425"}
 
-// The active rows the compiler emits nothing for yet, each staged on its
-// owning card; none today. Rows the registry marks `retired` stay
-// explainable without an emitter and are not listed.
+// The rows the compiler emits nothing for yet, each staged on its owning
+// card; none today.
 DC_SPEC_AHEAD_OF_IMPL: [{code: String, reason: String}]{}
 
 // The generated registry rows and their Prelude source list every code by
@@ -69,8 +68,8 @@ dc_source_paths: fn() -> [String] {
     paths
 }
 
-// `Explain::is_code`: a letter code (`E0001`, `L0516`, `W0410`, `R0801`,
-// `JT0001`) or a word-shaped code (`E-WEB-RUN`).
+// `Explain::is_code`: a letter code (`E0001`, `L0516`, `R0801`, `JT0001`) or
+// a word-shaped code (`E-WEB-RUN`).
 dc_is_code: fn(code: String) -> Bool {
     bytes: code.bytes()
     digits: fn(from: Int) -> Bool { bytes.len() > from && bytes.slice(from, bytes.len()).all(fn(byte) { byte >= (U8{48}) && byte <= (U8{57}) }) }
@@ -100,31 +99,28 @@ dc_emitted_codes: fn() -> [String] {
 DcRow: struct {
     name: String,
     code: String,
-    status: String,
 }
 
 // The typed rows from their one home: each `X: struct {` in
 // Compiler/Prelude/Diagnostics.jet whose `impl Diagnostic` block names its
-// `code` and, unless it is active, its `status` is the row named `Jet.X`.
+// `code` is the row named `Jet.X`.
 dc_registered_rows: fn() -> [DcRow] {
     ^rows: [DcRow]{}
     ^name: ""
     ^code: ""
-    ^status: ""
+    ^open: false
     loop line in dc_read("Compiler/Prelude/Diagnostics.jet").split("\n") {
         if !line.starts_with(" ") && line.ends_with(": struct {{") {
             name = "Jet.{dc_slice(line, 0, line.count_bytes() - 10)}"
         } else if line == "    impl Diagnostic {{" {
             code = ""
-            status = "active"
+            open = true
         } else if line.starts_with("        code: \"") && line.ends_with("\",") {
             code = dc_slice(line, 15, line.count_bytes() - 2)
-        } else if line.starts_with("        status: .") && line.ends_with(",") {
-            status = dc_slice(line, 17, line.count_bytes() - 1).lower()
-        } else if line == "    }}" && status != "" {
+        } else if line == "    }}" && open {
             assert(code != "", "diagnostic impl without a code before line `{line}`")
-            rows.push(DcRow{name: name.copy(), code: code.copy(), status: status.copy()})
-            status = ""
+            rows.push(DcRow{name: name.copy(), code: code.copy()})
+            open = false
         }
     }
     assert(rows.len() > 100, "the typed diagnostic rows must be readable")
@@ -156,7 +152,7 @@ dc_snapshot_texts: fn() -> [{path: String, text: String}] {
         }
     }
     loop name in
-        ["bind_missing_e3208.txt", "bind_data_invalid_e3208.txt", "doctor_l2101.txt", "fetch_no_git_e1203.txt", "prove_artifact_corrupt_e3611.txt", "prove_artifact_unsafe_e3614.txt", "repl_e1801.txt", "unknown_target_e3302.txt"] {
+        ["bind_missing_e3208.txt", "bind_data_invalid_e3208.txt", "doctor_l2101.txt", "fetch_no_git_e1203.txt", "prove_artifact_corrupt_e3611.txt", "prove_artifact_unsafe_e3614.txt", "unknown_target_e3302.txt"] {
         path: "Tests/CLI/{name}"
         if dc_files.exists(path) { out.push({path: path, text: dc_read(path)}) }
     }
@@ -201,8 +197,8 @@ dc_report_codes: fn(text: String) -> [String] {
 // compare the one expected-unimplemented
 // baseline with the registry projection. A listed code that is now emitted
 // leaves the list; a listed code that is neither unimplemented nor emitted
-// (its row was retired, reserved or deleted) is a missing baseline entry; an
-// unimplemented row the list does not name is unexpected. "" when they agree.
+// (its row was deleted) is a missing baseline entry; an unimplemented row the
+// list does not name is unexpected. "" when they agree.
 dc_baseline_failure: fn(listed: [String], unimplemented: [String], emitted: [String]) -> String {
     ^now_emitted: [String]{}
     ^missing: [String]{}
@@ -231,10 +227,8 @@ dc_baseline_failure: fn(listed: [String], unimplemented: [String], emitted: [Str
     failures.join("\n")
 }
 
-// a registered row that is neither
-// reserved nor retired in the registry and that no source emits is listed
-// with a `staged #<card>` reason, and a listed code that is now emitted must
-// leave the list.
+// a registered row that no source emits is listed with a `staged #<card>`
+// reason, and a listed code that is now emitted must leave the list.
 #Test("registered_unimplemented_codes_are_expected") {
     guards_enter_root()
     loop row in DC_SPEC_AHEAD_OF_IMPL {
@@ -242,17 +236,10 @@ dc_baseline_failure: fn(listed: [String], unimplemented: [String], emitted: [Str
         assert(valid, "{row.code} reason must be `staged #<card>`, got `{row.reason}`")
     }
     rows: dc_registered_rows()
-    registered: rows.map(fn(row) { row.code })
-    assert(dc_has(registered, "E0033"), "E0033 is a retired reservation and must remain in the typed rows")
-    ^e0745: ""
-    loop row in rows {
-        if row.code == "E0745" { e0745 = row.status }
-    }
-    assert(e0745 == "retired", "E0745 is a retired reservation and must remain in the typed rows")
     emitted: dc_emitted_codes()
     ^unimplemented: [String]{}
     loop row in rows {
-        if row.status != "reserved" && row.status != "retired" && !dc_has(emitted, row.code) {
+        if !dc_has(emitted, row.code) {
             dc_add(^unimplemented, row.code)
         }
     }

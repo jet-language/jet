@@ -2,7 +2,8 @@
 // Classify every diagnostic code into Tests/diagnostics_census.tsv, one row
 // per typed row of Compiler/Prelude/Diagnostics.jet and per emitted code with
 // no row:
-// - status: the row's `status` (active, retired, reserved), or `unregistered`;
+// - status: `active` for a typed row, `unregistered` for an emitted code
+//   with none;
 // - emission: `compiler` when a compiler stage source emits the code (parse,
 //   sema, comptime, lowering: any Compiler/ package TOOL_ROOTS does not
 //   name), `tool` when only a tool, the runtime, Jetpack or Core emits it,
@@ -32,9 +33,7 @@
 // - `no-ui`: active, a compiler stage emits it, and no ui snapshot shows it
 //   (a compiler diagnostic needs its ui snapshot; a fixture or case covers
 //   only a code tools, the runtime, Jetpack or Core emit);
-// - `unregistered`: emitted with no typed row;
-// - `emitted`: retired or reserved, which blocks the code's reuse, yet a
-//   source still emits it.
+// - `unregistered`: emitted with no typed row.
 // Tests/diagnostics_census_baseline.tsv admits today's gaps, each with the
 // card that owns it, and only shrinks.
 // --check fails when the census differs from what the tree gives it, when a
@@ -140,7 +139,7 @@ census_digits: fn(bytes: [U8], from: Int) -> Bool {
     bytes.len() > from && bytes.slice(from, bytes.len()).all(fn(byte) { byte >= (U8{48}) && byte <= (U8{57}) })
 }
 
-// A letter code (`E0001`, `L0516`, `W0410`, `R0801`, `JT0001`) or a
+// A letter code (`E0001`, `L0516`, `R0801`, `JT0001`) or a
 // word-shaped code (`E-WEB-RUN`).
 census_is_code: fn(code: String) -> Bool {
     bytes: code.bytes()
@@ -223,12 +222,12 @@ census_quoted_names: fn(text: String, names: ^[String]) {
 }
 
 // The typed rows: each `X: struct {` whose `impl Diagnostic` block names its
-// `code` and, unless it is active, its `status` is the row named `Jet.X`.
+// `code` is the active row named `Jet.X`.
 census_registered_rows: fn(text: String) -> [CensusRow] DiagnosticCensusError! {
     ^rows: [CensusRow]{}
     ^name: ""
     ^code: ""
-    ^status: ""
+    ^open: false
     loop line in text.split("\n") {
         if {
             !line.starts_with(" ") && line.ends_with(": struct {{") -> {
@@ -236,21 +235,18 @@ census_registered_rows: fn(text: String) -> [CensusRow] DiagnosticCensusError! {
             }
             line == "    impl Diagnostic {{" -> {
                 code = ""
-                status = "active"
+                open = true
             }
             line.starts_with("        code: \"") && line.removesuffix(",").ends_with("\"") -> {
                 code = census_slice(line, 15, line.removesuffix(",").count_bytes() - 1)
             }
-            line.starts_with("        status: .") -> {
-                status = census_slice(line, 17, line.removesuffix(",").count_bytes()).lower()
-            }
-            line == "    }}" && status != "" -> {
+            line == "    }}" && open -> {
                 if code == "" {
                     return Err(census_fail("{name} has an `impl Diagnostic` without a code"))
                 }
-                // copy: the scan's `code`, `name` and `status` move on to the next row.
-                rows.push(CensusRow{code: code.copy(), name: name.copy(), status: status.copy(), emitter: "dead", carriage: "none"})
-                status = ""
+                // copy: the scan's `code` and `name` move on to the next row.
+                rows.push(CensusRow{code: code.copy(), name: name.copy(), status: "active", emitter: "dead", carriage: "none"})
+                open = false
             }
         }
     }
@@ -476,7 +472,6 @@ census_parse: fn(text: String) -> [CensusRow] DiagnosticCensusError! {
 census_gap: fn(row: CensusRow) -> String {
     if {
         row.status == "unregistered" -> "unregistered"
-        row.status != "active" -> if row.emitter == "dead" { "" } else { "emitted" }
         row.emitter == "dead" -> "dead"
         row.carriage == "none" -> "uncarried"
         row.emitter == "compiler" && row.carriage != "ui" -> "no-ui"
@@ -541,11 +536,8 @@ census_gate: fn(rows: [CensusRow], baseline: [BaselineRow], before: [BaselineRow
             gap == "no-ui" -> {
                 problems.push("{row.code} ({row.name}) is a compiler diagnostic that no ui snapshot shows: add one under Tests/UI")
             }
-            gap == "unregistered" -> {
-                problems.push("{row.code} is emitted without a typed row in {SOURCE_PATH}: register it, or stop emitting it")
-            }
             else -> {
-                problems.push("{row.code} ({row.name}) is {row.status} but a source still emits it: stop emitting it, or make the row active")
+                problems.push("{row.code} is emitted without a typed row in {SOURCE_PATH}: register it, or stop emitting it")
             }
         }
     }
@@ -585,8 +577,8 @@ census_changed: fn(current: [CensusRow], proposed: [CensusRow], limit: Int) -> [
 census_summary: fn(rows: [CensusRow]) -> String {
     ^active: 0
     ^ui: 0
-    gaps: [String]{"dead", "uncarried", "no-ui", "unregistered", "emitted"}
-    ^counts: [Int]{0, 0, 0, 0, 0}
+    gaps: [String]{"dead", "uncarried", "no-ui", "unregistered"}
+    ^counts: [Int]{0, 0, 0, 0}
     loop row in rows {
         if row.status == "active" { active += 1 }
         if row.status == "active" && row.carriage == "ui" { ui += 1 }
@@ -682,16 +674,16 @@ census_test_entry: fn(code: String, gap: String) -> BaselineRow {
 
 #Test("the census classifies rows by emitter and first carriage, names their gaps, and round-trips its rendering") {
     row_a: "A: struct {{\n    impl Diagnostic {{\n        code: \"E0001\",\n    }}\n}}\n"
-    registry: "{row_a.repeat(100)}B: struct {{\n    impl Diagnostic {{\n        code: \"E0002\",\n        status: .Retired,\n    }}\n}}\nC: struct {{\n    impl Diagnostic {{\n        code: \"E0003\",\n    }}\n}}\nD: struct {{\n    impl Diagnostic {{\n        code: \"E0004\"\n    }}\n}}\n"
+    registry: "{row_a.repeat(100)}B: struct {{\n    impl Diagnostic {{\n        code: \"E0002\",\n    }}\n}}\nC: struct {{\n    impl Diagnostic {{\n        code: \"E0003\",\n    }}\n}}\nD: struct {{\n    impl Diagnostic {{\n        code: \"E0004\"\n    }}\n}}\n"
     emitters: CensusEmitters{compiler: CensusTokens{codes: [String]{"E0003", "E0004"}, names: [String]{}}, tool: CensusTokens{codes: [String]{"E0009"}, names: [String]{"Jet.B"}}}
     carriers: CensusCarriers{ui: CensusTokens{codes: [String]{"E0004"}, names: [String]{}}, fixture: CensusTokens{codes: [String]{"E0003"}, names: [String]{}}, cases: CensusTokens{codes: [String]{"E0001", "E0003"}, names: [String]{}}}
     rows: census_rows(registry, emitters, carriers) !! panic(err.message)
     assert_eq(census_line(rows[0]), "E0001\tJet.A\tactive\tdead\tcase")
-    assert_eq(census_line(rows[100]), "E0002\tJet.B\tretired\ttool\tnone")
+    assert_eq(census_line(rows[100]), "E0002\tJet.B\tactive\ttool\tnone")
     assert_eq(census_line(rows[101]), "E0003\tJet.C\tactive\tcompiler\tfixture")
     assert_eq(census_line(rows[102]), "E0004\tJet.D\tactive\tcompiler\tui")
     assert_eq(census_line(rows[103]), "E0009\t-\tunregistered\ttool\tnone")
-    assert_eq([String]{census_gap(rows[0]), census_gap(rows[100]), census_gap(rows[101]), census_gap(rows[102]), census_gap(rows[103])}, [String]{"dead", "emitted", "no-ui", "", "unregistered"})
+    assert_eq([String]{census_gap(rows[0]), census_gap(rows[100]), census_gap(rows[101]), census_gap(rows[102]), census_gap(rows[103])}, [String]{"dead", "uncarried", "no-ui", "", "unregistered"})
     assert_eq(census_gap(census_test_row("E0005", "active", "tool", "case")), "")
     assert_eq(census_gap(census_test_row("E0006", "active", "tool", "none")), "uncarried")
     assert(census_tool_source("Jetpack/Source/Fetch.jet") && census_tool_source("Compiler/JetRuntime/Source/Panic.jet") && !census_tool_source("Compiler/JetSema/Source/Check.jet"))
@@ -699,7 +691,7 @@ census_test_entry: fn(code: String, gap: String) -> BaselineRow {
 }
 
 #Test("the gate admits only baseline gaps, and the baseline only shrinks") {
-    rows: [CensusRow]{census_test_row("E0001", "active", "tool", "ui"), census_test_row("E0002", "active", "dead", "none"), census_test_row("E0003", "active", "tool", "none"), census_test_row("E0004", "retired", "dead", "none")}
+    rows: [CensusRow]{census_test_row("E0001", "active", "tool", "ui"), census_test_row("E0002", "active", "dead", "none"), census_test_row("E0003", "active", "tool", "none")}
     baseline: [BaselineRow]{census_test_entry("E0002", "dead"), census_test_entry("E0003", "uncarried")}
     assert_eq(census_gate(rows, baseline, Val(baseline)), [String]{})
     assert_eq(census_gate(rows, [BaselineRow]{census_test_entry("E0002", "dead")}, None), [String]{"E0003 (Jet.TE0003) is emitted but no ui snapshot, report fixture or case shows it: add one"})

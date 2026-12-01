@@ -20,8 +20,7 @@ become part of a program. The boundary is visible in source:
   `name: #run { ... }`, the final expression supplies the prepared value.
   That value retains its checked initializer type: numeric widths, empty-list
   element types, optional elements, and function return types are not inferred
-  again from the evaluator's erased value representation. The retired
-  `@ { ... }` spelling teaches `#run { ... }` (E0388).
+  again from the evaluator's erased value representation.
 - `NAME: #run expression` forces a binding to evaluate during compilation (a
   plain `NAME: value` also folds while building when it can).
 - Compiler facts use `x.reflect().fact` (such as `T.reflect().fields`) and the

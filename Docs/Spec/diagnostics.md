@@ -13,7 +13,7 @@ contract, and the checks for changing a diagnostic. The canonical source is
 Each diagnostic in
 [`Diagnostics.jet`](../../Compiler/Prelude/Diagnostics.jet) is a struct that
 implements Core `Diagnostic`. Its fields are the named holes; its constants
-hold the stable code, stage, severity (`.Error` by default), timing, status, and
+hold the stable code, stage, severity (`.Error` by default), timing, and
 fix metadata; and `what`, `why`, and `fix` each return one string literal
 whose `{self.field}` holes the report fills. `structured_fix` is the one
 machine edit `jet fix` applies (`.Replace{from: "=", to: ":"}`,
@@ -26,9 +26,8 @@ command, `.Tidy` fails `jet check` and `jet build` but never `jet run`,
 `.Report` is listed by `jet lint` and fails nothing. Preserve the code and its
 meaning when changing an impl. `Tools/Agent/DiagnosticRows.jet` reads the impls
 as source and writes the Foundation rows in `Registry/DiagnosticRows.jet`
-(`--check` proves they agree). Retired and reserved codes stay types with their
-status. They run in no stage, so they state no `stage`, and `jet explain`
-prints none for them (`--json` gives `"stage": null`).
+(`--check` proves they agree). A code the compiler no longer reports has no
+row: its type is deleted.
 
 A diagnostic's name is its type path: `Jet.UnusedParameter` for Jet's own,
 `web.BadPath` for a library's. The name is the one identifier a report prints:
@@ -44,10 +43,7 @@ library diagnostic without a `code` constant uses its type path as its code.
 The `L` prefix marks a lint: every new row with `severity: .Lint` takes an `L`
 code, and no new row of any other severity does. A code registered before
 this law keeps its letter even where the two disagree, because codes are never
-renumbered: the lints `E2818`, `E2930`, `E2931`, `E2934` and `JT0101`, and the
-retired non-lint `L1101`. `W0410`
-(`Jet.RandomCryptoContext`, reserved) is a frozen
-historical exception with a third letter that no new code follows
+renumbered: the lints `E2818`, `E2930`, `E2931`, `E2934` and `JT0101`
 (D-REPORT-SEV1). `Tools/Agent/DiagnosticRows.jet --check` enforces the law: it
 refuses a row whose letter disagrees with its severity unless the code is in
 its frozen `LETTER_LAW_EXCEPTIONS` list, and it refuses an entry there that no
@@ -71,12 +67,12 @@ loader-error conversion, just as successful parses do.
 
 ## Plain-words rubric
 
-Every active row, and every message builder that fills one, reads in plain
+Every row, and every message builder that fills one, reads in plain
 words for the learner who hit it:
 
 - **Meaning** says in the learner's words what situation the code names,
   apart from any one message: "a function that can end without returning its
-  value". Every active row writes its own; a meaning that repeats the row's
+  value". Every row writes its own; a meaning that repeats the row's
   What says nothing more.
 - **What** names the specific problem with the names from the learner's code:
   "when `n` is `0`, `sign` reaches the end without a value", not a restatement
@@ -84,7 +80,7 @@ words for the learner who hit it:
 - **Why** gives the reason in one or two plain sentences. A placeholder such as
   "The registered sema rule applies here" is not a reason.
 - **Fix** gives a concrete edit or command. A placeholder such as "Follow the
-  guidance for E0123" is not a step; only a retired or reserved row keeps one.
+  guidance for E0123" is not a step.
 - Human fields carry no internal vocabulary: no decision IDs (`D-…`, `S…`), no
   constant names, no "unit", "source bytes", byte offsets, `key=value` dumps,
   or stage names. That material belongs to `jet explain CODE --verbose` and
@@ -92,7 +88,7 @@ words for the learner who hit it:
 
 `Tools/Agent/DiagnosticRows.jet` enforces the mechanical half of this rubric
 on every row of `Compiler/Prelude/Diagnostics.jet`: it refuses a placeholder
-Why, a decision ID in a written meaning, What, Why or Fix, and an active row
+Why, a decision ID in a written meaning, What, Why or Fix, and a row
 with no written meaning or one equal to its What, and names each offending
 code.
 
@@ -446,7 +442,7 @@ constant and owning decision appear only with `--verbose`.
    `Docs/Site/Dist/e/<code>/index.html` a page that sends an older link to it.
    Never edit those files by hand;
    `--check` (run by the cheap gates) fails when any of them differs from the
-   rows, and the generator refuses a change that adds an active row with
+   rows, and the generator refuses a change that adds a row with
    neither a structured edit nor a `no_fix` reason.
 5. Run the focused snapshot and coverage checks, then check
    `jet explain Jet.Name`. Test rendered behavior where applicable; do not add a
@@ -456,7 +452,7 @@ constant and owning decision appear only with `--verbose`.
    that a machine fix edits the right source.
 
 Coverage checks both directions: each emitted code has one registered row and
-snapshot, and each row is emitted or explicitly marked retired or reserved in
+snapshot, and each row is emitted; a row nothing emits is deleted from
 the source. Keep one meaning across AOT, `jet run`, the interpreter, LSP,
 machine output, and web. Documentation and rendering changes must not mint a
 new diagnostic or change compiler semantics.

@@ -3,10 +3,10 @@ use rr_files: core.files
 // Three counts over the diagnostic registry, each pinned to its ceiling. A
 // count may only fall: one above its ceiling fails, and one below it fails
 // until the ceiling drops to the new count, so a fixed row stays fixed.
-// - no UI snapshot: an active row a compiler stage emits that no Tests/UI
+// - no UI snapshot: a registered row a compiler stage emits that no Tests/UI
 //   snapshot shows (the generated Tests/diagnostics_census.tsv; a code only
 //   a tool, the runtime, Jetpack or Core emits has no UI snapshot to show it);
-// - generic Why: an active row whose Why is empty or only says that a
+// - generic Why: a row whose Why is empty or only says that a
 //   registered rule applies (`The registered sema rule applies here`);
 // - decision ID: a row that names a decision (`D-SHAPE3a`) in a column a
 //   user reads (meaning, what, why, fix, next, no-fix reason).
@@ -30,7 +30,7 @@ rr_generic_why: fn(value: String) -> Bool {
     text.starts_with("the registered ") && text.contains(" rule applies here")
 }
 
-// The active, compiler-emitted rows the census shows without a UI snapshot.
+// The registered, compiler-emitted rows the census shows without a UI snapshot.
 rr_no_ui_codes: fn() -> [String] {
     text: rr_files.read(RR_CENSUS) !! panic("read {RR_CENSUS}: {err}")
     ^codes: [String]{}
@@ -64,23 +64,17 @@ rr_registry_counts: fn(text: String) -> RrRegistryRows Err! {
     ^generic: [String]{}
     ^decisions: [String]{}
     ^code: ""
-    ^active: false
     loop line in text.split("\n").to_list() {
         trimmed: line.trim()
         if trimmed.starts_with("//") { skip }
         row_code: rr_row_code(line)
         if row_code != "" {
             code = row_code
-            active = false
-            skip
-        }
-        if trimmed.starts_with("status: ") {
-            active = trimmed.contains(".Active")
             skip
         }
         value: dt_row_value(line, RR_USER_COLUMNS)
         if value == "" { skip }
-        if active && trimmed.starts_with("why: ") && rr_generic_why(value) && !generic.contains(code) {
+        if trimmed.starts_with("why: ") && rr_generic_why(value) && !generic.contains(code) {
             generic.push(code.copy())
         }
         loop id in dt_ids(value)! {
@@ -109,7 +103,7 @@ rr_check: fn(name: String, codes: [String], ceiling: Int, constant: String) -> S
     rows: rr_registry_counts(registry)!
     generic: rows.generic
     decisions: rows.decisions
-    print("diagnostic registry: {no_ui.len()} active compiler rows without a UI snapshot, {generic.len()} rows with a generic Why, {decisions.len()} rows naming a decision")
+    print("diagnostic registry: {no_ui.len()} compiler rows without a UI snapshot, {generic.len()} rows with a generic Why, {decisions.len()} rows naming a decision")
     ^failures: [String]{}
     checks: [String]{
         rr_check("no UI snapshot", no_ui, RR_CEILING_NO_UI, "RR_CEILING_NO_UI"),
@@ -127,7 +121,7 @@ rr_check: fn(name: String, codes: [String], ceiling: Int, constant: String) -> S
     assert(rr_generic_why("The registered sema rule applies here\","), "the registered-rule Why is generic")
     assert(rr_generic_why("\","), "an empty Why is generic")
     assert(!rr_generic_why("A name must be declared before it's used\","), "a specific Why is not generic")
-    probe: "    {{\n        code: \"E0001\",\n        status: DiagnosticRegistryStatus.Active,\n        what: \"see D-SHAPE3a\",\n        why: \"The registered parse rule applies here\",\n    }},\n    {{\n        code: \"E0002\",\n        status: DiagnosticRegistryStatus.Retired,\n        why: \"The registered sema rule applies here\",\n        fix: \"keep I64 and c1\",\n    }},\n"
+    probe: "    {{\n        code: \"E0001\",\n        what: \"see D-SHAPE3a\",\n        why: \"The registered parse rule applies here\",\n    }},\n    {{\n        code: \"E0002\",\n        why: \"A name must be declared before it's used\",\n        fix: \"keep I64 and c1\",\n    }},\n"
     rows: rr_registry_counts(probe)!
     generic: rows.generic
     decisions: rows.decisions

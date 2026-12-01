@@ -646,14 +646,12 @@ script style or one `run: fn` entry, never mixed: top-level statements anywhere 
 load graph, package or project beside a `run: fn` there (in any module, nested module or
 generated file, or bound by an import such as `use { run: other.main }`), or in a file other than
 the entry, are E0621, which names both sites. A Core module's `run` is not an entry.
-The `const` keyword is retired and is recognized only to teach its replacement
-(E0146). A compile-time constant is an ordinary ALL_CAPS name, `NAME: value`,
-described below.
-The retired `#Known` constant, branch, and block forms teach E0377 and recover
-their compile-time form. Their replacements use `NAME: #run value`,
-`#if condition { … }`, and `#run { … }` (D-META-STAGE1=B,
-D-PREP-SURFACE2=A). Constant and local-name repairs use the same canonical
-identifier-casing algorithm as semantic diagnostics.
+A compile-time constant is an ordinary ALL_CAPS name, `NAME: value`,
+described below. A value computed while building is `NAME: #run value`, a
+build-time branch is `#if condition { … }`, and a build-time block is
+`#run { … }` (D-META-STAGE1=B, D-PREP-SURFACE2=A). Constant and local-name
+repairs use the same canonical identifier-casing algorithm as semantic
+diagnostics.
 
 Names cannot shadow an existing name in the same scope (E0118), and definitions
 are unique (E0105). A name that would shadow a built-in is rejected with E0106,
@@ -1038,8 +1036,8 @@ value` copies the value into use sites (D-CONSTMARK1). Without a marker, an
 immutable constant whose value is a number, text, or a small record or enum
 case of those is copied into its use sites; any other value (a list, map, or
 larger record) is built once, every read borrows that one value in place, and
-a use that must own it copies only the part it takes. The retired `@NAME`
-spelling teaches E0388. `#Persist ^name: value` additionally marks hot-reload state on a bare
+a use that must own it copies only the part it takes. `#Persist ^name: value`
+additionally marks hot-reload state on a bare
 binding (D-VERDICT-1308-1, D-PERSIST1).
 
 `embed_file("path") -> String` embeds UTF-8 text, `embed_bytes("path") -> [U8]` embeds raw
@@ -1348,9 +1346,8 @@ second `expand`, another member, or a template written with `self` is E0907.
 The built-in `Equatable` and `Comparable` derives are Prelude blocks of the
 same shape. A provider with no trait is a marker whose `expand` template holds
 the generated members. A marker from another module is written through its
-import alias (`#Labels.RemoteLabel`), so no separate orphan rule applies and
-E2711 is retired. No `derive` or `derives` declaration word remains, and the
-old `derive T.X { … }` declaration is not Jet syntax (D-SERDE2, D-SERDE16,
+import alias (`#Labels.RemoteLabel`), so no separate orphan rule applies.
+Jet has no `derive` or `derives` declaration word (D-SERDE2, D-SERDE16,
 D-META-CODE1, D-META-BODY1, D-MARKER-LAW1, D-DECL-TYPES1).
 
 A value's codec is chosen in one place, strongest first. A hand-written
@@ -2070,9 +2067,7 @@ function `make_adder(1)` returns. Calling a function value through `.call(…)`
 is **E0802**, and its safe fix removes `.call`. The one place `.call(…)`
 remains is a function-typed field that shares its name with a method of the
 same type: `value.step(…)` selects the method and `value.step.call(…)` the
-field (D-CALLVALUE2=A, scoped by D-MEMBER-NAMESPACE1=A). The adjacent `)(`
-spelling once reported as E-CALL-VALUE is the ordinary call; that code is
-retired.
+field (D-CALLVALUE2=A, scoped by D-MEMBER-NAMESPACE1=A).
 
 ```jet
 apply: fn(f: fn(Int) -> Int, n: Int) -> Int {
@@ -2103,8 +2098,7 @@ an owned non-clonable value moves. A borrowed non-clonable parameter cannot
 escape (**E0120**), and a lambda a function returns cannot write that
 function's write parameter (**E0120**): the caller lent it only until the call
 returns. A lambda that runs inside the call, or is stored and passed down to a
-callee, may write it. The old `take(...)` prefix is rejected with
-**E0057**. An escaping lambda that writes a captured local (by assignment or a
+callee, may write it. An escaping lambda that writes a captured local (by assignment or a
 `^self` method call) writes its own copy, so the scope that makes it can no
 longer use that local (**E0204**); a write parameter it captures is the
 caller's storage and is written in place. A lambda that writes what it
@@ -2788,8 +2782,7 @@ The windows above are disjoint. A bare read window remains a view in a non-ownin
 place and materializes when it enters an owning slot. Constant disjoint indexes
 and ranges lower through a safe structural split; known fields are disjoint;
 dynamic projections conservatively overlap. Jet's sema validates these facts.
-A call or temporary is not a place: bind it first (E0213). The
-retired `values.view(0..1)` spelling is E0214 and points to `values[0..1]`.
+A call or temporary is not a place: bind it first (E0213).
 Method calls do not extend a place, so `values[0..1].sort()` calls `sort` on
 the maximal range, which `sort`'s `^self` makes a write window
 (D-SHAPE-PLACE1=A, D-CALLSITE-MARK2=A).
@@ -3047,9 +3040,9 @@ run: fn() {
 
 The lock is per statement. When one statement touches a second shared value,
 the ordered shared engine avoids nesting locks and therefore avoids the plain
-access deadlock class. The closure spellings `Shared.read(f)` and `Shared.edit(f)`
-are retired (E1116); read fields directly. `Shared.new(x)` is retired (E1115);
-use `Shared{x}`. The braces hold any expression, so a generic optional payload
+access deadlock class. A shared value has no closure methods such as
+`.read(f)` or `.edit(f)`: read and write its fields directly (E1116). A
+shared value is written `Shared{x}`. The braces hold any expression, so a generic optional payload
 is `Shared<T?>{Val(x.move())}`.
 
 Expert code can hold a lock across helper calls with `guard_read()` or
@@ -4623,8 +4616,7 @@ A realized `library` package is another module-search root, so its public
 items are used with the same `use package;` and `package.item` syntax. The
 package must already be realized: compilation does not realize dependencies on
 demand. An `executable` package belongs on `PATH`, not in `use`; refusing one
-named in an import is card #6040's work. A declared library that has not been realized is
-**E0983**. If a package omits `kind`, its staged `bin/` output or top-level
+named in an import is card #6040's work. If a package omits `kind`, its staged `bin/` output or top-level
 `run` function makes it an executable; otherwise it is a library. An explicit
 kind takes precedence. A single-file `jet run` or `jet build` still requires
 an executable entry point and reports **E0101** when it has no `run` function
@@ -7694,7 +7686,7 @@ than guessing at a partial value.
 | Boundary | Accepted input | Rejection rules |
 | --- | --- | --- |
 | LSP/DAP JSON and framing | UTF-8 RFC 8259 null, booleans, finite numbers, strings (including valid `\\u` surrogate pairs), arrays, and objects to depth 64. Object names are unique. LSP `Content-Length` bodies are capped at 1 MiB before allocation; DAP bodies at 16 MiB; framing headers at 8 KiB and 64 fields. JSON-RPC uses `jsonrpc: "2.0"`, a string `method`, object or array `params`, and a string or signed 64-bit `id`. DAP requests use `type: "request"`, a positive `u32` `seq`, a nonempty `command`, and optional object `arguments`; breakpoint lines are positive `u32` integers. LSP positions are nonnegative `u32` integers; `jet.impact` depth is limited to 1–64. | Oversized messages or headers, duplicate `Content-Length` headers, non-UTF-8 frames, duplicate JSON names, raw string control characters, malformed or overflowing numbers, lone surrogates, deeper nesting, non-object requests, fractional IDs/positions/sequences/lines, and scalar parameters. JSON-RPC syntax errors return `-32700`; invalid envelopes return `-32600` with a null id. Malformed DAP envelopes are not dispatched, and unknown string commands receive an unsuccessful response. |
-| Project configuration | `package.jet` supplies package identity, `workspace.jet` supplies workspace membership, and `env.jet` supplies named source aliases and environment facts. Each uses Jet grammar and resolves from the nearest applicable project root. | `jetpack.toml` is not a second configuration grammar; it is rejected with **E1225** before dependency resolution. |
+| Project configuration | `package.jet` supplies package identity, `workspace.jet` supplies workspace membership, and `env.jet` supplies named source aliases and environment facts. Each uses Jet grammar and resolves from the nearest applicable project root. | `jetpack.toml` is not a configuration file; Jet reads no such file. |
 | SemVer and dependency ranges | SemVer 2.0.0 versions and the documented comparator, caret, tilde, `x`, hyphen, whitespace-AND, and `||`-OR forms. A leading `v` is accepted for tag compatibility; an empty requirement means `*`. | Numeric overflow and leading zeroes, empty identifiers, invalid characters, wildcard-before-number forms, empty `||` alternatives, and ranges whose exclusive upper bound overflows `u64`. Pre-release numeric identifiers remain spec-unbounded and compare without integer conversion. |
 | C bind prototypes | Top-level `return_type name(parameters);` declarations for the documented scalar, `char*`, and `void` subset. Empty lists and `(void)` are accepted; scalar parameters may be unnamed. Unsupported but structurally valid types are reported as skipped. | Bodies, pointers, variadics, unbalanced lists, empty comma fields, trailing declarators, non-ASCII identifiers, and declarations without a return type. No guessed binding is emitted. |
 | Registry and advisory feeds | Each registry line is one UTF-8 JSON object with nonempty string `name`, `version`, `tier`, and `gate_status`, optional string `content_hash`, `fingerprint`, `public_key`, and `signature`, and optional boolean `yanked`; `tier` is `core` or `community`, and `gate_status` records the five named gate states. The offline advisory file starts with `jet-advisory-feed-v1`, then a signed `feed|sequence|issued-unix|expires-unix|maturity-seconds|key-id|public-key|signature` header, exact `release|package#version|first-seen-unix|source-class` records, `advisory|id|package|affected|fixed-or-empty|title|severity` records, and exact `exception|package#version|reason|reviewer|expires-unix` records. Package source policy may add exact, expiring `PolicyException` records under `policy.exceptions`, with `id`, `scope`, `reason`, and `expires`. `key-id` is `sha256-` plus the hash of the decoded public-key bytes. `.jet/advisory-trust` pins the publisher key, minimum sequence, accepted digest, and revoked keys. The default third-party maturity window is 24 hours; first-party and workspace releases default to zero. See [registry tiers](registry-tiers.md). | Malformed or duplicate or nested-fake JSON fields, unknown registry keys, wrong field types, partial registry records, invalid tier or gate status, unsigned, untrusted, stale, expired, rolled-back, or forked advisory feeds, compromised keys, missing remote release records, invalid exact targets, advisory field-count errors, empty required fields, invalid affected or fixed versions, malformed or expired source exceptions, or `|` inside fields. Reads fail closed with **E2607**, **E2609**, **E2610**, or **E2611** rather than skipping security metadata. |
