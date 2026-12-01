@@ -346,8 +346,11 @@ parser_parse_source_lines_threads: fn(source: [U8], allow_reserved_identifiers: 
     ^lexer_diagnostics: [Diagnostic]{}
     ^bidi_diagnostics: [Diagnostic]{}
     ^terminator_diagnostics: [Diagnostic]{}
-    ^slots: [Shared<ParserChunkSlot>]{}
+    ^slots: [ParserChunkSlot]{}
     slots.try_reserve(chunk_count) !! ()
+    // Each chunk's lexed rows, held last first: a pop hands chunk 0 first.
+    ^inputs: [ParserChunkPrepared]{}
+    inputs.try_reserve(chunk_count) !! ()
     ^line_base: 0
     ^index: 0
     loop raw_chunk in lexed_chunks.chunks.move() {
@@ -357,15 +360,18 @@ parser_parse_source_lines_threads: fn(source: [U8], allow_reserved_identifiers: 
         compiler_transfer_rows<Diagnostic>(^terminator_diagnostics, ^chunk.terminator_diagnostics)
         chunk_line_count: chunk.line_starts.len()
         empty_colon: ParserColonLocal{candidates: [ParserColonInstance]{}, declared_modules: [Int]{}, declared_others: [Int]{}, clean: true}
-        prepared: ParserChunkPrepared{tokens: chunk.tokens.move(), tables: chunk.tables.move(), source: [U8]{}, source_offset: chunk.start, line_starts: chunk.line_starts.move(), line_base: line_base, colon: empty_colon, marker_scopes: [ParserMarkerScope]{}, whole: false, fences: false}
-        slots.push(Shared{ParserChunkSlot{index: index, is_last: index + 1 == chunk_count, tok_start: 0, tok_end: 0, byte_start: chunk.start, byte_end: chunk.end, line_idx_start: line_base, line_idx_end: line_base + chunk_line_count, needs_colon: true, prepared: [ParserChunkPrepared]{prepared.move()}, chosen_heads: [Int]{}, outputs: [ParserChunkOutput]{}}})
+        inputs.push(ParserChunkPrepared{tokens: chunk.tokens.move(), tables: chunk.tables.move(), source: [U8]{}, source_offset: chunk.start, line_starts: chunk.line_starts.move(), line_base: line_base, colon: empty_colon, marker_scopes: [ParserMarkerScope]{}, whole: false, fences: false})
+        slots.push(ParserChunkSlot{index: index, is_last: index + 1 == chunk_count, tok_start: 0, tok_end: 0, byte_start: chunk.start, byte_end: chunk.end, line_idx_start: line_base, line_idx_end: line_base + chunk_line_count, needs_colon: true})
         line_base += chunk_line_count
         index += 1
     }
     compiler_transfer_rows<Diagnostic>(^lexer_diagnostics, ^bidi_diagnostics)
     compiler_transfer_rows<Diagnostic>(^lexer_diagnostics, ^terminator_diagnostics)
-    ^_: parser_prepare_direct_slots(source, slots, 0)!
-    outcome: parser_finish_prepared_slots(slots, source, source_end, false, lexer_diagnostics, [FencedStatement]{})!
+    inputs.reverse()
+    ^ready: [ParserChunkPrepared]{}
+    ready.try_reserve(chunk_count) !! ()
+    parser_prepare_direct_slots(source, slots, 0, ^inputs, ^ready)!
+    outcome: parser_finish_prepared_slots(ready.move(), source, source_end, false, lexer_diagnostics, [FencedStatement]{})!
     if outcome.ok { return outcome.result.move() }
     if allow_reserved_identifiers { parse_generated_layout(source) } else { parse_source_layout(source) }
 }
@@ -420,15 +426,17 @@ parser_parse_run_chunks: fn(input: ^^[Token], tables_input: ^^TokenTables, lexer
     }
     byte_bounds: parser_chunk_byte_bounds(tokens, bounds, source)
     chunk_count: bounds.len() - 1
-    ^slots: [Shared<ParserChunkSlot>]{}
+    ^slots: [ParserChunkSlot]{}
     slots.try_reserve(chunk_count) !! ()
     loop chunk in 0..<chunk_count {
         line_lo: if line_starts.len() > 0 { parser_line_starts_lower_bound(line_starts, byte_bounds[chunk]) } else { 0 }
         line_hi: if line_starts.len() > 0 { if chunk + 1 == chunk_count { line_starts.len() } else { parser_line_starts_lower_bound(line_starts, byte_bounds[chunk + 1]) } } else { 0 }
-        slots.push(Shared{ParserChunkSlot{index: chunk, is_last: chunk + 1 == chunk_count, tok_start: bounds[chunk], tok_end: bounds[chunk + 1], byte_start: byte_bounds[chunk], byte_end: byte_bounds[chunk + 1], line_idx_start: line_lo, line_idx_end: line_hi, needs_colon: true, prepared: [ParserChunkPrepared]{}, chosen_heads: [Int]{}, outputs: [ParserChunkOutput]{}}})
+        slots.push(ParserChunkSlot{index: chunk, is_last: chunk + 1 == chunk_count, tok_start: bounds[chunk], tok_end: bounds[chunk + 1], byte_start: byte_bounds[chunk], byte_end: byte_bounds[chunk + 1], line_idx_start: line_lo, line_idx_end: line_hi, needs_colon: true})
     }
-    ^_: parser_prepare_sliced_slots(tokens, tables, source, line_starts, true, slots, 0)!
-    outcome: parser_finish_prepared_slots(slots, source, source_end, allow_environment_reads, diagnostics, [FencedStatement]{})!
+    ^ready: [ParserChunkPrepared]{}
+    ready.try_reserve(chunk_count) !! ()
+    parser_prepare_sliced_slots(tokens, tables, source, line_starts, true, slots, 0, ^ready)!
+    outcome: parser_finish_prepared_slots(ready.move(), source, source_end, allow_environment_reads, diagnostics, [FencedStatement]{})!
     if outcome.ok { return outcome.result.move() }
     if outcome.fences {
         return parser_parse_tokens_threads(tokens.move(), tables.move(), diagnostics.move(), source_end, line_starts, source, allow_environment_reads, threads)!
@@ -587,8 +595,7 @@ ParserChunkOutput: struct {
     tables: [TokenTables]{[TokenTables]{}},
 }
 
-// One thread's chunk slot: owns its bounds and moves prepared/output payloads
-// between Phase 1, Phase 2, and join without copying.
+// One chunk's bounds, lent to its Phase 1 worker.
 ParserChunkSlot: struct {
     index: Int,
     is_last: Bool,
@@ -599,9 +606,6 @@ ParserChunkSlot: struct {
     line_idx_start: Int,
     line_idx_end: Int,
     needs_colon: Bool,
-    prepared: [ParserChunkPrepared],
-    chosen_heads: [Int],
-    outputs: [ParserChunkOutput],
 }
 
 // Result of running `parser_parse_chunk_slots`: either a clean joined
@@ -930,61 +934,67 @@ parser_chunk_validate_tokens: fn(tokens: [Token], tables: TokenTables, is_first:
 // tokens, compact tables, source slice, and line_starts slice from the
 // read-borrowed whole-file inputs, runs local `ColonDeclarations`, validates
 // boundaries/rules, and collects chunk-local `ParserMarkerScope`s.
-parser_prepare_sliced_slot: fn(tokens: [Token], tables: TokenTables, source: [U8], line_starts: [Int], expect_leading_semi: Bool, slot: Shared<ParserChunkSlot>) -> Int {
-    ^permit: slot.guard_edit()
-    sliced: parser_slice_chunk_tokens_and_tables(tokens, permit.value.tok_start, permit.value.tok_end, tables)
+parser_prepare_sliced_slot: fn(tokens: [Token], tables: TokenTables, source: [U8], line_starts: [Int], expect_leading_semi: Bool, slot: ParserChunkSlot) -> ParserChunkPrepared {
+    sliced: parser_slice_chunk_tokens_and_tables(tokens, slot.tok_start, slot.tok_end, tables)
     ^chunk_tokens: sliced.tokens.move()
     chunk_tables: sliced.tables.move()
-    chunk_source: if source.len() > 0 && permit.value.byte_end > permit.value.byte_start { source.slice(permit.value.byte_start, permit.value.byte_end) } else { [U8]{} }
-    chunk_lines: if line_starts.len() > 0 && permit.value.line_idx_end > permit.value.line_idx_start { line_starts.slice(permit.value.line_idx_start, permit.value.line_idx_end) } else { [Int]{} }
-    colon: if permit.value.needs_colon { parser_colon_declarations_local(^chunk_tokens, chunk_tables) } else { ParserColonLocal{candidates: [ParserColonInstance]{}, declared_modules: [Int]{}, declared_others: [Int]{}, clean: true} }
-    checked: parser_chunk_validate_tokens(chunk_tokens, chunk_tables, permit.value.index == 0, permit.value.is_last, expect_leading_semi)
+    chunk_source: if source.len() > 0 && slot.byte_end > slot.byte_start { source.slice(slot.byte_start, slot.byte_end) } else { [U8]{} }
+    chunk_lines: if line_starts.len() > 0 && slot.line_idx_end > slot.line_idx_start { line_starts.slice(slot.line_idx_start, slot.line_idx_end) } else { [Int]{} }
+    colon: if slot.needs_colon { parser_colon_declarations_local(^chunk_tokens, chunk_tables) } else { ParserColonLocal{candidates: [ParserColonInstance]{}, declared_modules: [Int]{}, declared_others: [Int]{}, clean: true} }
+    checked: parser_chunk_validate_tokens(chunk_tokens, chunk_tables, slot.index == 0, slot.is_last, expect_leading_semi)
     whole: checked.whole || !colon.clean || parser_bound_size_rows(chunk_tokens, chunk_tables) != 0
     scopes: if whole || checked.fences { [ParserMarkerScope]{} } else { parser_marker_scopes_chunk(chunk_tokens, chunk_tables) }
-    permit.value.prepared.push(ParserChunkPrepared{tokens: chunk_tokens.move(), tables: chunk_tables.move(), source: chunk_source.move(), source_offset: permit.value.byte_start, line_starts: chunk_lines.move(), line_base: permit.value.line_idx_start, colon: colon.move(), marker_scopes: scopes.move(), whole: whole, fences: checked.fences})
-    1
+    ParserChunkPrepared{tokens: chunk_tokens.move(), tables: chunk_tables.move(), source: chunk_source.move(), source_offset: slot.byte_start, line_starts: chunk_lines.move(), line_base: slot.line_idx_start, colon: colon.move(), marker_scopes: scopes.move(), whole: whole, fences: checked.fences}
 }
 
-parser_prepare_sliced_slots: fn(tokens: [Token], tables: TokenTables, source: [U8], line_starts: [Int], expect_leading_semi: Bool, slots: [Shared<ParserChunkSlot>], from: Int) -> Int Err! {
+// Prepares the chunks `slots[from..]`, one task per chunk and the last chunk
+// on this thread, and pushes each chunk's preparation onto `ready`, last
+// chunk first. The whole-file inputs are read-borrowed across the
+// `task.group` with zero copy.
+parser_prepare_sliced_slots: fn(tokens: [Token], tables: TokenTables, source: [U8], line_starts: [Int], expect_leading_semi: Bool, slots: [ParserChunkSlot], from: Int, ready: ^[ParserChunkPrepared]) Err! {
     if from >= slots.len() - 1 {
-        return parser_prepare_sliced_slot(tokens, tables, source, line_starts, expect_leading_semi, slots[from])
+        ready.push(parser_prepare_sliced_slot(tokens, tables, source, line_starts, expect_leading_semi, slots[from]))
+        return
     }
-    ^prepared: 0
     task.group parser_prepare_slice_threads {
         head: task parser_prepare_sliced_slot(tokens, tables, source, line_starts, expect_leading_semi, slots[from])
-        prepared = parser_prepare_sliced_slots(tokens, tables, source, line_starts, expect_leading_semi, slots, from + 1)!
-        prepared += compiler_threads_joined(head)
+        parser_prepare_sliced_slots(tokens, tables, source, line_starts, expect_leading_semi, slots, from + 1, ^ready)!
+        ready.push(compiler_threads_joined(head))
     }
-    prepared
 }
 
-// Phase 1 worker for `parse_source_threads`: the slot ALREADY holds its own
-// `LexedChunk` tokens, tables, and line_starts directly from the lexer; it
-// slices only its own chunk of `source`, runs local `ColonDeclarations`,
-// validates boundaries/rules, and collects chunk-local `ParserMarkerScope`s.
-parser_prepare_direct_slot: fn(source: [U8], slot: Shared<ParserChunkSlot>) -> Int {
-    ^permit: slot.guard_edit()
-    data: compiler_threads_taken(^permit.value.prepared)
+// Phase 1 worker for `parse_source_threads`: `input` ALREADY holds the
+// chunk's own `LexedChunk` tokens, tables, and line_starts directly from the
+// lexer; it slices only its own chunk of `source`, runs local
+// `ColonDeclarations`, validates boundaries/rules, and collects chunk-local
+// `ParserMarkerScope`s.
+parser_prepare_direct_slot: fn(source: [U8], slot: ParserChunkSlot, input: ^^ParserChunkPrepared) -> ParserChunkPrepared {
+    data: input.move()
     ^chunk_tokens: data.tokens.move()
     chunk_tables: data.tables.move()
-    chunk_source: if source.len() > 0 && permit.value.byte_end > permit.value.byte_start { source.slice(permit.value.byte_start, permit.value.byte_end) } else { [U8]{} }
+    chunk_source: if source.len() > 0 && slot.byte_end > slot.byte_start { source.slice(slot.byte_start, slot.byte_end) } else { [U8]{} }
     colon: parser_colon_declarations_local(^chunk_tokens, chunk_tables)
-    checked: parser_chunk_validate_tokens(chunk_tokens, chunk_tables, permit.value.index == 0, permit.value.is_last, true)
+    checked: parser_chunk_validate_tokens(chunk_tokens, chunk_tables, slot.index == 0, slot.is_last, true)
     whole: checked.whole || !colon.clean || parser_bound_size_rows(chunk_tokens, chunk_tables) != 0
     scopes: if whole || checked.fences { [ParserMarkerScope]{} } else { parser_marker_scopes_chunk(chunk_tokens, chunk_tables) }
-    permit.value.prepared.push(ParserChunkPrepared{tokens: chunk_tokens.move(), tables: chunk_tables.move(), source: chunk_source.move(), source_offset: data.source_offset, line_starts: data.line_starts.move(), line_base: data.line_base, colon: colon.move(), marker_scopes: scopes.move(), whole: whole, fences: checked.fences})
-    1
+    ParserChunkPrepared{tokens: chunk_tokens.move(), tables: chunk_tables.move(), source: chunk_source.move(), source_offset: data.source_offset, line_starts: data.line_starts.move(), line_base: data.line_base, colon: colon.move(), marker_scopes: scopes.move(), whole: whole, fences: checked.fences}
 }
 
-parser_prepare_direct_slots: fn(source: [U8], slots: [Shared<ParserChunkSlot>], from: Int) -> Int Err! {
-    if from >= slots.len() - 1 { return parser_prepare_direct_slot(source, slots[from]) }
-    ^prepared: 0
-    task.group parser_prepare_direct_threads {
-        head: task parser_prepare_direct_slot(source, slots[from])
-        prepared = parser_prepare_direct_slots(source, slots, from + 1)!
-        prepared += compiler_threads_joined(head)
+// Prepares the chunks `slots[from..]` from their lexed rows `inputs` (held
+// last first), one task per chunk and the last chunk on this thread, and
+// pushes each chunk's preparation onto `ready`, last chunk first. Each task
+// owns the rows moved into it.
+parser_prepare_direct_slots: fn(source: [U8], slots: [ParserChunkSlot], from: Int, inputs: ^[ParserChunkPrepared], ready: ^[ParserChunkPrepared]) Err! {
+    input: inputs.pop() ?? return
+    if inputs.len() == 0 {
+        ready.push(parser_prepare_direct_slot(source, slots[from], input.move()))
+        return
     }
-    prepared
+    task.group parser_prepare_direct_threads {
+        head: task parser_prepare_direct_slot(source, slots[from], input.move())
+        parser_prepare_direct_slots(source, slots, from + 1, ^inputs, ^ready)!
+        ready.push(compiler_threads_joined(head))
+    }
 }
 
 // One-pass chunk-local scan for `used_import_names`: marks every `TOKEN_IDENT`
@@ -1096,12 +1106,11 @@ parser_chunk_scan_interp_idents: fn(tokens: [Token], tables: TokenTables, indexe
 // Phase 2 worker: applies any cross-chunk `TOKEN_KW_MODULE` insertions, parses
 // the chunk with its compact `TokenTables`, chunk `source` slice, and chunk
 // `line_starts` slice, and runs all chunk-local post-passes on this thread.
-parser_parse_slot_part: fn(marker_scopes: [ParserMarkerScope], source_end: Int, allow_environment_reads: Bool, slot: Shared<ParserChunkSlot>) -> Int {
-    ^permit: slot.guard_edit()
-    data: compiler_threads_taken(^permit.value.prepared)
-    ^chosen: [Int]{}
-    compiler_transfer_rows<Int>(^chosen, ^permit.value.chosen_heads)
-    chunk_tokens: if chosen.len() > 0 { parser_colon_insert_module_heads(data.tokens.move(), chosen) } else { data.tokens.move() }
+// `chosen_by_chunk` (empty without cross-chunk candidates) holds each chunk's
+// chosen module heads.
+parser_parse_slot_part: fn(marker_scopes: [ParserMarkerScope], source_end: Int, allow_environment_reads: Bool, chosen_by_chunk: [[Int]], chunk: Int, input: ^^ParserChunkPrepared) -> ParserChunkOutput {
+    data: input.move()
+    chunk_tokens: if chunk < chosen_by_chunk.len() && chosen_by_chunk[chunk].len() > 0 { parser_colon_insert_module_heads(data.tokens.move(), chosen_by_chunk[chunk]) } else { data.tokens.move() }
     word_ids: parser_word_ids_for(data.tables)
     ^state: JetParserState{tokens: chunk_tokens.move(), tables: [TokenTables]{data.tables.move()}, position: 0, diagnostics: [Diagnostic]{}, source_end: source_end, block_spans: [Span]{}, pending_type_gt: false, pending_type_gt_span: Span{start: source_end, end: source_end}, statement_start: -1, line_starts: data.line_starts.move(), sources: [[U8]]{data.source.move()}, source_offset: data.source_offset, line_base: data.line_base, allow_environment_reads: allow_environment_reads, words: word_ids}
     if marker_scopes.len() > 0 { state.marker_scopes = marker_scopes.copy() }
@@ -1113,21 +1122,24 @@ parser_parse_slot_part: fn(marker_scopes: [ParserMarkerScope], source_end: Int, 
     ^state_sites: [StateMarkerSite]{}
     parser_state_marker_sites(program.items, ^state_sites)
     kept_tables: state.tables.move()
-    permit.value.outputs.push(ParserChunkOutput{program: program.move(), diagnostics: state.diagnostics.move(), block_spans: state.block_spans.move(), else_arms: state.else_arms.move(), block_policy_declarations: state.block_policy_declarations.move(), statement_rules: state.statement_rules.move(), has_scope_member: state.has_scope_member, debug_sites: debug_sites.move(), call_closes: call_closes.move(), import_scan: import_scan.move(), has_reexport: has_reexport, state_marker_sites: state_sites.move(), tables: kept_tables.move()})
-    1
+    ParserChunkOutput{program: program.move(), diagnostics: state.diagnostics.move(), block_spans: state.block_spans.move(), else_arms: state.else_arms.move(), block_policy_declarations: state.block_policy_declarations.move(), statement_rules: state.statement_rules.move(), has_scope_member: state.has_scope_member, debug_sites: debug_sites.move(), call_closes: call_closes.move(), import_scan: import_scan.move(), has_reexport: has_reexport, state_marker_sites: state_sites.move(), tables: kept_tables.move()}
 }
 
-parser_parse_slot_parts: fn(marker_scopes: [ParserMarkerScope], source_end: Int, allow_environment_reads: Bool, slots: [Shared<ParserChunkSlot>], from: Int) -> Int Err! {
-    if from >= slots.len() - 1 {
-        return parser_parse_slot_part(marker_scopes, source_end, allow_environment_reads, slots[from])
+// Parses the prepared chunks `ready` (held last first, chunk `chunk` on top),
+// one task per chunk and the last chunk on this thread, and pushes each
+// chunk's output onto `parsed`, last chunk first. Each task owns the
+// preparation moved into it; the scopes and chosen heads are lent.
+parser_parse_slot_parts: fn(marker_scopes: [ParserMarkerScope], source_end: Int, allow_environment_reads: Bool, chosen_by_chunk: [[Int]], ready: ^[ParserChunkPrepared], chunk: Int, parsed: ^[ParserChunkOutput]) Err! {
+    input: ready.pop() ?? return
+    if ready.len() == 0 {
+        parsed.push(parser_parse_slot_part(marker_scopes, source_end, allow_environment_reads, chosen_by_chunk, chunk, input.move()))
+        return
     }
-    ^parsed: 0
     task.group parser_chunk_threads {
-        head: task parser_parse_slot_part(marker_scopes, source_end, allow_environment_reads, slots[from])
-        parsed = parser_parse_slot_parts(marker_scopes, source_end, allow_environment_reads, slots, from + 1)!
-        parsed += compiler_threads_joined(head)
+        head: task parser_parse_slot_part(marker_scopes, source_end, allow_environment_reads, chosen_by_chunk, chunk, input.move())
+        parser_parse_slot_parts(marker_scopes, source_end, allow_environment_reads, chosen_by_chunk, ^ready, chunk + 1, ^parsed)!
+        parsed.push(compiler_threads_joined(head))
     }
-    parsed
 }
 
 // Reduces `used_import_names` across chunk summaries in O(candidates * chunks).
@@ -1183,22 +1195,24 @@ parser_reduce_used_import_names: fn(imports: [ImportDecl], items: [Item], output
 
 // Runs Sync Barrier 1 (whole/fence check, cross-chunk ColonDeclarations fixed
 // point, marker scopes merge), Phase 2 (parallel parse + local post-passes),
-// and compact join over already-prepared `slots`. The joined program takes
-// `fenced_statements`; an outcome that isn't `ok` hands them back in its
-// result's program for the caller's one-thread parse.
-parser_finish_prepared_slots: fn(slots: [Shared<ParserChunkSlot>], source: [U8], source_end: Int, allow_environment_reads: Bool, lexer_diagnostics: [Diagnostic], fenced_input: ^^[FencedStatement]) -> ParserChunksOutcome Err! {
+// and compact join over the chunks' preparations `ready_input` (held last
+// first). The joined program takes `fenced_statements`; an outcome that
+// isn't `ok` hands them back in its result's program for the caller's
+// one-thread parse.
+parser_finish_prepared_slots: fn(ready_input: ^^[ParserChunkPrepared], source: [U8], source_end: Int, allow_environment_reads: Bool, lexer_diagnostics: [Diagnostic], fenced_input: ^^[FencedStatement]) -> ParserChunksOutcome Err! {
+    ^ready: ready_input.move()
     fenced_statements: fenced_input.move()
-    chunk_count: slots.len()
+    chunk_count: ready.len()
     ^whole: false
     ^fences: false
     ^any_candidates: false
     ^marker_scopes: [ParserMarkerScope]{}
     loop chunk in 0..<chunk_count {
-        ^permit: slots[chunk].guard_edit()
-        if permit.value.prepared[0].whole { whole = true }
-        if permit.value.prepared[0].fences { fences = true }
-        if permit.value.prepared[0].colon.candidates.len() > 0 { any_candidates = true }
-        compiler_transfer_rows<ParserMarkerScope>(^marker_scopes, ^permit.value.prepared[0].marker_scopes)
+        at: chunk_count - 1 - chunk
+        if ready[at].whole { whole = true }
+        if ready[at].fences { fences = true }
+        if ready[at].colon.candidates.len() > 0 { any_candidates = true }
+        compiler_transfer_rows<ParserMarkerScope>(^marker_scopes, ^ready[at].marker_scopes)
     }
     if fences || whole {
         return ParserChunksOutcome{ok: false, fences: fences, result: parser_chunks_unjoined(fenced_statements.move())}
@@ -1209,13 +1223,13 @@ parser_finish_prepared_slots: fn(slots: [Shared<ParserChunkSlot>], source: [U8],
             if marker_scopes[at].end < 0 { marker_scopes[at].end = file_end }
         }
     }
+    ^chosen_by_chunk: [[Int]]{}
     if any_candidates {
         ^named_candidates: [ParserColonNamedCandidate]{}
         ^declared_modules: [String]{}
         ^declared_others: [String]{}
         loop chunk in 0..<chunk_count {
-            reads: slots[chunk].guard_read()
-            data: reads.value.prepared[0]
+            data: ready[chunk_count - 1 - chunk]
             names: data.tables.names
             loop id in data.colon.declared_modules {
                 declared_modules.push(name_text(names, Name{id: U32{id}}))
@@ -1227,15 +1241,12 @@ parser_finish_prepared_slots: fn(slots: [Shared<ParserChunkSlot>], source: [U8],
                 named_candidates.push(ParserColonNamedCandidate{chunk: chunk, head: cand.head, name: name_text(names, Name{id: U32{cand.name}}), target: name_text(names, Name{id: U32{cand.target}}), typed: cand.typed, snake: cand.snake})
             }
         }
-        ^chosen_by_chunk: parser_colon_resolve_named_instances(chunk_count, named_candidates, declared_modules, declared_others)
-        loop chunk in 0..<chunk_count {
-            if chosen_by_chunk[chunk].len() > 0 {
-                ^permit: slots[chunk].guard_edit()
-                compiler_transfer_rows<Int>(^permit.value.chosen_heads, ^chosen_by_chunk[chunk])
-            }
-        }
+        chosen_by_chunk = parser_colon_resolve_named_instances(chunk_count, named_candidates, declared_modules, declared_others)
     }
-    ^_: parser_parse_slot_parts(marker_scopes, source_end, allow_environment_reads, slots, 0)!
+    // The chunks' outputs, held last first: a pop hands chunk 0 first.
+    ^parsed: [ParserChunkOutput]{}
+    parsed.try_reserve(chunk_count) !! ()
+    parser_parse_slot_parts(marker_scopes, source_end, allow_environment_reads, chosen_by_chunk, ^ready, 0, ^parsed)!
     ^outputs: [ParserChunkOutput]{}
     outputs.try_reserve(chunk_count) !! ()
     ^failed: false
@@ -1246,9 +1257,8 @@ parser_finish_prepared_slots: fn(slots: [Shared<ParserChunkSlot>], source: [U8],
     ^total_debug: 0
     ^file_cap: ModuleCap?{None}
     ^any_reexport: false
-    loop slot in slots {
-        permit: slot.guard_edit()
-        ^output: compiler_threads_taken(^permit.value.outputs)
+    loop parsed.len() > 0 {
+        ^output: compiler_threads_taken(^parsed)
         loop diagnostic in output.diagnostics {
             if diagnostic.severity == DIAGNOSTIC_ERROR { failed = true }
         }
@@ -1339,15 +1349,17 @@ parser_parse_chunked: fn(input: ^^ParserFenceExpansion, bounds: [Int], lexer_dia
     owned_tables: tables.move()
     byte_bounds: parser_chunk_byte_bounds(tokens, bounds, source)
     chunk_count: bounds.len() - 1
-    ^slots: [Shared<ParserChunkSlot>]{}
+    ^slots: [ParserChunkSlot]{}
     slots.try_reserve(chunk_count) !! ()
     loop chunk in 0..<chunk_count {
         line_lo: if line_starts.len() > 0 { parser_line_starts_lower_bound(line_starts, byte_bounds[chunk]) } else { 0 }
         line_hi: if line_starts.len() > 0 { if chunk + 1 == chunk_count { line_starts.len() } else { parser_line_starts_lower_bound(line_starts, byte_bounds[chunk + 1]) } } else { 0 }
-        slots.push(Shared{ParserChunkSlot{index: chunk, is_last: chunk + 1 == chunk_count, tok_start: bounds[chunk], tok_end: bounds[chunk + 1], byte_start: byte_bounds[chunk], byte_end: byte_bounds[chunk + 1], line_idx_start: line_lo, line_idx_end: line_hi, needs_colon: false, prepared: [ParserChunkPrepared]{}, chosen_heads: [Int]{}, outputs: [ParserChunkOutput]{}}})
+        slots.push(ParserChunkSlot{index: chunk, is_last: chunk + 1 == chunk_count, tok_start: bounds[chunk], tok_end: bounds[chunk + 1], byte_start: byte_bounds[chunk], byte_end: byte_bounds[chunk + 1], line_idx_start: line_lo, line_idx_end: line_hi, needs_colon: false})
     }
-    ^_: parser_prepare_sliced_slots(tokens, owned_tables, source, line_starts, false, slots, 0)!
-    outcome: parser_finish_prepared_slots(slots, source, source_end, allow_environment_reads, lexer_diagnostics, prepared.fenced_statements.move())!
+    ^ready: [ParserChunkPrepared]{}
+    ready.try_reserve(chunk_count) !! ()
+    parser_prepare_sliced_slots(tokens, owned_tables, source, line_starts, false, slots, 0, ^ready)!
+    outcome: parser_finish_prepared_slots(ready.move(), source, source_end, allow_environment_reads, lexer_diagnostics, prepared.fenced_statements.move())!
     if outcome.ok { return outcome.result.move() }
     // Recovery after an error skips to the next plausible item, which can
     // lie past the chunk's end: the one-thread parse owns every diagnostic.
