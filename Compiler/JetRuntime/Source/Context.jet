@@ -497,23 +497,32 @@ context_dir_normalize: fn(bytes: I64, length: I64) -> I64 {
 }
 
 // Resolve `raw` (borrowed String) against the current task's working directory
-// (or OS getcwd) into a normalized absolute owned String.
-context_dir_resolve_owned: fn(raw: I64) -> I64 {
+// (or OS getcwd) into a normalized absolute String value at `out`, which is
+// neither `raw` nor the current directory's value.
+context_dir_resolve_into: fn(out: I64, raw: I64) {
     len: rt_text_len(raw)
     data_value: rt_text_data(raw)
-    if (len > I64{0} && rt_text_byte(data_value) == I64{47}) { return context_dir_normalize(data_value, len) }
+    if (len > I64{0} && rt_text_byte(data_value) == I64{47}) {
+        rt_text_settle(out, context_dir_normalize(data_value, len))
+        return
+    }
     cur: context_dir_current()
-    base: if (cur != I64{0}) { rt_text_clone(cur) } else { context_os_getcwd() }
-    if (base == I64{0}) { return rt_text_clone(raw) }
-    if (len == I64{0}) { return base }
+    os: if (cur == I64{0}) { context_os_getcwd() } else { I64{0} }
+    if (cur == I64{0} && os == I64{0}) {
+        jet_rt_string_clone_into(out, raw)
+        return
+    }
+    if (len == I64{0}) {
+        if (cur != I64{0}) { jet_rt_string_clone_into(out, cur) } else { rt_text_settle(out, os) }
+        return
+    }
     joined: jet_rt_string_builder_new()
-    jet_rt_string_builder_push(joined, base)
+    jet_rt_string_builder_push(joined, if (cur != I64{0}) { cur } else { os })
     jet_rt_string_builder_push(joined, rt_static_text("/"))
     jet_rt_string_builder_push(joined, raw)
-    jet_rt_string_drop(base)
-    normalized: context_dir_normalize(rt_text_data(joined), rt_text_len(joined))
+    if (os != I64{0}) { jet_rt_string_drop(os) }
+    rt_text_settle(out, context_dir_normalize(rt_text_data(joined), rt_text_len(joined)))
     jet_rt_string_drop(joined)
-    normalized
 }
 
 // The innermost task-context working directory String (borrowed: the address
@@ -534,14 +543,14 @@ context_dir_current: fn() -> I64 {
     I64{0}
 }
 
-// Install `resolved` (owned String, ownership transferred) as this task's
-// imperative working directory without calling OS chdir(2).
+// Move the String value at `resolved` into this task's imperative working
+// directory without calling OS chdir(2); `resolved` is left moved-from.
 context_dir_set_imperative: fn(resolved: I64) {
     head_slot: wrapping(context_current() + CONTEXT_VALUES)
     head: sync_load(head_slot)
     if (head != I64{0} && sync_load(wrapping(head + CONTEXT_NODE_KEY)) == (CONTEXT_DIR_KEY | CONTEXT_IMPERATIVE_FLAG) && sync_load(head) == I64{1}) {
         jet_rt_string_drop(wrapping(head + I64{40}))
-        rt_text_settle(wrapping(head + I64{40}), resolved)
+        rt_text_move_words(wrapping(head + I64{40}), resolved)
         return
     }
     node: jet_rt_alloc(CONTEXT_DIR_NODE_BYTES, I64{8})
@@ -550,7 +559,7 @@ context_dir_set_imperative: fn(resolved: I64) {
     sync_store(wrapping(node + CONTEXT_NODE_RELEASE), I64{0})
     sync_store(wrapping(node + CONTEXT_NODE_KEY), CONTEXT_DIR_KEY | CONTEXT_IMPERATIVE_FLAG)
     sync_store(wrapping(node + CONTEXT_NODE_NEXT), head)
-    rt_text_settle(wrapping(node + I64{40}), resolved)
+    rt_text_move_words(wrapping(node + I64{40}), resolved)
     sync_store(head_slot, node)
 }
 
@@ -559,13 +568,17 @@ context_env_is_tombstone: fn(val: I64) -> Bool {
     rt_text_len(val) == I64{1} && rt_text_byte(rt_text_data(val)) == I64{0}
 }
 
-// Fresh 1-byte "\0" String marking an unset environment variable.
-context_env_tombstone: fn() -> I64 {
-    buf: jet_rt_alloc(I64{1}, I64{1})
-    rt_text_put(buf, I64{0})
-    text: rt_text_copy(buf, I64{1})
-    jet_rt_free(buf, I64{1}, I64{1})
-    text
+// The 1-byte "\0" unset tombstone, as an inline String value at `out`.
+context_env_tombstone_into: fn(out: I64) {
+    rt_text_store(out, I64{0})
+    rt_text_store(wrapping(out + I64{8}), I64{0})
+    rt_text_store(wrapping(out + I64{16}), RT_TEXT_VALUE_INLINE | (I64{1} << I64{56}))
+}
+
+// An overlay row's value at `out`: a clone of the borrowed `value`, or the
+// unset tombstone for 0.
+context_env_value_into: fn(out: I64, value: I64) {
+    if (value == I64{0}) { context_env_tombstone_into(out) } else { jet_rt_string_clone_into(out, value) }
 }
 
 // Validate every entry of a `#Context(env: ...)` node before linking it.
@@ -625,7 +638,6 @@ context_env_lookup: fn(bytes: I64, length: I64) -> I64 {
 context_env_set_imperative: fn(key: I64, value: I64) {
     head_slot: wrapping(context_current() + CONTEXT_VALUES)
     head: sync_load(head_slot)
-    stored_val: if (value == I64{0}) { context_env_tombstone() } else { rt_text_clone(value) }
     if (head != I64{0} && sync_load(wrapping(head + CONTEXT_NODE_KEY)) == (CONTEXT_ENV_KEY | CONTEXT_IMPERATIVE_FLAG) && sync_load(head) == I64{1}) {
         len: sync_load(wrapping(head + I64{40}))
         cap: sync_load(wrapping(head + I64{48}))
@@ -634,8 +646,12 @@ context_env_set_imperative: fn(key: I64, value: I64) {
         loop i < len {
             row: wrapping(data + i * CONTEXT_ENV_ROW)
             if jet_rt_string_eq(row, key) {
-                jet_rt_string_drop(wrapping(row + CONTEXT_ENV_ROW_VALUE))
-                rt_text_settle(wrapping(row + CONTEXT_ENV_ROW_VALUE), stored_val)
+                slot: wrapping(row + CONTEXT_ENV_ROW_VALUE)
+                // Setting a row to its own value (a lookup's borrow) changes nothing.
+                if (value != slot) {
+                    jet_rt_string_drop(slot)
+                    context_env_value_into(slot, value)
+                }
                 return
             }
             i += I64{1}
@@ -653,13 +669,13 @@ context_env_set_imperative: fn(key: I64, value: I64) {
         }
         row: wrapping(data + len * CONTEXT_ENV_ROW)
         jet_rt_string_clone_into(row, key)
-        rt_text_settle(wrapping(row + CONTEXT_ENV_ROW_VALUE), stored_val)
+        context_env_value_into(wrapping(row + CONTEXT_ENV_ROW_VALUE), value)
         sync_store(wrapping(head + I64{40}), len + I64{1})
         return
     }
     data_value: jet_rt_alloc(I64{4} * CONTEXT_ENV_ROW, I64{8})
     jet_rt_string_clone_into(data_value, key)
-    rt_text_settle(wrapping(data_value + CONTEXT_ENV_ROW_VALUE), stored_val)
+    context_env_value_into(wrapping(data_value + CONTEXT_ENV_ROW_VALUE), value)
     node: jet_rt_alloc(I64{64}, I64{8})
     sync_store(node, I64{1})
     sync_store(wrapping(node + I64{8}), I64{0})
@@ -1069,9 +1085,11 @@ context_frame_push_text: fn(target: I64) {
     key: sync_load(wrapping(node + CONTEXT_NODE_KEY))
     if (key == CONTEXT_DIR_KEY) {
         raw: wrapping(node + I64{40})
-        resolved: context_dir_resolve_owned(raw)
+        resolved: jet_rt_alloc(I64{24}, I64{8})
+        context_dir_resolve_into(resolved, raw)
         jet_rt_string_drop(raw)
-        rt_text_settle(raw, resolved)
+        rt_text_move_words(raw, resolved)
+        jet_rt_free(resolved, I64{24}, I64{8})
     } else if (key == CONTEXT_ENV_KEY) { context_env_validate_node(node) }
     head: wrapping(context_current() + CONTEXT_VALUES)
     sync_store(wrapping(node + CONTEXT_NODE_NEXT), sync_load(head))
@@ -1281,7 +1299,7 @@ context_on_stop_run: fn(kind: I64, a: I64, b: I64, c: I64, d: I64) {
     sync_store(head, sync_load(wrapping(node + CONTEXT_NODE_NEXT)))
     handler: sync_load(wrapping(node + I64{40}))
     stop: jet_rt_alloc(I64{32}, I64{8})
-    rt_text_settle(stop, context_on_stop_message(kind, a, b, c, d))
+    context_on_stop_message_into(stop, kind, a, b, c, d)
     sync_store(wrapping(stop + I64{24}), context_on_stop_kind(kind, a))
     coll_call2_unit(sync_load(wrapping(handler + I64{8})), handler, stop)
     sync_store(head, saved)
@@ -1300,37 +1318,38 @@ context_on_stop_kind: fn(kind: I64, a: I64) -> I64 {
     I64{1}
 }
 
-// The message the stop reports, as an owned String built from trap_stop's
-// words (Trap.jet): 1 a message's bytes and length; 2 a shift's count, count
-// signedness, width and direction; 3 a list's length and the index; 4 a
-// require stop's kind, message and an assert_eq's two sides; 5 a `#Todo`'s
-// file, line and expected type.
-context_on_stop_message: fn(kind: I64, a: I64, b: I64, c: I64, d: I64) -> I64 {
-    if (kind == I64{2}) { return trap_shift_reason(d, a, b, c) }
-    if (kind == I64{3}) { return trap_list_bounds_reason(a, b) }
-    if (kind == I64{4}) {
-        if (a != I64{1}) {
-            if (b == I64{0}) { return rt_text_copy(I64{0}, I64{0}) }
-            return rt_text_clone(b)
+// The message the stop reports, as a String value at `out` built from
+// trap_stop's words (Trap.jet): 1 a message's bytes and length; 2 a shift's
+// count, count signedness, width and direction; 3 a list's length and the
+// index; 4 a require stop's kind, message and an assert_eq's two sides; 5 a
+// `#Todo`'s file, line and expected type.
+context_on_stop_message_into: fn(out: I64, kind: I64, a: I64, b: I64, c: I64, d: I64) {
+    if {
+        (kind == I64{2}) -> { rt_text_settle(out, trap_shift_reason(d, a, b, c)) }
+        (kind == I64{3}) -> { rt_text_settle(out, trap_list_bounds_reason(a, b)) }
+        (kind == I64{4} && a != I64{1}) -> {
+            if (b == I64{0}) { rt_text_put_inline(out, I64{0}, I64{0}) } else { jet_rt_string_clone_into(out, b) }
         }
-        message: jet_rt_string_builder_new()
-        trap_build_msg_expected(message)
-        jet_rt_string_builder_push(message, d)
-        trap_build_msg_got(message)
-        jet_rt_string_builder_push(message, c)
-        return message
+        (kind == I64{4}) -> {
+            message: jet_rt_string_builder_new()
+            trap_build_msg_expected(message)
+            jet_rt_string_builder_push(message, d)
+            trap_build_msg_got(message)
+            jet_rt_string_builder_push(message, c)
+            rt_text_settle(out, message)
+        }
+        (kind == I64{5}) -> {
+            message: jet_rt_string_builder_new()
+            trap_build_msg_todo(message)
+            jet_rt_string_builder_push(message, a)
+            rt_text_push_word(message, I64{58}, I64{1})
+            rt_text_push_number(message, trap_line(b))
+            trap_build_msg_todo_expected(message)
+            jet_rt_string_builder_push(message, c)
+            rt_text_settle(out, message)
+        }
+        else -> { rt_text_copy_into(out, a, b) }
     }
-    if (kind == I64{5}) {
-        message: jet_rt_string_builder_new()
-        trap_build_msg_todo(message)
-        jet_rt_string_builder_push(message, a)
-        rt_text_push_word(message, I64{58}, I64{1})
-        rt_text_push_number(message, trap_line(b))
-        trap_build_msg_todo_expected(message)
-        jet_rt_string_builder_push(message, c)
-        return message
-    }
-    rt_text_copy(a, b)
 }
 
 // Points TCB@48 at record and returns the pointer it replaced. The cache

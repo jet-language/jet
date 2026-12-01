@@ -9,7 +9,9 @@
 // ioprio232, the ioprio_set value (class << 13 | level) or 0; has_scope240/
 // scope_procs248, the memory_scope's cgroup.procs descriptor the child
 // writes "0" to (borrowed: the caller closes it).
-// E4 texts and List24 [len,cap,data] headers are owned. Directory rows24:
+// Launch reads cwd16 as a borrowed String (value or handle); the raw carrier
+// (jet_process_spec_take/clone/drop_raw) owns cwd16 and policy200 as 24-byte
+// String value boxes. List24 [len,cap,data] headers are owned. Directory rows24:
 // retained FD72@0, target child fd@8, as_cwd@16. Terminal24: cols,rows,mode.
 // Optional absent children are zero; source prepares/validates all policy.
 // Launch borrows ExecCandidates32: count@0, NUL candidate column@8,
@@ -72,6 +74,21 @@ spawn_dirs_clone: fn(list: I64) -> I64 {
     out
 }
 
+// An owned 24-byte box holding a String value cloned from the text at `text`
+// (a value or handle), or 0 for 0: the raw row's cwd16 and policy200.
+spawn_text_box_clone: fn(text: I64) -> I64 {
+    if (text == I64{0}) { return I64{0} }
+    box: jet_rt_alloc(I64{24}, I64{8})
+    jet_rt_string_clone_into(box, text)
+    box
+}
+
+spawn_text_box_drop: fn(box: I64) {
+    if (box == I64{0}) { return }
+    jet_rt_string_drop(box)
+    jet_rt_free(box, I64{24}, I64{8})
+}
+
 // Consumes only the owned child pointers in the source-built mechanical row;
 // the caller retains its SPAWN_SPEC_BYTES packing storage. This is not jet.runtime.process.spec_fields.
 SPAWN_SPEC_BYTES: I64{256}
@@ -86,7 +103,7 @@ SPAWN_SPEC_BYTES: I64{256}
     out: jet_rt_alloc(SPAWN_SPEC_BYTES, I64{8})
     rt_text_bytes_copy(out, spec, SPAWN_SPEC_BYTES)
     fd_put(out, I64{0}, spawn_text_list_clone(fd_word(spec, I64{0})))
-    fd_put(out, I64{16}, if (fd_word(spec, I64{16}) == I64{0}) { I64{0} } else { rt_text_clone(fd_word(spec, I64{16})) })
+    fd_put(out, I64{16}, spawn_text_box_clone(fd_word(spec, I64{16})))
     fd_put(out, I64{32}, spawn_text_list_clone(fd_word(spec, I64{32})))
     fd_put(out, I64{40}, spawn_text_list_clone(fd_word(spec, I64{40})))
     fd_put(out, I64{48}, spawn_text_list_clone(fd_word(spec, I64{48})))
@@ -96,7 +113,7 @@ SPAWN_SPEC_BYTES: I64{256}
         rt_text_bytes_copy(copied, terminal, I64{24})
         fd_put(out, I64{184}, copied)
     }
-    fd_put(out, I64{200}, if (fd_word(spec, I64{200}) == I64{0}) { I64{0} } else { rt_text_clone(fd_word(spec, I64{200})) })
+    fd_put(out, I64{200}, spawn_text_box_clone(fd_word(spec, I64{200})))
     fd_put(out, I64{208}, spawn_dirs_clone(fd_word(spec, I64{208})))
     affinity: fd_word(spec, I64{224})
     if (affinity != I64{0}) {
@@ -112,13 +129,13 @@ SPAWN_SPEC_BYTES: I64{256}
         return
     }
     spawn_text_list_drop(fd_word(spec, I64{0}))
-    jet_rt_string_drop(fd_word(spec, I64{16}))
+    spawn_text_box_drop(fd_word(spec, I64{16}))
     spawn_text_list_drop(fd_word(spec, I64{32}))
     spawn_text_list_drop(fd_word(spec, I64{40}))
     spawn_text_list_drop(fd_word(spec, I64{48}))
     terminal: fd_word(spec, I64{184})
     if (terminal != I64{0}) { jet_rt_free(terminal, I64{24}, I64{8}) }
-    jet_rt_string_drop(fd_word(spec, I64{200}))
+    spawn_text_box_drop(fd_word(spec, I64{200}))
     dirs: fd_word(spec, I64{208})
     if (dirs != I64{0}) {
         ^at: I64{0}
