@@ -1093,8 +1093,14 @@ return, field, or argument type; `Val(value)` uses that type to check its
 payload, or infers the optional type from its payload when no type is expected.
 `None` is not legal for a non-optional `T`. Generic
 arguments use `Type<Args>`. Fresh hidden-state construction uses `Type.new(…)`.
-Expected-type elaboration permits `.new(…)` when a binding, return, field, or
-call argument determines exactly one receiver. Generic receiver arguments may
+A leading-dot call `.name(…)` calls the static method `name` of the type a
+binding, return, field, or call argument expects, when that type determines
+exactly one receiver; no method name is special, so `.new(…)` and
+`.origin()` follow one rule. A `T?` slot looks on `T`, one level deep. The
+call's value is checked against the slot like any call, and with no known
+receiver the call is **E0356**, whose fix writes `Type.name(…)` (see
+[Examples/Types/InferredStaticCall.jet](../../Examples/Types/InferredStaticCall.jet)).
+Generic receiver arguments may
 also be omitted from `Type.new(…)` when constructor inputs and expected type
 force one answer; otherwise write `Type<Args>.new(…)` (S27, S29–S33,
 D-SHAPE3a, D-SHAPE-OPAQUE-INFER1).
@@ -1122,11 +1128,10 @@ impl Circle {
 }
 ```
 
-A static `new` is the type's constructor, wherever it is declared: in the
-body, an inherent `impl`, or as `Type.new: fn`. `Type.new(…)` gives a `Type`,
-so the result of `new` is the owner type or one of its states (`Gate.Closed`),
-and may sit behind `?` or a failure contract (`Type?`, `Type E!`). Any other
-result is **E0181**. A struct with no fields whose body declares only static
+A static method named `new` is an ordinary static method: like any other, it
+may return any type (see
+[Examples/Types/StaticNew.jet](../../Examples/Types/StaticNew.jet)). A struct
+with no fields whose body declares only static
 functions, none of which takes or returns the struct, is the warning
 **L0309** unless the struct has states, derives or an impl anywhere. No value
 of such a struct carries anything, so the fix is a `name: module { … }`

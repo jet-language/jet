@@ -22,7 +22,7 @@ Run a lesson from the repository root, for example `jet run Examples/Types/<Less
 - [Enums](Enums.jet) — Enums and exhaustive when.
 - [FloatToF32](FloatToF32.jet) — `F32{x}` narrows a Float to the nearest F32 and stops when `x` is out of F32's range; `F32.from_float(x)` reports that case as an Err instead.
 - [InBodyMarkers](InBodyMarkers.jet) — A declaration's markers may be written as lines inside its body: `#X: value` is the same marker as `#X(value)` above the declaration.
-- [InferredNew](InferredNew.jet) — Fresh hidden-state construction may omit its receiver when the surrounding expected type selects exactly one type.
+- [InferredStaticCall](InferredStaticCall.jet) — A leading-dot call `.name(...)` calls a static method of the type its slot expects, whatever the method's name. A `T?` slot looks on `T`.
 - [ListElementInference](ListElementInference.jet) — List elements infer one type from a named head or annotation.
 - [MultiHeadFunctions](MultiHeadFunctions.jet) — Ordered enum-shaped heads fold into one table.
 - [NestedEnumGroups](NestedEnumGroups.jet)
@@ -37,6 +37,7 @@ Run a lesson from the repository root, for example `jet run Examples/Types/<Less
 - [SelfReturn](SelfReturn.jet) — `Self` in a method signature names the impl's type: a static `-> Self` method returns that type, so methods chain on its result.
 - [StateLists](StateLists.jet) — State lists: a type lists its states and the moves between them once, in a `state { }` block, and each method's types name the move it makes.
 - [StateMachine](StateMachine.jet) — State machines: struct and enum `state { }` transition graphs with state groups, state-typed parameters and results, and exhaustive dispatch.
+- [StaticNew](StaticNew.jet) — A static method named `new` is an ordinary static method. Most `new`s make their own type, but like any static method one may return another type.
 - [Structs](Structs.jet)
 - [TypeAlias](TypeAlias.jet) — Transparent generic type aliases shorten fallible signatures.
 - [TypedLiteralForms](TypedLiteralForms.jet) — Universal typed-literal Type{ body } form.

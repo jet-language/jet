@@ -438,11 +438,18 @@ sema_call_try_ambient_prelude: fn(call: Call, expected: Type?, program: SemaProg
             if sema_call_value_type_args_refused(call, ^check.diagnostics) {
                 return SemaDirectSpecialCheck{handled: true, value: None}
             }
-            // A math type Core's source declares builds through its own `new`.
+            // A math type Core's source declares builds through its own
+            // `new`, which must give that type: `Vec3(…)` reads as a `Vec3`.
             graph: program.registration_graph
             if sema_type_source_owns_nominal(graph, call.name, sema_scope_caller_row(environment, graph)) {
                 invocation: Expr.MethodCall{receiver: Expr.Ident{name: call.name, span: call.name_span, id: AST_NODE_GENERATED}, method: "new", method_span: call.name_span, owner_type_args: [Type]{}, type_args: [Type]{}, args: call.args, id: AST_NODE_GENERATED}
-                return SemaDirectSpecialCheck{handled: true, value: sema_check_expression(invocation, expected, program, environment, ^check)}
+                built: sema_check_expression(invocation, expected, program, environment, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+                owner: Type.Named{name: call.name}
+                if sema_call_type_assignable(owner, built.ty, program, environment, check) != .Val(true) {
+                    check.diagnostics.push(sema_type_mismatch(owner, built.ty, call.name_span, program))
+                    return SemaDirectSpecialCheck{handled: true, value: None}
+                }
+                return SemaDirectSpecialCheck{handled: true, value: Val(built)}
             }
             components: [loop _ in 0..<sema_call_math_arity(call.name) { sema_call_math_scalar_type(call.name) }]
             sema_call_check_value_constructor(call, call.name, components, true, expected, program, environment, ^check)

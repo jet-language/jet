@@ -2637,40 +2637,6 @@ sema_checked_validate_static_only: fn(graph: SemaRegistrationGraph, nominal: Sem
     diagnostics.push(sema_lint("L0309", definition.name_span, row.what.replace("{{name}}", leaf), row.why.replace("{{name}}", leaf), row.fix.replace("{{name}}", leaf)))
 }
 
-// E0181: a type's static `new`, in its body, an inherent impl or a
-// `Type.new: fn`, is the type's constructor, so a call `Type.new(…)` gives a
-// `Type`: its result, behind any `?` or failure contract, is the owner or one
-// of its states.
-sema_checked_validate_constructor: fn(owner: String, leaf: String, methods: [Func], diagnostics: ^[Diagnostic]) {
-    loop method in methods {
-        if method.name != "new" || method.compiler_generated || sema_owned_has_self(method) { skip }
-        result: method.return_type ?? Type.Named{name: "Unit"}
-        if sema_checked_constructor_result(result, owner, leaf) { skip }
-        row: sema_diagnostic_row("E0181")
-        what: row.what.replace("{{type}}", leaf).replace("{{result}}", type_name(result))
-        diagnostics.push(sema_error("E0181", method.return_type_span ?? method.name_span, what, row.why.replace("{{type}}", leaf), row.fix.replace("{{type}}", leaf)))
-    }
-}
-
-// Whether `ty`, behind any `?` or failure contract, names the type `owner`
-// (written `leaf`, which an impl head may write as a module path): the type
-// itself, a module path ending in it, or one of its states (`Gate.Closed`).
-sema_checked_constructor_result: fn(ty: Type, owner: String, leaf: String) -> Bool {
-    if ty == {
-        .Option(inner) -> sema_checked_constructor_result(inner, owner, leaf)
-        .Result(ok, _) -> sema_checked_constructor_result(ok, owner, leaf)
-        .Named(_) | .Apply(_, _) | .Never -> {
-            name: type_written_head(ty)
-            if name == owner || name == leaf || leaf.ends_with(".{name}") { return true }
-            loop part in name.split(".") {
-                if part == leaf { return true }
-            }
-            false
-        }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-    }
-}
-
 // The largest power of two at or below `alignment`, at least 1 and, outside
 // target mode, at most the portable baseline.
 sema_checked_usable_alignment: fn(alignment: Int, target_mode: Bool) -> Int {
@@ -3325,7 +3291,6 @@ sema_checked_type_def: fn(graph: SemaRegistrationGraph, boxed: [U32:[String]], m
             sema_receipt_validate_declaration(value, ^diagnostics)
             if !nominal.compiler_owned {
                 sema_checked_validate_static_only(graph, nominal, value, leaf, ^diagnostics)
-                sema_checked_validate_constructor(name, leaf, value.methods, ^diagnostics)
             }
             fields: sema_checked_struct_fields(graph, module_row, value, generic_params, ^diagnostics)
             kind = Val(TTypeDefKind.Struct{fields: fields, methods: sema_checked_nominal_methods(graph, definition, nominal.methods)})
@@ -3338,9 +3303,6 @@ sema_checked_type_def: fn(graph: SemaRegistrationGraph, boxed: [U32:[String]], m
             must_use = value.is_must_use
             serde = sema_checked_serde_attributes(value.serde_markers, value.type_markers)
             ownership = sema_checked_ownership(single_use)
-            if !nominal.compiler_owned {
-                sema_checked_validate_constructor(name, leaf, value.methods, ^diagnostics)
-            }
             c_layout_tag = jet_target_layout_enum_c_tag(value)
             if c_layout_tag != None {
                 if value.fields.len() > 0 {
@@ -4814,9 +4776,6 @@ sema_checked_declaration_facts: fn(graph: SemaRegistrationGraph, module_index: I
     sema_checked_impl_coherence(graph, module_row, ^diagnostics)
     loop implementation in module_row.impls {
         sema_checked_validate_impl(graph, module_row, implementation, ^diagnostics)
-        if implementation.trait_name == None && !implementation.declaration.is_generated_serde {
-            sema_checked_validate_constructor(implementation.target_type_name, implementation.declaration.type_name, implementation.declaration.methods, ^diagnostics)
-        }
         impl_constants: sema_trait_constants_check_impl(graph, module_row.module_identity, implementation.declaration.trait_name, implementation.declaration.type_name, implementation.declaration.constants, implementation.declaration.type_span, ^diagnostics)
         impls.push(sema_checked_impl_row(graph, module_row, implementation, impl_constants))
     }
