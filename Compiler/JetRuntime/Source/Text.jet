@@ -369,9 +369,9 @@ rt_text_lend: fn(value: I64) -> RtTextLent {
     RtTextLent{handle: rt_text_hold(value), boxed: true}
 }
 
-// A fresh owner (a handle) of the text `value` names: rt_text_clone of
-// a value. An owned value or view covering its owner's whole text is that
-// owner, retained; a wider text a slice of the owner's root; short bytes a
+// A fresh owner (a handle) of the text the String value `value` names. An
+// owned value or view covering its owner's whole text is that owner,
+// retained; a wider text a slice of the owner's root; short bytes a
 // copy (rt_text_slice).
 rt_text_hold: fn(value: I64) -> I64 { rt_text_slice(value, I64{0}, rt_text_len(value)) }
 
@@ -394,10 +394,10 @@ rt_text_lent_done: fn(out: I64, value: I64, lent: RtTextLent, result: I64) -> Bo
 // view becomes owned (its owner retained), inline bytes and a static text
 // copy as they are. A holder rule R refuses (rt_text_shares: a short range
 // of a large buffer, a reserved buffer's text) copies its bytes. A handle
-// `src` is held first (rt_text_clone).
+// `src` is retained first (rt_text_owner_retain).
 #Export(c) jet_rt_string_clone_into: fn(out: I64, value: I64) {
     if !rt_text_is_value(value) {
-        rt_text_settle(out, rt_text_clone(value))
+        rt_text_settle(out, rt_text_owner_retain(value))
         return
     }
     tag: rt_text_tag(value)
@@ -746,7 +746,7 @@ rt_text_slice: fn(value: I64, start: I64, end: I64) -> I64 {
     }
     if (len <= RT_TEXT_INLINE || !shares) { return rt_text_copy(data_value, len) }
     if (cap != I64{0} && cap != RT_TEXT_VALUE_VIEW && alloc_user_used()) { return rt_text_copy(data_value, len) }
-    if (!rt_text_tag_owner(cap) && start == I64{0} && len == rt_text_len(value)) { return rt_text_clone(value) }
+    if (!rt_text_tag_owner(cap) && start == I64{0} && len == rt_text_len(value)) { return rt_text_owner_retain(value) }
     block: jet_rt_alloc_8(RT_TEXT_BLOCK)
     if (block == I64{0}) { return I64{0} }
     rc_init(block)
@@ -1086,28 +1086,28 @@ rt_text_lossy_into: fn(out: I64, ptr: I64, len: I64) {
 
 #Export(c) jet_rt_string_byte_len: fn(value: I64) -> I64 { rt_text_len(value) }
 
-// One load of the cap word tells the kinds apart: a heap text (cap at least
+// One more owner of the owner handle `handle`, which it returns: one load of
+// the cap word tells the kinds apart. A heap text (cap at least
 // RT_TEXT_INLINE) or a slice (RT_TEXT_SLICE) is retained, and a static one
-// (cap 0) is its own clone. A layout A value is held the same way
-// (rt_text_hold): its result is a handle, never the value's own address.
-rt_text_clone: fn(value: I64) -> I64 {
-    cap: rt_text_tag(value)
+// (cap 0) is its own clone. A String value is no handle: its owner handle
+// comes from rt_text_hold, its clone from jet_rt_string_clone_into.
+rt_text_owner_retain: fn(handle: I64) -> I64 {
+    cap: rt_text_tag(handle)
     if (cap > I64{0} || cap == RT_TEXT_SLICE) {
-        count: wrapping(value - I64{8})
+        count: wrapping(handle - I64{8})
         if (rc_load(count) >= I64{0}) {
             if (rc_add(count, I64{1}) == I64{9223372036854775807}) {
                 rt_seq_capacity_overflow_stop()
             }
         }
-        return value
+        return handle
     }
-    if (cap == I64{0}) { return value }
-    rt_text_slice(value, I64{0}, rt_text_len(value))
+    if (cap != I64{0}) { jet_rt_unreachable(I64{0}, I64{0}) }
+    handle
 }
 
-// rt_text_clone for the C witnesses whose runtime records still hold
-// handles; compiled programs clone a value (jet_rt_string_clone_into).
-#Export(c) jet_rt_string_clone: fn(value: I64) -> I64 { rt_text_clone(value) }
+// rt_text_owner_retain for the C witnesses that hold owner handles.
+#Export(c) jet_rt_string_clone: fn(handle: I64) -> I64 { rt_text_owner_retain(handle) }
 
 // Borrow both carriers; publish one fresh owner (inline when it fits).
 rt_string_concat: fn(left: I64, right: I64) -> I64 {
