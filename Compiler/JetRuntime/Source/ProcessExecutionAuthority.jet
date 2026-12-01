@@ -350,7 +350,7 @@ process_authority_backend: fn() -> I64 {
     if (child != I64{0}) {
         if (process_execution_wait(child, scratch, wrapping(scratch + I64{8})) != I64{0}) {
             receipt: fd_word(scratch, I64{0})
-            passed = fd_word(receipt, I64{24}) != I64{0}
+            passed = fd_word(receipt, PROCESS_RECEIPT_SUCCESS) != I64{0}
             jet_rt_handle_drop_process_receipt(receipt)
         }
         jet_rt_handle_drop_process_child(child)
@@ -375,7 +375,7 @@ process_authority_outputs: fn(spec: I64) -> I64 {
     outputs
 }
 
-// ProcessPlan88 for a bound spec, after every check that refuses before
+// ProcessPlan168 for a bound spec, after every check that refuses before
 // spawn. `bwrap_out` (8 bytes, may be 0) receives the owned bubblewrap path.
 // The plan holds its digests' materials and hashes nothing, so a program
 // that never reads a digest links no SHA-256 through its launch.
@@ -404,16 +404,17 @@ process_authority_plan: fn(spec: I64, bwrap_out: I64, failure: I64) -> I64 {
         at += I64{1}
     }
     plan: jet_rt_alloc(PROCESS_PLAN_BYTES, I64{8})
-    coll_zero(plan, PROCESS_PLAN_BYTES)
-    fd_put(plan, I64{0}, identity)
-    fd_put(plan, I64{8}, argv)
-    fd_put(plan, I64{16}, process_execution_input_material(spec))
-    fd_put(plan, I64{24}, process_execution_policy_material(spec))
-    fd_put(plan, I64{32}, rt_text_clone(process_authority_backend_name()))
-    fd_put(plan, I64{40}, process_authority_receipt_rights(spec, secrets))
-    fd_put(plan, I64{48}, rt_text_clone(if process_authority_detached(spec) { rt_static_text("detached") } else { rt_static_text("contained") }))
-    fd_put(plan, I64{56}, process_execution_limits(spec))
-    fd_put(plan, I64{64}, process_authority_outputs(spec))
+    fd_put(plan, PROCESS_PLAN_ARGV, argv)
+    fd_put(plan, PROCESS_PLAN_AUTHORITY, process_authority_receipt_rights(spec, secrets))
+    fd_put(plan, PROCESS_PLAN_LIMITS, process_execution_limits(spec))
+    fd_put(plan, PROCESS_PLAN_OUTPUTS, process_authority_outputs(spec))
+    fd_put(plan, PROCESS_PLAN_INPUT_DIGEST, I64{0})
+    fd_put(plan, PROCESS_PLAN_POLICY_DIGEST, I64{0})
+    rt_text_settle(wrapping(plan + PROCESS_PLAN_IDENTITY), identity)
+    rt_text_settle(wrapping(plan + PROCESS_PLAN_INPUT), process_execution_input_material(spec))
+    rt_text_settle(wrapping(plan + PROCESS_PLAN_POLICY), process_execution_policy_material(spec))
+    jet_rt_string_clone_into(wrapping(plan + PROCESS_PLAN_BACKEND), process_authority_backend_name())
+    jet_rt_string_clone_into(wrapping(plan + PROCESS_PLAN_DESCENDANTS), if process_authority_detached(spec) { rt_static_text("detached") } else { rt_static_text("contained") })
     process_text_list_drop(secrets, false)
     plan
 }
@@ -559,7 +560,7 @@ process_authority_sandbox: fn(spec: I64, failure: I64) -> I64 {
         return I64{0}
     }
     argv: process_authority_bwrap_argv(bwrap, source, output, env, shared, readable, process_execution_first(spec))
-    process_text_list_push(argv, fd_word(plan, I64{0}))
+    process_text_list_push(argv, wrapping(plan + PROCESS_PLAN_IDENTITY))
     cmd: fd_word(spec, PROCESS_SPEC_CMD)
     ^at: I64{1}
     loop at < fd_word(cmd, I64{0}) {

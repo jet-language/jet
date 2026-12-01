@@ -1,9 +1,9 @@
 // Real child plain ProcessSpec native ABI witness. Spec,
-// ProcessReceipt and ProcessChild are opaque; receipt fields are read by the
-// physical offsets in ProcessExecutionReceipt.jet (code0 output8 errors16
-// success24 signal32 timed_out40; signal is an inline Int? word, 2^62 when
-// absent). IOError is 104 bytes (kind0 op8 resource16 has_code48 code56
-// cause64 limit96); an optional text is a presence word, then its String value.
+// ProcessReceipt and ProcessChild are opaque; receipt fields are read through
+// their jet_rt_handle_field_process_receipt_* exports, as compiled code reads
+// them (signal is an inline Int? word, 2^62 when absent). IOError is 104
+// bytes (kind0 op8 resource16 has_code48 code56 cause64 limit96); an optional
+// text is a presence word, then its String value.
 #define _POSIX_C_SOURCE 200809L
 #include <errno.h>
 #include <signal.h>
@@ -123,16 +123,19 @@ static void check(bool ok, const char *what) {
 
 static Text *txt(const char *s) { return jet_rt_string_from_static(s, (int64_t)strlen(s)); }
 
-static bool eq(const Text *t, const char *s) {
+// A String field export lends [data, len, 0]; the reader copies the bytes.
+typedef struct { const unsigned char *data; int64_t len, zero; } Lent;
+
+static bool eq(Lent t, const char *s) {
     size_t n = strlen(s);
-    return t && (size_t)t->len == n && memcmp(t->data, s, n) == 0;
+    return (size_t)t.len == n && memcmp(t.data, s, n) == 0;
 }
 
-static bool has(const Text *t, const char *s) {
+static bool has(Lent t, const char *s) {
     size_t n = strlen(s);
-    if (!t || (size_t)t->len < n) return false;
-    for (int64_t i = 0; i + (int64_t)n <= t->len; ++i)
-        if (memcmp(t->data + i, s, n) == 0) return true;
+    if ((size_t)t.len < n) return false;
+    for (int64_t i = 0; i + (int64_t)n <= t.len; ++i)
+        if (memcmp(t.data + i, s, n) == 0) return true;
     return false;
 }
 
@@ -150,20 +153,28 @@ static bool field_has(const OptText *f, const char *s) {
     return false;
 }
 
-static int64_t word(const void *p, size_t off) {
-    int64_t v;
-    memcpy(&v, (const unsigned char *)p + off, 8);
-    return v;
-}
+extern int64_t jet_rt_handle_field_process_receipt_code(const ProcessReceipt *);
+extern int64_t jet_rt_handle_field_process_receipt_signal(const ProcessReceipt *);
+extern const int64_t *jet_rt_handle_field_process_receipt_success(const ProcessReceipt *);
+extern const int64_t *jet_rt_handle_field_process_receipt_timed_out(const ProcessReceipt *);
+extern void jet_rt_handle_field_process_receipt_output(const ProcessReceipt *, Lent *);
+extern void jet_rt_handle_field_process_receipt_errors(const ProcessReceipt *, Lent *);
 
-// Receipt accessors (ProcessExecutionReceipt.jet offsets).
-static int64_t receipt_code(const ProcessReceipt *r) { return jet_int_owned_to_i64(word(r, 0)); }
-static const Text *receipt_output(const ProcessReceipt *r) { return (const Text *)(intptr_t)word(r, 8); }
-static const Text *receipt_errors(const ProcessReceipt *r) { return (const Text *)(intptr_t)word(r, 16); }
-static int64_t receipt_success(const ProcessReceipt *r) { return word(r, 24); }
-static bool receipt_has_signal(const ProcessReceipt *r) { return word(r, 32) != (INT64_C(1) << 62); }
-static int64_t receipt_signal(const ProcessReceipt *r) { return jet_int_owned_to_i64(word(r, 32)); }
-static int64_t receipt_timed_out(const ProcessReceipt *r) { return word(r, 40); }
+static int64_t receipt_code(const ProcessReceipt *r) { return jet_int_owned_to_i64(jet_rt_handle_field_process_receipt_code(r)); }
+static Lent receipt_output(const ProcessReceipt *r) {
+    Lent t;
+    jet_rt_handle_field_process_receipt_output(r, &t);
+    return t;
+}
+static Lent receipt_errors(const ProcessReceipt *r) {
+    Lent t;
+    jet_rt_handle_field_process_receipt_errors(r, &t);
+    return t;
+}
+static int64_t receipt_success(const ProcessReceipt *r) { return *jet_rt_handle_field_process_receipt_success(r); }
+static bool receipt_has_signal(const ProcessReceipt *r) { return jet_rt_handle_field_process_receipt_signal(r) != (INT64_C(1) << 62); }
+static int64_t receipt_signal(const ProcessReceipt *r) { return jet_int_owned_to_i64(jet_rt_handle_field_process_receipt_signal(r)); }
+static int64_t receipt_timed_out(const ProcessReceipt *r) { return *jet_rt_handle_field_process_receipt_timed_out(r); }
 
 // Builders consume the spec they are given and return it changed in place.
 static Spec *replace(Spec *old, Spec *next) {
@@ -223,7 +234,7 @@ int main(int argc, char **argv, char **envp) {
         ProcessReceipt *r = NULL;
         IOError *e = NULL;
         check(jet_process_spec_run(s, &r, &e) == 1 && e == NULL, "inherit run ok");
-        check(receipt_code(r) == 0 && receipt_output(r)->len == 0, "inherited stdout not captured");
+        check(receipt_code(r) == 0 && receipt_output(r).len == 0, "inherited stdout not captured");
         check(has(receipt_errors(r), "err"), "captured stderr under inherit");
         drop_receipt(r);
         jet_rt_handle_drop_process_spec(s);
@@ -379,10 +390,10 @@ int main(int argc, char **argv, char **envp) {
         check(after.tv_sec - before.tv_sec < 10, "lingering pipe holder does not outlast the timeout");
         check(receipt_timed_out(r) == 1, "lingering-pipe run is timed out");
         check(receipt_success(r) == 0, "lingering-pipe run is not success");
-        const Text *errors = receipt_errors(r);
+        Lent errors = receipt_errors(r);
         char pid_text[32] = {0};
-        check(errors && errors->len > 0 && errors->len < (int64_t)sizeof pid_text, "lingering job pid reported");
-        memcpy(pid_text, errors->data, (size_t)errors->len);
+        check(errors.len > 0 && errors.len < (int64_t)sizeof pid_text, "lingering job pid reported");
+        memcpy(pid_text, errors.data, (size_t)errors.len);
         long holder = strtol(pid_text, NULL, 10);
         check(holder > 1, "lingering job pid parses");
         kill((pid_t)holder, SIGKILL);

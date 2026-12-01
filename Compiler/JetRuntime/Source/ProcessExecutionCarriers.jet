@@ -1,23 +1,91 @@
-// ProcessReceipt184 and ProcessPlan88 native carriers. Every slot is one physical
-// 8-byte C-ABI word: Text and [Text] fields are owned pointers to 24-byte
-// headers, ExactInt fields are owned Int words, the signal option and the
-// usage options (peak_memory_bytes144, user_cpu_ns152, system_cpu_ns160) are
-// inline Int? words (INT_OPTION_NONE when absent, else an owned ExactInt), and
+// ProcessReceipt296 and ProcessPlan168 native carriers: 8-byte words, then
+// String values in place. Exact Int fields are owned Int words; the signal
+// and usage options (peak_memory_bytes, user_cpu_ns, system_cpu_ns) are
+// inline Int? words (INT_OPTION_NONE when absent, else an owned ExactInt);
 // limit_hit is the IR's inline Option word of a payload-free enum
 // (INT_OPTION_NONE when absent, else the variant index), so it owns nothing.
-// Bool fields are normalized 0/1 words. The input and policy slots (receipt
-// 64 and 72, plan 16 and 24) own the digests' material texts; their digests
-// (receipt 168 and 176, plan 72 and 80) are owned Text words, 0 until a read
-// asks for one (ProcessExecutionReceipt.jet process_execution_lazy_digest).
-// Equal materials are equal digests, so equality reads the materials.
-// Compiled code reads every field through the jet_rt_handle_field_process_*
-// exports (JetIR IR_HANDLE_FIELDS), never at an offset, so this layout is the
-// runtime's own.
-PROCESS_RECEIPT_BYTES: I64{184}
+// Bool fields are normalized 0/1 words. [Text] fields are owned pointers to
+// List headers. The input and policy values hold the digests' material
+// texts; each digest word is an owned Text handle, 0 until a read asks for
+// one and then published once (ProcessExecutionReceipt.jet
+// process_execution_lazy_digest), so it stays a word a reader can swap in
+// atomically. Equal materials are equal digests, so equality reads the
+// materials. Compiled code reads every field through the
+// jet_rt_handle_field_process_* exports (JetIR IR_HANDLE_FIELDS), never at an
+// offset, so this layout is the runtime's own.
+PROCESS_RECEIPT_CODE: I64{0}
 
-PROCESS_PLAN_BYTES: I64{88}
+PROCESS_RECEIPT_PID: I64{8}
 
-// A published digest is owned by its carrier: a clone gets its own copy.
+PROCESS_RECEIPT_SIGNAL: I64{16}
+
+PROCESS_RECEIPT_PEAK_MEMORY: I64{24}
+
+PROCESS_RECEIPT_USER_CPU: I64{32}
+
+PROCESS_RECEIPT_SYSTEM_CPU: I64{40}
+
+PROCESS_RECEIPT_SUCCESS: I64{48}
+
+PROCESS_RECEIPT_TIMED_OUT: I64{56}
+
+PROCESS_RECEIPT_REDACTED: I64{64}
+
+PROCESS_RECEIPT_LIMIT_HIT: I64{72}
+
+PROCESS_RECEIPT_ARGV: I64{80}
+
+PROCESS_RECEIPT_AUTHORITY: I64{88}
+
+PROCESS_RECEIPT_LIMITS: I64{96}
+
+PROCESS_RECEIPT_OUTPUTS: I64{104}
+
+PROCESS_RECEIPT_INPUT_DIGEST: I64{112}
+
+PROCESS_RECEIPT_POLICY_DIGEST: I64{120}
+
+PROCESS_RECEIPT_OUTPUT: I64{128}
+
+PROCESS_RECEIPT_ERRORS: I64{152}
+
+PROCESS_RECEIPT_IDENTITY: I64{176}
+
+PROCESS_RECEIPT_INPUT: I64{200}
+
+PROCESS_RECEIPT_POLICY: I64{224}
+
+PROCESS_RECEIPT_BACKEND: I64{248}
+
+PROCESS_RECEIPT_DESCENDANTS: I64{272}
+
+PROCESS_RECEIPT_BYTES: I64{296}
+
+PROCESS_PLAN_ARGV: I64{0}
+
+PROCESS_PLAN_AUTHORITY: I64{8}
+
+PROCESS_PLAN_LIMITS: I64{16}
+
+PROCESS_PLAN_OUTPUTS: I64{24}
+
+PROCESS_PLAN_INPUT_DIGEST: I64{32}
+
+PROCESS_PLAN_POLICY_DIGEST: I64{40}
+
+PROCESS_PLAN_IDENTITY: I64{48}
+
+PROCESS_PLAN_INPUT: I64{72}
+
+PROCESS_PLAN_POLICY: I64{96}
+
+PROCESS_PLAN_BACKEND: I64{120}
+
+PROCESS_PLAN_DESCENDANTS: I64{144}
+
+PROCESS_PLAN_BYTES: I64{168}
+
+// A published digest is owned by its carrier: a clone holds it too.
 process_digest_clone: fn(slot: I64) -> I64 {
     digest: atomic_word_load(slot)
     if (digest == I64{0}) { return I64{0} }
@@ -29,7 +97,6 @@ process_digest_drop: fn(slot: I64) {
     if (digest != I64{0}) { jet_rt_string_drop(digest) }
 }
 
-// Borrowed getters lend headers and never transfer ownership.
 process_flag_word: fn(address: I64) -> I64 {
     word: encoding_word(address)
     if (word & I64{255}) == (I64{0}) { I64{0} } else { I64{1} }
@@ -41,20 +108,71 @@ process_optional_int_eq: fn(a: I64, b: I64) -> Bool {
     jet_int_compare(a, b) == I64{0}
 }
 
+// The `count` String values from offset `from` of carrier `value`, cloned
+// into the same offsets of `result`.
+process_values_clone: fn(value: I64, result: I64, from: I64, count: I64) {
+    end: from + count * RT_TEXT_VALUE_BYTES
+    ^at: from
+    loop at < end {
+        jet_rt_string_clone_into(wrapping(result + at), wrapping(value + at))
+        at += RT_TEXT_VALUE_BYTES
+    }
+}
+
+process_values_drop: fn(value: I64, from: I64, count: I64) {
+    end: from + count * RT_TEXT_VALUE_BYTES
+    ^at: from
+    loop at < end {
+        jet_rt_string_drop(wrapping(value + at))
+        at += RT_TEXT_VALUE_BYTES
+    }
+}
+
+process_values_eq: fn(a: I64, b: I64, from: I64, count: I64) -> Bool {
+    end: from + count * RT_TEXT_VALUE_BYTES
+    ^at: from
+    loop at < end {
+        if !jet_rt_string_eq(wrapping(a + at), wrapping(b + at)) { return false }
+        at += RT_TEXT_VALUE_BYTES
+    }
+    true
+}
+
+// The `count` [Text] words from offset `from`, cloned into `result`.
+process_lists_clone: fn(value: I64, result: I64, from: I64, count: I64) {
+    end: from + count * I64{8}
+    ^at: from
+    loop at < end {
+        encoding_store(wrapping(result + at), process_text_list_clone(encoding_word(wrapping(value + at)), false))
+        at += I64{8}
+    }
+}
+
+process_lists_drop: fn(value: I64, from: I64, count: I64) {
+    end: from + count * I64{8}
+    ^at: from
+    loop at < end {
+        process_text_list_drop(encoding_word(wrapping(value + at)), false)
+        at += I64{8}
+    }
+}
+
+process_lists_eq: fn(a: I64, b: I64, from: I64, count: I64) -> Bool {
+    end: from + count * I64{8}
+    ^at: from
+    loop at < end {
+        if !process_text_list_eq(encoding_word(wrapping(a + at)), encoding_word(wrapping(b + at)), false) { return false }
+        at += I64{8}
+    }
+    true
+}
+
 #Export(c) jet_rt_handle_clone_process_plan: fn(value: I64) -> I64 {
     result: jet_rt_alloc(PROCESS_PLAN_BYTES, I64{8})
-    coll_copy(value, result, PROCESS_PLAN_BYTES)
-    encoding_store(result, rt_text_clone(encoding_word(value)))
-    encoding_store(wrapping(result + I64{8}), process_text_list_clone(encoding_word(wrapping(value + I64{8})), false))
-    encoding_store(wrapping(result + I64{16}), rt_text_clone(encoding_word(wrapping(value + I64{16}))))
-    encoding_store(wrapping(result + I64{24}), rt_text_clone(encoding_word(wrapping(value + I64{24}))))
-    encoding_store(wrapping(result + I64{32}), rt_text_clone(encoding_word(wrapping(value + I64{32}))))
-    encoding_store(wrapping(result + I64{40}), process_text_list_clone(encoding_word(wrapping(value + I64{40})), false))
-    encoding_store(wrapping(result + I64{48}), rt_text_clone(encoding_word(wrapping(value + I64{48}))))
-    encoding_store(wrapping(result + I64{56}), process_text_list_clone(encoding_word(wrapping(value + I64{56})), false))
-    encoding_store(wrapping(result + I64{64}), process_text_list_clone(encoding_word(wrapping(value + I64{64})), false))
-    encoding_store(wrapping(result + I64{72}), process_digest_clone(wrapping(value + I64{72})))
-    encoding_store(wrapping(result + I64{80}), process_digest_clone(wrapping(value + I64{80})))
+    process_lists_clone(value, result, PROCESS_PLAN_ARGV, I64{4})
+    encoding_store(wrapping(result + PROCESS_PLAN_INPUT_DIGEST), process_digest_clone(wrapping(value + PROCESS_PLAN_INPUT_DIGEST)))
+    encoding_store(wrapping(result + PROCESS_PLAN_POLICY_DIGEST), process_digest_clone(wrapping(value + PROCESS_PLAN_POLICY_DIGEST)))
+    process_values_clone(value, result, PROCESS_PLAN_IDENTITY, I64{5})
     result
 }
 
@@ -62,82 +180,54 @@ process_optional_int_eq: fn(a: I64, b: I64) -> Bool {
     if (value == I64{0}) {
         return
     }
-    jet_rt_string_drop(encoding_word(value))
-    process_text_list_drop(encoding_word(wrapping(value + I64{8})), false)
-    jet_rt_string_drop(encoding_word(wrapping(value + I64{16})))
-    jet_rt_string_drop(encoding_word(wrapping(value + I64{24})))
-    jet_rt_string_drop(encoding_word(wrapping(value + I64{32})))
-    process_text_list_drop(encoding_word(wrapping(value + I64{40})), false)
-    jet_rt_string_drop(encoding_word(wrapping(value + I64{48})))
-    process_text_list_drop(encoding_word(wrapping(value + I64{56})), false)
-    process_text_list_drop(encoding_word(wrapping(value + I64{64})), false)
-    process_digest_drop(wrapping(value + I64{72}))
-    process_digest_drop(wrapping(value + I64{80}))
+    process_lists_drop(value, PROCESS_PLAN_ARGV, I64{4})
+    process_digest_drop(wrapping(value + PROCESS_PLAN_INPUT_DIGEST))
+    process_digest_drop(wrapping(value + PROCESS_PLAN_POLICY_DIGEST))
+    process_values_drop(value, PROCESS_PLAN_IDENTITY, I64{5})
     jet_rt_free(value, PROCESS_PLAN_BYTES, I64{8})
 }
 
 #Export(c) jet_rt_handle_eq_process_plan: fn(a: I64, b: I64) -> Bool {
-    if !jet_rt_string_eq(encoding_word(a), encoding_word(b)) { return false }
-    if !process_text_list_eq(encoding_word(wrapping(a + I64{8})), encoding_word(wrapping(b + I64{8})), false) {
-        return false
-    }
-    if !jet_rt_string_eq(encoding_word(wrapping(a + I64{16})), encoding_word(wrapping(b + I64{16}))) {
-        return false
-    }
-    if !jet_rt_string_eq(encoding_word(wrapping(a + I64{24})), encoding_word(wrapping(b + I64{24}))) {
-        return false
-    }
-    if !jet_rt_string_eq(encoding_word(wrapping(a + I64{32})), encoding_word(wrapping(b + I64{32}))) {
-        return false
-    }
-    if !process_text_list_eq(encoding_word(wrapping(a + I64{40})), encoding_word(wrapping(b + I64{40})), false) {
-        return false
-    }
-    if !jet_rt_string_eq(encoding_word(wrapping(a + I64{48})), encoding_word(wrapping(b + I64{48}))) {
-        return false
-    }
-    if !process_text_list_eq(encoding_word(wrapping(a + I64{56})), encoding_word(wrapping(b + I64{56})), false) {
-        return false
-    }
-    process_text_list_eq(encoding_word(wrapping(a + I64{64})), encoding_word(wrapping(b + I64{64})), false)
+    process_values_eq(a, b, PROCESS_PLAN_IDENTITY, I64{5}) && process_lists_eq(a, b, PROCESS_PLAN_ARGV, I64{4})
 }
 
+// A String field lends its bytes (host_text_lend); the reader copies them.
 #Export(c) jet_rt_handle_field_process_plan_executable_identity: fn(value: I64, out: I64) {
-    coll_copy(encoding_word(value), out, I64{24})
+    host_text_lend(wrapping(value + PROCESS_PLAN_IDENTITY), out)
 }
 
 #Export(c) jet_rt_handle_field_process_plan_input_digest: fn(value: I64, out: I64) {
-    coll_copy(process_execution_lazy_digest(wrapping(value + I64{16}), wrapping(value + I64{72})), out, I64{24})
+    host_text_lend(process_execution_lazy_digest(wrapping(value + PROCESS_PLAN_INPUT), wrapping(value + PROCESS_PLAN_INPUT_DIGEST)), out)
 }
 
 #Export(c) jet_rt_handle_field_process_plan_policy_digest: fn(value: I64, out: I64) {
-    coll_copy(process_execution_lazy_digest(wrapping(value + I64{24}), wrapping(value + I64{80})), out, I64{24})
+    host_text_lend(process_execution_lazy_digest(wrapping(value + PROCESS_PLAN_POLICY), wrapping(value + PROCESS_PLAN_POLICY_DIGEST)), out)
 }
 
 #Export(c) jet_rt_handle_field_process_plan_backend: fn(value: I64, out: I64) {
-    coll_copy(encoding_word(wrapping(value + I64{32})), out, I64{24})
+    host_text_lend(wrapping(value + PROCESS_PLAN_BACKEND), out)
 }
 
 #Export(c) jet_rt_handle_field_process_plan_descendants: fn(value: I64, out: I64) {
-    coll_copy(encoding_word(wrapping(value + I64{48})), out, I64{24})
+    host_text_lend(wrapping(value + PROCESS_PLAN_DESCENDANTS), out)
 }
 
 // The plan's text lists lend their List of String values' headers; the
 // reader clones what it keeps.
 #Export(c) jet_rt_handle_field_process_plan_argv: fn(value: I64, out: I64) {
-    coll_copy(encoding_word(wrapping(value + I64{8})), out, DATA_SEQUENCE_BYTES)
+    coll_copy(encoding_word(wrapping(value + PROCESS_PLAN_ARGV)), out, DATA_SEQUENCE_BYTES)
 }
 
 #Export(c) jet_rt_handle_field_process_plan_authority: fn(value: I64, out: I64) {
-    coll_copy(encoding_word(wrapping(value + I64{40})), out, DATA_SEQUENCE_BYTES)
+    coll_copy(encoding_word(wrapping(value + PROCESS_PLAN_AUTHORITY)), out, DATA_SEQUENCE_BYTES)
 }
 
 #Export(c) jet_rt_handle_field_process_plan_limits: fn(value: I64, out: I64) {
-    coll_copy(encoding_word(wrapping(value + I64{56})), out, DATA_SEQUENCE_BYTES)
+    coll_copy(encoding_word(wrapping(value + PROCESS_PLAN_LIMITS)), out, DATA_SEQUENCE_BYTES)
 }
 
 #Export(c) jet_rt_handle_field_process_plan_outputs: fn(value: I64, out: I64) {
-    coll_copy(encoding_word(wrapping(value + I64{64})), out, DATA_SEQUENCE_BYTES)
+    coll_copy(encoding_word(wrapping(value + PROCESS_PLAN_OUTPUTS)), out, DATA_SEQUENCE_BYTES)
 }
 
 #Export(c) jet_rt_handle_show_process_plan_into: fn(out: I64, value: I64) {
@@ -145,41 +235,34 @@ process_optional_int_eq: fn(a: I64, b: I64) -> Bool {
     jet_rt_string_builder_push(result, rt_static_text("ProcessPlan "))
     rt_text_push_word(result, I64{123}, I64{1})
     jet_rt_string_builder_push(result, rt_static_text(" executable: "))
-    jet_rt_string_builder_push(result, encoding_word(value))
+    jet_rt_string_builder_push(result, wrapping(value + PROCESS_PLAN_IDENTITY))
     jet_rt_string_builder_push(result, rt_static_text(", backend: "))
-    jet_rt_string_builder_push(result, encoding_word(wrapping(value + I64{32})))
+    jet_rt_string_builder_push(result, wrapping(value + PROCESS_PLAN_BACKEND))
     jet_rt_string_builder_push(result, rt_static_text(", policy_digest: "))
-    jet_rt_string_builder_push(result, process_execution_lazy_digest(wrapping(value + I64{24}), wrapping(value + I64{80})))
+    jet_rt_string_builder_push(result, process_execution_lazy_digest(wrapping(value + PROCESS_PLAN_POLICY), wrapping(value + PROCESS_PLAN_POLICY_DIGEST)))
     rt_text_push_word(result, I64{32}, I64{1})
     rt_text_push_word(result, I64{125}, I64{1})
     jet_rt_string_builder_finish_into(out, result)
 }
 
+// The receipt's Int and Int? words run from CODE to SUCCESS, its Bool words
+// from SUCCESS to LIMIT_HIT, its lists from ARGV and its texts from OUTPUT.
 #Export(c) jet_rt_handle_clone_process_receipt: fn(value: I64) -> I64 {
     result: jet_rt_alloc(PROCESS_RECEIPT_BYTES, I64{8})
-    coll_copy(value, result, PROCESS_RECEIPT_BYTES)
-    encoding_store(result, jet_rt_int_clone(encoding_word(value)))
-    encoding_store(wrapping(result + I64{8}), rt_text_clone(encoding_word(wrapping(value + I64{8}))))
-    encoding_store(wrapping(result + I64{16}), rt_text_clone(encoding_word(wrapping(value + I64{16}))))
-    encoding_store(wrapping(result + I64{24}), process_flag_word(wrapping(value + I64{24})))
-    encoding_store(wrapping(result + I64{32}), jet_rt_int_clone(encoding_word(wrapping(value + I64{32}))))
-    encoding_store(wrapping(result + I64{40}), process_flag_word(wrapping(value + I64{40})))
-    encoding_store(wrapping(result + I64{48}), rt_text_clone(encoding_word(wrapping(value + I64{48}))))
-    encoding_store(wrapping(result + I64{56}), process_text_list_clone(encoding_word(wrapping(value + I64{56})), false))
-    encoding_store(wrapping(result + I64{64}), rt_text_clone(encoding_word(wrapping(value + I64{64}))))
-    encoding_store(wrapping(result + I64{72}), rt_text_clone(encoding_word(wrapping(value + I64{72}))))
-    encoding_store(wrapping(result + I64{80}), rt_text_clone(encoding_word(wrapping(value + I64{80}))))
-    encoding_store(wrapping(result + I64{88}), process_text_list_clone(encoding_word(wrapping(value + I64{88})), false))
-    encoding_store(wrapping(result + I64{96}), rt_text_clone(encoding_word(wrapping(value + I64{96}))))
-    encoding_store(wrapping(result + I64{104}), process_text_list_clone(encoding_word(wrapping(value + I64{104})), false))
-    encoding_store(wrapping(result + I64{112}), process_text_list_clone(encoding_word(wrapping(value + I64{112})), false))
-    encoding_store(wrapping(result + I64{120}), process_flag_word(wrapping(value + I64{120})))
-    encoding_store(wrapping(result + I64{128}), jet_rt_int_clone(encoding_word(wrapping(value + I64{128}))))
-    encoding_store(wrapping(result + I64{144}), jet_rt_int_clone(encoding_word(wrapping(value + I64{144}))))
-    encoding_store(wrapping(result + I64{152}), jet_rt_int_clone(encoding_word(wrapping(value + I64{152}))))
-    encoding_store(wrapping(result + I64{160}), jet_rt_int_clone(encoding_word(wrapping(value + I64{160}))))
-    encoding_store(wrapping(result + I64{168}), process_digest_clone(wrapping(value + I64{168})))
-    encoding_store(wrapping(result + I64{176}), process_digest_clone(wrapping(value + I64{176})))
+    ^at: PROCESS_RECEIPT_CODE
+    loop at < PROCESS_RECEIPT_SUCCESS {
+        encoding_store(wrapping(result + at), jet_rt_int_clone(encoding_word(wrapping(value + at))))
+        at += I64{8}
+    }
+    loop at < PROCESS_RECEIPT_LIMIT_HIT {
+        encoding_store(wrapping(result + at), process_flag_word(wrapping(value + at)))
+        at += I64{8}
+    }
+    encoding_store(wrapping(result + PROCESS_RECEIPT_LIMIT_HIT), encoding_word(wrapping(value + PROCESS_RECEIPT_LIMIT_HIT)))
+    process_lists_clone(value, result, PROCESS_RECEIPT_ARGV, I64{4})
+    encoding_store(wrapping(result + PROCESS_RECEIPT_INPUT_DIGEST), process_digest_clone(wrapping(value + PROCESS_RECEIPT_INPUT_DIGEST)))
+    encoding_store(wrapping(result + PROCESS_RECEIPT_POLICY_DIGEST), process_digest_clone(wrapping(value + PROCESS_RECEIPT_POLICY_DIGEST)))
+    process_values_clone(value, result, PROCESS_RECEIPT_OUTPUT, I64{7})
     result
 }
 
@@ -187,155 +270,99 @@ process_optional_int_eq: fn(a: I64, b: I64) -> Bool {
     if (value == I64{0}) {
         return
     }
-    jet_rt_int_drop(encoding_word(value))
-    jet_rt_string_drop(encoding_word(wrapping(value + I64{8})))
-    jet_rt_string_drop(encoding_word(wrapping(value + I64{16})))
-    jet_rt_int_drop(encoding_word(wrapping(value + I64{32})))
-    jet_rt_string_drop(encoding_word(wrapping(value + I64{48})))
-    process_text_list_drop(encoding_word(wrapping(value + I64{56})), false)
-    jet_rt_string_drop(encoding_word(wrapping(value + I64{64})))
-    jet_rt_string_drop(encoding_word(wrapping(value + I64{72})))
-    jet_rt_string_drop(encoding_word(wrapping(value + I64{80})))
-    process_text_list_drop(encoding_word(wrapping(value + I64{88})), false)
-    jet_rt_string_drop(encoding_word(wrapping(value + I64{96})))
-    process_text_list_drop(encoding_word(wrapping(value + I64{104})), false)
-    process_text_list_drop(encoding_word(wrapping(value + I64{112})), false)
-    jet_rt_int_drop(encoding_word(wrapping(value + I64{128})))
-    jet_rt_int_drop(encoding_word(wrapping(value + I64{144})))
-    jet_rt_int_drop(encoding_word(wrapping(value + I64{152})))
-    jet_rt_int_drop(encoding_word(wrapping(value + I64{160})))
-    process_digest_drop(wrapping(value + I64{168}))
-    process_digest_drop(wrapping(value + I64{176}))
+    ^at: PROCESS_RECEIPT_CODE
+    loop at < PROCESS_RECEIPT_SUCCESS {
+        jet_rt_int_drop(encoding_word(wrapping(value + at)))
+        at += I64{8}
+    }
+    process_lists_drop(value, PROCESS_RECEIPT_ARGV, I64{4})
+    process_digest_drop(wrapping(value + PROCESS_RECEIPT_INPUT_DIGEST))
+    process_digest_drop(wrapping(value + PROCESS_RECEIPT_POLICY_DIGEST))
+    process_values_drop(value, PROCESS_RECEIPT_OUTPUT, I64{7})
     jet_rt_free(value, PROCESS_RECEIPT_BYTES, I64{8})
 }
 
 #Export(c) jet_rt_handle_eq_process_receipt: fn(a: I64, b: I64) -> Bool {
-    if jet_int_compare(encoding_word(a), encoding_word(b)) != (I64{0}) { return false }
-    if !jet_rt_string_eq(encoding_word(wrapping(a + I64{8})), encoding_word(wrapping(b + I64{8}))) {
+    ^at: PROCESS_RECEIPT_CODE
+    loop at < PROCESS_RECEIPT_SUCCESS {
+        if !process_optional_int_eq(encoding_word(wrapping(a + at)), encoding_word(wrapping(b + at))) { return false }
+        at += I64{8}
+    }
+    loop at < PROCESS_RECEIPT_LIMIT_HIT {
+        if process_flag_word(wrapping(a + at)) != process_flag_word(wrapping(b + at)) { return false }
+        at += I64{8}
+    }
+    if encoding_word(wrapping(a + PROCESS_RECEIPT_LIMIT_HIT)) != encoding_word(wrapping(b + PROCESS_RECEIPT_LIMIT_HIT)) {
         return false
     }
-    if !jet_rt_string_eq(encoding_word(wrapping(a + I64{16})), encoding_word(wrapping(b + I64{16}))) {
-        return false
-    }
-    if process_flag_word(wrapping(a + I64{24})) != process_flag_word(wrapping(b + I64{24})) {
-        return false
-    }
-    if !process_optional_int_eq(encoding_word(wrapping(a + I64{32})), encoding_word(wrapping(b + I64{32}))) {
-        return false
-    }
-    if process_flag_word(wrapping(a + I64{40})) != process_flag_word(wrapping(b + I64{40})) {
-        return false
-    }
-    if !jet_rt_string_eq(encoding_word(wrapping(a + I64{48})), encoding_word(wrapping(b + I64{48}))) {
-        return false
-    }
-    if !process_text_list_eq(encoding_word(wrapping(a + I64{56})), encoding_word(wrapping(b + I64{56})), false) {
-        return false
-    }
-    if !jet_rt_string_eq(encoding_word(wrapping(a + I64{64})), encoding_word(wrapping(b + I64{64}))) {
-        return false
-    }
-    if !jet_rt_string_eq(encoding_word(wrapping(a + I64{72})), encoding_word(wrapping(b + I64{72}))) {
-        return false
-    }
-    if !jet_rt_string_eq(encoding_word(wrapping(a + I64{80})), encoding_word(wrapping(b + I64{80}))) {
-        return false
-    }
-    if !process_text_list_eq(encoding_word(wrapping(a + I64{88})), encoding_word(wrapping(b + I64{88})), false) {
-        return false
-    }
-    if !jet_rt_string_eq(encoding_word(wrapping(a + I64{96})), encoding_word(wrapping(b + I64{96}))) {
-        return false
-    }
-    if !process_text_list_eq(encoding_word(wrapping(a + I64{104})), encoding_word(wrapping(b + I64{104})), false) {
-        return false
-    }
-    if !process_text_list_eq(encoding_word(wrapping(a + I64{112})), encoding_word(wrapping(b + I64{112})), false) {
-        return false
-    }
-    if process_flag_word(wrapping(a + I64{120})) != process_flag_word(wrapping(b + I64{120})) {
-        return false
-    }
-    if jet_int_compare(encoding_word(wrapping(a + I64{128})), encoding_word(wrapping(b + I64{128}))) != (I64{0}) {
-        return false
-    }
-    if encoding_word(wrapping(a + I64{136})) != encoding_word(wrapping(b + I64{136})) {
-        return false
-    }
-    if !process_optional_int_eq(encoding_word(wrapping(a + I64{144})), encoding_word(wrapping(b + I64{144}))) {
-        return false
-    }
-    if !process_optional_int_eq(encoding_word(wrapping(a + I64{152})), encoding_word(wrapping(b + I64{152}))) {
-        return false
-    }
-    process_optional_int_eq(encoding_word(wrapping(a + I64{160})), encoding_word(wrapping(b + I64{160})))
+    process_values_eq(a, b, PROCESS_RECEIPT_OUTPUT, I64{7}) && process_lists_eq(a, b, PROCESS_RECEIPT_ARGV, I64{4})
 }
 
 #Export(c) jet_rt_handle_field_process_receipt_output: fn(value: I64, out: I64) {
-    coll_copy(encoding_word(wrapping(value + I64{8})), out, I64{24})
+    host_text_lend(wrapping(value + PROCESS_RECEIPT_OUTPUT), out)
 }
 
 #Export(c) jet_rt_handle_field_process_receipt_errors: fn(value: I64, out: I64) {
-    coll_copy(encoding_word(wrapping(value + I64{16})), out, I64{24})
+    host_text_lend(wrapping(value + PROCESS_RECEIPT_ERRORS), out)
 }
 
 #Export(c) jet_rt_handle_field_process_receipt_executable_identity: fn(value: I64, out: I64) {
-    coll_copy(encoding_word(wrapping(value + I64{48})), out, I64{24})
+    host_text_lend(wrapping(value + PROCESS_RECEIPT_IDENTITY), out)
 }
 
 #Export(c) jet_rt_handle_field_process_receipt_input_digest: fn(value: I64, out: I64) {
-    coll_copy(process_execution_lazy_digest(wrapping(value + I64{64}), wrapping(value + I64{168})), out, I64{24})
+    host_text_lend(process_execution_lazy_digest(wrapping(value + PROCESS_RECEIPT_INPUT), wrapping(value + PROCESS_RECEIPT_INPUT_DIGEST)), out)
 }
 
 #Export(c) jet_rt_handle_field_process_receipt_policy_digest: fn(value: I64, out: I64) {
-    coll_copy(process_execution_lazy_digest(wrapping(value + I64{72}), wrapping(value + I64{176})), out, I64{24})
+    host_text_lend(process_execution_lazy_digest(wrapping(value + PROCESS_RECEIPT_POLICY), wrapping(value + PROCESS_RECEIPT_POLICY_DIGEST)), out)
 }
 
 #Export(c) jet_rt_handle_field_process_receipt_backend: fn(value: I64, out: I64) {
-    coll_copy(encoding_word(wrapping(value + I64{80})), out, I64{24})
+    host_text_lend(wrapping(value + PROCESS_RECEIPT_BACKEND), out)
 }
 
 #Export(c) jet_rt_handle_field_process_receipt_descendants: fn(value: I64, out: I64) {
-    coll_copy(encoding_word(wrapping(value + I64{96})), out, I64{24})
+    host_text_lend(wrapping(value + PROCESS_RECEIPT_DESCENDANTS), out)
 }
 
 // The receipt's text lists lend their List of String values' headers; the
 // reader clones what it keeps.
 #Export(c) jet_rt_handle_field_process_receipt_argv: fn(value: I64, out: I64) {
-    coll_copy(encoding_word(wrapping(value + I64{56})), out, DATA_SEQUENCE_BYTES)
+    coll_copy(encoding_word(wrapping(value + PROCESS_RECEIPT_ARGV)), out, DATA_SEQUENCE_BYTES)
 }
 
 #Export(c) jet_rt_handle_field_process_receipt_authority: fn(value: I64, out: I64) {
-    coll_copy(encoding_word(wrapping(value + I64{88})), out, DATA_SEQUENCE_BYTES)
+    coll_copy(encoding_word(wrapping(value + PROCESS_RECEIPT_AUTHORITY)), out, DATA_SEQUENCE_BYTES)
 }
 
 #Export(c) jet_rt_handle_field_process_receipt_limits: fn(value: I64, out: I64) {
-    coll_copy(encoding_word(wrapping(value + I64{104})), out, DATA_SEQUENCE_BYTES)
+    coll_copy(encoding_word(wrapping(value + PROCESS_RECEIPT_LIMITS)), out, DATA_SEQUENCE_BYTES)
 }
 
 #Export(c) jet_rt_handle_field_process_receipt_outputs: fn(value: I64, out: I64) {
-    coll_copy(encoding_word(wrapping(value + I64{112})), out, DATA_SEQUENCE_BYTES)
+    coll_copy(encoding_word(wrapping(value + PROCESS_RECEIPT_OUTPUTS)), out, DATA_SEQUENCE_BYTES)
 }
 
-#Export(c) jet_rt_handle_field_process_receipt_success: fn(value: I64) -> I64 { value + I64{24} }
+#Export(c) jet_rt_handle_field_process_receipt_success: fn(value: I64) -> I64 { value + PROCESS_RECEIPT_SUCCESS }
 
-#Export(c) jet_rt_handle_field_process_receipt_timed_out: fn(value: I64) -> I64 { value + I64{40} }
+#Export(c) jet_rt_handle_field_process_receipt_timed_out: fn(value: I64) -> I64 { value + PROCESS_RECEIPT_TIMED_OUT }
 
-#Export(c) jet_rt_handle_field_process_receipt_redacted: fn(value: I64) -> I64 { value + I64{120} }
+#Export(c) jet_rt_handle_field_process_receipt_redacted: fn(value: I64) -> I64 { value + PROCESS_RECEIPT_REDACTED }
 
 // Exact Int fields, and the inline Option words of signal, limit_hit and the
 // usage figures (INT_OPTION_NONE when absent), lend their word; the reader
 // copies it.
-#Export(c) jet_rt_handle_field_process_receipt_code: fn(value: I64) -> I64 { encoding_word(value) }
+#Export(c) jet_rt_handle_field_process_receipt_code: fn(value: I64) -> I64 { encoding_word(wrapping(value + PROCESS_RECEIPT_CODE)) }
 
-#Export(c) jet_rt_handle_field_process_receipt_signal: fn(value: I64) -> I64 { encoding_word(wrapping(value + I64{32})) }
+#Export(c) jet_rt_handle_field_process_receipt_signal: fn(value: I64) -> I64 { encoding_word(wrapping(value + PROCESS_RECEIPT_SIGNAL)) }
 
-#Export(c) jet_rt_handle_field_process_receipt_pid: fn(value: I64) -> I64 { encoding_word(wrapping(value + I64{128})) }
+#Export(c) jet_rt_handle_field_process_receipt_pid: fn(value: I64) -> I64 { encoding_word(wrapping(value + PROCESS_RECEIPT_PID)) }
 
-#Export(c) jet_rt_handle_field_process_receipt_limit_hit: fn(value: I64) -> I64 { encoding_word(wrapping(value + I64{136})) }
+#Export(c) jet_rt_handle_field_process_receipt_limit_hit: fn(value: I64) -> I64 { encoding_word(wrapping(value + PROCESS_RECEIPT_LIMIT_HIT)) }
 
-#Export(c) jet_rt_handle_field_process_receipt_peak_memory_bytes: fn(value: I64) -> I64 { encoding_word(wrapping(value + I64{144})) }
+#Export(c) jet_rt_handle_field_process_receipt_peak_memory_bytes: fn(value: I64) -> I64 { encoding_word(wrapping(value + PROCESS_RECEIPT_PEAK_MEMORY)) }
 
-#Export(c) jet_rt_handle_field_process_receipt_user_cpu_ns: fn(value: I64) -> I64 { encoding_word(wrapping(value + I64{152})) }
+#Export(c) jet_rt_handle_field_process_receipt_user_cpu_ns: fn(value: I64) -> I64 { encoding_word(wrapping(value + PROCESS_RECEIPT_USER_CPU)) }
 
-#Export(c) jet_rt_handle_field_process_receipt_system_cpu_ns: fn(value: I64) -> I64 { encoding_word(wrapping(value + I64{160})) }
+#Export(c) jet_rt_handle_field_process_receipt_system_cpu_ns: fn(value: I64) -> I64 { encoding_word(wrapping(value + PROCESS_RECEIPT_SYSTEM_CPU)) }

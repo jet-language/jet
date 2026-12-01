@@ -66,15 +66,15 @@ process_execution_hash: fn(text: I64) -> I64 {
     result
 }
 
-// The digest of the material text at `material_slot`, published once at
+// The digest of the material String value at `material`, published once at
 // `digest_slot` (0 until a read asks for it). A plan or receipt keeps its
 // digest materials, so building one hashes nothing: only a read of its
 // `input_digest` or `policy_digest` runs, and links, SHA-256. Two readers
 // may race; one publishes its digest and the other drops its own.
-process_execution_lazy_digest: fn(material_slot: I64, digest_slot: I64) -> I64 {
+process_execution_lazy_digest: fn(material: I64, digest_slot: I64) -> I64 {
     known: atomic_word_load(digest_slot)
     if (known != I64{0}) { return known }
-    digest: process_execution_hash(encoding_word(material_slot))
+    digest: process_execution_hash(material)
     if atomic_word_cas(digest_slot, I64{0}, digest) { return digest }
     jet_rt_string_drop(digest)
     atomic_word_load(digest_slot)
@@ -368,14 +368,17 @@ process_execution_receipt: fn(child: I64, status: I64) -> I64 {
 // and is always redacted. signal 0 is Absent.
 process_receipt_build: fn(spec: I64, pid: I64, code: I64, success: Bool, signal: I64, timed_out: Bool, output: I64, errors: I64, secrets: I64) -> I64 {
     receipt: jet_rt_alloc(PROCESS_RECEIPT_BYTES, I64{8})
-    coll_zero(receipt, PROCESS_RECEIPT_BYTES)
-    fd_put(receipt, I64{0}, jet_int_owned_from_i64(code))
-    fd_put(receipt, I64{24}, if success { I64{1} } else { I64{0} })
-    fd_put(receipt, I64{32}, if (signal != I64{0}) { jet_int_owned_from_i64(signal) } else { INT_OPTION_NONE })
-    fd_put(receipt, I64{40}, if timed_out { I64{1} } else { I64{0} })
-    fd_put(receipt, I64{8}, process_execution_redact(output, secrets))
-    fd_put(receipt, I64{16}, process_execution_redact(errors, secrets))
-    fd_put(receipt, I64{48}, process_execution_identity(spec))
+    fd_put(receipt, PROCESS_RECEIPT_CODE, jet_int_owned_from_i64(code))
+    fd_put(receipt, PROCESS_RECEIPT_PID, jet_int_owned_from_i64(pid))
+    fd_put(receipt, PROCESS_RECEIPT_SIGNAL, if (signal != I64{0}) { jet_int_owned_from_i64(signal) } else { INT_OPTION_NONE })
+    fd_put(receipt, PROCESS_RECEIPT_PEAK_MEMORY, INT_OPTION_NONE)
+    fd_put(receipt, PROCESS_RECEIPT_USER_CPU, INT_OPTION_NONE)
+    fd_put(receipt, PROCESS_RECEIPT_SYSTEM_CPU, INT_OPTION_NONE)
+    fd_put(receipt, PROCESS_RECEIPT_SUCCESS, if success { I64{1} } else { I64{0} })
+    fd_put(receipt, PROCESS_RECEIPT_TIMED_OUT, if timed_out { I64{1} } else { I64{0} })
+    rt_text_settle(wrapping(receipt + PROCESS_RECEIPT_OUTPUT), process_execution_redact(output, secrets))
+    rt_text_settle(wrapping(receipt + PROCESS_RECEIPT_ERRORS), process_execution_redact(errors, secrets))
+    rt_text_settle(wrapping(receipt + PROCESS_RECEIPT_IDENTITY), process_execution_identity(spec))
     own_secrets: process_execution_secrets(spec)
     argv: process_text_list_new(I64{0})
     cmd: fd_word(spec, PROCESS_SPEC_CMD)
@@ -388,35 +391,33 @@ process_receipt_build: fn(spec: I64, pid: I64, code: I64, success: Bool, signal:
     }
     authority_value: process_authority_receipt_rights(spec, own_secrets)
     process_text_list_drop(own_secrets, false)
-    fd_put(receipt, I64{56}, argv)
-    fd_put(receipt, I64{64}, process_execution_input_material(spec))
-    fd_put(receipt, I64{72}, process_execution_policy_material(spec))
+    fd_put(receipt, PROCESS_RECEIPT_ARGV, argv)
+    rt_text_settle(wrapping(receipt + PROCESS_RECEIPT_INPUT), process_execution_input_material(spec))
+    rt_text_settle(wrapping(receipt + PROCESS_RECEIPT_POLICY), process_execution_policy_material(spec))
     bound: process_authority_bound(spec)
-    fd_put(receipt, I64{80}, rt_text_clone(if bound { process_authority_backend_name() } else { rt_static_text("ambient") }))
-    fd_put(receipt, I64{88}, authority_value)
-    fd_put(receipt, I64{96}, rt_text_clone(if process_authority_detached(spec) { rt_static_text("detached") } else { rt_static_text("contained") }))
-    fd_put(receipt, I64{104}, process_execution_limits(spec))
+    jet_rt_string_clone_into(wrapping(receipt + PROCESS_RECEIPT_BACKEND), if bound { process_authority_backend_name() } else { rt_static_text("ambient") })
+    fd_put(receipt, PROCESS_RECEIPT_AUTHORITY, authority_value)
+    jet_rt_string_clone_into(wrapping(receipt + PROCESS_RECEIPT_DESCENDANTS), if process_authority_detached(spec) { rt_static_text("detached") } else { rt_static_text("contained") })
+    fd_put(receipt, PROCESS_RECEIPT_LIMITS, process_execution_limits(spec))
     outputs: process_authority_outputs(spec)
     entry: jet_rt_string_builder_new()
     jet_rt_string_builder_push(entry, rt_static_text("captured-bytes="))
     rt_text_push_number(entry, rt_text_len(output) + rt_text_len(errors))
     process_text_list_push(outputs, entry)
     jet_rt_string_drop(entry)
-    fd_put(receipt, I64{112}, outputs)
+    fd_put(receipt, PROCESS_RECEIPT_OUTPUTS, outputs)
     fd_put(
         receipt,
-        I64{120},
+        PROCESS_RECEIPT_REDACTED,
         if (bound || fd_word(secrets, I64{0}) != I64{0}) { I64{1} } else { I64{0} },
     )
-    fd_put(receipt, I64{128}, jet_int_owned_from_i64(pid))
     fd_put(
         receipt,
-        I64{136},
+        PROCESS_RECEIPT_LIMIT_HIT,
         if timed_out { PROCESS_RESOURCE_WALL_TIME } else { INT_OPTION_NONE },
     )
-    fd_put(receipt, I64{144}, INT_OPTION_NONE)
-    fd_put(receipt, I64{152}, INT_OPTION_NONE)
-    fd_put(receipt, I64{160}, INT_OPTION_NONE)
+    fd_put(receipt, PROCESS_RECEIPT_INPUT_DIGEST, I64{0})
+    fd_put(receipt, PROCESS_RECEIPT_POLICY_DIGEST, I64{0})
     receipt
 }
 
@@ -429,9 +430,9 @@ process_receipt_usage: fn(receipt: I64, peak_kib: I64, user_ns: I64, system_ns: 
     if (peak_kib < I64{0} || user_ns < I64{0} || system_ns < I64{0}) {
         return
     }
-    fd_put(receipt, I64{144}, jet_int_owned_from_i64(peak_kib * I64{1024}))
-    fd_put(receipt, I64{152}, jet_int_owned_from_i64(user_ns))
-    fd_put(receipt, I64{160}, jet_int_owned_from_i64(system_ns))
+    fd_put(receipt, PROCESS_RECEIPT_PEAK_MEMORY, jet_int_owned_from_i64(peak_kib * I64{1024}))
+    fd_put(receipt, PROCESS_RECEIPT_USER_CPU, jet_int_owned_from_i64(user_ns))
+    fd_put(receipt, PROCESS_RECEIPT_SYSTEM_CPU, jet_int_owned_from_i64(system_ns))
 }
 
 // UTF-8 decoding is strict in both collection lanes. The scanner's negative
