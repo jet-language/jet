@@ -13,7 +13,7 @@
 // and drops them as any other. A TypeId is written once per call into the
 // call's type table and travels as the address of its row
 // (jet_eval_ir_type_handle). Rows are read and interned in the batch's
-// own rows (host_types), whose existing rows are the module's.
+// own rows (JetEvalNativeProgram.types), whose existing rows are the module's.
 use {
     jet_foundation.[Span, TComptimeValue, Type, comptime_type_id_row, name_column_set, name_column_value, type_name]
     jet_ir.[IRMember, IRModule, IRProgram, IR_OPTION_INT_NONE, ir_align8, ir_comptime_answered_member, ir_constant_row, ir_default_err, ir_enum_def, ir_enum_variant_box_size, ir_fixed_shape, ir_host_literal_row, ir_host_value_row, ir_list_stride, ir_name, ir_option_inline, ir_row_args, ir_row_ty, ir_static_literal_key, ir_struct_members, ir_struct_size, ir_text_row, ir_tuple_members, ir_type_args, ir_type_def, ir_type_handle_row, ir_untag, ir_value_type, ir_variant_members]
@@ -28,41 +28,17 @@ jet_eval_ir_host_value: fn(s: ^JetEvalIRState, word: Int) -> TComptimeValue? {
     Val(s.host_values[word - 1].copy())
 }
 
-jet_eval_ir_host_types: fn(s: ^JetEvalIRState) -> Shared<IRModule>? {
-    if s.host_types == {
-        .Val(cell) -> Val(cell.copy())
-        .None -> {
-            jet_eval_ir_unsupported(^s, "compiler values outside a fn-build or fn-dev invocation")
-            None
-        }
-    }
-}
-
-jet_eval_ir_host_layouts: fn(s: ^JetEvalIRState) -> Shared<[IRProgram]>? {
-    if s.host_layouts == {
-        .Val(cell) -> Val(cell.copy())
-        .None -> {
-            jet_eval_ir_unsupported(^s, "compiler values outside a fn-build or fn-dev invocation")
-            None
-        }
-    }
-}
-
-// The words of an entry's parameters (type rows `params`) for `args`, none
-// for an entry run without arguments.
-jet_eval_ir_host_arguments: fn(s: ^JetEvalIRState, params: [Int], args: [TComptimeValue]) -> [Int]? {
+// The words of an entry's parameters (type rows `params` of `types`, laid
+// out by `layouts`) for `args`, none for an entry run without arguments.
+jet_eval_ir_host_arguments: fn(s: ^JetEvalIRState, types: ^IRModule, layouts: IRProgram, params: [Int], args: [TComptimeValue]) -> [Int]? {
     if args.len() == 0 { return Val([Int]{}) }
     if args.len() != params.len() {
         jet_eval_ir_problem(^s, "the entry takes {params.len()} parameters, given {args.len()}")
         return None
     }
-    types_cell: jet_eval_ir_host_types(^s) ?? return None
-    layouts_cell: jet_eval_ir_host_layouts(^s) ?? return None
-    ^types: types_cell.guard_edit()
-    layouts: layouts_cell.guard_read()
     ^words: [Int]{}
     loop (index, value) in args {
-        words.push(jet_eval_ir_host_store(^types.value, layouts.value[0], ^s, value, params[index], 0) ?? return None)
+        words.push(jet_eval_ir_host_store(^types, layouts, ^s, value, params[index], 0) ?? return None)
     }
     Val(words)
 }
@@ -70,10 +46,10 @@ jet_eval_ir_host_arguments: fn(s: ^JetEvalIRState, params: [Int], args: [TCompti
 // jet_comptime_host_method(member, impure, start, end, file, (row key,
 // word)...): method `member` (`Owner.method`, or `compiler.query` for a
 // `core.compiler` query) on the receiver and arguments, each a word of the
-// type row its key names; `impure` when the call sits in an `#Impure` block;
-// `start` and `end` the call's span in source file `file`
+// type row its key names in `types`; `impure` when the call sits in an
+// `#Impure` block; `start` and `end` the call's span in source file `file`
 // (ir_host_method).
-jet_eval_ir_host_method_route: fn(s: ^JetEvalIRState, args: [Int], dst_row: Int, area: Int) -> Int? {
+jet_eval_ir_host_method_route: fn(s: ^JetEvalIRState, types: ^IRModule, layouts: IRProgram, args: [Int], dst_row: Int, area: Int) -> Int? {
     if args.len() < 5 || args.len() % 2 != 1 {
         return jet_eval_ir_primitive_shape(^s, "jet_comptime_host_method")
     }
@@ -108,18 +84,14 @@ jet_eval_ir_host_method_route: fn(s: ^JetEvalIRState, args: [Int], dst_row: Int,
         return None
     }
     parts: jet_eval_compiler_value_method_owner(member) ?? return jet_eval_ir_primitive_shape(^s, "jet_comptime_host_method")
-    types_cell: jet_eval_ir_host_types(^s) ?? return None
-    layouts_cell: jet_eval_ir_host_layouts(^s) ?? return None
-    ^types: types_cell.guard_edit()
-    layouts: layouts_cell.guard_read()
     ^values: [TComptimeValue]{}
     ^at: 5
     loop at < args.len() {
-        row: jet_eval_ir_host_row(types.value, ^s, args[at]) ?? return None
-        values.push(jet_eval_ir_data(^types.value, layouts.value[0], ^s, args[at + 1], row) ?? return None)
+        row: jet_eval_ir_host_row(types, ^s, args[at]) ?? return None
+        values.push(jet_eval_ir_data(^types, layouts, ^s, args[at + 1], row) ?? return None)
         at += 2
     }
-    fallible: dst_row >= 0 && ir_untag(ir_row_ty(types.value, layouts.value[0], dst_row)) == .Result(_, _)
+    fallible: dst_row >= 0 && ir_untag(ir_row_ty(types, layouts, dst_row)) == .Result(_, _)
     file: jet_eval_ir_text(^s, args[4]) ?? return None
     // A call is impure when it is written inside `#Impure` or runs under one:
     // a core.build method's import runs in the Core body the user's
@@ -127,68 +99,56 @@ jet_eval_ir_host_method_route: fn(s: ^JetEvalIRState, args: [Int], dst_row: Int,
     impure: args[1] != 0 || s.impure_sites > 0
     answer: jet_eval_ir_host_answer(^s, parts[0], parts[1], member, values, fallible, impure, Span{start: args[2], end: args[3]}, file) ?? return None
     if dst_row < 0 { return Val(0) }
-    jet_eval_ir_host_store(^types.value, layouts.value[0], ^s, answer, dst_row, area)
+    jet_eval_ir_host_store(^types, layouts, ^s, answer, dst_row, area)
 }
 
 // jet_comptime_host_field(field, row key, word): field `field` of the
-// compiler value `word` of the type row its key names.
-jet_eval_ir_host_field_route: fn(s: ^JetEvalIRState, args: [Int], dst_row: Int, area: Int) -> Int? {
+// compiler value `word` of the type row its key names in `types`.
+jet_eval_ir_host_field_route: fn(s: ^JetEvalIRState, types: ^IRModule, layouts: IRProgram, args: [Int], dst_row: Int, area: Int) -> Int? {
     if args.len() != 3 || dst_row < 0 {
         return jet_eval_ir_primitive_shape(^s, "jet_comptime_host_field")
     }
     field: jet_eval_ir_text(^s, args[0]) ?? return None
-    types_cell: jet_eval_ir_host_types(^s) ?? return None
-    layouts_cell: jet_eval_ir_host_layouts(^s) ?? return None
-    ^types: types_cell.guard_edit()
-    layouts: layouts_cell.guard_read()
-    row: jet_eval_ir_host_row(types.value, ^s, args[1]) ?? return None
-    base: jet_eval_ir_data(^types.value, layouts.value[0], ^s, args[2], row) ?? return None
+    row: jet_eval_ir_host_row(types, ^s, args[1]) ?? return None
+    base: jet_eval_ir_data(^types, layouts, ^s, args[2], row) ?? return None
     ^found: TComptimeValue?{None}
     if base == .Struct(_, fields) { found = jet_eval_compiler_value_field(fields, field) }
     value: found ?? {
-        jet_eval_ir_problem(^s, "compiler value {type_name(ir_row_ty(types.value, layouts.value[0], row))} has no field `{field}`")
+        jet_eval_ir_problem(^s, "compiler value {type_name(ir_row_ty(types, layouts, row))} has no field `{field}`")
         return None
     }
-    jet_eval_ir_host_store(^types.value, layouts.value[0], ^s, value, dst_row, area)
+    jet_eval_ir_host_store(^types, layouts, ^s, value, dst_row, area)
 }
 
 // jet_comptime_host_constant(key): comptime constant `key`, whose value
-// holds a compiler value: its computed value, from the constant row the
-// batch was built over (ir_host_constant).
-jet_eval_ir_host_constant_route: fn(s: ^JetEvalIRState, args: [Int], dst_row: Int, area: Int) -> Int? {
+// holds a compiler value: its computed value, from the constant row of
+// `layouts`, the program the batch was built over (ir_host_constant).
+jet_eval_ir_host_constant_route: fn(s: ^JetEvalIRState, types: ^IRModule, layouts: IRProgram, args: [Int], dst_row: Int, area: Int) -> Int? {
     if args.len() != 1 || dst_row < 0 {
         return jet_eval_ir_primitive_shape(^s, "jet_comptime_host_constant")
     }
     key: jet_eval_ir_text(^s, args[0]) ?? return None
-    types_cell: jet_eval_ir_host_types(^s) ?? return None
-    layouts_cell: jet_eval_ir_host_layouts(^s) ?? return None
-    ^types: types_cell.guard_edit()
-    layouts: layouts_cell.guard_read()
-    at: ir_constant_row(layouts.value[0], key) ?? {
+    at: ir_constant_row(layouts, key) ?? {
         jet_eval_ir_problem(^s, "compiler value constant {key} has no constant row")
         return None
     }
-    jet_eval_ir_host_store(^types.value, layouts.value[0], ^s, layouts.value[0].constant_defs[at].value, dst_row, area)
+    jet_eval_ir_host_store(^types, layouts, ^s, layouts.constant_defs[at].value, dst_row, area)
 }
 
 // jet_comptime_host_literal(key): a compile-time literal that is a compiler
-// value, which the built module keeps under `key` (ir_host_literal).
-jet_eval_ir_host_literal_route: fn(s: ^JetEvalIRState, args: [Int], dst_row: Int, area: Int) -> Int? {
+// value, which the built module `types` keeps under `key` (ir_host_literal).
+jet_eval_ir_host_literal_route: fn(s: ^JetEvalIRState, types: ^IRModule, layouts: IRProgram, args: [Int], dst_row: Int, area: Int) -> Int? {
     if args.len() != 1 || dst_row < 0 {
         return jet_eval_ir_primitive_shape(^s, "jet_comptime_host_literal")
     }
     key: jet_eval_ir_text(^s, args[0]) ?? return None
-    types_cell: jet_eval_ir_host_types(^s) ?? return None
-    layouts_cell: jet_eval_ir_host_layouts(^s) ?? return None
-    ^types: types_cell.guard_edit()
-    layouts: layouts_cell.guard_read()
-    found: ir_host_literal_row(types.value, key) ?? {
+    found: ir_host_literal_row(types, key) ?? {
         jet_eval_ir_problem(^s, "compiler value literal {key} is not in the built module")
         return None
     }
     // copy: the store below edits the module the literal is read from
-    value: types.value.host_literal_values[found].copy()
-    jet_eval_ir_host_store(^types.value, layouts.value[0], ^s, value, dst_row, area)
+    value: types.host_literal_values[found].copy()
+    jet_eval_ir_host_store(^types, layouts, ^s, value, dst_row, area)
 }
 
 // The type row of `types` whose intern key is the String at `key` (the

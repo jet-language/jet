@@ -382,6 +382,7 @@ use {
         JetEvalConfig,
         JetEvalCompilerQueryHost,
         JetEvalIRResult,
+        JetEvalNativeProgram,
         JetEvalStopFrame,
         jet_eval_compiler_services_program_info,
         jet_eval_compiler_services_program_unread,
@@ -2932,7 +2933,8 @@ jet_driver_comptime_prefetch_node: fn(index: JetDriverComptimeRunIndex, seen: ^[
 
 // The run's comptime staging: `program` holds (its one row, once `staged`:
 // jet_driver_comptime_stage) the declared IR program every evaluation that
-// reaches a declaration builds over and lays values out by, `landed`
+// reaches a declaration builds over and lays values out by, out with the
+// batch that runs over it until its flush hands it back; `landed`
 // counting the values whose constant rows it took over and `taken` their
 // keys, at each key's id in `taken_keys` (jet_driver_comptime_ir_build);
 // `declared` the declaration pass's
@@ -2940,7 +2942,7 @@ jet_driver_comptime_prefetch_node: fn(index: JetDriverComptimeRunIndex, seen: ^[
 // value sites of the program's graph, through which landings apply.
 JetDriverComptimeStaging: struct {
     staged: Bool,
-    program: Shared<[IRProgram]>,
+    program: [IRProgram],
     landed: Int,
     taken_keys: NameTable{name_column_table()},
     taken: [Int]{name_column()},
@@ -3788,7 +3790,7 @@ jet_driver_comptime_stage: fn(
             impls += checked.declarations.impls.len()
         }
         declared: jet_driver_comptime_declared(staging.declared)
-        staging.program = Shared{[IRProgram]{declared.move()}}
+        staging.program = [IRProgram]{declared.move()}
         staging.module_count = module_count_value
         staging.type_count = types
         staging.impl_count = impls
@@ -3803,7 +3805,7 @@ jet_driver_comptime_stage: fn(
         impls += checked.declarations.impls.len()
     }
     declared: jet_driver_comptime_declared(modules)
-    staging.program = Shared{[IRProgram]{declared.move()}}
+    staging.program = [IRProgram]{declared.move()}
     staging.module_count = modules.len()
     staging.type_count = types
     staging.impl_count = impls
@@ -3892,6 +3894,7 @@ jet_driver_comptime_flush: fn(
     counters.programs_built += 1
     counters.functions_built += batch.functions.len() + built.items.len()
     if built.build_failures.len() > 0 {
+        if !batch.bare { staging.program.push(built.layouts.move()) }
         if batch.entries.len() > 1 {
             loop index in 0..<batch.entries.len() {
                 single: jet_driver_comptime_flush(request, jet_driver_comptime_batch_single(batch, index), ^values, checked_functions, ^trace, program, ^staging, ^counters, ^diagnostics)
@@ -3944,6 +3947,29 @@ jet_driver_comptime_flush: fn(
     ^native: jet_eval_native_load(built, jet_driver_comptime_eval_config(request.eval_config, None, None), threads: request.compiler_threads)
     compiler_queries: jet_driver_comptime_compiler_for(request)
     if request.trace_sink == .Val(sink) { sink.end("comptime.load", 1) }
+    ran: jet_driver_comptime_flush_items(request, batch, ^values, checked_functions, ^trace, program, ^counters, ^diagnostics, ^native, compiler_queries)
+    // The declared program the batch ran over goes back to the staging for
+    // the next batch, whichever way its items ended.
+    if !batch.bare { staging.program.push(native.layouts.move()) }
+    ran
+}
+
+// The runs of the items of `batch`, loaded as `native`, each value landed
+// in `values` (jet_driver_comptime_flush).
+jet_driver_comptime_flush_items: fn(
+    request: JetDriverCompileRequest,
+    batch: JetDriverComptimeBatch,
+    values: ^[SemaComptimeItemValue],
+    checked_functions: [SemaComptimeFunctionResult],
+    trace: ^JetDriverCompileTrace,
+    program: SemaProgramTables,
+    counters: ^JetDriverComptimeCounters,
+    diagnostics: ^[Diagnostic],
+    native: ^JetEvalNativeProgram,
+    compiler_queries: JetEvalCompilerQueryHost,
+) -> JetDriverComptimeFlush {
+    graph: program.registration_graph
+    ^flushed: JetDriverComptimeFlush{stop: None, progressed: false}
     ^failed_keys: name_table()
     loop item in 0..<batch.entries.len() {
         entry: batch.entries[item]
@@ -4514,7 +4540,7 @@ jet_driver_run_comptime_carried: fn(
     ^program: sema_comptime_environment_tables(staged, initial_values, graph_facts)
     environment: sema_comptime_environment(^program, initial_values, request.trace_sink)
     // The run sets `sites` once it has items to check.
-    ^staging: carried_staging.pop() ?? JetDriverComptimeStaging{staged: false, program: Shared{[IRProgram]{}}, landed: 0, declared: [SemaGraphModuleResult]{}, sites: sema_comptime_value_sites_empty()}
+    ^staging: carried_staging.pop() ?? JetDriverComptimeStaging{staged: false, program: [IRProgram]{}, landed: 0, declared: [SemaGraphModuleResult]{}, sites: sema_comptime_value_sites_empty()}
     staging.declared = declared.move()
     staging.sites = sema_comptime_value_sites_empty()
     // Each in a one-row slot: a pass's prechecks move them into the threads'

@@ -19,7 +19,9 @@
 // refused, and the runtime child of fn build, fn dev and `jet eval`, which
 // may write its standard output. Each child is spawned on first use and
 // again after it ended; a batch whose child was replaced is loaded again at
-// the same addresses (each batch has its own, above the last one).
+// the same addresses (each batch has its own, above the last one). The
+// session is one task's (jet_eval_native_session_serve), which owns the
+// runtime image and lends a load or run the child it needs.
 use {
     textparse: core.text.parse
     math: core.math
@@ -111,13 +113,69 @@ JET_EVAL_NATIVE_MAX_PARAMS: 4
 
 JET_EVAL_NATIVE_PREFIX: "__jet_comptime_"
 
-// A compile's native children over the runtime image `image`: `sealed`
-// runs compile-time code (every effect refused), `runtime` fn build, fn dev
-// and `jet eval` (standard output admitted).
+// A compile's native children over its runtime image, which one task owns
+// (jet_eval_native_session_serve): a config carries the session's `asks`,
+// and each ask carries its own answer. `sealed` runs compile-time code
+// (every effect refused), `runtime` fn build, fn dev and `jet eval`
+// (standard output admitted); a load or run is lent the child it needs
+// (jet_eval_native_lend), and another that asks for it waits until it is
+// given back.
 JetEvalNativeSession: struct {
-    image: Shared<JetEvalNativeImage>,
-    sealed: Shared<JetEvalNativeChild>,
-    runtime: Shared<JetEvalNativeChild>,
+    asks: Sender<JetEvalNativeAsk>,
+}
+
+// What an ask (JetEvalNativeAsk) asks of a session's task.
+JetEvalNativeAskKind: enum {
+    // Whether the image can be read: `word` 1, else 0.
+    Present,
+    // The entry program's `object` bound to the image: `bound`.
+    Bind,
+    // The batch `batch` bound at `base`, with its debug facts when `debug`: `bound`.
+    BindBatch,
+    // The address of the child's step word in the image: `word`.
+    Steps,
+    // Whether the image defines each of `names`: `defined`.
+    Defines,
+    // Child `pid` loaded code whose functions `listing` names; no answer.
+    Loaded,
+    // The `runtime` child, else the sealed one: `child`, once it is home.
+    Lend,
+    // `child` comes home as the `runtime` child, else the sealed one; no answer.
+    Return,
+    // Ends the children at home: an empty answer once they ended.
+    Close,
+}
+
+// One ask of a session's task: its `kind` names the fields it reads and
+// the answer it sends on `answer`.
+JetEvalNativeAsk: struct {
+    kind: JetEvalNativeAskKind,
+    runtime: Bool{false},
+    object: [U8]{[U8]{}},
+    batch: IRX64Program?{None},
+    base: Int{0},
+    debug: Bool{false},
+    names: [String]{[String]{}},
+    pid: Int{0},
+    listing: String{""},
+    child: JetEvalNativeChild?{None},
+    answer: Sender<JetEvalNativeAnswer>?{None},
+}
+
+// A session task's answer to an ask, in the fields its kind names.
+JetEvalNativeAnswer: struct {
+    word: Int{0},
+    bound: X64BindResult?{None},
+    defined: [Bool]{[Bool]{}},
+    child: JetEvalNativeChild?{None},
+}
+
+// A child at the session's task: home (`child`, its one row), or lent (no
+// row) to the load or run that asked for it, with the asks waiting for it
+// (`waiting`), answered in turn as it comes back.
+JetEvalNativeChildHome: struct {
+    child: [JetEvalNativeChild],
+    waiting: [Sender<JetEvalNativeAnswer>]{[Sender<JetEvalNativeAnswer>]{}},
 }
 
 // The runtime image file, read when a batch first needs it, so a compile
@@ -168,11 +226,11 @@ JetEvalNativeChild: struct {
 
 // One loaded batch: per item its wrapper's address (0: none), result row
 // and parameter rows; `types` the batch module's rows (functions dropped),
-// in which host values intern their rows, and `layouts` (its one row) the
-// program the batch was built from.
+// in which host values intern their rows, and `layouts` the program the
+// batch was built from.
 JetEvalNativeProgram: struct {
-    types: Shared<IRModule>,
-    layouts: Shared<[IRProgram]>,
+    types: IRModule,
+    layouts: IRProgram,
     entries: [Int],
     results: [Int],
     sizes: [Int],
@@ -247,11 +305,10 @@ JetEvalIRState: struct {
     inputs: JetEvalComptimeInputAdapter?,
     // The compiler's answer to a `core.compiler` query.
     compiler: JetEvalCompilerQueryHost?{None},
-    // The batch's type rows and layouts host values are read and written
-    // by, the build host of a fn-build or fn-dev invocation, and the
-    // compiler values its code holds (a host word is index + 1).
-    host_types: Shared<IRModule>?{None},
-    host_layouts: Shared<[IRProgram]>?{None},
+    // The build host of a fn-build or fn-dev invocation, and the compiler
+    // values its code holds (a host word is index + 1). The batch's type
+    // rows and layouts host values are read and written by come with each
+    // host route (jet_eval_native_serve).
     host_adapter: JetEvalBuildHostAdapter?{None},
     host_values: [TComptimeValue]{[TComptimeValue]{}},
     // The call's type table (JetIR ir_type_handle): the address of the row
@@ -268,9 +325,136 @@ JetEvalIRState: struct {
     stop_addresses: [Int]{[Int]{}},
 }
 
-jet_eval_native_session: fn(file: String, reader: ^^JetEvalNativeImageReader) -> Shared<JetEvalNativeSession> {
-    image: Shared{JetEvalNativeImage{file: file, reader: reader.move(), read: false, bytes: [[U8]]{}, at: 0, stamp: [Int]{}, gap_at: 0, gap: 0}}
-    Shared{JetEvalNativeSession{image: image, sealed: jet_eval_native_child_new(), runtime: jet_eval_native_child_new()}}
+// Opens a native session over the runtime image `file`, which `reader`
+// reads when a batch first needs it: the session's task
+// (jet_eval_native_session_serve) owns the image and both children, and
+// serves until the last config that holds the session is gone.
+jet_eval_native_session: fn<R: JetEvalNativeImageReader>(file: String, reader: ^^R) -> JetEvalNativeSession {
+    { sender: asks, receiver: served }: channel<JetEvalNativeAsk>()
+    server: task jet_eval_native_session_task(file, reader.move(), served.move())
+    server.detach()
+    JetEvalNativeSession{asks: asks}
+}
+
+// The session's task: the host's own `reader` moves in, and becomes the
+// image's on this task.
+jet_eval_native_session_task: fn<R: JetEvalNativeImageReader>(file: String, reader: ^^R, asks: ^^Receiver<JetEvalNativeAsk>) {
+    jet_eval_native_session_serve(file, reader.move(), asks.move())
+}
+
+// Answers the session's `asks` in turn. Once every holder of the session is
+// gone, the children at home end.
+jet_eval_native_session_serve: fn(file: String, reader: ^^JetEvalNativeImageReader, asks: ^^Receiver<JetEvalNativeAsk>) {
+    ^image: JetEvalNativeImage{file: file, reader: reader.move(), read: false, bytes: [[U8]]{}, at: 0, stamp: [Int]{}, gap_at: 0, gap: 0}
+    ^sealed: JetEvalNativeChildHome{child: [JetEvalNativeChild]{jet_eval_native_child_new()}}
+    ^runtime: JetEvalNativeChildHome{child: [JetEvalNativeChild]{jet_eval_native_child_new()}}
+    loop {
+        ask: asks.receive() !! break
+        jet_eval_native_session_answer(^image, ^sealed, ^runtime, ask)
+    }
+    jet_eval_native_home_close(^sealed)
+    jet_eval_native_home_close(^runtime)
+}
+
+// Answers `ask` (moved in) of the session's task, which holds `image` and
+// the children `sealed` and `runtime`.
+jet_eval_native_session_answer: fn(image: ^JetEvalNativeImage, sealed: ^JetEvalNativeChildHome, runtime: ^JetEvalNativeChildHome, ask: ^^JetEvalNativeAsk) {
+    owned: ask.move()
+    if owned.kind == {
+        .Present -> {
+            jet_eval_native_image_read(^image)
+            jet_eval_native_answer(owned.answer, JetEvalNativeAnswer{word: if image.bytes.len() > 0 { 1 } else { 0 }})
+        }
+        .Bind -> jet_eval_native_answer(owned.answer, JetEvalNativeAnswer{bound: jet_eval_native_bind_image(^image, owned.object.move())})
+        .BindBatch -> {
+            batch: owned.batch.move() ?? {
+                jet_eval_native_answer(owned.answer, JetEvalNativeAnswer{})
+                return
+            }
+            jet_eval_native_answer(owned.answer, JetEvalNativeAnswer{bound: jet_eval_native_bind_batch_image(^image, batch, owned.base, owned.debug)})
+        }
+        .Steps -> {
+            jet_eval_native_image_read(^image)
+            jet_eval_native_answer(owned.answer, JetEvalNativeAnswer{word: x64_runtime_image_export(^image.bytes, image.gap_at, image.gap, IR_X64_COMPTIME_STEPS_SYMBOL) ?? 0})
+        }
+        .Defines -> jet_eval_native_answer(owned.answer, JetEvalNativeAnswer{defined: jet_eval_native_image_defines(^image, owned.names)})
+        .Loaded -> {
+            if owned.listing != "" { image.reader.loaded(owned.pid, owned.listing) }
+        }
+        .Lend -> {
+            if owned.runtime { jet_eval_native_home_lend(^runtime, owned.answer) } else { jet_eval_native_home_lend(^sealed, owned.answer) }
+        }
+        .Return -> {
+            back: owned.child.move() ?? return
+            if owned.runtime { jet_eval_native_home_return(^runtime, back) } else { jet_eval_native_home_return(^sealed, back) }
+        }
+        .Close -> {
+            jet_eval_native_home_close(^sealed)
+            jet_eval_native_home_close(^runtime)
+            jet_eval_native_answer(owned.answer, JetEvalNativeAnswer{})
+        }
+    }
+}
+
+// Sends `answer` to the asker `to`; an asker that stopped waiting gets none.
+jet_eval_native_answer: fn(to: Sender<JetEvalNativeAnswer>?, answer: ^^JetEvalNativeAnswer) {
+    sender: to ?? return
+    sender.send(answer) !! ()
+}
+
+// Lends the child of `home` to the asker `to`, or has it wait while the
+// child is lent.
+jet_eval_native_home_lend: fn(home: ^JetEvalNativeChildHome, to: Sender<JetEvalNativeAnswer>?) {
+    asker: to ?? return
+    held: home.child.pop() ?? {
+        home.waiting.push(asker)
+        return
+    }
+    jet_eval_native_answer(Val(asker), JetEvalNativeAnswer{child: Val(held)})
+}
+
+// The lent child `back` of `home` comes home, or goes on to the first ask
+// waiting for it.
+jet_eval_native_home_return: fn(home: ^JetEvalNativeChildHome, back: ^^JetEvalNativeChild) {
+    next: home.waiting.remove(0, .Slot) ?? {
+        home.child.push(back)
+        return
+    }
+    jet_eval_native_answer(Val(next), JetEvalNativeAnswer{child: Val(back.move())})
+}
+
+// Ends the child of `home` (EXIT, then wait4) when it is home; a later
+// batch spawns a fresh one.
+jet_eval_native_home_close: fn(home: ^JetEvalNativeChildHome) {
+    ^held: home.child.pop() ?? return
+    x64_comptime_close(^held.child)
+    home.child.push(held)
+}
+
+// Asks the session's task `ask` (moved in) and waits for its answer; None
+// when the task is gone.
+jet_eval_native_session_ask: fn(session: JetEvalNativeSession, ask: ^^JetEvalNativeAsk) -> JetEvalNativeAnswer? {
+    { sender: answers, receiver: answered }: channel<JetEvalNativeAnswer>(capacity: 1)
+    ^owned: ask.move()
+    owned.answer = Val(answers)
+    session.asks.send(owned) !! return None
+    answer: answered.receive() !! return None
+    Val(answer)
+}
+
+// Lends the session's `runtime` child, else its sealed one, once no other
+// load or run has it; the borrower gives it back (jet_eval_native_give_back)
+// whatever its load or run came to. None when the session's task is gone.
+jet_eval_native_lend: fn(session: JetEvalNativeSession, runtime: Bool) -> JetEvalNativeChild? {
+    answer: jet_eval_native_session_ask(session, JetEvalNativeAsk{kind: .Lend, runtime: runtime}) ?? return None
+    answer.child.move()
+}
+
+// Gives the lent child `c` back to the session, as its `runtime` child, else
+// its sealed one. The session's task outlives every holder of the session,
+// so the child always arrives.
+jet_eval_native_give_back: fn(session: JetEvalNativeSession, runtime: Bool, c: ^^JetEvalNativeChild) {
+    session.asks.send(JetEvalNativeAsk{kind: .Return, runtime: runtime, child: Val(c.move())}) !! ()
 }
 
 // Reads the runtime image file on the first call.
@@ -289,27 +473,26 @@ jet_eval_native_image_read: fn(image: ^JetEvalNativeImage) {
 
 // Whether the session's runtime image can be read (reading it on first use).
 jet_eval_native_image_present: fn(session: JetEvalNativeSession) -> Bool {
-    ^permit: session.image.guard_edit()
-    jet_eval_native_image_read(^permit.value)
-    permit.value.bytes.len() > 0
+    answer: jet_eval_native_session_ask(session, JetEvalNativeAsk{kind: .Present}) ?? return false
+    answer.word == 1
 }
 
 // Binds the entry program's object `object` to the session's runtime image
 // (MemoryLink.jet x64_bind_runtime_image), which the bind takes out of the
-// image cell instead of a copy and which goes back unchanged whether the
-// program bound or not. The entry program keeps the image's first page, and
-// its image part is mapped from the image's file when it spawns
+// image instead of a copy and which goes back unchanged whether the program
+// bound or not. The entry program keeps the image's first page, and its
+// image part is mapped from the image's file when it spawns
 // (Image/Loader.jet x64_executable_image_head); an image with no file
-// identity it keeps whole. None when the image can't be read. The cell
-// stays locked for the bind, so a bind of the other child waits for it.
+// identity it keeps whole. None when the image can't be read. The session's
+// task binds one at a time, so a bind of the other child waits for it.
 jet_eval_native_bind: fn(session: JetEvalNativeSession, object: ^^[U8]) -> X64BindResult? {
-    ^permit: session.image.guard_edit()
-    jet_eval_native_bind_image(^permit.value, object.move())
+    answer: jet_eval_native_session_ask(session, JetEvalNativeAsk{kind: .Bind, object: object.move()}) ?? return None
+    answer.bound.move()
 }
 
 jet_eval_native_bind_image: fn(image: ^JetEvalNativeImage, object: ^^[U8]) -> X64BindResult? {
     jet_eval_native_image_read(^image)
-    // The cell holds the image alone, or nothing when it can't be read.
+    // The image holds its bytes alone, or nothing when they can't be read.
     runtime: image.bytes.pop() ?? return None
     ^bound: x64_bind_runtime_image("jet-comptime", object.move(), runtime, image.file, image.stamp.copy(), image.at, image.gap_at, image.gap, true)
     if bound.errors.len() > 0 {
@@ -331,17 +514,21 @@ jet_eval_native_bind_image: fn(image: ^JetEvalNativeImage, object: ^^[U8]) -> X6
 
 // Binds a batch's program `built` to the session's runtime image, its part at
 // `base`, straight from its functions (JetBackend Image/DirectBind.jet
-// x64_bind_functions_at), the image taken out of the cell and put back as
+// x64_bind_functions_at), the image taken out and put back as
 // jet_eval_native_bind does. The batch gets no image part: the child runs
 // the image already. With `debug` it binds with its debug facts
 // (x64_bind_functions_debug_at), whose loaded bytes are the same. None when
 // the image can't be read.
 jet_eval_native_bind_batch: fn(session: JetEvalNativeSession, built: ^^IRX64Program, base: Int, debug_value: Bool{false}) -> X64BindResult? {
-    ^permit: session.image.guard_edit()
-    jet_eval_native_image_read(^permit.value)
-    runtime: permit.value.bytes.pop() ?? return None
-    ^bound: if debug_value { x64_bind_functions_debug_at("jet-comptime", built.program.move(), built.functions.move(), built.debug.move(), built.threads, runtime, base, permit.value.gap_at, permit.value.gap) } else { x64_bind_functions_at("jet-comptime", built.program.move(), built.functions.move(), built.debug.move(), built.threads, runtime, base, permit.value.gap_at, permit.value.gap) }
-    permit.value.bytes.push(bound.executable.image.move())
+    answer: jet_eval_native_session_ask(session, JetEvalNativeAsk{kind: .BindBatch, batch: Val(built.move()), base: base, debug: debug_value}) ?? return None
+    answer.bound.move()
+}
+
+jet_eval_native_bind_batch_image: fn(image: ^JetEvalNativeImage, built: ^^IRX64Program, base: Int, debug_value: Bool) -> X64BindResult? {
+    jet_eval_native_image_read(^image)
+    runtime: image.bytes.pop() ?? return None
+    ^bound: if debug_value { x64_bind_functions_debug_at("jet-comptime", built.program.move(), built.functions.move(), built.debug.move(), built.threads, runtime, base, image.gap_at, image.gap) } else { x64_bind_functions_at("jet-comptime", built.program.move(), built.functions.move(), built.debug.move(), built.threads, runtime, base, image.gap_at, image.gap) }
+    image.bytes.push(bound.executable.image.move())
     bound.executable.image = [U8]{}
     Val(bound.move())
 }
@@ -349,9 +536,37 @@ jet_eval_native_bind_batch: fn(session: JetEvalNativeSession, built: ^^IRX64Prog
 // The address of the child's step word (JetRuntime ComptimeServe.jet
 // comptime_serve_steps) in the session's runtime image; 0 when it has none.
 jet_eval_native_steps_word: fn(session: JetEvalNativeSession) -> Int {
-    ^permit: session.image.guard_edit()
-    jet_eval_native_image_read(^permit.value)
-    x64_runtime_image_export(^permit.value.bytes, permit.value.gap_at, permit.value.gap, IR_X64_COMPTIME_STEPS_SYMBOL) ?? 0
+    answer: jet_eval_native_session_ask(session, JetEvalNativeAsk{kind: .Steps}) ?? return 0
+    answer.word
+}
+
+// Whether the image defines each of `names` (x64_runtime_image_defines),
+// each name looked up in it once a session.
+jet_eval_native_image_defines: fn(image: ^JetEvalNativeImage, names: [String]) -> [Bool] {
+    jet_eval_native_image_read(^image)
+    ^defined: [Bool]{}
+    defined.try_reserve(names.len()) !! ()
+    ^uncached: [Int]{}
+    ^uncached_ids: [Int]{}
+    loop (place, name) in names {
+        id: name_index(name_intern(^image.defined_names, name))
+        loop image.defined_hits.len() <= id { image.defined_hits.push(0) }
+        cached: image.defined_hits[id]
+        if cached != 0 { defined.push(cached == 2) } else {
+            defined.push(false)
+            uncached.push(place)
+            uncached_ids.push(id)
+        }
+    }
+    if uncached.len() > 0 {
+        found: x64_runtime_image_defines(^image.bytes, image.gap_at, image.gap, names, uncached)
+        loop (index, place) in uncached {
+            hit: index < found.len() && found[index]
+            defined[place] = hit
+            image.defined_hits[uncached_ids[index]] = if hit { 2 } else { 1 }
+        }
+    }
+    defined
 }
 
 // Tells the console of `jet debug --build` that child `pid` loaded
@@ -370,8 +585,8 @@ jet_eval_native_what: fn(program: JetEvalNativeProgram) -> String {
     if program.runtime_execution { "build" } else { "prep" }
 }
 
-jet_eval_native_child_new: fn() -> Shared<JetEvalNativeChild> {
-    Shared{JetEvalNativeChild{child: X64ComptimeChild{}, stub: x64_executable_whole([U8]{}), base: 0, generation: 0, failure: ""}}
+jet_eval_native_child_new: fn() -> JetEvalNativeChild {
+    JetEvalNativeChild{child: X64ComptimeChild{}, stub: x64_executable_whole([U8]{}), base: 0, generation: 0, failure: ""}
 }
 
 // ---------------------------------------------------------------------------
@@ -436,15 +651,11 @@ jet_eval_native_stub_listing: fn(stub: X64Executable) -> String {
 }
 
 // Ends both children of `session` (EXIT, then wait4) once its compile is
-// done; a later batch spawns a fresh one. An unreaped child would outlive
-// the compile, and a program `jet run` starts in this process would reap it
-// through its own `wait()`.
-jet_eval_native_session_close: fn(session: Shared<JetEvalNativeSession>) {
-    cells: session.guard_read()
-    ^sealed: cells.value.sealed.guard_edit()
-    x64_comptime_close(^sealed.value.child)
-    ^runtime: cells.value.runtime.guard_edit()
-    x64_comptime_close(^runtime.value.child)
+// done, when no load or run has them; a later batch spawns a fresh one. An
+// unreaped child would outlive the compile, and a program `jet run` starts
+// in this process would reap it through its own `wait()`.
+jet_eval_native_session_close: fn(session: JetEvalNativeSession) {
+    ^_: jet_eval_native_session_ask(session, JetEvalNativeAsk{kind: .Close})
 }
 
 // The entry program: `__jet_comptime_main` hands the runtime's server its
@@ -523,28 +734,42 @@ jet_eval_native_load: fn(built: ^^JetEvalIRComptime, config: JetEvalConfig, thre
         params.push(rows)
         names.push(name)
     }
-    ^program: JetEvalNativeProgram{types: Shared{ir_module_new()}, layouts: layouts.move(), entries: [Int]{}, results: results.move(), sizes: sizes.move(), params: params.move(), code: X64ComptimeCode{segments: [X64Segment]{}, bytes: [U8]{}, high: 0, failure: ""}, generation: 0, runtime_execution: config.runtime_execution, failure: "", missing: false}
-    session_cell: config.native ?? {
+    ^program: JetEvalNativeProgram{types: ir_module_new(), layouts: layouts.move(), entries: [Int]{}, results: results.move(), sizes: sizes.move(), params: params.move(), code: X64ComptimeCode{segments: [X64Segment]{}, bytes: [U8]{}, high: 0, failure: ""}, generation: 0, runtime_execution: config.runtime_execution, failure: "", missing: false}
+    session: config.native ?? {
         program.failure = "no runtime image"
         program.missing = true
         program.entries = entries.move()
         return program
     }
-    session: session_cell.guard_read()
-    if !jet_eval_native_image_present(session.value) {
+    if !jet_eval_native_image_present(session) {
         program.failure = "no runtime image"
         program.missing = true
         program.entries = entries.move()
         return program
     }
-    cell: if config.runtime_execution { session.value.runtime.copy() } else { session.value.sealed.copy() }
-    ^permit: cell.guard_edit()
-    if !jet_eval_native_start(^permit.value, session.value, config.runtime_execution) {
-        program.failure = permit.value.failure.copy()
+    ^lent: jet_eval_native_lend(session, config.runtime_execution) ?? {
+        program.failure = "no runtime image"
+        program.missing = true
         program.entries = entries.move()
         return program
     }
-    jet_eval_native_missing(^code, session.value)
+    jet_eval_native_load_on(^program, ^lent, session, code, names, entries, pointer, threads)
+    jet_eval_native_give_back(session, config.runtime_execution, lent)
+    program
+}
+
+// The load of jet_eval_native_load into the child `c` lent to it: `batch_code`
+// holds the batch's wrappers, named by `names`, and `items` their entries,
+// which `program` takes once they are bound.
+jet_eval_native_load_on: fn(program: ^JetEvalNativeProgram, c: ^JetEvalNativeChild, session: JetEvalNativeSession, batch_code: ^^IRModule, names: [String], items: ^^[Int], pointer: Int, threads: CompilerThreads) {
+    ^code: batch_code.move()
+    ^entries: items.move()
+    if !jet_eval_native_start(^c, session, program.runtime_execution) {
+        program.failure = c.failure.copy()
+        program.entries = entries.move()
+        return
+    }
+    jet_eval_native_missing(^code, session)
     // The executable's entry, which the binder requires; it names every
     // wrapper so none is dropped as unreachable.
     ^none: ir_function_new(^code, "{JET_EVAL_NATIVE_PREFIX}none", "{JET_EVAL_NATIVE_PREFIX}none", "{JET_EVAL_NATIVE_PREFIX}none", "", 0)
@@ -568,7 +793,8 @@ jet_eval_native_load: fn(built: ^^JetEvalIRComptime, config: JetEvalConfig, thre
     reloc_start: compiler_take_rows<Int>(^code.reloc_start)
     reloc_count: compiler_take_rows<Int>(^code.reloc_count)
     relocs: compiler_take_rows<IRDataReloc>(^code.relocs)
-    program.types = Shared{code.copy()}
+    // copy: the compile below takes the module, and the batch keeps its rows without the functions.
+    program.types = code.copy()
     code.functions = functions.move()
     code.data_bytes = data_bytes.move()
     code.data_start = data_start.move()
@@ -624,21 +850,21 @@ jet_eval_native_load: fn(built: ^^JetEvalIRComptime, config: JetEvalConfig, thre
     if prepared.errors.len() > 0 {
         program.failure = "the batch doesn't compile to x86-64: {prepared.errors.join("; ")}"
         program.entries = entries.move()
-        return program
+        return
     }
     // The batch binds to the session's image itself, not a copy, and only
     // its program part is put together: the child runs the image already.
-    bound: jet_eval_native_bind_batch(session.value, prepared.move(), permit.value.base, watched) ?? {
+    bound: jet_eval_native_bind_batch(session, prepared.move(), c.base, watched) ?? {
         program.failure = "no runtime image"
         program.missing = true
         program.entries = entries.move()
-        return program
+        return
     }
     if bound.errors.len() > 0 {
         doing: if bound.unwritten { "compile to x86-64" } else { "bind to the runtime image" }
         program.failure = "the batch doesn't {doing}: {bound.errors.join("; ")}"
         program.entries = entries.move()
-        return program
+        return
     }
     addresses: x64_comptime_symbols(x64_executable_header(bound.executable), bound.executable.tail, bound.executable.tail_at, JET_EVAL_NATIVE_PREFIX, false)
     loop (index, name) in names {
@@ -647,19 +873,19 @@ jet_eval_native_load: fn(built: ^^JetEvalIRComptime, config: JetEvalConfig, thre
         if entries[index] == 0 {
             program.failure = "the bound batch has no `{name}`"
             program.entries = entries.move()
-            return program
+            return
         }
     }
     program.entries = entries.move()
-    program.code = x64_comptime_code(bound.executable, permit.value.base)
+    program.code = x64_comptime_code(bound.executable, c.base)
     if program.code.failure != "" {
         program.failure = "the bound batch is not an image: {program.code.failure}"
-        return program
+        return
     }
     program.functions = x64_comptime_functions(x64_executable_header(bound.executable), bound.executable.tail, bound.executable.tail_at, ^symbols)
     if watched {
         program.facts = x64_comptime_facts(bound.executable)
-        program.steps = jet_eval_native_steps_word(session.value)
+        program.steps = jet_eval_native_steps_word(session)
     }
     ^listed: [String]{}
     loop function in program.functions {
@@ -671,17 +897,16 @@ jet_eval_native_load: fn(built: ^^JetEvalIRComptime, config: JetEvalConfig, thre
     program.function_names = labels.move()
     program.function_files = files.move()
     program.function_lines = line_rows.move()
-    permit.value.base = program.code.high
-    loaded: x64_comptime_load(^permit.value.child, program.code)
+    c.base = program.code.high
+    loaded: x64_comptime_load(^c.child, program.code)
     if loaded != "" {
-        x64_comptime_reap(^permit.value.child, true)
+        x64_comptime_reap(^c.child, true)
         program.failure = loaded
-        return program
+        return
     }
-    jet_eval_native_loaded(session.value, permit.value.child.pid, program.listing)
-    jet_eval_native_watch(program, permit.value.child.pid)
-    program.generation = permit.value.generation
-    program
+    jet_eval_native_loaded(session, c.child.pid, program.listing)
+    jet_eval_native_watch(program, c.child.pid)
+    program.generation = c.generation
 }
 
 // Tells the session's host that child `pid` loaded a batch whose functions
@@ -690,8 +915,7 @@ jet_eval_native_loaded: fn(session: JetEvalNativeSession, pid: Int, listing: Str
     if listing == "" {
         return
     }
-    permit: session.image.guard_edit()
-    permit.value.reader.loaded(pid, listing)
+    session.asks.send(JetEvalNativeAsk{kind: .Loaded, pid: pid, listing: listing}) !! ()
 }
 
 // `__jet_comptime_item_{index}(cell, params...)`: calls item function `id`
@@ -789,32 +1013,9 @@ jet_eval_native_missing: fn(code: ^IRModule, session: JetEvalNativeSession) {
     if calls.len() == 0 {
         return
     }
-    ^permit: session.image.guard_edit()
-    jet_eval_native_image_read(^permit.value)
-    ^defined: [Bool]{}
-    defined.try_reserve(asked.len()) !! ()
-    ^uncached: [Int]{}
-    ^uncached_places: [Int]{}
-    ^uncached_ids: [Int]{}
-    loop (place, name_row) in asked {
-        id: name_index(name_intern(^permit.value.defined_names, code.names.texts[name_row]))
-        loop permit.value.defined_hits.len() <= id { permit.value.defined_hits.push(0) }
-        cached: permit.value.defined_hits[id]
-        if cached != 0 { defined.push(cached == 2) } else {
-            defined.push(false)
-            uncached.push(name_row)
-            uncached_places.push(place)
-            uncached_ids.push(id)
-        }
-    }
-    if uncached.len() > 0 {
-        found: x64_runtime_image_defines(^permit.value.bytes, permit.value.gap_at, permit.value.gap, code.names.texts, uncached)
-        loop (index, place) in uncached_places {
-            hit: index < found.len() && found[index]
-            defined[place] = hit
-            permit.value.defined_hits[uncached_ids[index]] = if hit { 2 } else { 1 }
-        }
-    }
+    asked_names: [loop name_row in asked { code.names.texts[name_row] }]
+    answer: jet_eval_native_session_ask(session, JetEvalNativeAsk{kind: .Defines, names: asked_names}) ?? return
+    defined: answer.defined
     ^sites: [Int]{}
     loop index in 0..<(calls.len() /% 2) {
         place: asked_at.get(code.functions[calls[2 * index]].a[calls[2 * index + 1]]) ?? -1
@@ -889,8 +1090,6 @@ jet_eval_native_run: fn(program: ^JetEvalNativeProgram, item: Int, args: [TCompt
         exit_code: None,
         inputs: if config.comptime_input_adapter == .Val(adapter) { Val(adapter.clone_input_adapter()) } else { None },
         compiler: if config.compiler_query_host == .Val(host) { Val(host.clone_compiler_host()) } else { None },
-        host_types: Val(program.types.copy()),
-        host_layouts: Val(program.layouts.copy()),
         host_adapter: if config.build_host_adapter == .Val(installed) { Val(installed.clone_adapter()) } else { None },
     }
     if program.failure != "" {
@@ -908,45 +1107,27 @@ jet_eval_native_run: fn(program: ^JetEvalNativeProgram, item: Int, args: [TCompt
         jet_eval_ir_problem(^s, "item {item} has no native entry")
         return jet_eval_ir_result(s, None)
     }
-    session_cell: config.native ?? {
+    session: config.native ?? {
         jet_eval_ir_unsupported(^s, "compile-time code without the runtime image (jet_runtime.image)")
         return jet_eval_ir_result(s, None)
     }
-    session: session_cell.guard_read()
-    cell: if program.runtime_execution { session.value.runtime.copy() } else { session.value.sealed.copy() }
-    ^permit: cell.guard_edit()
-    if permit.value.child.pid <= 0 || permit.value.generation != program.generation {
-        if !jet_eval_native_start(^permit.value, session.value, program.runtime_execution) {
-            jet_eval_ir_problem(^s, permit.value.failure)
-            return jet_eval_ir_result(s, None)
-        }
-        loaded: x64_comptime_load(^permit.value.child, program.code)
-        if loaded != "" {
-            x64_comptime_reap(^permit.value.child, true)
-            jet_eval_ir_problem(^s, loaded)
-            return jet_eval_ir_result(s, None)
-        }
-        jet_eval_native_loaded(session.value, permit.value.child.pid, program.listing)
-        jet_eval_native_watch(program, permit.value.child.pid)
-        program.generation = permit.value.generation
+    ^lent: jet_eval_native_lend(session, program.runtime_execution) ?? {
+        jet_eval_ir_unsupported(^s, "compile-time code without the runtime image (jet_runtime.image)")
+        return jet_eval_ir_result(s, None)
     }
-    s.child = permit.value.child.copy()
-    // The console of `jet debug --build` names the call's limit and what
-    // runs at a stop inside it; the call itself is the same.
-    if program.facts.len() > 0 {
-        build_debug_tell(BuildDebugEvent{kind: .Calling, pid: s.child.pid, steps: program.steps, limit: if s.step_limit < 0 { 9223372036854775807 } else { s.step_limit }, what: jet_eval_native_what(program)})
+    if !jet_eval_native_ready(^s, ^lent, session, ^program) {
+        jet_eval_native_give_back(session, program.runtime_execution, lent)
+        return jet_eval_ir_result(s, None)
     }
-    value: jet_eval_native_call(^s, program, item, args)
-    if s.overflow_at >= 0 { jet_eval_native_overflow_name(^s, program) }
-    stop_frames: if s.stop_addresses.len() > 0 && s.failure != None { jet_eval_native_resolve_stop_frames(s.stop_addresses, program.functions, program.function_names, program.function_files, program.function_lines) } else { [JetEvalStopFrame]{} }
-    x64_comptime_settle(^s.child)
-    s.stdout = "{s.stdout}{String.from_bytes_lossy(s.child.stdout)}"
-    s.stderr = "{s.stderr}{String.from_bytes_lossy(s.child.stderr)}"
-    s.child.stdout = [U8]{}
-    s.child.stderr = [U8]{}
-    // The child goes back to its cell, and the state keeps an empty one.
-    permit.value.child = s.child.move()
+    // The child's process runs the call from the state, and goes back to
+    // `lent` after it.
+    s.child = lent.child.move()
+    lent.child = X64ComptimeChild{}
+    value: jet_eval_native_run_call(^s, ^program, item, args)
+    lent.child = s.child.move()
     s.child = X64ComptimeChild{}
+    jet_eval_native_give_back(session, program.runtime_execution, lent)
+    stop_frames: if s.stop_addresses.len() > 0 && s.failure != None { jet_eval_native_resolve_stop_frames(s.stop_addresses, program.functions, program.function_names, program.function_files, program.function_lines) } else { [JetEvalStopFrame]{} }
     // Standard error no runtime stop read back is the evaluated code's own
     // output, an effect a comptime evaluation refuses.
     if !s.runtime_execution && s.stderr != "" && !jet_eval_ir_failed(s) {
@@ -960,8 +1141,50 @@ jet_eval_native_run: fn(program: ^JetEvalNativeProgram, item: Int, args: [TCompt
     out
 }
 
-jet_eval_native_call: fn(s: ^JetEvalIRState, program: JetEvalNativeProgram, item: Int, args: [TComptimeValue]) -> TComptimeValue? {
-    rows: program.params[item]
+// Readies the child `c` lent to jet_eval_native_run: (re)loads it with the
+// batch when it is not the child the batch was loaded into. False, with the
+// problem in `s`, when it can't be.
+jet_eval_native_ready: fn(s: ^JetEvalIRState, c: ^JetEvalNativeChild, session: JetEvalNativeSession, program: ^JetEvalNativeProgram) -> Bool {
+    if c.child.pid > 0 && c.generation == program.generation {
+        return true
+    }
+    if !jet_eval_native_start(^c, session, program.runtime_execution) {
+        jet_eval_ir_problem(^s, c.failure)
+        return false
+    }
+    loaded: x64_comptime_load(^c.child, program.code)
+    if loaded != "" {
+        x64_comptime_reap(^c.child, true)
+        jet_eval_ir_problem(^s, loaded)
+        return false
+    }
+    jet_eval_native_loaded(session, c.child.pid, program.listing)
+    jet_eval_native_watch(program, c.child.pid)
+    program.generation = c.generation
+    true
+}
+
+// The call of jet_eval_native_run, on the child process the state `s` holds.
+jet_eval_native_run_call: fn(s: ^JetEvalIRState, program: ^JetEvalNativeProgram, item: Int, args: [TComptimeValue]) -> TComptimeValue? {
+    // The console of `jet debug --build` names the call's limit and what
+    // runs at a stop inside it; the call itself is the same.
+    if program.facts.len() > 0 {
+        build_debug_tell(BuildDebugEvent{kind: .Calling, pid: s.child.pid, steps: program.steps, limit: if s.step_limit < 0 { 9223372036854775807 } else { s.step_limit }, what: jet_eval_native_what(program)})
+    }
+    value: jet_eval_native_call(^s, ^program.types, program.layouts, program.params[item], program.sizes[item], program.entries[item], program.results[item], args)
+    if s.overflow_at >= 0 { jet_eval_native_overflow_name(^s, program) }
+    x64_comptime_settle(^s.child)
+    s.stdout = "{s.stdout}{String.from_bytes_lossy(s.child.stdout)}"
+    s.stderr = "{s.stderr}{String.from_bytes_lossy(s.child.stderr)}"
+    s.child.stdout = [U8]{}
+    s.child.stderr = [U8]{}
+    value
+}
+
+// Calls the item whose wrapper is at `entry`, of parameter rows `rows`,
+// result row `row` and result size `size`, on `args`; `types` and `layouts`
+// are its batch's (JetEvalNativeProgram).
+jet_eval_native_call: fn(s: ^JetEvalIRState, types: ^IRModule, layouts: IRProgram, rows: [Int], size: Int, entry: Int, row: Int, args: [TComptimeValue]) -> TComptimeValue? {
     if args.len() > 0 && args.len() != rows.len() {
         jet_eval_ir_problem(^s, "the entry takes {rows.len()} parameters, given {args.len()}")
         return None
@@ -970,9 +1193,9 @@ jet_eval_native_call: fn(s: ^JetEvalIRState, program: JetEvalNativeProgram, item
         jet_eval_ir_problem(^s, "the entry takes {rows.len()} parameters; a native call passes at most {JET_EVAL_NATIVE_MAX_PARAMS}")
         return None
     }
-    words: jet_eval_ir_host_arguments(^s, rows, args) ?? return None
-    cell: jet_eval_native_alloc(^s, program.sizes[item], 8) ?? return None
-    ^operands: [Int]{program.entries[item], cell}
+    words: jet_eval_ir_host_arguments(^s, ^types, layouts, rows, args) ?? return None
+    cell: jet_eval_native_alloc(^s, size, 8) ?? return None
+    ^operands: [Int]{entry, cell}
     operands.extend(words)
     // The entry's System V words are padded to five arguments, so the step
     // limit is the frame's last operand (JetRuntime ComptimeServe.jet
@@ -985,26 +1208,24 @@ jet_eval_native_call: fn(s: ^JetEvalIRState, program: JetEvalNativeProgram, item
         jet_eval_native_ended(^s)
         return None
     }
-    if !jet_eval_native_serve(^s) { return None }
-    row: program.results[item]
+    if !jet_eval_native_serve(^s, ^types, layouts) { return None }
     if row < 0 { return Val(TComptimeValue.Unit) }
-    ^types: program.types.guard_edit()
-    layouts: program.layouts.guard_read()
-    ty: types.value.types[row]
+    ty: types.types[row]
     if ty.kind == .Unit { return Val(TComptimeValue.Unit) }
     ^word: cell
     if ty.kind != .Aggregate {
         width: jet_eval_ir_width(ty)
         word = jet_eval_ir_load(^s, ty, cell, width) ?? return None
     }
-    value: jet_eval_ir_data(^types.value, layouts.value[0], ^s, word, row) ?? return None
+    value: jet_eval_ir_data(^types, layouts, ^s, word, row) ?? return None
     if jet_eval_ir_failed(s) { return None }
     Val(value)
 }
 
 // Answers the child until the call's DONE: true then, false once the call
-// failed (its failure recorded).
-jet_eval_native_serve: fn(s: ^JetEvalIRState) -> Bool {
+// failed (its failure recorded). Host routes read and write host values by
+// the batch's `types` and `layouts`.
+jet_eval_native_serve: fn(s: ^JetEvalIRState, types: ^IRModule, layouts: IRProgram) -> Bool {
     loop {
         reply: x64_comptime_receive(^s.child) ?? {
             jet_eval_native_ended(^s)
@@ -1014,7 +1235,7 @@ jet_eval_native_serve: fn(s: ^JetEvalIRState) -> Bool {
         kind: x64_comptime_word(reply, 0)
         if kind == X64_COMPTIME_DONE { return true }
         if kind == X64_COMPTIME_HOST {
-            answer: jet_eval_native_host(^s, x64_comptime_word(reply, 8), x64_comptime_word(reply, 16), x64_comptime_word(reply, 24), x64_comptime_word(reply, 32))
+            answer: jet_eval_native_host(^s, ^types, layouts, x64_comptime_word(reply, 8), x64_comptime_word(reply, 16), x64_comptime_word(reply, 24), x64_comptime_word(reply, 32))
             if answer == .Val(word) && !jet_eval_ir_failed(s) {
                 if jet_eval_native_command(^s, X64_COMPTIME_RETURN, [Int]{word}, [U8]{}) { skip }
                 jet_eval_native_ended(^s)
@@ -1397,9 +1618,10 @@ jet_eval_ir_result: fn(s: JetEvalIRState, value: TComptimeValue?) -> JetEvalIRRe
 
 // HOST(kind, operands, count, result): the route's `count` words at
 // `operands` are its answer row's key, then its operands (JetIR
-// ir_host_route); the answer is the RETURN word, an aggregate or Float one
-// written to `result`.
-jet_eval_native_host: fn(s: ^JetEvalIRState, kind: Int, operands: Int, count: Int, result: Int) -> Int? {
+// ir_host_route), read and answered by the batch's `types` and `layouts`;
+// the answer is the RETURN word, an aggregate or Float one written to
+// `result`.
+jet_eval_native_host: fn(s: ^JetEvalIRState, types: ^IRModule, layouts: IRProgram, kind: Int, operands: Int, count: Int, result: Int) -> Int? {
     if count < 1 || count > 4096 { return jet_eval_ir_primitive_shape(^s, "jet_comptime_host") }
     bytes: jet_eval_ir_bytes(^s, operands, 8 * count) ?? return None
     ^words: [Int]{}
@@ -1409,21 +1631,19 @@ jet_eval_native_host: fn(s: ^JetEvalIRState, kind: Int, operands: Int, count: In
         jet_eval_ir_unsupported(^s, "IR runtime route `{symbol}`")
         return None
     }
-    types_cell: jet_eval_ir_host_types(^s) ?? return None
-    row: jet_eval_native_answer_row(^s, types_cell, words[0]) ?? return None
+    row: jet_eval_ir_host_row(types, ^s, words[0]) ?? return None
     ^args: [Int]{}
     loop index in 1..<count { args.push(words[index]) }
     answer: if kind == {
-        X64_COMPTIME_HOST_METHOD -> jet_eval_ir_host_method_route(^s, args, row, result)
-        X64_COMPTIME_HOST_FIELD -> jet_eval_ir_host_field_route(^s, args, row, result)
-        X64_COMPTIME_HOST_INPUT -> jet_eval_ir_comptime_input_route(^s, args, row, result)
-        X64_COMPTIME_HOST_CONSTANT -> jet_eval_ir_host_constant_route(^s, args, row, result)
-        X64_COMPTIME_HOST_LITERAL -> jet_eval_ir_host_literal_route(^s, args, row, result)
+        X64_COMPTIME_HOST_METHOD -> jet_eval_ir_host_method_route(^s, ^types, layouts, args, row, result)
+        X64_COMPTIME_HOST_FIELD -> jet_eval_ir_host_field_route(^s, ^types, layouts, args, row, result)
+        X64_COMPTIME_HOST_INPUT -> jet_eval_ir_comptime_input_route(^s, types, layouts, args, row, result)
+        X64_COMPTIME_HOST_CONSTANT -> jet_eval_ir_host_constant_route(^s, ^types, layouts, args, row, result)
+        X64_COMPTIME_HOST_LITERAL -> jet_eval_ir_host_literal_route(^s, ^types, layouts, args, row, result)
         X64_COMPTIME_HOST_TRACE -> jet_eval_ir_debug_trace_route(^s, args)
         else -> jet_eval_ir_primitive_shape(^s, "jet_comptime_host")
     } ?? return None
-    reads: types_cell.guard_read()
-    ty: reads.value.types[row]
+    ty: types.types[row]
     if ty.kind == .Float || ty.kind == .Float32 {
         if result == 0 {
             jet_eval_ir_problem(^s, "a Float host answer has no result cell")
@@ -1438,12 +1658,6 @@ jet_eval_native_host: fn(s: ^JetEvalIRState, kind: Int, operands: Int, count: In
         return Val(result)
     }
     Val(answer)
-}
-
-// The type row whose intern key is the String at `key`.
-jet_eval_native_answer_row: fn(s: ^JetEvalIRState, types_cell: Shared<IRModule>, key: Int) -> Int? {
-    reads: types_cell.guard_read()
-    jet_eval_ir_host_row(reads.value, ^s, key)
 }
 
 // A host route called with operands it doesn't take: a compiler defect.
@@ -1471,7 +1685,7 @@ jet_eval_ir_debug_trace_route: fn(s: ^JetEvalIRState, args: [Int]) -> Int? {
 // runs as runtime code with the build file's input host installed, so it
 // reads through the same host. A running program has no input host: there
 // the route is E0956, as check-time refuses a runtime path to the input.
-jet_eval_ir_comptime_input_route: fn(s: ^JetEvalIRState, args: [Int], dst_row: Int, result: Int{0}) -> Int? {
+jet_eval_ir_comptime_input_route: fn(s: ^JetEvalIRState, types: IRModule, layouts: IRProgram, args: [Int], dst_row: Int, result: Int{0}) -> Int? {
     if args.len() != 2 && args.len() != 3 {
         return jet_eval_ir_primitive_shape(^s, "jet_comptime_input")
     }
@@ -1497,7 +1711,7 @@ jet_eval_ir_comptime_input_route: fn(s: ^JetEvalIRState, args: [Int], dst_row: I
             return None
         }
     }
-    jet_eval_ir_store_data(^s, value, dst_row, result)
+    jet_eval_ir_store_data(^s, types, layouts, value, dst_row, result)
 }
 
 // The report for a comptime input read where no input host is installed:
@@ -1518,11 +1732,11 @@ jet_eval_ir_comptime_input_read: fn(adapter: JetEvalComptimeInputAdapter, builti
     adapter.comptime_input(builtin, path, span)!
 }
 
-// The IR word of compile-time data of type row `row`, for the shapes a
-// comptime input produces: a String, the bytes of a [U8], a [String]. Texts
-// and buffers are the runtime's own, so the program owns and drops them as
-// any other.
-jet_eval_ir_store_data: fn(s: ^JetEvalIRState, value: TComptimeValue, row: Int, target: Int{0}) -> Int? {
+// The IR word of compile-time data of type row `row` of `types` (laid out
+// by `layouts`), for the shapes a comptime input produces: a String, the
+// bytes of a [U8], a [String]. Texts and buffers are the runtime's own, so
+// the program owns and drops them as any other.
+jet_eval_ir_store_data: fn(s: ^JetEvalIRState, types: IRModule, layouts: IRProgram, value: TComptimeValue, row: Int, target: Int{0}) -> Int? {
     if value == {
         .String(text) -> return jet_eval_ir_store_text_value(^s, text, target)
         .Bytes(bytes) -> {
@@ -1556,11 +1770,7 @@ jet_eval_ir_store_data: fn(s: ^JetEvalIRState, value: TComptimeValue, row: Int, 
         }
         .Int(_) | .Float(_, _) | .Bool(_) | .Char(_) | .BigInt(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Function(_) -> {}
     }
-    types_cell: jet_eval_ir_host_types(^s) ?? return None
-    layouts_cell: jet_eval_ir_host_layouts(^s) ?? return None
-    reads: types_cell.guard_read()
-    layouts: layouts_cell.guard_read()
-    jet_eval_ir_unsupported(^s, "writing comptime data {value} as an IR value of {ir_row_ty(reads.value, layouts.value[0], row)}")
+    jet_eval_ir_unsupported(^s, "writing comptime data {value} as an IR value of {ir_row_ty(types, layouts, row)}")
     None
 }
 
