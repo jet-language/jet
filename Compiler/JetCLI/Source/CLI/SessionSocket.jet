@@ -314,17 +314,26 @@ jet_cli_session_runtime_dir: fn(warn_xdg: Bool) -> JetSessionRuntimeDir {
     euid: cli_sys.geteuid()
     xdg: cli_sys.get("XDG_RUNTIME_DIR") ?? ""
     ^base: ""
-    if xdg != "" {
-        info: cli_files.lstat(xdg) !! return JetSessionRuntimeDir.Failed{reason: "XDG_RUNTIME_DIR `{xdg}` is not accessible"}
-        if info.is_symlink { return JetSessionRuntimeDir.Failed{reason: "XDG_RUNTIME_DIR `{xdg}` is a symlink"} }
-        if !info.is_dir { return JetSessionRuntimeDir.Failed{reason: "XDG_RUNTIME_DIR `{xdg}` is not a directory"} }
-        if info.owner != Val((euid)) { return JetSessionRuntimeDir.Failed{reason: "XDG_RUNTIME_DIR `{xdg}` is owned by another user"} }
-        base = "{xdg}/jet"
-    } else {
-        tmp: cli_sys.temp_dir()
-        base = "{tmp}/jet-runtime-{euid}"
-        if warn_xdg {
-            ^_: jet_cli_session_write_all(2, "Warning: XDG_RUNTIME_DIR is not set; using private directory {base}\n")
+    if {
+        xdg != "" -> {
+            info: cli_files.lstat(xdg) !! return JetSessionRuntimeDir.Failed{reason: "XDG_RUNTIME_DIR `{xdg}` is not accessible"}
+            if info.is_symlink {
+                return JetSessionRuntimeDir.Failed{reason: "XDG_RUNTIME_DIR `{xdg}` is a symlink"}
+            }
+            if !info.is_dir {
+                return JetSessionRuntimeDir.Failed{reason: "XDG_RUNTIME_DIR `{xdg}` is not a directory"}
+            }
+            if info.owner != Val((euid)) {
+                return JetSessionRuntimeDir.Failed{reason: "XDG_RUNTIME_DIR `{xdg}` is owned by another user"}
+            }
+            base = "{xdg}/jet"
+        }
+        else -> {
+            tmp: cli_sys.temp_dir()
+            base = "{tmp}/jet-runtime-{euid}"
+            if warn_xdg {
+                ^_: jet_cli_session_write_all(2, "Warning: XDG_RUNTIME_DIR is not set; using private directory {base}\n")
+            }
         }
     }
     if cli_files.lstat(base) == .Err(_) {
@@ -559,13 +568,20 @@ jet_cli_session_poll3: fn(fd0: Int, fd1: Int, fd2: Int, timeout_ms: Int) -> Int 
         }
     }
     ^mask: 0
-    if ready < 0 {
-        mask = -1
-    } else if ready > 0 {
-        #Unsafe("reading revents fields of up to 3 pollfd structs from mapped page") {
-            if slot0 >= 0 && jet_cli_session_load_u16(buf + slot0 * 8 + 6) != 0 { mask = mask | 1 }
-            if slot1 >= 0 && jet_cli_session_load_u16(buf + slot1 * 8 + 6) != 0 { mask = mask | 2 }
-            if slot2 >= 0 && jet_cli_session_load_u16(buf + slot2 * 8 + 6) != 0 { mask = mask | 4 }
+    if {
+        ready < 0 -> { mask = -1 }
+        ready > 0 -> {
+            #Unsafe("reading revents fields of up to 3 pollfd structs from mapped page") {
+                if slot0 >= 0 && jet_cli_session_load_u16(buf + slot0 * 8 + 6) != 0 {
+                    mask = mask | 1
+                }
+                if slot1 >= 0 && jet_cli_session_load_u16(buf + slot1 * 8 + 6) != 0 {
+                    mask = mask | 2
+                }
+                if slot2 >= 0 && jet_cli_session_load_u16(buf + slot2 * 8 + 6) != 0 {
+                    mask = mask | 4
+                }
+            }
         }
     }
     ^_: os_unmap(buf, 4096)

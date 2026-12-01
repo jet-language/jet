@@ -729,7 +729,11 @@ jet_cli_review_meaning: fn(before: SemIndex, after: SemIndex, receipts: [JetCLIS
         }
         before_identity: if old_index >= 0 { Val(old_defs[old_index].human_identity.copy()) } else { before_name.move() }
         after_identity: if new_index >= 0 { Val(new_defs[new_index].human_identity.copy()) } else { after_name.move() }
-        identity: if after_identity == .Val(name) { name.copy() } else if before_identity == .Val(name) { name.copy() } else { "unknown" }
+        identity: if {
+            after_identity == .Val(name) -> { name.copy() }
+            before_identity == .Val(name) -> { name.copy() }
+            else -> { "unknown" }
+        }
         old_payload: if is_move { (if old_index >= 0 { Val(old_defs[old_index].module_path.copy()) } else { None }) } else { before_identity.copy() }
         new_payload: if is_move { (if new_index >= 0 { Val(new_defs[new_index].module_path.copy()) } else { None }) } else { after_identity.copy() }
         source: receipt.rule_id ?? receipt.kind
@@ -809,10 +813,13 @@ jet_cli_review_authority: fn(ledger: GateLedger, index: SemIndex) -> [JetCLIRevi
                     skip
                 }
                 if pair.before == "authority" {
-                    if pair.after.starts_with(entry.source) {
-                        facts[slot].terms.push("authority: {pair.after.removeprefix(entry.source).trim_start()}")
-                    } else {
-                        facts[slot].terms.push("authority: {pair.after}")
+                    if {
+                        pair.after.starts_with(entry.source) -> {
+                            facts[slot].terms.push("authority: {pair.after.removeprefix(entry.source).trim_start()}")
+                        }
+                        else -> {
+                            facts[slot].terms.push("authority: {pair.after}")
+                        }
                     }
                     skip
                 }
@@ -1773,12 +1780,19 @@ jet_cli_review_failure_annotations: fn(head_failures: [JetCLIFailureFunction], c
         kind: jet_cli_failure_kind(change)
         loop point in change.points {
             if point.status == "gone" { skip }
-            if point.status == "new" {
-                message: if kind == "newly_fallible" { "{change.function} newly can fail: new failure point calling {point.callee}" } else if kind == "added" && change.after == Val(true) { "{change.function} (added) can fail: new failure point calling {point.callee}" } else { "{change.function}: new failure point calling {point.callee}" }
-                out = "{out}{jet_cli_review_failure_annotation_line("warning", "Jet new failure point", point.site, message)}"
-            } else {
-                message: "{change.function}: failure point calling {point.callee}"
-                out = "{out}{jet_cli_review_failure_annotation_line("notice", "Jet failure point", point.site, message)}"
+            if {
+                point.status == "new" -> {
+                    message: if {
+                        kind == "newly_fallible" -> { "{change.function} newly can fail: new failure point calling {point.callee}" }
+                        kind == "added" && change.after == Val(true) -> { "{change.function} (added) can fail: new failure point calling {point.callee}" }
+                        else -> { "{change.function}: new failure point calling {point.callee}" }
+                    }
+                    out = "{out}{jet_cli_review_failure_annotation_line("warning", "Jet new failure point", point.site, message)}"
+                }
+                else -> {
+                    message: "{change.function}: failure point calling {point.callee}"
+                    out = "{out}{jet_cli_review_failure_annotation_line("notice", "Jet failure point", point.site, message)}"
+                }
             }
         }
     }

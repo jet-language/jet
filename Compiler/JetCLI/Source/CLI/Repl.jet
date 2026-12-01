@@ -818,20 +818,23 @@ jet_cli_repl_run_child: fn(session: ^JetCLIReplSession, binary: String) -> JetCL
                 }
             }
             if ctrl_c_count > 0 {
-                if !interrupted {
-                    interrupted = true
-                    interrupt_ns = repl_time.unix_ns()
-                    session.last_interrupt_ns = interrupt_ns
-                    child.interrupt().drop("interrupting child process group on Ctrl-C")
-                    if ctrl_c_count >= 2 {
+                if {
+                    !interrupted -> {
+                        interrupted = true
+                        interrupt_ns = repl_time.unix_ns()
+                        session.last_interrupt_ns = interrupt_ns
+                        child.interrupt().drop("interrupting child process group on Ctrl-C")
+                        if ctrl_c_count >= 2 {
+                            session.exit_requested = true
+                            child.kill().drop("stopping child on second Ctrl-C")
+                            break
+                        }
+                    }
+                    else -> {
                         session.exit_requested = true
                         child.kill().drop("stopping child on second Ctrl-C")
                         break
                     }
-                } else {
-                    session.exit_requested = true
-                    child.kill().drop("stopping child on second Ctrl-C")
-                    break
                 }
             }
             if interrupted && !warned_blocking {
@@ -866,10 +869,11 @@ jet_cli_repl_parse_outcome: fn(session: JetCLIReplSession, stdout: String, stder
     }
     value_header: "{mark}value "
     ^records_at: Int?{None}
-    if turn_out.starts_with(value_header) {
-        records_at = Val(0)
-    } else if textparse.find(turn_out, "\n{value_header}") == .Val(found) {
-        records_at = Val(found + 1)
+    if {
+        turn_out.starts_with(value_header) -> { records_at = Val(0) }
+        textparse.find(turn_out, "\n{value_header}") == .Val(found) -> {
+            records_at = Val(found + 1)
+        }
     }
     user_out: if records_at == .Val(at) { jet_cli_repl_bytes(turn_out, 0, at) } else { turn_out.copy() }
     ^records: if records_at == .Val(at) { jet_cli_repl_bytes(turn_out, at, turn_out.count_bytes()) } else { "" }
@@ -1003,7 +1007,10 @@ jet_cli_repl_parse_list_echo: fn(shown: String, ty: Type?) -> [String] {
             skip
         }
         if in_str {
-            if b == 92 { escaped = true } else if b == 34 { in_str = false }
+            if {
+                b == 92 -> { escaped = true }
+                b == 34 -> { in_str = false }
+            }
             skip
         }
         if b == 34 {
@@ -1318,10 +1325,11 @@ jet_cli_repl_turn: fn(session: ^JetCLIReplSession, text: String, tables: ASTTabl
             ^list_items: [String]{}
             if echo_report == .Val(report) {
                 list_items = jet_cli_repl_parse_list_echo(shown, report.ty)
-                if session.raw_mode && list_items.len() > 10 {
-                    line = "{list_items.len()} rows folded — press Enter to inspect, or :unfold {session.turns.len() + 1}\n"
-                } else {
-                    line = "{jet_cli_repl_echo(shown, report.ty)}\n"
+                if {
+                    session.raw_mode && list_items.len() > 10 -> {
+                        line = "{list_items.len()} rows folded — press Enter to inspect, or :unfold {session.turns.len() + 1}\n"
+                    }
+                    else -> { line = "{jet_cli_repl_echo(shown, report.ty)}\n" }
                 }
             }
             jet_cli_repl_write_out(session, line)
@@ -1922,21 +1930,24 @@ jet_cli_repl: fn(project: String?, preload: String?, options: JetCLIReplOptions,
     session.baseline_imports = session.imports.copy()
     session.baseline_items = session.items.copy()
     if preload_file == .Val(path) { jet_cli_repl_load(^session, path, false)! }
-    if session.raw_mode {
-        jet_cli_repl_raw_loop(^session)!
-        repl_rt.terminal8_mode_leave()
-    } else {
-        loop {
-            text: jet_cli_repl_read(session) ?? {
-                jet_cli_repl_out("\n")
-                break
-            }
-            recorded: session.turns.len()
-            if !jet_cli_repl_line(^session, text)! { break }
-            // A submission that recorded a successful turn joins the history;
-            // a failed turn, a meta-command and an empty line never do.
-            if session.turns.len() > recorded && session.turns[recorded].status == JetCLIReplStatus.Ok {
-                jet_cli_repl_history_add(^session.history, text)
+    if {
+        session.raw_mode -> {
+            jet_cli_repl_raw_loop(^session)!
+            repl_rt.terminal8_mode_leave()
+        }
+        else -> {
+            loop {
+                text: jet_cli_repl_read(session) ?? {
+                    jet_cli_repl_out("\n")
+                    break
+                }
+                recorded: session.turns.len()
+                if !jet_cli_repl_line(^session, text)! { break }
+                // A submission that recorded a successful turn joins the history;
+                // a failed turn, a meta-command and an empty line never do.
+                if session.turns.len() > recorded && session.turns[recorded].status == JetCLIReplStatus.Ok {
+                    jet_cli_repl_history_add(^session.history, text)
+                }
             }
         }
     }

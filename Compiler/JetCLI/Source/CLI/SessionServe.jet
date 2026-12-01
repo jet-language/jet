@@ -204,16 +204,26 @@ jet_cli_session_invoke_local: fn(argv: [String], req_cwd: String, req_env: [JetC
     if req_cwd != "" { ^_: jet_cli_session_chdir(req_cwd) }
 
     ^result: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
-    if (cli_sys.get(ENV_JET_ICE_SELF_TEST) ?? "") == "1" {
-        result = jet_cli_ice("ICE self-test triggered by JET_ICE_SELF_TEST")
-    } else {
-        clean_argv: jet_cli_session_strip_policy_flag(argv)
-        ^discovery: WorkspaceDeclarationCache.new()
-        plan: jet_cli_front(clean_argv, ^discovery)
-        compiles: jet_cli_plan_compiles(plan)
-        if compiles { jet_cli_load_start() }
-        done: if compiles { (jet_cli_compile_on_worker(plan, ^discovery, None, false) !! jet_cli_ice("session worker failed: {err}")) } else { (jet_cli_execute(plan, None, None, false) !! jet_cli_ice("session execute failed: {err}")) }
-        result = jet_cli_json_outcome(done.failure != None && jet_cli_settled_json(clean_argv), done)
+    if {
+        (cli_sys.get(ENV_JET_ICE_SELF_TEST) ?? "") == "1" -> {
+            result = jet_cli_ice("ICE self-test triggered by JET_ICE_SELF_TEST")
+        }
+        else -> {
+            clean_argv: jet_cli_session_strip_policy_flag(argv)
+            ^discovery: WorkspaceDeclarationCache.new()
+            plan: jet_cli_front(clean_argv, ^discovery)
+            compiles: jet_cli_plan_compiles(plan)
+            if compiles { jet_cli_load_start() }
+            done: if {
+                compiles -> {
+                    (jet_cli_compile_on_worker(plan, ^discovery, None, false) !! jet_cli_ice("session worker failed: {err}"))
+                }
+                else -> {
+                    (jet_cli_execute(plan, None, None, false) !! jet_cli_ice("session execute failed: {err}"))
+                }
+            }
+            result = jet_cli_json_outcome(done.failure != None && jet_cli_settled_json(clean_argv), done)
+        }
     }
 
     // Always restore owner cwd and env.
@@ -499,10 +509,23 @@ jet_cli_session_remote_invoke: fn(desc: JetSessionDescriptor, argv: [String], re
                         if compiler_service_get(obj, "data") == .Val(data) {
                             stream: compiler_service_text(data, "stream") ?? ""
                             piece: compiler_service_text(data, "text") ?? ""
-                            if stream == "stdout" {
-                                if stream_to_stdio { ^_: jet_cli_session_write_all(1, piece) } else { out_chunks.push(piece) }
-                            } else if stream == "stderr" {
-                                if stream_to_stdio { ^_: jet_cli_session_write_all(2, piece) } else { err_chunks.push(piece) }
+                            if {
+                                stream == "stdout" -> {
+                                    if {
+                                        stream_to_stdio -> {
+                                            ^_: jet_cli_session_write_all(1, piece)
+                                        }
+                                        else -> { out_chunks.push(piece) }
+                                    }
+                                }
+                                stream == "stderr" -> {
+                                    if {
+                                        stream_to_stdio -> {
+                                            ^_: jet_cli_session_write_all(2, piece)
+                                        }
+                                        else -> { err_chunks.push(piece) }
+                                    }
+                                }
                             }
                         }
                     }

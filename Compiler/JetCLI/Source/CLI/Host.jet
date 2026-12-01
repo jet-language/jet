@@ -1631,20 +1631,23 @@ jet_cli_native_foreign_realize: fn(facts: JetDriverForeignLinkFacts, rust_helper
     ^realized: JetCLIForeignRealized{inputs: None, error: "", runtime: None, runtime_path: "", runtime_stamp: [Int]{}, runtime_at: 0, runtime_gap_at: 0, runtime_gap: 0, runtime_error: "", bound: false}
     ^platform: false
     ^no_closure: false
-    if dynamic_mode {
-        platform = true
-        no_closure = true
-        realized.inputs = Val(JetCLIForeignInputs{names: [String]{}, bytes: [[U8]]{}, paths: [String]{}})
-    } else {
-        if jet_cli_native_c_inputs(facts, rust_helper, sources) == {
-            .Ok(found) -> {
-                platform = found.platform
-                no_closure = found.names.len() == 0
-                realized.inputs = Val(found)
-            }
-            .Err(error) -> {
-                realized.error = error.message
-                return realized
+    if {
+        dynamic_mode -> {
+            platform = true
+            no_closure = true
+            realized.inputs = Val(JetCLIForeignInputs{names: [String]{}, bytes: [[U8]]{}, paths: [String]{}})
+        }
+        else -> {
+            if jet_cli_native_c_inputs(facts, rust_helper, sources) == {
+                .Ok(found) -> {
+                    platform = found.platform
+                    no_closure = found.names.len() == 0
+                    realized.inputs = Val(found)
+                }
+                .Err(error) -> {
+                    realized.error = error.message
+                    return realized
+                }
             }
         }
     }
@@ -2964,10 +2967,9 @@ jet_cli_compile_build: fn(file: String, source: String, color: Bool, options: Bu
         .Refused(refusal) -> { output = refusal }
         .Checked(result, inputs, snapshot) -> {
             built: jet_cli_build_result(file, jet_cli_stem(file), source, color, options, invocation, json, sbom, quiet, verbose, false, result, inputs, snapshot)
-            if finish {
-                jet_cli_finish(built, trace_sink)
-            } else {
-                output = built
+            if {
+                finish -> { jet_cli_finish(built, trace_sink) }
+                else -> { output = built }
             }
         }
     }
@@ -3131,10 +3133,9 @@ jet_cli_run_step: fn(step: ^^JetCLIRunStep, discovery: ^WorkspaceDeclarationCach
                 loop field in jet_cli_observe_env(file) { vars.push(field) }
             }
             output: if options.record != "" { jet_cli_run_recorded(executable, file, program_args, options, invocation, read_scope, vars.move(), color) } else { jet_cli_launch(executable, file, binary, program_args, options, invocation, read_scope, vars, verbose, color) }
-            if finish {
-                jet_cli_finish(output)
-            } else {
-                result = output
+            if {
+                finish -> { jet_cli_finish(output) }
+                else -> { result = output }
             }
         }
     }
@@ -3936,14 +3937,22 @@ jet_cli_compile_test: fn(file: String, source: String, color: Bool, verbose: Boo
         .Refused(refusal) -> { output = refusal }
         .Checked(result, inputs, snapshot) -> {
             tested_out: jet_cli_test_result(file, tested, doctests, measure, color, verbose, options, result, inputs, snapshot)
-            if finish {
-                jet_cli_finish(tested_out, trace_sink)
-            } else {
-                output = JetDriverVerbOutput{
-                    stdout: tested_out.stdout,
-                    stderr: if options.status.len() > 0 { "{options.status}{tested_out.stderr}" } else { tested_out.stderr },
-                    exit_code: tested_out.exit_code,
-                    failure: tested_out.failure,
+            if {
+                finish -> { jet_cli_finish(tested_out, trace_sink) }
+                else -> {
+                    output = JetDriverVerbOutput{
+                        stdout: tested_out.stdout,
+                        stderr: if {
+                            options.status.len() > 0 -> {
+                                "{options.status}{tested_out.stderr}"
+                            }
+                            else -> {
+                                tested_out.stderr
+                            }
+                        },
+                        exit_code: tested_out.exit_code,
+                        failure: tested_out.failure,
+                    }
                 }
             }
         }
@@ -5664,11 +5673,12 @@ jet_cli_dev_serve_loop: fn(file: String, entry: String?, color: Bool, options: B
             sig_fd: jet_cli_session_signalfd_open()
             if file == "" {
                 loop {
-                    if sig_fd >= 0 {
-                        mask: jet_cli_session_poll3(sig_fd, -1, -1, 250)
-                        if mask < 0 || (mask & 1) != 0 { break }
-                    } else {
-                        cli_time.sleep(100ms)
+                    if {
+                        sig_fd >= 0 -> {
+                            mask: jet_cli_session_poll3(sig_fd, -1, -1, 250)
+                            if mask < 0 || (mask & 1) != 0 { break }
+                        }
+                        else -> { cli_time.sleep(100ms) }
                     }
                 }
                 jet_cli_session_signalfd_close(sig_fd)
@@ -5682,42 +5692,49 @@ jet_cli_dev_serve_loop: fn(file: String, entry: String?, color: Bool, options: B
                 if attached {
                     if attached_desc == .Val(owner_desc) {
                         cwd: cli_files.cwd() !! "."
-                        if jet_cli_session_remote_invoke(owner_desc, [String]{"build", file}, cwd, false) == .Val(ran) {
-                            if ran.exit_code == 0 {
-                                built_ok = true
-                            } else {
-                                if ran.stderr.len() > 0 { cli_term.eprint(ran.stderr) }
+                        if {
+                            jet_cli_session_remote_invoke(owner_desc, [String]{"build", file}, cwd, false) == .Val(ran) -> {
+                                if {
+                                    ran.exit_code == 0 -> { built_ok = true }
+                                    else -> {
+                                        if ran.stderr.len() > 0 { cli_term.eprint(ran.stderr) }
+                                    }
+                                }
                             }
-                        } else {
-                            cli_term.eprint("jet dev: workspace session detached; running locally")
-                            attached = false
-                            attached_desc = None
+                            else -> {
+                                cli_term.eprint("jet dev: workspace session detached; running locally")
+                                attached = false
+                                attached_desc = None
+                            }
                         }
                     }
                 }
-                if !attached {
-                    source: cli_files.read(file) !! ""
-                    compiled: jet_cli_compile_executable_file(file, entry, color, threads, options, trace_sink)!
-                    if compiled.move() == {
-                        .Refused(refusal) -> {
-                            if first {
-                                jet_cli_session_signalfd_close(sig_fd)
-                                return refusal
+                if {
+                    !attached -> {
+                        source: cli_files.read(file) !! ""
+                        compiled: jet_cli_compile_executable_file(file, entry, color, threads, options, trace_sink)!
+                        if compiled.move() == {
+                            .Refused(refusal) -> {
+                                if first {
+                                    jet_cli_session_signalfd_close(sig_fd)
+                                    return refusal
+                                }
+                                cli_term.eprint(refusal.stderr)
                             }
-                            cli_term.eprint(refusal.stderr)
-                        }
-                        .Checked(result, inputs, snapshot) -> {
-                            read_scope: jet_cli_run_read_scope(jet_cli_policy_authority([String]{}, result.authority_policy), invocation)
-                            child = jet_cli_dev_start(jet_cli_run_build(file, source, color, options, verbose, json, invocation, result, inputs, snapshot), file, program_args, None, options, invocation, read_scope, verbose, color, json)
+                            .Checked(result, inputs, snapshot) -> {
+                                read_scope: jet_cli_run_read_scope(jet_cli_policy_authority([String]{}, result.authority_policy), invocation)
+                                child = jet_cli_dev_start(jet_cli_run_build(file, source, color, options, verbose, json, invocation, result, inputs, snapshot), file, program_args, None, options, invocation, read_scope, verbose, color, json)
+                            }
                         }
                     }
-                } else if built_ok {
-                    binary: "{root}/.jet/build/{jet_cli_stem(file)}"
-                    if cli_files.is_file(binary) {
-                        ^run_argv: [String]{binary}
-                        loop arg in program_args { run_argv.push("{arg}") }
-                        if cli_process.cmd(run_argv).env(ENV_JET_DEV, "1").stdin(.Inherit).stdout(.Inherit).stderr(.Inherit).spawn() == .Ok(spawned) {
-                            child = JetCLIDevChild.File{child: spawned}
+                    built_ok -> {
+                        binary: "{root}/.jet/build/{jet_cli_stem(file)}"
+                        if cli_files.is_file(binary) {
+                            ^run_argv: [String]{binary}
+                            loop arg in program_args { run_argv.push("{arg}") }
+                            if cli_process.cmd(run_argv).env(ENV_JET_DEV, "1").stdin(.Inherit).stdout(.Inherit).stderr(.Inherit).spawn() == .Ok(spawned) {
+                                child = JetCLIDevChild.File{child: spawned}
+                            }
                         }
                     }
                 }
@@ -5725,14 +5742,15 @@ jet_cli_dev_serve_loop: fn(file: String, entry: String?, color: Bool, options: B
                 cli_term.eprint("jet dev: watching {root} (Ctrl-C to stop)")
                 ^stopped: false
                 loop jet_cli_dev_stamp(root, [String]{}) == stamp {
-                    if sig_fd >= 0 {
-                        mask: jet_cli_session_poll3(sig_fd, -1, -1, 100)
-                        if mask < 0 || (mask & 1) != 0 {
-                            stopped = true
-                            break
+                    if {
+                        sig_fd >= 0 -> {
+                            mask: jet_cli_session_poll3(sig_fd, -1, -1, 100)
+                            if mask < 0 || (mask & 1) != 0 {
+                                stopped = true
+                                break
+                            }
                         }
-                    } else {
-                        cli_time.sleep(100ms)
+                        else -> { cli_time.sleep(100ms) }
                     }
                 }
                 jet_cli_dev_stop_child(child)
