@@ -72,7 +72,6 @@ use {
         JetDriverCoreInterfaceReader,
         JetDriverCoreSource,
         JetDriverCoreSourceReader,
-        JetDriverComptimeInputLog,
         JetDriverComptimeInputRecord,
         JetDriverHostFacts,
         JetDriverToolchainPackageReader,
@@ -2690,7 +2689,7 @@ jet_cli_compile_overlays: fn(anchor: String, entry: String, overlays: [JetDriver
     if trace_sink == .Val(sink) { sink.begin("sources", "", -1, -1) }
     prepared: jet_cli_prepare_overlays(anchor, entry, overlays, color, threads, mode)
     if trace_sink == .Val(sink) { sink.end("sources", jet_cli_prepared_file_count(prepared)) }
-    jet_cli_compile_prepared(prepared, None, trace_sink, settings, profile, target_machine: target_machine, hold_check_state: hold_check_state, capture_cost_report: capture_cost_report, release_state_aside: release_state_aside)!
+    jet_cli_compile_prepared(prepared, trace_sink, settings, profile, target_machine: target_machine, hold_check_state: hold_check_state, capture_cost_report: capture_cost_report, release_state_aside: release_state_aside)!
 }
 
 // How many source files a prepared compile authorizes; -1 for a refusal.
@@ -2701,13 +2700,12 @@ jet_cli_prepared_file_count: fn(prepared: JetCLIPrepared) -> Int {
     }
 }
 
-// Compile `prepared` (`jet_cli_compile_overlays`). `input_log`, when given,
-// records every comptime input file the compile reads (`embed_file`,
-// `embed_bytes`, `find`); `settings` are the `--set` writers; a non-empty
-// `profile` is the selected `--profile`; `prelude` checks the entry as a
-// Compiler/Prelude source (`jet check --prelude`); `every_core_body` checks
-// every Core body, called or not (`jet check Core`); a non-empty
-// `target_machine` is the declared machine the program is checked for.
+// Compile `prepared` (`jet_cli_compile_overlays`). `settings` are the
+// `--set` writers; a non-empty `profile` is the selected `--profile`;
+// `prelude` checks the entry as a Compiler/Prelude source (`jet check
+// --prelude`); `every_core_body` checks every Core body, called or not
+// (`jet check Core`); a non-empty `target_machine` is the declared machine
+// the program is checked for.
 // `hold_check_state`: the caller ends the process with the result still held
 // (Host.jet jet_cli_finish), so a check's compile state moves into the
 // result and is never dropped (JetDriverCompileRequest.hold_check_state).
@@ -2716,14 +2714,12 @@ jet_cli_prepared_file_count: fn(prepared: JetCLIPrepared) -> Int {
 // entry package's `build: fn` generates load beside its sources
 // (jet_cli_generated_request), as under `jet run` and `jet build`; a library
 // check of `jet build` passes false, as it carries what its build generated.
-jet_cli_compile_prepared: fn(prepared: ^^JetCLIPrepared, input_log: Shared<JetDriverComptimeInputLog>?, trace_sink: JetCLITraceSink?, settings: [BuildSettingOverride]{[BuildSettingOverride]{}}, profile: String{""}, prelude: Bool{false}, every_core_body: Bool{false}, target_machine: String{""}, hold_check_state: Bool{false}, capture_cost_report: Bool{false}, release_state_aside: Bool{false}, load_generated: Bool{true}) -> JetCLICompiled Err! {
+jet_cli_compile_prepared: fn(prepared: ^^JetCLIPrepared, trace_sink: JetCLITraceSink?, settings: [BuildSettingOverride]{[BuildSettingOverride]{}}, profile: String{""}, prelude: Bool{false}, every_core_body: Bool{false}, target_machine: String{""}, hold_check_state: Bool{false}, capture_cost_report: Bool{false}, release_state_aside: Bool{false}, load_generated: Bool{true}) -> JetCLICompiled Err! {
     if prepared.move() == {
         .Refused(output) -> JetCLICompiled.Refused{output: output}
         .Prepared(request, snapshot) -> {
             ^selected: request
             selected.trace_sink = jet_cli_trace_boxed(trace_sink)
-            // The caller keeps its handle on the one shared log.
-            selected.comptime_input_log = input_log
             selected.setting_overrides = settings
             if profile != "" { selected.profile = profile }
             selected.target_machine = target_machine
@@ -2785,29 +2781,28 @@ jet_cli_compile_executable_file: fn(file: String, entry: String?, color: Bool, t
     if trace_sink == .Val(sink) { sink.begin("sources", "", -1, -1) }
     prepared: jet_cli_prepare_overlays(file, file, [JetDriverSourceDocument]{}, color, threads, JetDriverCompileMode.Program)
     if trace_sink == .Val(sink) { sink.end("sources", jet_cli_prepared_file_count(prepared)) }
-    jet_cli_compile_executable(prepared, entry, options, None, trace_sink, color)!
+    jet_cli_compile_executable(prepared, entry, options, trace_sink, color)!
 }
 
 // jet_cli_compile_prepared for the native executable route under the build
 // `options`: their selected profile is the front end's (`#build.profile`, its
 // package.jet settings); `entry` selects the function the program starts at
-// (None: the package's own entry); `input_log` as there, else a log of this
-// compile's own: either way the result lists the comptime inputs it read
-// (JetDriverCompileResult.comptime_inputs). The settings the
+// (None: the package's own entry). The result lists the comptime inputs the
+// compile read (JetDriverCompileResult.comptime_inputs). The settings the
 // package's `build: fn` contributes are recorded and folded first
 // (jet_cli_contributed_request); `color` renders that step's refusal.
 // `core_bound` is jet_cli_core_binding's answer for the entry with no Core
 // source under test, when the caller holds it: a debugger's session decides
 // it once (DebugCompile.jet jet_cli_debug_eval_core).
-jet_cli_compile_executable: fn(prepared: ^^JetCLIPrepared, entry: String?, options: BuildOptions, input_log: Shared<JetDriverComptimeInputLog>?, trace_sink: JetCLITraceSink?, color: Bool, core_bound: Bool?{None}) -> JetCLIExecutableCompiled Err! {
+jet_cli_compile_executable: fn(prepared: ^^JetCLIPrepared, entry: String?, options: BuildOptions, trace_sink: JetCLITraceSink?, color: Bool, core_bound: Bool?{None}) -> JetCLIExecutableCompiled Err! {
     if prepared.move() == {
         .Refused(output) -> JetCLIExecutableCompiled.Refused{output: output}
         .Prepared(request, snapshot) -> {
             ^selected: request
             selected.trace_sink = jet_cli_trace_boxed(trace_sink)
-            // The caller keeps its handle on the one shared log, and
-            // this compile keeps its own to read the records back.
-            log: input_log ?? Shared{JetDriverComptimeInputLog{records: [JetDriverComptimeInputRecord]{}}}
+            // The compile sends each comptime input it reads; the records
+            // are read back once it ends.
+            { sender: log, receiver: logged }: channel<JetDriverComptimeInputRecord>()
             selected.comptime_input_log = Val(log)
             if options.profile != "" { selected.profile = options.profile }
             selected.artifact_build = options.command == "build"
@@ -2911,7 +2906,7 @@ jet_cli_compile_executable: fn(prepared: ^^JetCLIPrepared, entry: String?, optio
             // request's threads (Host.jet jet_cli_native_executable).
             front.compile.trace_sink = jet_cli_trace_boxed(trace_sink)
             front.compile.compiler_threads = compiler_threads
-            front.compile.comptime_inputs = jet_cli_comptime_inputs_read(log)
+            front.compile.comptime_inputs = jet_cli_comptime_inputs_read(logged)
             JetCLIExecutableCompiled.Checked{result: front.compile.move(), inputs: front.inputs.move(), snapshot: snapshot}
         }
     }
@@ -2940,10 +2935,13 @@ jet_cli_core_bodies_lend: fn(request: JetDriverCompileRequest) -> String? {
     None
 }
 
-// The comptime inputs `log` recorded, in read order.
-jet_cli_comptime_inputs_read: fn(log: Shared<JetDriverComptimeInputLog>) -> [JetDriverComptimeInputRecord] {
-    permit: log.guard_read()
-    permit.value.records.copy()
+// The comptime inputs a compile sent to `log`, in read order.
+jet_cli_comptime_inputs_read: fn(log: Receiver<JetDriverComptimeInputRecord>) -> [JetDriverComptimeInputRecord] {
+    ^records: [JetDriverComptimeInputRecord]{}
+    loop {
+        records.push(log.try_receive() ?? break)
+    }
+    records
 }
 
 // How many source files the snapshot authorizes, over every root.

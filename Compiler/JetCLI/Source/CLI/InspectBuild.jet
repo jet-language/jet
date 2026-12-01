@@ -8,7 +8,6 @@ use {
         JetDriverAuthorityPolicy,
         JetDriverCompileRequest,
         JetDriverCompileResult,
-        JetDriverComptimeInputLog,
         JetDriverComptimeInputRecord,
         JetDriverBuildQueryScope,
         JetDriverBuildQueryResult,
@@ -289,11 +288,12 @@ jet_cli_build_package_as: fn(file: String, color: Bool, options: BuildOptions, b
             // The run's `--gate` flags open their audited gates for
             // `build: fn`, as they do a compile's.
             query_request.gate_set.allowed = options.gates
-            log: Shared{JetDriverComptimeInputLog{records: [JetDriverComptimeInputRecord]{}}}
-            // The build query records into the one shared log; this build reads it back.
+            // The build query sends each comptime input it reads; this build
+            // reads them back.
+            { sender: log, receiver: logged }: channel<JetDriverComptimeInputRecord>()
             query_request.comptime_input_log = Val(log)
             response: jet_driver_query_build_plan(query_request, ^scope)!
-            build_reads = jet_cli_comptime_inputs_read(log)
+            build_reads = jet_cli_comptime_inputs_read(logged)
             ^query: response.query.move()
             if {
                 !query.complete || query.internal_problem != None -> {
@@ -804,7 +804,7 @@ jet_cli_check_library: fn(file: String, source: String, sources: [String], gener
             ^with_sources: request
             with_sources.generated_modules = generated
             with_sources.target_sources = sources
-            compiled: jet_cli_compile_prepared(JetCLIPrepared.Prepared{request: with_sources.move(), snapshot: snapshot}, None, trace_sink, load_generated: false)!
+            compiled: jet_cli_compile_prepared(JetCLIPrepared.Prepared{request: with_sources.move(), snapshot: snapshot}, trace_sink, load_generated: false)!
             if compiled == {
                 .Refused(refusal) -> refusal.move()
                 .Compiled(result, checked_snapshot) -> {

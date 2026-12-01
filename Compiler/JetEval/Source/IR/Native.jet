@@ -301,15 +301,10 @@ JetEvalIRState: struct {
     failure: JetEvalError?,
     internal_problem: JetEvalInternalProblem?,
     exit_code: Int?,
-    // The compiler's answer to `embed_file` / `embed_bytes` / `find`.
-    inputs: JetEvalComptimeInputAdapter?,
-    // The compiler's answer to a `core.compiler` query.
-    compiler: JetEvalCompilerQueryHost?{None},
-    // The build host of a fn-build or fn-dev invocation, and the compiler
-    // values its code holds (a host word is index + 1). The batch's type
-    // rows and layouts host values are read and written by come with each
-    // host route (jet_eval_native_serve).
-    host_adapter: JetEvalBuildHostAdapter?{None},
+    // The compiler values the code of a fn-build or fn-dev invocation holds
+    // (a host word is index + 1). The batch's type rows and layouts host
+    // values are read and written by, and the configuration's hosts that
+    // answer the routes, come with each host route (jet_eval_native_serve).
     host_values: [TComptimeValue]{[TComptimeValue]{}},
     // The call's type table (JetIR ir_type_handle): the address of the row
     // the compiler wrote into the child for each distinct TypeId, a column
@@ -1088,9 +1083,6 @@ jet_eval_native_run: fn(program: ^JetEvalNativeProgram, item: Int, args: [TCompt
         failure: None,
         internal_problem: None,
         exit_code: None,
-        inputs: if config.comptime_input_adapter == .Val(adapter) { Val(adapter.clone_input_adapter()) } else { None },
-        compiler: if config.compiler_query_host == .Val(host) { Val(host.clone_compiler_host()) } else { None },
-        host_adapter: if config.build_host_adapter == .Val(installed) { Val(installed.clone_adapter()) } else { None },
     }
     if program.failure != "" {
         if {
@@ -1123,7 +1115,7 @@ jet_eval_native_run: fn(program: ^JetEvalNativeProgram, item: Int, args: [TCompt
     // `lent` after it.
     s.child = lent.child.move()
     lent.child = X64ComptimeChild{}
-    value: jet_eval_native_run_call(^s, ^program, item, args)
+    value: jet_eval_native_run_call(^s, ^program, item, args, config)
     lent.child = s.child.move()
     s.child = X64ComptimeChild{}
     jet_eval_native_give_back(session, program.runtime_execution, lent)
@@ -1164,14 +1156,15 @@ jet_eval_native_ready: fn(s: ^JetEvalIRState, c: ^JetEvalNativeChild, session: J
     true
 }
 
-// The call of jet_eval_native_run, on the child process the state `s` holds.
-jet_eval_native_run_call: fn(s: ^JetEvalIRState, program: ^JetEvalNativeProgram, item: Int, args: [TComptimeValue]) -> TComptimeValue? {
+// The call of jet_eval_native_run, on the child process the state `s` holds;
+// `config`'s hosts answer its host routes.
+jet_eval_native_run_call: fn(s: ^JetEvalIRState, program: ^JetEvalNativeProgram, item: Int, args: [TComptimeValue], config: JetEvalConfig) -> TComptimeValue? {
     // The console of `jet debug --build` names the call's limit and what
     // runs at a stop inside it; the call itself is the same.
     if program.facts.len() > 0 {
         build_debug_tell(BuildDebugEvent{kind: .Calling, pid: s.child.pid, steps: program.steps, limit: if s.step_limit < 0 { 9223372036854775807 } else { s.step_limit }, what: jet_eval_native_what(program)})
     }
-    value: jet_eval_native_call(^s, ^program.types, program.layouts, program.params[item], program.sizes[item], program.entries[item], program.results[item], args)
+    value: jet_eval_native_call(^s, ^program.types, program.layouts, program.params[item], program.sizes[item], program.entries[item], program.results[item], args, config)
     if s.overflow_at >= 0 { jet_eval_native_overflow_name(^s, program) }
     x64_comptime_settle(^s.child)
     s.stdout = "{s.stdout}{String.from_bytes_lossy(s.child.stdout)}"
@@ -1183,8 +1176,9 @@ jet_eval_native_run_call: fn(s: ^JetEvalIRState, program: ^JetEvalNativeProgram,
 
 // Calls the item whose wrapper is at `entry`, of parameter rows `rows`,
 // result row `row` and result size `size`, on `args`; `types` and `layouts`
-// are its batch's (JetEvalNativeProgram).
-jet_eval_native_call: fn(s: ^JetEvalIRState, types: ^IRModule, layouts: IRProgram, rows: [Int], size: Int, entry: Int, row: Int, args: [TComptimeValue]) -> TComptimeValue? {
+// are its batch's (JetEvalNativeProgram), and `config`'s hosts answer its
+// host routes.
+jet_eval_native_call: fn(s: ^JetEvalIRState, types: ^IRModule, layouts: IRProgram, rows: [Int], size: Int, entry: Int, row: Int, args: [TComptimeValue], config: JetEvalConfig) -> TComptimeValue? {
     if args.len() > 0 && args.len() != rows.len() {
         jet_eval_ir_problem(^s, "the entry takes {rows.len()} parameters, given {args.len()}")
         return None
@@ -1208,7 +1202,7 @@ jet_eval_native_call: fn(s: ^JetEvalIRState, types: ^IRModule, layouts: IRProgra
         jet_eval_native_ended(^s)
         return None
     }
-    if !jet_eval_native_serve(^s, ^types, layouts) { return None }
+    if !jet_eval_native_serve(^s, ^types, layouts, config) { return None }
     if row < 0 { return Val(TComptimeValue.Unit) }
     ty: types.types[row]
     if ty.kind == .Unit { return Val(TComptimeValue.Unit) }
@@ -1224,8 +1218,8 @@ jet_eval_native_call: fn(s: ^JetEvalIRState, types: ^IRModule, layouts: IRProgra
 
 // Answers the child until the call's DONE: true then, false once the call
 // failed (its failure recorded). Host routes read and write host values by
-// the batch's `types` and `layouts`.
-jet_eval_native_serve: fn(s: ^JetEvalIRState, types: ^IRModule, layouts: IRProgram) -> Bool {
+// the batch's `types` and `layouts`, and `config`'s hosts answer them.
+jet_eval_native_serve: fn(s: ^JetEvalIRState, types: ^IRModule, layouts: IRProgram, config: JetEvalConfig) -> Bool {
     loop {
         reply: x64_comptime_receive(^s.child) ?? {
             jet_eval_native_ended(^s)
@@ -1235,7 +1229,7 @@ jet_eval_native_serve: fn(s: ^JetEvalIRState, types: ^IRModule, layouts: IRProgr
         kind: x64_comptime_word(reply, 0)
         if kind == X64_COMPTIME_DONE { return true }
         if kind == X64_COMPTIME_HOST {
-            answer: jet_eval_native_host(^s, ^types, layouts, x64_comptime_word(reply, 8), x64_comptime_word(reply, 16), x64_comptime_word(reply, 24), x64_comptime_word(reply, 32))
+            answer: jet_eval_native_host(^s, ^types, layouts, x64_comptime_word(reply, 8), x64_comptime_word(reply, 16), x64_comptime_word(reply, 24), x64_comptime_word(reply, 32), config)
             if answer == .Val(word) && !jet_eval_ir_failed(s) {
                 if jet_eval_native_command(^s, X64_COMPTIME_RETURN, [Int]{word}, [U8]{}) { skip }
                 jet_eval_native_ended(^s)
@@ -1620,8 +1614,8 @@ jet_eval_ir_result: fn(s: JetEvalIRState, value: TComptimeValue?) -> JetEvalIRRe
 // `operands` are its answer row's key, then its operands (JetIR
 // ir_host_route), read and answered by the batch's `types` and `layouts`;
 // the answer is the RETURN word, an aggregate or Float one written to
-// `result`.
-jet_eval_native_host: fn(s: ^JetEvalIRState, types: ^IRModule, layouts: IRProgram, kind: Int, operands: Int, count: Int, result: Int) -> Int? {
+// `result`. `config`'s hosts answer the method and input routes.
+jet_eval_native_host: fn(s: ^JetEvalIRState, types: ^IRModule, layouts: IRProgram, kind: Int, operands: Int, count: Int, result: Int, config: JetEvalConfig) -> Int? {
     if count < 1 || count > 4096 { return jet_eval_ir_primitive_shape(^s, "jet_comptime_host") }
     bytes: jet_eval_ir_bytes(^s, operands, 8 * count) ?? return None
     ^words: [Int]{}
@@ -1635,9 +1629,9 @@ jet_eval_native_host: fn(s: ^JetEvalIRState, types: ^IRModule, layouts: IRProgra
     ^args: [Int]{}
     loop index in 1..<count { args.push(words[index]) }
     answer: if kind == {
-        X64_COMPTIME_HOST_METHOD -> jet_eval_ir_host_method_route(^s, ^types, layouts, args, row, result)
+        X64_COMPTIME_HOST_METHOD -> jet_eval_ir_host_method_route(^s, ^types, layouts, args, row, result, config)
         X64_COMPTIME_HOST_FIELD -> jet_eval_ir_host_field_route(^s, ^types, layouts, args, row, result)
-        X64_COMPTIME_HOST_INPUT -> jet_eval_ir_comptime_input_route(^s, types, layouts, args, row, result)
+        X64_COMPTIME_HOST_INPUT -> jet_eval_ir_comptime_input_route(^s, types, layouts, args, row, config, result)
         X64_COMPTIME_HOST_CONSTANT -> jet_eval_ir_host_constant_route(^s, ^types, layouts, args, row, result)
         X64_COMPTIME_HOST_LITERAL -> jet_eval_ir_host_literal_route(^s, ^types, layouts, args, row, result)
         X64_COMPTIME_HOST_TRACE -> jet_eval_ir_debug_trace_route(^s, args)
@@ -1685,7 +1679,7 @@ jet_eval_ir_debug_trace_route: fn(s: ^JetEvalIRState, args: [Int]) -> Int? {
 // runs as runtime code with the build file's input host installed, so it
 // reads through the same host. A running program has no input host: there
 // the route is E0956, as check-time refuses a runtime path to the input.
-jet_eval_ir_comptime_input_route: fn(s: ^JetEvalIRState, types: IRModule, layouts: IRProgram, args: [Int], dst_row: Int, result: Int{0}) -> Int? {
+jet_eval_ir_comptime_input_route: fn(s: ^JetEvalIRState, types: IRModule, layouts: IRProgram, args: [Int], dst_row: Int, config: JetEvalConfig, result: Int{0}) -> Int? {
     if args.len() != 2 && args.len() != 3 {
         return jet_eval_ir_primitive_shape(^s, "jet_comptime_input")
     }
@@ -1693,20 +1687,19 @@ jet_eval_ir_comptime_input_route: fn(s: ^JetEvalIRState, types: IRModule, layout
     path: jet_eval_ir_text(^s, args[1]) ?? return None
     ^pin: String?{None}
     if args.len() == 3 { pin = Val(jet_eval_ir_text(^s, args[2]) ?? return None) }
-    adapter: if s.inputs == {
-        .Val(installed) -> installed.clone_input_adapter()
+    value: if config.comptime_input_adapter == {
+        .Val(adapter) -> if jet_eval_ir_comptime_input_read(adapter, builtin, path, pin, s.span) == {
+            .Ok(read) -> read
+            .Err(error) -> {
+                if s.failure == None {
+                    s.failure = Val(JetEvalError{kind: JetEvalErrorKind.Source, diagnostic: error.diagnostic})
+                }
+                return None
+            }
+        }
         .None -> {
             if s.failure == None {
                 s.failure = Val(jet_eval_ir_comptime_input_without_host(s.runtime_execution, s.span, builtin, path))
-            }
-            return None
-        }
-    }
-    value: if jet_eval_ir_comptime_input_read(adapter, builtin, path, pin, s.span) == {
-        .Ok(read) -> read
-        .Err(error) -> {
-            if s.failure == None {
-                s.failure = Val(JetEvalError{kind: JetEvalErrorKind.Source, diagnostic: error.diagnostic})
             }
             return None
         }

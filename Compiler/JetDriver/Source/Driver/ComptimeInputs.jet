@@ -51,26 +51,19 @@ JetDriverComptimeInputRecord: struct {
     glob: String{""},
 }
 
-JetDriverComptimeInputLog: struct {
-    records: [JetDriverComptimeInputRecord],
-}
-
 JetDriverComptimeInputs: struct {
     inputs: JetDriverSharedBuildInputs,
     // The request's build HTTP transport, for an HTTP(S) `net.fetch`.
     http_inputs: JetDriverSharedBuildHTTPInputs?{None},
     base_dir: String,
-    log: Shared<JetDriverComptimeInputLog>?,
+    // Where each read's record goes (JetDriverCompileRequest.comptime_input_log).
+    log: Sender<JetDriverComptimeInputRecord>?,
     // The physical path of the file doing the embedding, and the toolchain
     // tree its `toolchain:` inputs read (None: the compile has none).
     file: String,
     toolchain: Shared<JetDriverToolchainTree>?,
 
     impl JetEvalComptimeInputAdapter {
-        clone_input_adapter: fn(self) -[]> JetEvalComptimeInputAdapter {
-            JetDriverComptimeInputs{inputs: self.inputs, http_inputs: self.http_inputs, base_dir: self.base_dir, log: self.log, file: self.file, toolchain: self.toolchain}
-        }
-
         comptime_input: fn(self, builtin: String, path: String, span: Span) -[FS.Read]> TComptimeValue JetEvalComptimeInputError! {
             named: sema_comptime_input_named(path)
             if sema_comptime_input_value_problem(builtin, named, span) == .Val(problem) {
@@ -105,10 +98,6 @@ JetDriverCoreComptimeInputs: struct {
     base_dir: String,
 
     impl JetEvalComptimeInputAdapter {
-        clone_input_adapter: fn(self) -[]> JetEvalComptimeInputAdapter {
-            JetDriverCoreComptimeInputs{text: self.text, base_dir: self.base_dir}
-        }
-
         comptime_input: fn(self, builtin: String, path: String, span: Span) -[FS.Read]> TComptimeValue JetEvalComptimeInputError! {
             named: sema_comptime_input_named(path)
             if sema_comptime_input_value_problem(builtin, named, span) == .Val(problem) {
@@ -152,11 +141,11 @@ jet_driver_comptime_fetch_value: fn(url: String, reply: BuildSessionReply, span:
 
 // One read's record: its name (`prefix`, `toolchain:` for a toolchain read,
 // then `path`), the file beneath `base_dir` and its SHA-256.
-jet_driver_comptime_input_record: fn(recorder: Shared<JetDriverComptimeInputLog>?, base_dir: String, prefix: String, path: String, bytes: [U8]) {
+jet_driver_comptime_input_record: fn(recorder: Sender<JetDriverComptimeInputRecord>?, base_dir: String, prefix: String, path: String, bytes: [U8]) {
     log: recorder ?? return
     file: if base_dir == "" { path } else { "{base_dir}/{path}" }
-    permit: log.guard_edit()
-    permit.value.records.push(JetDriverComptimeInputRecord{path: "{prefix}{path}", file: file, sha256: comptime_inputs_crypto.sha256(bytes).hex()})
+    // The compile's host holds the receiver while the compile runs.
+    log.send(JetDriverComptimeInputRecord{path: "{prefix}{path}", file: file, sha256: comptime_inputs_crypto.sha256(bytes).hex()}) !! ()
 }
 
 // Whether `bytes` are still the bytes the compile read for `record`, a file
@@ -276,8 +265,7 @@ jet_driver_comptime_find: fn(adapter: JetDriverComptimeInputs, base_dir: String,
         strings.push(TComptimeValue.String{value: relative})
     }
     if adapter.log == .Val(log) {
-        permit: log.guard_edit()
-        permit.value.records.push(JetDriverComptimeInputRecord{path: "{prefix}{glob}", file: "{base_dir}/{glob}", sha256: digest, glob: glob})
+        log.send(JetDriverComptimeInputRecord{path: "{prefix}{glob}", file: "{base_dir}/{glob}", sha256: digest, glob: glob}) !! ()
     }
     Ok(TComptimeValue.List{values: strings})
 }

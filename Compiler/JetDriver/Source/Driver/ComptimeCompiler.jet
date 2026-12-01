@@ -80,14 +80,12 @@ JetDriverComptimeCompilerFacts: struct {
     compiler_threads: CompilerThreads,
 }
 
+// The query host the comptime configuration owns (JetEvalConfig
+// compiler_query_host); each query reads its context in place.
 JetDriverComptimeCompiler: struct {
-    context: Shared<JetDriverComptimeCompilerContext>,
+    context: JetDriverComptimeCompilerContext,
 
     impl JetEvalCompilerQueryHost {
-        clone_compiler_host: fn(self) -[]> JetEvalCompilerQueryHost {
-            JetDriverComptimeCompiler{context: self.context}
-        }
-
         compiler_query: fn(self, query: String, args: [TComptimeValue], span: Span) -[Env, Exec, FFI.Asm, FS, Net, Time]> JetEvalBuildReply? {
             if query == "lex" {
                 source: jet_driver_compiler_query_text(args) ?? return Val(jet_driver_compiler_query_lost(query, span))
@@ -108,16 +106,14 @@ JetDriverComptimeCompiler: struct {
                 return Val(JetEvalBuildReply.Value{value: TComptimeValue.Present{value: map}})
             }
             if query == "manifest" || query == "package" || query == "lock" || query == "profiles" {
-                permit: self.context.guard_read()
-                return Val(JetEvalBuildReply.Value{value: jet_driver_compiler_package_view(query, args, permit.value.root)})
+                return Val(JetEvalBuildReply.Value{value: jet_driver_compiler_package_view(query, args, self.context.root)})
             }
             if query == "schema" {
                 return Val(JetEvalBuildReply.Value{value: jet_driver_compiler_schema()})
             }
             if query == "receipt" {
                 path: jet_driver_compiler_query_text(args) ?? return Val(jet_driver_compiler_query_lost(query, span))
-                permit: self.context.guard_read()
-                return Val(JetEvalBuildReply.Value{value: jet_driver_compiler_receipt(path, permit.value.root, span)})
+                return Val(JetEvalBuildReply.Value{value: jet_driver_compiler_receipt(path, self.context.root, span)})
             }
             None
         }
@@ -174,7 +170,7 @@ jet_driver_entry_root_sources: fn(snapshot: JetDriverAuthorizedSourceSnapshot) -
 
 // The compiler query host of `request`'s compile-time code.
 jet_driver_comptime_compiler_for: fn(request: JetDriverCompileRequest) -> JetEvalCompilerQueryHost {
-    context: Shared{JetDriverComptimeCompilerContext{
+    context: JetDriverComptimeCompilerContext{
         root: jet_driver_entry_root_path(request.authorized_sources),
         facts: JetDriverComptimeCompilerFacts{
             sources: jet_driver_entry_root_sources(request.authorized_sources),
@@ -184,7 +180,7 @@ jet_driver_comptime_compiler_for: fn(request: JetDriverCompileRequest) -> JetEva
             compiler_threads: request.compiler_threads,
         },
         eval_config: jet_driver_comptime_eval_config(request.eval_config, None, None),
-    }}
+    }
     JetDriverComptimeCompiler{context: context}
 }
 
@@ -343,7 +339,7 @@ jet_driver_compiler_links: fn(links: [JetDriverRecordLink]) -> TComptimeValue {
 // `check(syntax)`: the check query over the syntax tree's source. A source
 // whose load stops before checking keeps its syntax and diagnostics, with no
 // effects or semantic index (no-bundle path).
-jet_driver_compiler_query_check: fn(context: Shared<JetDriverComptimeCompilerContext>, args: [TComptimeValue], span: Span) -[Env, Exec, FFI.Asm, FS, Net, Time]> JetEvalBuildReply {
+jet_driver_compiler_query_check: fn(context: JetDriverComptimeCompilerContext, args: [TComptimeValue], span: Span) -[Env, Exec, FFI.Asm, FS, Net, Time]> JetEvalBuildReply {
     ^source: String?{None}
     if args.len() == 1 && args[0] == .Struct(_, fields) {
         loop field in fields {
@@ -352,14 +348,13 @@ jet_driver_compiler_query_check: fn(context: Shared<JetDriverComptimeCompilerCon
     }
     text: source ?? return jet_driver_compiler_query_lost("check", span)
     parsed: jet_eval_compiler_services_parse(jet_driver_compiler_source_input(text)) ?? return jet_driver_compiler_query_lost("check", span)
-    permit: context.guard_read()
-    facts: permit.value.facts
+    facts: context.facts
     request: JetDriverCompileRequest{
-        authorized_sources: jet_driver_compiler_source_snapshot(permit.value.root, text, facts.sources.move()),
+        authorized_sources: jet_driver_compiler_source_snapshot(context.root, text, facts.sources.move()),
         canonical_effects: facts.canonical_effects.move(),
         core_sources: facts.core_sources.move(),
         host_facts: facts.host_facts.move(),
-        eval_config: jet_driver_comptime_eval_config(permit.value.eval_config, None, None),
+        eval_config: jet_driver_comptime_eval_config(context.eval_config, None, None),
         record_store: None,
         trace_sink: None,
         compiler_threads: facts.compiler_threads.move(),

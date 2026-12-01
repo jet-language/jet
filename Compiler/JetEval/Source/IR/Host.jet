@@ -48,8 +48,8 @@ jet_eval_ir_host_arguments: fn(s: ^JetEvalIRState, types: ^IRModule, layouts: IR
 // `core.compiler` query) on the receiver and arguments, each a word of the
 // type row its key names in `types`; `impure` when the call sits in an
 // `#Impure` block; `start` and `end` the call's span in source file `file`
-// (ir_host_method).
-jet_eval_ir_host_method_route: fn(s: ^JetEvalIRState, types: ^IRModule, layouts: IRProgram, args: [Int], dst_row: Int, area: Int) -> Int? {
+// (ir_host_method). `config`'s build and compiler query hosts answer it.
+jet_eval_ir_host_method_route: fn(s: ^JetEvalIRState, types: ^IRModule, layouts: IRProgram, args: [Int], dst_row: Int, area: Int, config: JetEvalConfig) -> Int? {
     if args.len() < 5 || args.len() % 2 != 1 {
         return jet_eval_ir_primitive_shape(^s, "jet_comptime_host_method")
     }
@@ -97,7 +97,7 @@ jet_eval_ir_host_method_route: fn(s: ^JetEvalIRState, types: ^IRModule, layouts:
     // a core.build method's import runs in the Core body the user's
     // `#Impure` block called.
     impure: args[1] != 0 || s.impure_sites > 0
-    answer: jet_eval_ir_host_answer(^s, parts[0], parts[1], member, values, fallible, impure, Span{start: args[2], end: args[3]}, file) ?? return None
+    answer: jet_eval_ir_host_answer(^s, parts[0], parts[1], member, values, fallible, impure, Span{start: args[2], end: args[3]}, file, config) ?? return None
     if dst_row < 0 { return Val(0) }
     jet_eval_ir_host_store(^types, layouts, ^s, answer, dst_row, area)
 }
@@ -164,13 +164,13 @@ jet_eval_ir_host_row: fn(types: IRModule, s: ^JetEvalIRState, key: Int) -> Int? 
 
 // The answer of `owner.method` (`member`) on `values`, the receiver first:
 // a reflection predicate or compiler value projection, a `core.compiler`
-// query (owner `compiler`, no receiver) the compiler's query host answers,
-// or the build host's, which places its record or failure at the call's
+// query (owner `compiler`, no receiver) `config`'s query host answers, or
+// `config`'s build host's, which places its record or failure at the call's
 // `span` in source file `file`. `BuildError.into_err` is the default Err a
 // BuildError converts to and shows as (JetIR ir_try_convert_routine,
 // ir_render): its own record, which already is that Err.
-jet_eval_ir_host_answer: fn(s: ^JetEvalIRState, owner: String, method: String, member: String, values: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String) -> TComptimeValue? {
-    if owner == "compiler" { return jet_eval_ir_compiler_query(^s, method, values, span) }
+jet_eval_ir_host_answer: fn(s: ^JetEvalIRState, owner: String, method: String, member: String, values: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String, config: JetEvalConfig) -> TComptimeValue? {
+    if owner == "compiler" { return jet_eval_ir_compiler_query(^s, method, values, span, config) }
     if member == "BuildError.into_err" && values.len() == 1 { return Val(values[0]) }
     if jet_eval_reflection_metadata_supported(owner, method) {
         return jet_eval_ir_host_projection(^s, jet_eval_reflection_answer(owner, method, values))
@@ -178,26 +178,26 @@ jet_eval_ir_host_answer: fn(s: ^JetEvalIRState, owner: String, method: String, m
     if jet_eval_compiler_value_method_supported(owner, method, values.len() - 1) {
         return jet_eval_ir_host_projection(^s, jet_eval_compiler_value_answer(owner, method, values))
     }
-    adapter: if s.host_adapter == {
-        .Val(installed) -> installed.clone_adapter()
+    replied: if config.build_host_adapter == {
+        .Val(adapter) -> adapter.build_call(member, values, fallible, impure, span, file)
         .None -> {
             jet_eval_ir_unsupported(^s, "compiler host method {member} without a build host")
             return None
         }
     }
-    reply: adapter.build_call(member, values, fallible, impure, span, file) ?? {
+    reply: replied ?? {
         jet_eval_ir_unsupported(^s, "compiler host method {member}")
         return None
     }
     jet_eval_ir_host_reply(^s, reply)
 }
 
-// `core.compiler` query `query` on `values`: the compiler's query host
-// answers it, the typed result (a CompilerError failure included) or the
+// `core.compiler` query `query` on `values`: `config`'s query host answers
+// it, the typed result (a CompilerError failure included) or the
 // diagnostic that stops the evaluation.
-jet_eval_ir_compiler_query: fn(s: ^JetEvalIRState, query: String, values: [TComptimeValue], span: Span) -> TComptimeValue? {
-    host: if s.compiler == {
-        .Val(installed) -> installed.clone_compiler_host()
+jet_eval_ir_compiler_query: fn(s: ^JetEvalIRState, query: String, values: [TComptimeValue], span: Span, config: JetEvalConfig) -> TComptimeValue? {
+    replied: if config.compiler_query_host == {
+        .Val(host) -> host.compiler_query(query, values, span)
         .None -> {
             if s.failure == None {
                 s.failure = Val(jet_eval_diagnostic(JetEvalErrorKind.Effect, span, "`compiler.{query}` can't run here", "this evaluation has no compiler query host", "call `core.compiler` from a comptime item or fn build that `jet build` or `jet run` compiles"))
@@ -205,7 +205,7 @@ jet_eval_ir_compiler_query: fn(s: ^JetEvalIRState, query: String, values: [TComp
             return None
         }
     }
-    reply: host.compiler_query(query, values, span) ?? {
+    reply: replied ?? {
         jet_eval_ir_unsupported(^s, "compiler query compiler.{query}")
         return None
     }

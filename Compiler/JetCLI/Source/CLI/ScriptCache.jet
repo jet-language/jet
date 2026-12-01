@@ -40,8 +40,6 @@ use {
     jet_backend.[X64Executable, x64_executable_keep, x64_executable_kept]
     jet_driver.[
         JetDriverAuthorizedSourceSnapshot,
-        JetDriverComptimeInputLog,
-        JetDriverComptimeInputRecord,
         JetDriverCoreSource,
         jet_driver_runtime_interface_sources,
         schema_cache_dir,
@@ -73,14 +71,14 @@ JET_CLI_SCRIPT_KEEP_MAX: 64
 JET_CLI_SCRIPT_USED_GRAIN_NS: 600000000000
 
 // A `jet run` compile whose program is kept when it finishes: its slot, the
-// toolchain and sources it started from, the log of the comptime inputs it
-// reads, the toolchain tree its Core files come from ("" for the Core built
-// into jet), and the Core rows of its request (jet_cli_script_with_core).
+// toolchain and sources it started from, the toolchain tree its Core files
+// come from ("" for the Core built into jet), and the Core rows of its
+// request (jet_cli_script_with_core). A compile that read a comptime input
+// has no keeper (Host.jet jet_cli_compile_kept).
 JetCLIScriptKeep: struct {
     slot: String,
     toolchain: String,
     sources: String,
-    input_log: Shared<JetDriverComptimeInputLog>,
     core_root: String,
     core: [JetDriverCoreSource],
 }
@@ -572,7 +570,6 @@ jet_cli_script_keeper: fn(entered: String, options: BuildOptions, snapshot: JetD
         slot: jet_cli_script_slot(options, snapshot.entry_path),
         toolchain: toolchain.rows,
         sources: jet_cli_script_sources(entered, snapshot),
-        input_log: Shared{JetDriverComptimeInputLog{records: [JetDriverComptimeInputRecord]{}}},
         core_root: toolchain.core_root,
         core: [JetDriverCoreSource]{},
     })
@@ -587,34 +584,19 @@ jet_cli_script_with_core: fn(keeper: JetCLIScriptKeep?, prepared: JetCLIPrepared
     Val(kept.move())
 }
 
-// The comptime input log a kept compile records into.
-jet_cli_script_input_log: fn(keeper: JetCLIScriptKeep?) -> Shared<JetDriverComptimeInputLog>? {
-    kept: keeper ?? return None
-    // copy: the compile and the keeper share the one log.
-    Val(kept.input_log.copy())
-}
-
-jet_cli_script_inputs_read: fn(log: Shared<JetDriverComptimeInputLog>) -> Int {
-    permit: log.guard_read()
-    permit.value.records.len()
-}
-
 // Keep the program `executable` that `keep`'s compile built at the optimize
 // `level`, with its `authority` before any invocation rows, in place of the
 // slot's previous one, in the kept form (Image/Loader.jet
 // x64_executable_keep: its program part, not a copy of the runtime image).
-// Nothing is kept when the compile read a comptime input or walked a `find`,
-// an empty one too (its glob is a record of its own). The record names
-// the toolchain the compile started from and the Core files it read, so a
-// toolchain that changed while it compiled leaves a record no later run
-// matches. The program goes to a
+// The record names the toolchain the compile started from and the Core
+// files it read, so a toolchain that changed while it compiled leaves a
+// record no later run matches. The program goes to a
 // file of its own, named by the slot, this process and its sources. Each file
 // is written beside its place and renamed into it, and the record last
 // (jet_cli_script_record_put), so a concurrent run never sees a partial one.
 // A cache that can't be written leaves the next run to compile again.
 // Returns whether the program was kept.
 jet_cli_script_keep: fn(keeper: JetCLIScriptKeep, executable: X64Executable, authority: JetCLIAuthority, level: String) -> Bool {
-    if jet_cli_script_inputs_read(keeper.input_log) > 0 { return false }
     core_rows: jet_cli_script_core_rows(keeper) ?? return false
     directory: jet_cli_script_cache_dir() ?? return false
     cli_files.create_dir_all(directory) !! return false

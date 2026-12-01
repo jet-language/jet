@@ -3081,7 +3081,7 @@ jet_driver_comptime_dependency_cycle: fn(rows: [JetDriverComptimeWaitRow]) -> [J
 // The run's evaluator configuration for one evaluation. An IR evaluation
 // reads constants from the build's constant rows, never from globals.
 // `compiler` answers its `core.compiler` queries.
-jet_driver_comptime_eval_config: fn(original: JetEvalConfig, inputs: ^^JetEvalComptimeInputAdapter?, compiler: JetEvalCompilerQueryHost?) -> JetEvalConfig {
+jet_driver_comptime_eval_config: fn(original: JetEvalConfig, inputs: ^^JetEvalComptimeInputAdapter?, compiler: ^^JetEvalCompilerQueryHost?) -> JetEvalConfig {
     build_host_adapter: if original.build_host_adapter == {
         None -> None
         Val(adapter) -> Val(adapter.clone_adapter())
@@ -3093,7 +3093,7 @@ jet_driver_comptime_eval_config: fn(original: JetEvalConfig, inputs: ^^JetEvalCo
         runtime_execution: false,
         build_host_adapter: build_host_adapter,
         comptime_input_adapter: inputs.move(),
-        compiler_query_host: if compiler == .Val(host) { Val(host.clone_compiler_host()) } else { None },
+        compiler_query_host: compiler.move(),
         host_hooks: original.host_hooks,
         native: original.native,
     }
@@ -3945,9 +3945,11 @@ jet_driver_comptime_flush: fn(
         sink.begin_item("comptime.load", batch.entries[0].source.source_file, jet_driver_comptime_batch_names(batch))
     }
     ^native: jet_eval_native_load(built, jet_driver_comptime_eval_config(request.eval_config, None, None), threads: request.compiler_threads)
-    compiler_queries: jet_driver_comptime_compiler_for(request)
+    // One configuration runs the batch's items, its query host answering
+    // each; jet_driver_comptime_flush_items sets what is the item's own.
+    ^config: jet_driver_comptime_eval_config(request.eval_config, None, Val(jet_driver_comptime_compiler_for(request)))
     if request.trace_sink == .Val(sink) { sink.end("comptime.load", 1) }
-    ran: jet_driver_comptime_flush_items(request, batch, ^values, checked_functions, ^trace, program, ^counters, ^diagnostics, ^native, compiler_queries)
+    ran: jet_driver_comptime_flush_items(request, batch, ^values, checked_functions, ^trace, program, ^counters, ^diagnostics, ^native, ^config)
     // The declared program the batch ran over goes back to the staging for
     // the next batch, whichever way its items ended.
     if !batch.bare { staging.program.push(native.layouts.move()) }
@@ -3955,7 +3957,8 @@ jet_driver_comptime_flush: fn(
 }
 
 // The runs of the items of `batch`, loaded as `native`, each value landed
-// in `values` (jet_driver_comptime_flush).
+// in `values` (jet_driver_comptime_flush); `config` runs each item, set to
+// the item's inputs, gates and step limit.
 jet_driver_comptime_flush_items: fn(
     request: JetDriverCompileRequest,
     batch: JetDriverComptimeBatch,
@@ -3966,7 +3969,7 @@ jet_driver_comptime_flush_items: fn(
     counters: ^JetDriverComptimeCounters,
     diagnostics: ^[Diagnostic],
     native: ^JetEvalNativeProgram,
-    compiler_queries: JetEvalCompilerQueryHost,
+    config: ^JetEvalConfig,
 ) -> JetDriverComptimeFlush {
     graph: program.registration_graph
     ^flushed: JetDriverComptimeFlush{stop: None, progressed: false}
@@ -3987,12 +3990,12 @@ jet_driver_comptime_flush_items: fn(
         if request.trace_sink == .Val(sink) {
             sink.begin_item("comptime.eval", source.source_file, source.name)
         }
-        ^item_config: jet_driver_comptime_eval_config(request.eval_config, jet_driver_comptime_inputs_for(request, source.source_file), Val(compiler_queries))
-        item_config.impure = source.impure
-        item_config.host_held = jet_driver_comptime_host_module(graph, source.module_identity)
-        if source.step_limit == .Val(steps) { item_config.fuel = steps }
-        item_config.effect_call = comptime_request.effect_call
-        eval_result: jet_eval_native_run(^native, item, [TComptimeValue]{}, item_config, comptime_request.span)
+        config.comptime_input_adapter = jet_driver_comptime_inputs_for(request, source.source_file)
+        config.impure = source.impure
+        config.host_held = jet_driver_comptime_host_module(graph, source.module_identity)
+        config.fuel = source.step_limit ?? request.eval_config.fuel
+        config.effect_call = comptime_request.effect_call
+        eval_result: jet_eval_native_run(^native, item, [TComptimeValue]{}, config, comptime_request.span)
         if request.trace_sink == .Val(sink) { sink.end("comptime.eval", 1) }
         // A signal from outside jet that ended the child stops the build
         // whatever the item is: the code never finished, so no fold below may

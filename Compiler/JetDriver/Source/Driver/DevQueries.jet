@@ -22,38 +22,57 @@ jet_driver_dev_config_stock: fn() -> JetDriverDevConfig {
     {watch: [String]{}, port: None, reload: "Hot", configured: false}
 }
 
+// What `d.watch`, `d.serve` or `d.reload` sets: a watched path, the dev
+// server port, or the reload mode.
+JetDriverDevSetting: enum {
+    Watch,
+    Serve,
+    Reload,
+}
+
+// One `Dev` call the dev adapter recorded: its setting, and the path or
+// mode (`text`) or port it names.
+JetDriverDevCall: struct {
+    setting: JetDriverDevSetting,
+    text: String,
+    port: Int,
+}
+
+// Sends each `Dev` call of the run to the dev query, which folds them into
+// the configuration once the run ends (jet_driver_query_dev_config).
 JetDriverDevAdapter: struct {
-    state: Shared<JetDriverDevConfig>,
+    calls: Sender<JetDriverDevCall>,
 
     impl JetEvalBuildHostAdapter {
         clone_adapter: fn(self) -[]> JetEvalBuildHostAdapter {
-            JetDriverDevAdapter{state: self.state}
+            JetDriverDevAdapter{calls: self.calls}
         }
 
         build_call: fn(self, member: String, args: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String) -[FS.Read, Net, Time.Wait]> JetEvalBuildReply? {
             // The dev adapter records configuration only.
-            jet_driver_dev_host_call(self.state, member, args)
+            jet_driver_dev_host_call(self.calls, member, args)
         }
     }
 }
 
-jet_driver_dev_host_call: fn(state: Shared<JetDriverDevConfig>, member: String, args: [TComptimeValue]) -> JetEvalBuildReply? {
+jet_driver_dev_host_call: fn(calls: Sender<JetDriverDevCall>, member: String, args: [TComptimeValue]) -[Time.Wait]> JetEvalBuildReply? {
     if !member.starts_with("Dev.") || args.len() != 2 { return None }
     method: member.slice("Dev.".len(), member.len())
     value: jet_driver_build_session_input(args[1]) ?? return None
-    ^permit: state.guard_edit()
-    if {
+    call: if {
         method == "watch" -> {
-            if value.move() == .Text(path) { permit.value.watch.push(path) } else { return None }
+            if value.move() == .Text(path) { JetDriverDevCall{setting: .Watch, text: path, port: 0} } else { return None }
         }
         method == "serve" -> {
-            if value == .Int(port) { permit.value.port = Val(port) } else { return None }
+            if value == .Int(port) { JetDriverDevCall{setting: .Serve, text: "", port: port} } else { return None }
         }
         method == "reload" -> {
-            if value.move() == .Text(mode) { permit.value.reload = mode } else { return None }
+            if value.move() == .Text(mode) { JetDriverDevCall{setting: .Reload, text: mode, port: 0} } else { return None }
         }
         else -> return None
     }
+    // The query holds the receiver until the run ends, so the send lands.
+    calls.send(call) !! return None
     Val(JetEvalBuildReply.Value{value: TComptimeValue.Unit})
 }
 
@@ -101,12 +120,12 @@ jet_driver_query_dev_config: fn(owned_request: ^^JetDriverCompileRequest) -> Jet
     inputs: selection.inputs.move() ?? return jet_driver_dev_query_failed(compiled.diagnostics.move(), Val("checked dev invocation lost its checked functions"))
     ^configured: jet_driver_dev_config_stock()
     configured.configured = true
-    state: Shared{configured}
+    { sender: calls, receiver: recorded }: channel<JetDriverDevCall>()
     ^config: jet_eval_runtime_config(request.eval_config)
     // The `#Impure` file calls of `dev: fn` run natively when the package
     // holds `Meta.Host`; any other refused effect inside `#Impure` is E3411.
     config.host_held = sources.host_held
-    config.build_host_adapter = Val(JetDriverDevAdapter{state: state})
+    config.build_host_adapter = Val(JetDriverDevAdapter{calls: calls})
     run: jet_driver_invocation_run(inputs, [TComptimeValue]{TComptimeValue.Struct{type_name: "Dev", fields: []}}, config, Span{start: 0, end: 0})
     ^errors: compiled.diagnostics.move()
     evaluated: run.result.move() ?? return jet_driver_dev_query_failed(errors, run.problem.move())
@@ -119,6 +138,13 @@ jet_driver_query_dev_config: fn(owned_request: ^^JetDriverCompileRequest) -> Jet
         }
         return jet_driver_dev_query_failed(errors, problem)
     }
-    permit: state.guard_read()
-    JetDriverDevQueryResult{config: permit.value, diagnostics: errors.move(), complete: true, internal_problem: None}
+    loop {
+        call: recorded.try_receive() ?? break
+        if call.setting == {
+            .Watch -> configured.watch.push(call.text)
+            .Serve -> configured.port = Val(call.port)
+            .Reload -> configured.reload = call.text
+        }
+    }
+    JetDriverDevQueryResult{config: configured, diagnostics: errors.move(), complete: true, internal_problem: None}
 }

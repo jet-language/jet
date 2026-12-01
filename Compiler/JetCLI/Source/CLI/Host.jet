@@ -408,7 +408,7 @@ jet_cli_compile_prelude_check: fn(file: String, source: String, color: Bool, qui
     watch: cli_time.start()
     ^output: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
     prepared: jet_cli_prepare_overlays(file, file, [JetDriverSourceDocument]{}, color, threads, JetDriverCompileMode.Check, true)
-    compiled: jet_cli_compile_prepared(prepared, None, trace_sink, [BuildSettingOverride]{}, "", true)!
+    compiled: jet_cli_compile_prepared(prepared, trace_sink, [BuildSettingOverride]{}, "", true)!
     if compiled == {
         .Refused(refusal) -> { output = refusal.move() }
         .Compiled(result, snapshot) -> {
@@ -445,7 +445,7 @@ jet_cli_compile_core_check: fn(core: String, color: Bool, quiet: Bool, threads: 
         .Refused(refusal) -> JetCLIPrepared.Refused{output: refusal}
         .Held(snapshot) -> jet_cli_prepare_request(snapshot, color, threads, JetDriverCompileMode.Check, Val(core), "", None, true)
     }
-    compiled: jet_cli_compile_prepared(prepared, None, trace_sink, [BuildSettingOverride]{}, "", false, true)!
+    compiled: jet_cli_compile_prepared(prepared, trace_sink, [BuildSettingOverride]{}, "", false, true)!
     ^output: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
     if compiled == {
         .Refused(refusal) -> { output = refusal.move() }
@@ -475,7 +475,7 @@ jet_cli_compile_core_file_check: fn(file: String, source: String, path: String, 
         .Refused(refusal) -> JetCLIPrepared.Refused{output: refusal}
         .Held(snapshot) -> jet_cli_prepare_request(snapshot, color, threads, JetDriverCompileMode.Check, Val(file), path, None, true)
     }
-    compiled: jet_cli_compile_prepared(prepared, None, trace_sink, [BuildSettingOverride]{}, "", false, false)!
+    compiled: jet_cli_compile_prepared(prepared, trace_sink, [BuildSettingOverride]{}, "", false, false)!
     ^output: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
     if compiled == {
         .Refused(refusal) -> { output = refusal.move() }
@@ -534,7 +534,7 @@ jet_cli_check_workspace: fn(files: [String], sources: [String], color: Bool, qui
         pending = [Int]{}
         if members.len() == 0 { break }
         prepared: jet_cli_prepare_request(merged, color, threads, JetDriverCompileMode.Check)
-        compiled: jet_cli_compile_prepared(prepared, None, trace_sink, settings, profile, hold_check_state: true)!
+        compiled: jet_cli_compile_prepared(prepared, trace_sink, settings, profile, hold_check_state: true)!
         if compiled.move() == {
             // The request every member shares was refused: it is said once.
             .Refused(refusal) -> { outputs[members[0]] = Val(refusal.move()) }
@@ -809,7 +809,7 @@ jet_cli_compile_eval: fn(file: String, pure: Bool, color: Bool, json: Bool) -> J
     ^output: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
     mode: if pure { JetDriverCompileMode.Eval } else { JetDriverCompileMode.RootRun }
     prepared: jet_cli_prepare_overlays(file, file, [JetDriverSourceDocument]{}, color, None, mode)
-    compiled: jet_cli_compile_executable(prepared, None, build_options_stock("run"), None, None, color)!
+    compiled: jet_cli_compile_executable(prepared, None, build_options_stock("run"), None, color)!
     if compiled.move() == {
         .Refused(refusal) -> { output = refusal }
         .Checked(result, inputs, snapshot) -> {
@@ -2885,7 +2885,7 @@ jet_cli_compile_target: fn(file: String, name: String, source: String, sources: 
             ^with_generated: request
             with_generated.generated_modules = generated
             with_generated.target_sources = sources
-            jet_cli_compile_executable(JetCLIPrepared.Prepared{request: with_generated.move(), snapshot: snapshot}, None, options, None, trace_sink, color)!
+            jet_cli_compile_executable(JetCLIPrepared.Prepared{request: with_generated.move(), snapshot: snapshot}, None, options, trace_sink, color)!
         }
     }
     // A consuming match holds its payload until the match ends, so the
@@ -3439,11 +3439,14 @@ jet_cli_compile_kept: fn(file: String, source: String, color: Bool, json: Bool, 
         .Refused(refusal) -> JetCLIPrepared.Refused{output: refusal}
     }
     kept_core: jet_cli_script_with_core(keeper, prepared)
-    compiled: jet_cli_compile_executable(prepared, None, options, jet_cli_script_input_log(kept_core), None, color)!
+    compiled: jet_cli_compile_executable(prepared, None, options, None, color)!
     if compiled.move() == {
         .Refused(refusal) -> { step = JetCLIRunStep.Output{output: refusal} }
         .Checked(result, inputs, snapshot) -> {
-            step = jet_cli_run_settled(jet_cli_script_build_and_run(file, source, color, json, options, program_args, invocation, result, inputs, snapshot, kept_core))
+            // A compile that read a comptime input or walked a `find` keeps
+            // nothing: its program is built again on the next run.
+            kept: if result.comptime_inputs.len() > 0 { None } else { kept_core.move() }
+            step = jet_cli_run_settled(jet_cli_script_build_and_run(file, source, color, json, options, program_args, invocation, result, inputs, snapshot, kept))
         }
     }
     step
@@ -3928,7 +3931,7 @@ jet_cli_compile_test: fn(file: String, source: String, color: Bool, verbose: Boo
         }
     }
     if trace_sink == .Val(sink) { sink.end("sources", jet_cli_prepared_file_count(prepared)) }
-    compiled: jet_cli_compile_executable(prepared, None, options.build, None, trace_sink, color)!
+    compiled: jet_cli_compile_executable(prepared, None, options.build, trace_sink, color)!
     if compiled.move() == {
         .Refused(refusal) -> { output = refusal }
         .Checked(result, inputs, snapshot) -> {
@@ -4107,7 +4110,7 @@ jet_cli_compile_core_test: fn(file: String, source: String, path: String, color:
         }
     }
     if trace_sink == .Val(sink) { sink.end("sources", jet_cli_prepared_file_count(prepared)) }
-    compiled: jet_cli_compile_executable(prepared, None, options.build, None, trace_sink, color)!
+    compiled: jet_cli_compile_executable(prepared, None, options.build, trace_sink, color)!
     if compiled.move() == {
         .Refused(refusal) -> refusal
         .Checked(result, inputs, snapshot) -> jet_cli_test_result(file, tested ?? source, doctests, measure, color, verbose, unit_options, result, inputs, snapshot)
