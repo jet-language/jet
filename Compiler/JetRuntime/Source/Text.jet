@@ -84,7 +84,7 @@ rt_text_root_tag: fn(kind: I64, root: I64) -> I64 {
 // text's block (RT_TEXT_BLOCK) is the 128-byte one. A value names it by
 // its payload with RT_TEXT_COMPACT in w2; rt_text_root gives it as that
 // payload with the same bit (a compact root), which no heap header address
-// carries. It has no cache word and no room: it is no handle, so a
+// carries. It has no C-ready word, rank table or room: it is no handle, so a
 // handle-taking entry gets a copy (rt_text_lend), and every append grows
 // into a fresh owner. Rule R holds: its 40 bytes are at most four times
 // any range of 10 bytes or more, and a holder has at least 24.
@@ -357,10 +357,10 @@ rt_text_lend: fn(value: I64) -> RtTextLent {
         old: rt_text_word(owner)
         cap: rt_text_word(wrapping(owner + I64{16}))
         if (cap > I64{0} && !rt_text_inline(owner, old) && jet_rt_rc_unique(wrapping(owner - I64{8}))) {
+            rt_text_facts_drop(owner)
             rt_text_store(owner, data_value)
             rt_text_store(wrapping(owner + I64{8}), len)
             rt_text_store(wrapping(owner + I64{16}), wrapping(old + cap) - data_value)
-            rt_text_store(wrapping(owner + I64{24}), I64{0})
             rt_text_frontiers_reset(owner)
             return RtTextLent{handle: owner, boxed: false}
         }
@@ -547,6 +547,7 @@ rt_text_owner_spaced: fn(front: I64, cap: I64, carrier: I64) -> I64 {
     rt_text_store(wrapping(header + I64{16}), cap)
     rt_text_store(wrapping(header + I64{48}), base)
     rt_text_store(wrapping(header + I64{56}), I64{0})
+    rt_text_store(wrapping(header + I64{64}), I64{0})
     header
 }
 
@@ -601,42 +602,193 @@ rt_text_frontiers_reset: fn(header: I64) {
     rt_text_store(wrapping(header + I64{40}), I64{0})
 }
 
-// The cache word at +24 of a heap text of `len` bytes (0 < len < 2^31) holds
-// facts about its bytes, which never change once published: the low 31 bits
-// the length of its known ASCII prefix, bit 31 RT_TEXT_C_READY, the high
-// bits its scalar count plus one (0: not counted yet). Every in-place writer
-// clears it (rt_text_writable). Static texts have no cache word; 0 here means
-// nothing is known. Threads sharing a text may store concurrently: every
-// stored value is a true fact about the same immutable bytes, written as one
-// word (a store that drops a fact another thread stored meanwhile only
-// costs a later reader the work of finding it again).
-// rt_text_cache_home is the cache word's address for `value`, 0 for none: a
-// handle's own, and an owned value's or a view's only when it covers its
-// owner's whole text (the word keeps facts about that text); a static text,
-// a compact text and an inline value have none.
-rt_text_cache_home: fn(value: I64, len: I64) -> I64 {
-    if (len <= I64{0} || len >= I64{2147483648}) { return I64{0} }
-    tag: rt_text_tag(value)
-    if (tag == I64{0} || rt_text_tag_inline(tag)) { return I64{0} }
-    if !rt_text_tag_owner(tag) { return wrapping(value + I64{24}) }
-    if rt_text_tag_compact(tag) { return I64{0} }
-    owner: rt_text_owner(tag)
-    if (owner != I64{0} && rt_text_word(owner) == rt_text_word(value) && rt_text_word(wrapping(owner + I64{8})) == len) {
-        return wrapping(owner + I64{24})
-    }
-    I64{0}
-}
-
-// The cache word's fact that the heap text's bytes hold no NUL and the byte
-// after them is a 0 claimed for good (rt_text_c_claim): a C call borrows the
-// bytes themselves, with nothing to give back after it (the IR checks this
-// bit inline, JetIR BuildForeign.jet ir_foreign_c_ready).
+// The C-ready word at +24 of a heap text: RT_TEXT_C_READY, the fact that
+// its bytes hold no NUL and the byte after them is a 0 claimed for good
+// (rt_text_c_claim), so a C call borrows the bytes themselves, with nothing
+// to give back after it (the IR checks this bit inline, JetIR
+// BuildForeign.jet ir_foreign_c_ready). Every in-place writer clears it
+// (rt_text_facts_drop). A slice block's word stays 0.
 RT_TEXT_C_READY: I64{2147483648}
 
-rt_text_cache_prefix: fn(cache: I64) -> I64 { cache & I64{2147483647} }
+// Scalar rank table (audit 2026-11-29 §5): the scalar counts and positions
+// of a range above RT_TEXT_RANK_STEP bytes of a heap buffer, shared by every
+// holder of the buffer, so a window counts as fast as its whole text. It is
+// one block per buffer, at +64 of a heap text with a separate buffer (0:
+// none yet), built by the first such count or position (rt_text_rank_table)
+// and freed with the buffer: [anchor, first, count, low, high], then `count`
+// rank words. The anchor is the owner's data, which no holder moves while
+// the buffer is shared. Checkpoint k is the byte anchor + k *
+// RT_TEXT_RANK_STEP (k from `first`, the buffer's lowest), and its word is
+// the number of scalars starting from the anchor up to it (negative before
+// the anchor). The words of checkpoints low..high (0 at k = 0) are
+// published. They count bytes some holder had, which never change while the
+// buffer is shared (audit §3.2), so they stay true; a frontier claim only
+// writes past them. A holder of a range has every byte between the anchor
+// and its range (each claim there was written before a holder past it
+// existed, audit §3.3), so a count first extends the published checkpoints
+// over its own range (rt_text_rank_cover), then reads each end as its
+// nearest checkpoint's word and a scan of under RT_TEXT_RANK_STEP bytes.
+// Threads extending at once store the same words and publish the bound by
+// compare-and-swap. A sole holder's in-place write frees the table
+// (rt_text_facts_drop), as no other holder reads it. Its size is 8 bytes
+// per RT_TEXT_RANK_STEP of buffer (under 0.2%), whatever the windows
+// counted. A buffer a `#Context(allocator:)` block served gets none (the
+// block may end without dropping its texts), so its texts count on the fly.
+RT_TEXT_RANK_STEP: I64{4096}
 
-rt_text_cache_store: fn(home: I64, prefix: I64, counted: I64) {
-    rt_text_store(home, (counted << I64{32}) | prefix | (rt_text_word(home) & RT_TEXT_C_READY))
+// floor(`offset` / RT_TEXT_RANK_STEP), for a negative `offset` too.
+rt_text_rank_floor: fn(offset: I64) -> I64 {
+    if (offset >= I64{0}) { return offset >> I64{12} }
+    -((I64{4095} - offset) >> I64{12})
+}
+
+// The address of checkpoint `k`'s rank word in `table`.
+rt_text_rank_entry: fn(table: I64, k: I64) -> I64 {
+    wrapping(table + I64{40} + (k - rt_text_word(wrapping(table + I64{8}))) * I64{8})
+}
+
+rt_text_rank_free: fn(table: I64) {
+    jet_rt_free(table, I64{40} + rt_text_word(wrapping(table + I64{16})) * I64{8}, I64{8})
+}
+
+// The rank table of the buffer the `len` (above RT_TEXT_RANK_STEP) bytes at
+// `data` of text `value` lie in, its checkpoints published over them; 0 when
+// they have none: a static or compact text, a buffer a `#Context
+// (allocator:)` block served, or an allocation failure.
+rt_text_rank_table: fn(value: I64, data_value: I64, len: I64) -> I64 {
+    root: rt_text_root(value, rt_text_tag(value))
+    if (root == I64{0} || rt_text_root_compact(root)) { return I64{0} }
+    anchor: rt_text_word(root)
+    if rt_text_inline(root, anchor) { return I64{0} }
+    home: wrapping(root + I64{64})
+    ^table: sync_load(home)
+    if (table == I64{0}) {
+        if (alloc_user_owner(root) != I64{0}) { return I64{0} }
+        first: -((anchor - rt_text_word(wrapping(root + I64{48}))) >> I64{12})
+        count: (rt_text_word(wrapping(root + I64{16})) >> I64{12}) - first + I64{1}
+        fresh: jet_rt_alloc(I64{40} + count * I64{8}, I64{8})
+        if (fresh == I64{0}) { return I64{0} }
+        rt_text_store(fresh, anchor)
+        rt_text_store(wrapping(fresh + I64{8}), first)
+        rt_text_store(wrapping(fresh + I64{16}), count)
+        rt_text_store(wrapping(fresh + I64{24}), I64{0})
+        rt_text_store(wrapping(fresh + I64{32}), I64{0})
+        rt_text_store(rt_text_rank_entry(fresh, I64{0}), I64{0})
+        seen: sync_cas(home, I64{0}, fresh)
+        if (seen == I64{0}) { table = fresh } else {
+            rt_text_rank_free(fresh)
+            table = seen
+        }
+    }
+    rt_text_rank_cover(table, data_value, wrapping(data_value + len))
+    table
+}
+
+// Publishes `table`'s checkpoints over [from, to): up to the last one at
+// or before `to`, down to the first one at or after `from`.
+rt_text_rank_cover: fn(table: I64, from: I64, to: I64) {
+    anchor: rt_text_word(table)
+    if (to > anchor) { rt_text_rank_up(table, rt_text_rank_floor(to - anchor)) }
+    if (from < anchor) { rt_text_rank_down(table, -rt_text_rank_floor(anchor - from)) }
+}
+
+rt_text_rank_up: fn(table: I64, target: I64) {
+    anchor: rt_text_word(table)
+    loop {
+        high: sync_load(wrapping(table + I64{32}))
+        if (high >= target) { return }
+        ^k: high
+        ^rank: rt_text_word(rt_text_rank_entry(table, high))
+        loop k < target {
+            rank += rt_text_scalars(wrapping(anchor + k * RT_TEXT_RANK_STEP), RT_TEXT_RANK_STEP)
+            k += I64{1}
+            rt_text_store(rt_text_rank_entry(table, k), rank)
+        }
+        if (sync_cas(wrapping(table + I64{32}), high, target) == high) { return }
+    }
+}
+
+rt_text_rank_down: fn(table: I64, target: I64) {
+    anchor: rt_text_word(table)
+    loop {
+        low: sync_load(wrapping(table + I64{24}))
+        if (low <= target) { return }
+        ^k: low
+        ^rank: rt_text_word(rt_text_rank_entry(table, low))
+        loop k > target {
+            k -= I64{1}
+            rank -= rt_text_scalars(wrapping(anchor + k * RT_TEXT_RANK_STEP), RT_TEXT_RANK_STEP)
+            rt_text_store(rt_text_rank_entry(table, k), rank)
+        }
+        if (sync_cas(wrapping(table + I64{24}), low, target) == low) { return }
+    }
+}
+
+// The scalars starting from `table`'s anchor up to `at` (negative before
+// it), `at` inside a range rt_text_rank_cover published.
+rt_text_rank_at: fn(table: I64, at: I64) -> I64 {
+    anchor: rt_text_word(table)
+    low: sync_load(wrapping(table + I64{24}))
+    high: sync_load(wrapping(table + I64{32}))
+    floor: rt_text_rank_floor(at - anchor)
+    k: if {
+        floor < low -> low
+        floor > high -> high
+        else -> floor
+    }
+    point: wrapping(anchor + k * RT_TEXT_RANK_STEP)
+    rank: rt_text_word(rt_text_rank_entry(table, k))
+    if (point <= at) { return rank + rt_text_scalars(point, at - point) }
+    rank - rt_text_scalars(at, point - at)
+}
+
+// The byte offset of scalar `index` (>= 0) of the `len` bytes at `data`,
+// or -1 past their end, by the published checkpoint inside them whose rank
+// is the last at most the scalar's (rt_text_rank_cover published them all).
+rt_text_rank_offset: fn(table: I64, data_value: I64, len: I64, index: I64) -> I64 {
+    anchor: rt_text_word(table)
+    target: rt_text_rank_at(table, data_value) + index
+    start: -rt_text_rank_floor(anchor - data_value)
+    ^low: start
+    ^high: rt_text_rank_floor(wrapping(data_value + len) - anchor)
+    ^found: start - I64{1}
+    loop low <= high {
+        middle: low + ((high - low) >> I64{1})
+        if (rt_text_word(rt_text_rank_entry(table, middle)) > target) {
+            high = middle - I64{1}
+            skip
+        }
+        found = middle
+        low = middle + I64{1}
+    }
+    if (found < start) { return rt_text_skip(data_value, len, I64{0}, index) }
+    // A checkpoint inside a scalar starts none: its count holds that one.
+    ^from: wrapping(anchor + found * RT_TEXT_RANK_STEP) - data_value
+    loop from < len && rt_text_byte(wrapping(data_value + from)) & I64{192} == I64{128} { from += I64{1} }
+    rt_text_skip(data_value, len, from, target - rt_text_word(rt_text_rank_entry(table, found)))
+}
+
+// The byte offset of scalar `index` (>= 0) of text `value`'s `len` bytes at
+// `data`, or -1 past their end: from the rank table for a range above
+// RT_TEXT_RANK_STEP bytes that has one, else by a walk from the start.
+rt_text_scalar_offset: fn(value: I64, data_value: I64, len: I64, index: I64) -> I64 {
+    if (len > RT_TEXT_RANK_STEP) {
+        table: rt_text_rank_table(value, data_value, len)
+        if (table != I64{0}) { return rt_text_rank_offset(table, data_value, len, index) }
+    }
+    rt_text_skip(data_value, len, I64{0}, index)
+}
+
+// A sole holder about to write heap text `header`'s bytes in place drops
+// what is known of them: the C-ready mark and the rank table, which no other
+// holder reads.
+rt_text_facts_drop: fn(header: I64) {
+    rt_text_store(wrapping(header + I64{24}), I64{0})
+    if rt_text_inline(header, rt_text_word(header)) { return }
+    table: rt_text_word(wrapping(header + I64{64}))
+    if (table == I64{0}) { return }
+    rt_text_store(wrapping(header + I64{64}), I64{0})
+    rt_text_rank_free(table)
 }
 
 // Texts up to RT_TEXT_INLINE bytes (including 0-byte texts, which callers may
@@ -675,6 +827,7 @@ rt_text_take: fn(data_value: I64, len: I64, cap: I64) -> I64 {
     rt_text_store(wrapping(header + I64{16}), cap)
     rt_text_store(wrapping(header + I64{48}), data_value)
     rt_text_store(wrapping(header + I64{56}), I64{0})
+    rt_text_store(wrapping(header + I64{64}), I64{0})
     header
 }
 
@@ -694,13 +847,13 @@ rt_text_short_word: fn(ptr: I64, len: I64) -> I64 {
 
 // Every in-place writer starts here: a builder is written only while its
 // creator holds the sole reference (clone before finish would share it).
-// The writer is about to change the bytes, so the cache word is cleared.
+// The writer is about to change the bytes, so what is known of them is
+// dropped (rt_text_facts_drop).
 // A shared target, or one whose bytes are not its own buffer (a static
 // text, a slice), is the compiler's defect, which ends the process.
 rt_text_writable: fn(target: I64) -> Bool {
     if rt_text_edit_in_place(target) {
-        rt_text_store(wrapping(target + I64{24}), I64{0})
-        rt_text_frontiers_reset(target)
+        rt_text_facts_drop(target)
         return true
     }
     reason: rt_static_text("shared text written in place")
@@ -899,6 +1052,7 @@ rt_text_reserve_extra: fn(target: I64, old: I64, used: I64, extra: I64) -> I64 {
     rt_text_store(wrapping(target + I64{16}), capacity)
     rt_text_store(wrapping(target + I64{48}), data_value)
     rt_text_store(wrapping(target + I64{56}), requested)
+    rt_text_store(wrapping(target + I64{64}), I64{0})
     rt_text_frontiers_reset(target)
     data_value
 }
@@ -922,10 +1076,10 @@ rt_text_append: fn(target: I64, ptr: I64, len: I64) {
     old: rt_text_data(target)
     used: rt_text_len(target)
     // A buffer with room stays put: a borrowed window of its own bytes lies
-    // before `used` and needs no fixup. The writer clears the cache word
-    // first, as rt_text_writable does.
+    // before `used` and needs no fixup. The writer drops what is known of
+    // the bytes first, as rt_text_writable does.
     if rt_text_room(target, used, len) {
-        rt_text_store(wrapping(target + I64{24}), I64{0})
+        rt_text_facts_drop(target)
         rt_text_bytes_copy(wrapping(old + used), ptr, len)
         rt_text_store(wrapping(target + I64{8}), used + len)
         return
@@ -1212,9 +1366,10 @@ rt_text_reopen_copy: fn(value: I64, carrier: I64) -> I64 {
 }
 
 // `s = ""` on a place that always holds a value: this owner is consumed. A
-// sole heap owner keeps its buffer, emptied (and its cache word cleared, as
-// rt_text_writable does); its value keeps the buffer only when its holder
-// asked for that room (rt_text_settle), so refilling it reuses the capacity.
+// sole heap owner keeps its buffer, emptied (what is known of its bytes
+// dropped, as rt_text_writable does); its value keeps the buffer only when
+// its holder asked for that room (rt_text_settle), so refilling it reuses
+// the capacity.
 // A shared or static `value` keeps its bytes: this owner is released and the
 // result is the static empty text. A field whose value `s.f.move()` took
 // holds the zero word (ir_zero_drops), which has no owner to consume.
@@ -1222,7 +1377,7 @@ rt_string_clear: fn(value: I64) -> I64 {
     if (value == I64{0}) { return rt_static_text("") }
     if rt_text_edit_in_place(value) {
         rt_text_store(wrapping(value + I64{8}), I64{0})
-        rt_text_store(wrapping(value + I64{24}), I64{0})
+        rt_text_facts_drop(value)
         rt_text_frontiers_reset(value)
         return value
     }
@@ -1235,12 +1390,12 @@ rt_string_clear: fn(value: I64) -> I64 {
 // `s.reserve(n)` (JetIR
 // ir_string_edit). Each consumes the place's owner and returns the edited
 // text, which the caller stores back. A sole heap owner is edited in its own
-// buffer (its cache word cleared by rt_text_writable); a shared, static
-// or slice text keeps its bytes, and the result is a fresh owner while this
-// owner is released (as rt_string_append). Positions count characters,
-// as `slice` does. A position outside the text is the call's stop, reported
-// at `file`:`line`; on a stop the place's owner is not released and the
-// result is 0.
+// buffer (what is known of its bytes dropped by rt_text_writable); a shared,
+// static or slice text keeps its bytes, and the result is a fresh owner
+// while this owner is released (as rt_string_append). Positions count
+// characters, as `slice` does. A position outside the text is the call's
+// stop, reported at `file`:`line`; on a stop the place's owner is not
+// released and the result is 0.
 
 // The byte offset of character `at` of `value`, or -1 when `at` is negative
 // or past its end.
@@ -1468,6 +1623,8 @@ rt_string_with_capacity: fn(capacity: I64, file: I64, file_len: I64, line: I64) 
     }
     data_value: rt_text_data(value)
     if !rt_text_inline(value, data_value) {
+        table: rt_text_word(wrapping(value + I64{64}))
+        if (table != I64{0}) { rt_text_rank_free(table) }
         before: jet_rt_session_status()
         free_bytes(rt_text_word(wrapping(value + I64{48})), rt_text_buffer_size(value))
         if (jet_rt_session_status() != before && scheduler_stop_pending() != I64{0}) {
@@ -1618,20 +1775,18 @@ rt_text_equal_bytes: fn(left: I64, right: I64, len: I64) -> Bool {
     true
 }
 
-// A counted heap text answers from its cache word; otherwise only the bytes
-// past its known ASCII prefix are scanned, and the count is cached.
+// A range above RT_TEXT_RANK_STEP bytes of a heap buffer counts from the
+// buffer's rank table: two scans of under RT_TEXT_RANK_STEP bytes. Any other
+// text counts its bytes, ASCII a word at a time.
 // Inline Int carrier: |v| < 2^62 by construction (bounded by live text bytes).
 #Export(c) jet_char_len: fn(value: I64) -> I64 {
     len: rt_text_len(value)
-    home: rt_text_cache_home(value, len)
-    if (home == I64{0}) { return rt_text_scalars(rt_text_data(value), len) }
-    cache: rt_text_word(home)
-    counted: cache >> I64{32}
-    if (counted != I64{0}) { return counted - I64{1} }
-    prefix: rt_text_cache_prefix(cache)
-    scalars: prefix + rt_text_scalars(rt_text_data(value) + prefix, len - prefix)
-    rt_text_cache_store(home, if (scalars == len) { len } else { prefix }, scalars + I64{1})
-    scalars
+    data_value: rt_text_data(value)
+    if (len > RT_TEXT_RANK_STEP) {
+        table: rt_text_rank_table(value, data_value, len)
+        if (table != I64{0}) { return rt_text_rank_at(table, wrapping(data_value + len)) - rt_text_rank_at(table, data_value) }
+    }
+    rt_text_scalars(data_value, len)
 }
 
 // The end of the ASCII run of the bytes at `data` from offset `from`, looking
@@ -2095,7 +2250,7 @@ rt_sink_commit: fn(sink: I64, count: I64) {
 rt_text_reserve_at: fn(target: I64, count: I64) -> I64 {
     used: rt_text_len(target)
     if rt_text_room(target, used, count) {
-        rt_text_store(wrapping(target + I64{24}), I64{0})
+        rt_text_facts_drop(target)
         return wrapping(rt_text_data(target) + used)
     }
     data_value: rt_text_reserve_extra(target, rt_text_data(target), used, count)
@@ -2188,10 +2343,10 @@ rt_text_push_number: fn(target: I64, value: I64) {
 }
 
 // Walks the scalars only up to the slice's end, and copies only the slice.
-// Within a heap text's known ASCII prefix (rt_text_cache_home) scalar
-// indices are byte offsets; a slice extends that prefix only over the bytes
-// it reaches. The slice is the value at `out` (rt_text_slice_into; the
-// empty text on the stop), and the result is 1, or 0 on the stop.
+// A range above RT_TEXT_RANK_STEP bytes finds its offsets from its buffer's
+// rank table (rt_text_scalar_offset). The slice is the value at `out`
+// (rt_text_slice_into; the empty text on the stop), and the result is 1, or
+// 0 on the stop.
 rt_text_slice_range: fn(value: I64, start: I64, end: I64, exclusive: U8, file: I64, file_len: I64, line: I64, builtin: Bool, out: I64) -> I64 {
     data_value: rt_text_data(value)
     len: rt_text_len(value)
@@ -2199,30 +2354,10 @@ rt_text_slice_range: fn(value: I64, start: I64, end: I64, exclusive: U8, file: I
     ^first: I64{-1}
     ^at: I64{-1}
     if (start >= I64{0} && end >= I64{0} && start <= end) {
-        // Past the slice's last byte when that is in range; past the text
-        // otherwise, which no prefix covers.
-        past: if {
-            (exclusive != U8{0}) -> end
-            end < len -> end + I64{1}
-            else -> len + I64{1}
+        first = rt_text_scalar_offset(value, data_value, len, start)
+        if (first >= I64{0}) {
+            at = if (end - start <= RT_TEXT_RANK_STEP) { rt_text_skip(data_value, len, first, end - start) } else { rt_text_scalar_offset(value, data_value, len, end) }
         }
-        ^prefix: I64{0}
-        home: rt_text_cache_home(value, len)
-        if (home != I64{0}) {
-            cache: rt_text_word(home)
-            prefix = rt_text_cache_prefix(cache)
-            want: if past < len { past } else { len }
-            if (prefix < want) {
-                prefix = rt_text_ascii_end(data_value, prefix, want)
-                rt_text_cache_store(home, prefix, cache >> I64{32})
-            }
-        }
-        if (past <= prefix) {
-            rt_text_slice_into(out, value, start, past)
-            return I64{1}
-        }
-        first = if (start <= prefix) { start } else { rt_text_skip(data_value, len, prefix, start - prefix) }
-        if (first >= I64{0}) { at = rt_text_skip(data_value, len, first, end - start) }
         if (at >= I64{0} && exclusive == U8{0}) {
             at = if at < len { at + rt_text_width(wrapping(data_value + at)) } else { I64{-1} }
         }
@@ -2483,7 +2618,7 @@ rt_c_string_stop: fn(kind: I64) {
 // the call borrows this one, and its own next write goes past its length,
 // over the terminator. A range covering its owner's whole text keeps the
 // byte for good: the frontier stays past it (the sole holder's too, for the
-// holders it may gain), and the owner's cache word gains RT_TEXT_C_READY
+// holders it may gain), and the owner's C-ready word gains RT_TEXT_C_READY
 // once the 0 is written, so every later C call of the text borrows its
 // bytes with no entry call (jet_rt_c_string_free gives back only a window's
 // byte).
@@ -2588,8 +2723,8 @@ rt_text_concat_into: fn(out: I64, left: I64, right: I64, served: Bool) {
 // when it may not claim them: it is no owned range of a heap buffer, the
 // buffer has no such room, or its range does not end at the high frontier
 // (another holder claimed past it first). A sole owner's claim is a plain
-// store (no other holder reads the bytes it overwrites, so the owner's
-// cache word is cleared); a shared one moves the frontier by one
+// store (no other holder reads the bytes it overwrites, so what is known of
+// the owner's bytes is dropped); a shared one moves the frontier by one
 // compare-and-swap, so of two holders ending at one frontier one claims and
 // the other copies.
 rt_text_claim_back: fn(value: I64, extra: I64) -> I64 {
@@ -2604,7 +2739,7 @@ rt_text_claim_back: fn(value: I64, extra: I64) -> I64 {
     claimed: wrapping(end + extra)
     frontier_at: wrapping(owner + I64{32})
     if jet_rt_rc_unique(wrapping(owner - I64{8})) {
-        rt_text_store(wrapping(owner + I64{24}), I64{0})
+        rt_text_facts_drop(owner)
         rt_text_store(frontier_at, claimed)
         // A whole-owner value stays its owner's whole text.
         if (rt_text_word(value) == data_owner) { rt_text_store(wrapping(owner + I64{8}), wrapping(claimed - data_owner)) }
@@ -2636,7 +2771,7 @@ rt_text_claim_front: fn(value: I64, extra: I64) -> I64 {
     claimed: wrapping(start - extra)
     frontier_at: wrapping(owner + I64{40})
     if jet_rt_rc_unique(wrapping(owner - I64{8})) {
-        rt_text_store(wrapping(owner + I64{24}), I64{0})
+        rt_text_facts_drop(owner)
         rt_text_store(frontier_at, claimed)
         // A whole-owner value stays its owner's whole text.
         len: rt_text_word(wrapping(value + I64{8}))

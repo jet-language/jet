@@ -432,7 +432,7 @@ text_test_values: fn() {
     text_test_require(rt_text_is_value(first) && rt_text_tag_inline(rt_text_tag(first)))
     text_test_require(rt_text_data(first) == first && rt_text_len(first) == I64{3} && rt_text_byte(first + I64{2}) == I64{99})
     // Byte 23 is the tag: 0xC0 | length.
-    text_test_require(rt_text_byte(first + I64{23}) == I64{195} && rt_text_cache_home(first, I64{3}) == I64{0})
+    text_test_require(rt_text_byte(first + I64{23}) == I64{195} && jet_char_len(first) == I64{3})
     jet_rt_string_clone_into(second, first)
     text_test_require(rt_text_word(second) == rt_text_word(first) && rt_text_tag(second) == rt_text_tag(first) && jet_rt_string_eq(second, first))
     jet_rt_string_drop(second)
@@ -448,7 +448,7 @@ text_test_values: fn() {
     data: rt_text_data(long)
     rt_text_settle(first, long)
     text_test_require(rt_text_is_value(first) && rt_text_tag(first) == (RT_TEXT_VALUE_OWNED | long))
-    text_test_require(rt_text_data(first) == data && rt_text_len(first) == I64{40} && rt_text_cache_home(first, I64{40}) == long + I64{24})
+    text_test_require(rt_text_data(first) == data && rt_text_len(first) == I64{40} && jet_char_len(first) == I64{40})
     lent: rt_text_lend(first)
     text_test_require(lent.handle == long && !lent.boxed)
     // A window holds the root and makes no block (once the program has used
@@ -458,7 +458,7 @@ text_test_values: fn() {
     text_test_require((rt_text_tag_owned(rt_text_tag(second)) || rt_text_tag_compact_owned(rt_text_tag(second))) && rt_text_len(second) == I64{28} && rt_text_byte(rt_text_data(second)) == I64{97})
     if shared {
         text_test_require(rt_text_tag(second) == (RT_TEXT_VALUE_OWNED | long) && rt_text_data(second) == data + I64{2})
-        text_test_require(rt_text_cache_home(second, I64{28}) == I64{0})
+        text_test_require(jet_char_len(second) == I64{28})
         boxed: rt_text_lend(second)
         text_test_require(boxed.boxed && boxed.handle != long && rt_text_len(boxed.handle) == I64{28})
         jet_rt_string_drop(boxed.handle)
@@ -690,7 +690,7 @@ text_test_compact: fn() {
     tag: rt_text_tag(kept)
     payload: rt_text_owner(tag)
     text_test_require(rt_text_tag_compact_owned(tag) && !rt_text_tag_owned(tag) && rt_text_data(kept) == payload && rt_text_len(kept) == I64{40})
-    text_test_require(rt_text_cache_home(kept, I64{40}) == I64{0} && jet_char_len(kept) == I64{40})
+    text_test_require(jet_char_len(kept) == I64{40})
     text_test_require(rt_text_root(kept, tag) == (payload | RT_TEXT_COMPACT))
     jet_rt_string_drop(big)
     text_test_require(rt_text_byte(payload + I64{39}) == I64{97} && jet_rt_block_unique(payload))
@@ -739,6 +739,89 @@ text_test_compact: fn() {
     jet_rt_free(snapshot, I64{64}, I64{8})
 }
 
+// `units` copies of "abé" (4 bytes, 3 scalars), a fresh heap text.
+text_test_mixed: fn(units: I64) -> I64 {
+    value: jet_rt_string_builder_new()
+    ^at: I64{0}
+    loop at < units {
+        rt_text_push_scalar(value, I64{97})
+        rt_text_push_scalar(value, I64{98})
+        rt_text_push_scalar(value, I64{233})
+        at += I64{1}
+    }
+    value
+}
+
+// Whether the slice of `value` from scalar `start` to `end` (exclusive for
+// a nonzero `exclusive`) is the bytes a walk from its start finds.
+text_test_rank_slice: fn(value: I64, start: I64, end: I64, exclusive: U8) -> Bool {
+    bytes: rt_text_data(value)
+    len: rt_text_len(value)
+    first: rt_text_skip(bytes, len, I64{0}, start)
+    ^past: rt_text_skip(bytes, len, I64{0}, end)
+    if (exclusive == U8{0}) { past += rt_text_width(bytes + past) }
+    expect: text_test_cell()
+    got: text_test_cell()
+    rt_text_slice_into(expect, value, first, past)
+    ran: rt_text_slice_range(value, start, end, exclusive, I64{0}, I64{0}, I64{0}, true, got) == I64{1}
+    same: ran && jet_rt_string_eq(got, expect)
+    text_test_cell_free(got)
+    text_test_cell_free(expect)
+    same
+}
+
+// The scalar rank table (audit 2026-11-29 §5): a long range counts and finds
+// positions from its buffer's one table, which every window shares, which
+// grows down over a shared front claim, and which a sole holder's write and
+// the last drop free.
+text_test_rank: fn() {
+    snapshot: jet_rt_alloc(I64{64}, I64{8})
+    text_test_snapshot(snapshot)
+    cells: jet_rt_alloc(I64{72}, I64{8})
+    big: cells
+    window: cells + I64{24}
+    piece: cells + I64{48}
+    rt_text_settle(big, text_test_mixed(I64{5000}))
+    root: rt_text_owner(rt_text_tag(big))
+    text_test_require(rt_text_word(root + I64{64}) == I64{0})
+    text_test_require(jet_char_len(big) == I64{15000})
+    table: rt_text_word(root + I64{64})
+    text_test_require(table != I64{0} && rt_text_word(table) == rt_text_data(big))
+    // A shared window counts from the same table.
+    rt_text_slice_into(window, big, I64{6002}, I64{18000})
+    text_test_require(jet_char_len(window) == rt_text_scalars(rt_text_data(window), I64{11998}))
+    if !alloc_user_used() { text_test_require(rt_text_owner(rt_text_tag(window)) == root && rt_text_word(root + I64{64}) == table) }
+    text_test_require(text_test_rank_slice(window, I64{4000}, I64{7000}, U8{1}))
+    text_test_require(text_test_rank_slice(window, I64{3}, jet_char_len(window) - I64{1}, U8{0}))
+    jet_rt_string_drop(window)
+    // A prepend with no front room grows into a fresh owner with room.
+    rt_text_settle(piece, text_test_mixed(I64{1500}))
+    text_test_require(jet_rt_string_prepend_into(big, big, piece))
+    front: rt_text_owner(rt_text_tag(big))
+    text_test_require(rt_text_word(front + I64{64}) == I64{0} && jet_char_len(big) == I64{19500})
+    // A shared holder's prepend claims the room before the table's anchor,
+    // and the table grows down over it.
+    jet_rt_string_clone_into(window, big)
+    text_test_require(jet_rt_string_prepend_into(big, big, piece))
+    text_test_require(jet_char_len(window) == I64{19500} && jet_char_len(big) == I64{24000})
+    text_test_require(jet_char_len(big) == rt_text_scalars(rt_text_data(big), rt_text_len(big)))
+    if (rt_text_owner(rt_text_tag(big)) == front && rt_text_owner(rt_text_tag(window)) == front) {
+        text_test_require(rt_text_data(big) == rt_text_data(window) - I64{6000})
+        text_test_require(rt_text_word(rt_text_word(front + I64{64}) + I64{24}) < I64{0})
+    }
+    text_test_require(text_test_rank_slice(big, I64{100}, I64{6000}, U8{1}))
+    text_test_require(text_test_rank_slice(big, I64{4400}, I64{23999}, U8{0}))
+    // The sole holder's write drops the table.
+    jet_rt_string_drop(window)
+    text_test_require(jet_rt_string_append_into(big, big, piece))
+    text_test_require(rt_text_word(rt_text_owner(rt_text_tag(big)) + I64{64}) == I64{0} && jet_char_len(big) == I64{28500})
+    jet_rt_string_drop(big)
+    jet_rt_string_drop(piece)
+    jet_rt_free(cells, I64{72}, I64{8})
+    text_test_require(text_test_unchanged(snapshot))
+    jet_rt_free(snapshot, I64{64}, I64{8})
+}
+
 text_tests: fn() {
     jet_rt_alloc_init()
     text_test_concat()
@@ -746,6 +829,7 @@ text_tests: fn() {
     text_test_retention()
     text_test_retention_boundary()
     text_test_search()
+    text_test_rank()
     text_test_routes()
     text_test_byte_slice()
     text_test_c_scans()
