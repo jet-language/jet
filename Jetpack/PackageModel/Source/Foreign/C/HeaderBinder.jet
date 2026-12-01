@@ -49,7 +49,7 @@ CBindResult: struct {
     plans: [BindingPlan],
 }
 
-// The bind hash for a header + cflags pair (cache invalidation):
+// The bind hash for a header + cflags pair (the `<lib>.hash` record):
 // SHA-256(header || NUL || cflags) as 64 lowercase hex digits. `cflags` is a
 // space-joined flag list, `""` when there are none.
 pkg_cbind_compute_bind_hash: fn(header_src: String, cflags: String) -> String {
@@ -69,12 +69,6 @@ pkg_cbind_hash_sidecar_path: fn(cache_path: String) -> String {
     loop dot > name_start_value && (Int{bytes[dot]}) != 46 { dot -= 1 }
     if dot > name_start_value && (Int{bytes[dot]}) == 46 { return "{pkg_bytes_text(bytes, 0, dot)}.hash" }
     "{cache_path}.hash"
-}
-
-// The stored hash from the sidecar, or nothing when absent or unreadable.
-pkg_cbind_read_stored_hash: fn(cache_path: String) -[FS]> String? {
-    text: cbind_core_files.read(pkg_cbind_hash_sidecar_path(cache_path)) !! return None
-    Val(text.trim())
 }
 
 // Write the hash sidecar next to `cache_path`.
@@ -106,7 +100,7 @@ CBindFiles: struct {
 }
 
 // The one C header bind: `jet inspect bind <header.h>` and the compiler's
-// refresh of a missing or stale cache both write exactly these files.
+// bind of each header import both write exactly these files.
 pkg_cbind_bind_files: fn(header_src: String, lib: String, overlay: HandleOverlay) -> CBindFiles CBindError! {
     result: pkg_cbind_generate_with_overlay(header_src, lib, overlay)!
     ^facts: [FFIHandleFact]{}
@@ -124,9 +118,8 @@ C_BINDER_SCHEMA: "jet-c-bind-v1"
 // The `<stem>.provenance` record of one header bind. Its identity covers the
 // header, the cache, the handle facts, the link closure, the package's declared
 // C dependency `dependency` (None when it declares none) and each local archive
-// in `archives` that dependency links, so a changed archive makes the binding
-// stale (pkg_cbind_stale_input). The rows then name the same inputs with their
-// digests, the boundary row the cache stamps, and the cache and metadata
+// in `archives` that dependency links. The rows then name the same inputs with
+// their digests, the boundary row the cache stamps, and the cache and metadata
 // artifacts.
 pkg_cbind_provenance: fn(bound: CBindFiles, lib: String, stem: String, header_path: String, header_src: String, cache_path: String, dependency: String?, archives: [ArchiveInput]) -[Env]> String ForeignBridgeError! {
     descriptor: pkg_binder_descriptor(C_MODULE_ROOT) ?? return Err(pkg_bridge_error("C binder descriptor is not registered"))
@@ -178,27 +171,6 @@ pkg_cbind_provenance: fn(bound: CBindFiles, lib: String, stem: String, header_pa
         artifacts.push({name: "{stem}.metadata", digest: pkg_sha256_hex(text.bytes())})
     }
     pkg_bridge_render_provenance(identity.finish(), fields, artifacts)!
-}
-
-// What changed since a C binding's provenance record `provenance` was
-// written: the generated cache `cache` (the current `<stem>.jet` bytes) when
-// its digest differs from the recorded one, else the first recorded local
-// archive whose bytes differ (a missing archive reads as `missing`). None
-// when the cache and every recorded archive are unchanged.
-pkg_cbind_stale_input: fn(provenance: String, cache: [U8]) -[FS]> String? {
-    ^archive: ""
-    loop line in provenance.split("\n") {
-        row: line.split_once("=") ?? skip
-        if row.before == "cache-sha256" && row.after != pkg_sha256_hex(cache) {
-            return Val("the generated cache")
-        }
-        if row.before == "linked-archive" { archive = row.after }
-        if row.before != "linked-archive-sha256" || archive == "" { skip }
-        current: if cbind_core_files.read_bytes(archive) == .Ok(bytes) { pkg_sha256_hex(bytes) } else { "missing" }
-        if current != row.after { return Val("the local archive `{archive}`") }
-        archive = ""
-    }
-    None
 }
 
 // The `<lib>: c@<target>` dependency the Package source `package_source`

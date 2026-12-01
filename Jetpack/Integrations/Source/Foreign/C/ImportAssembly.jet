@@ -2,7 +2,7 @@
 // ported from jet_pkg_model::CFFI (automatic half).
 //
 // For every C library a program brings in (`use c.<lib>` / `use "<lib>.h"`),
-// this stage generates or refreshes the binding cache under
+// this stage binds each header import again into the binding cache under
 // `.jet/bindings/c/<lib>.jet`, writes its typed metadata and provenance
 // sidecars, and selects the adaptation facade: the frozen one recorded by
 // `jet bind` under `.jet/lock/bindings/<lib>.plan`, or the canonical
@@ -35,9 +35,7 @@ use {
         pkg_bridge_error,
         pkg_bridge_foreign_host_target,
         pkg_bridge_text_lines,
-        pkg_cbind_compute_bind_hash,
         pkg_cbind_generate_with_overlay,
-        pkg_cbind_read_stored_hash,
         pkg_cbind_write_bind_hash,
         pkg_sha256_hex,
     ]
@@ -516,44 +514,28 @@ pkg_cffi_prepare_loaded_cache: fn(request: CBindingRequest, cache_path: String, 
     pkg_cffi_collect_binding_metadata(^preparation.metadata, cache_path, request.lib, ^preparation.diagnostics)
 }
 
-// Generate a missing or stale cache from its header, or load a present,
-// fresh one, with its sidecars and facade.
+// Bind a header import again on every preparation; nothing an earlier bind
+// wrote is consulted to skip one. Without a header (`use c.<lib>`, the
+// explicit headerless mode) a present cache is loaded as written.
 pkg_cffi_prepare_cache: fn(request: CBindingRequest, cache_path: String, preparation: ^CBindingPreparation) -[FS, Env, Exec, Time.Wait]> {
     lib: request.lib
-    ^header_source: String?{None}
-    if request.header_path == .Val(header_path) {
-        // A source header import authorizes only bindings derived from that
-        // readable header; `use c.<lib>` is the explicit headerless mode.
-        if files.read(pkg_cffi_resolve_header_path(header_path, request.project_root)) == {
-            .Ok(source) -> { header_source = Val(source) }
-            .Err(error) -> {
-                preparation.diagnostics.push(pkg_cffi_e3208(header_path, lib, "the header file could not be read ({error})."))
-                return
-            }
-        }
-    }
-    ^need_rebind: false
-    if files.is_file(cache_path) {
-        if request.overlay_supplied {
-            // The legacy `.hash` sidecar covers header bytes only.
-            need_rebind = true
-        } else if header_source == .Val(header) {
-            need_rebind = pkg_cbind_read_stored_hash(cache_path) != Val(pkg_cbind_compute_bind_hash(header, ""))
-        }
-    }
-    if !files.is_file(cache_path) || need_rebind {
-        header_path: request.header_path ?? {
-            // No header: load an existing headerless cache as-is.
-            if files.is_file(cache_path) {
+    header_path: request.header_path ?? {
+        if files.is_file(cache_path) {
+            if request.overlay_supplied {
                 pkg_cffi_load_headerless_cache(request, cache_path, ^preparation)
+            } else {
+                pkg_cffi_load_fresh_cache(request, cache_path, None, ^preparation)
             }
-            return
         }
-        header: header_source ?? panic("header path was collected")
-        pkg_cffi_generate_cache(request, cache_path, header_path, header, ^preparation)
         return
     }
-    pkg_cffi_load_fresh_cache(request, cache_path, header_source, ^preparation)
+    // A source header import authorizes only bindings derived from that
+    // readable header.
+    header: files.read(pkg_cffi_resolve_header_path(header_path, request.project_root)) !! {
+        preparation.diagnostics.push(pkg_cffi_e3208(header_path, lib, "the header file could not be read ({err})."))
+        return
+    }
+    pkg_cffi_generate_cache(request, cache_path, header_path, header, ^preparation)
 }
 
 pkg_cffi_load_headerless_cache: fn(request: CBindingRequest, cache_path: String, preparation: ^CBindingPreparation) -[FS, Env]> {
@@ -614,7 +596,7 @@ pkg_cffi_generate_cache: fn(request: CBindingRequest, cache_path: String, header
         preparation.diagnostics.push(pkg_cffi_e3208(header_path, lib, "could not write generated cache `{cache_path}`"))
         return
     }
-    pkg_cbind_write_bind_hash(cache_path, header, "").drop("the bind hash is the quick rebind check; a missing one only forces a rebind")
+    pkg_cbind_write_bind_hash(cache_path, header, "").drop("the bind hash is a record of the bind; nothing reads it to skip one")
     if pkg_cffi_write_c_binding_metadata(cache_path, result.handles, result.link_closure) == .Err(error) {
         preparation.diagnostics.push(pkg_cffi_e3208(cache_path, lib, error.message))
         return

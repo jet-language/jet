@@ -102,11 +102,15 @@ The integration matrix keeps these cases close to the normal loop:
   boundary and C++ calls a Jet callback.
 - Java, JavaScript, Python, and C++ failures become checked fallback results;
   foreign exception text is not copied into the user transcript.
-- Corrupt C, C++, JavaScript, or Python descriptors produce E3208 before a
-  stale binding is used. Rebinding regenerates the cache.
+- A C header import is bound again on every compile, so its binding always
+  follows the current header and local archive; nothing an earlier bind wrote
+  is trusted.
+- Corrupt descriptors in an explicit `jet inspect bind` C, C++, JavaScript, or
+  Python binding produce E3208 before the binding is used. Rebinding
+  regenerates it.
 - C++ link metadata changed to another target produces E3201 rather than a
   plausible but wrong ABI.
-- A changed local C/C++ archive changes the binding identity and fails with
+- A changed local C++ archive changes the binding identity and fails with
   E3208 before the native link. Required symbols are inventoried with the
   provisioned `nm`; missing symbols fail closed.
 - Stripped host debug data is treated as a new byte identity. The release run
