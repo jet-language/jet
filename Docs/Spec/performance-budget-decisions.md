@@ -4,7 +4,7 @@ Vocabulary: [Jet vocabulary](vocabulary.md).
 
 This record explains the durable performance-budget contracts: the declaration
 surface, typed metrics, evidence and baseline math, command behavior, provider
-boundary, integration points, prototype retirement, and cost transparency. It
+boundary, integration points, prototype removal, and cost transparency. It
 is for language, tooling, and benchmark authors. The executable vocabulary is
 in [`JetpackConfig.jet`](../../Compiler/JetFoundation/Data/Syntax/JetpackConfig.jet);
 report math is in [`Budget.jet`](../../Compiler/JetFoundation/Source/Performance/Budget.jet)
@@ -40,7 +40,7 @@ citation; the outcome is the selected option and its durable rule.
 `D-COSTLAW1=A` is the related cost-transparency decision. The shared typed
 budget requirement is `D-WD14=B`; the plan-first CLI mutation law is
 `D-FE-CLI1`. The diagnostic copy and fixture law is identified as `I4`, and
-prototype retirement is the `I8` migration gate. Rejected alternatives are
+prototype removal is the `I8` migration gate. Rejected alternatives are
 illustrative only; one evaluator, one report model, and one canonical fact
 remain the consequence of these choices.
 
@@ -810,15 +810,15 @@ jet budget check
 # budgets failed: 1 budget failed · report <12-char-id>
 ```
 
-## Prototype retirement
+## Prototype removal
 
 The `I8` gate keeps one typed evaluator. `D-PERFBUDGET-BENCHMIGRATE1=B`
-removes every first-party `bench_budget` use with a retirement ledger that
+removes every first-party `bench_budget` use with a removal ledger that
 maps its name, body, and `max_ns` intent to BudgetSpec. Fixed warmups/trials,
 floating mean and standard deviation, stderr/environment rendering, and Bool
-return behavior are retired rather than copied. The helper, parser, facts,
+return behavior are dropped rather than copied. The helper, parser, facts,
 output, and evaluator are deleted; external calls receive the ordinary
-unresolved-member diagnostic. No retired benchmark claim marker, migration
+unresolved-member diagnostic. No benchmark claim marker, migration
 command, compatibility alias, teaching parser, adapter, dormant parser, or
 second evaluator survives.
 
@@ -836,7 +836,7 @@ defines the sample stream and max/percentile estimators. The former
 `Game.Budgets` declaration, display, and evaluator path are deleted; no alias
 or second engine survives. Old uses receive ordinary unresolved diagnostics.
 
-| Former fact | Canonical replacement | Retired behavior |
+| Former fact | Canonical replacement | Dropped behavior |
 |---|---|---|
 | `bench_budget("parse", 5_000_000, body)` name and body | `#Test("parse") { .measure { body } }` plus a `.Test("parse")` / `.BenchMeasurement("parse")` Budget | Helper Bool return, fixed 3/10 sampling, floating mean/deviation, environment-controlled stderr |
 | `bench_budget` `max_ns` | `.BenchTime(percentile)` with `.AtMost(5ms)` and explicit baseline policy | Implicit unpinned wall-clock hard gate |
@@ -987,7 +987,7 @@ about 2^63 / step turns, so a sum stays an L2510 row.
 
 The grammar decision owns declarations, closed vocabulary, defaults, inference,
 constant normalization, exact arithmetic, applicability, collision detection,
-source spans, and prototype retirement. The report decision owns canonical
+source spans, and prototype removal. The report decision owns canonical
 report/baseline bytes, identifiers, evidence and context, statistical
 decisions, storage, retention, migration, path security, and CAS. The output
 decision owns command validation, confirmation, projection, ordering,

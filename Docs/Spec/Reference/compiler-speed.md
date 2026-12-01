@@ -44,7 +44,7 @@ an irreducible cost. The two-lens contract requires:
   program.
 
 `D-BUILD-DEFAULT1=B` sets `jet run` and `jet dev` to the fast profile while
-`jet build` remains optimized. D-EXEC2=A retired `D-AOT-CRANELIFT1`.
+`jet build` remains optimized.
 The command and backend sources, rather than this paragraph, define which
 profile a particular invocation selects.
 

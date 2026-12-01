@@ -281,7 +281,7 @@ Core runtime source contracts use the ratified ownership and failure spellings:
   outside the stream owner.
 - `FileCryptoError.SealFailed` is a unit variant, like the other file-error
   cases, under D-CRYPTO-ERRFAM1. Core maps primitive seal failures to that case
-  rather than attaching a retired crypto-error payload.
+  and attaches no payload.
 - `Clock.equal` is pure: manual clocks compare stored millisecond values;
   system clocks compare stored start and offset values. Comparing clocks never
   samples the host clock or invokes a time wait.

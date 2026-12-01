@@ -324,7 +324,7 @@ stderr with the hidden-cost summary line.
 "N reports found" count; a lint fixture keeps its lint acceptance, since the
 command exits 0.
 
-The case corpus keeps no retirement or pending table: every `.case` under
+The case corpus keeps no skip or pending table: every `.case` under
 `Tests/Cases` is active, and the user-Rust interoperability acceptance cases
 report their own verdicts like any other case. Rust performance peers and
 historical fixture provenance are not Jet implementation dependencies.

@@ -261,7 +261,6 @@ controls.
 | Invalid edit | The diagnostic pane shows the stable code and fix. | `jet check run.jet` | Read the diagnostic, repair the file, and rerun the check. |
 | Missing entry | Open the project directory and create or restore `run.jet`. | `jet run` | The diagnostic names `run.jet`; create it, or pass `jet run path/to/file.jet`. |
 | Ambiguous project | Open the intended workspace member. | `jet run -p <member>` or `jet run path/to/run.jet` | Jet refuses an ambiguous bare run and tells you how to select one member or file. |
-| Legacy layout | Open the migrated canonical file. | `jet run` | One retired `main.jet` layout is renamed to `run.jet` with a notice; a canonical-plus-retired pair must be reduced to one entry. |
 | Offline or unsupported host | No editor path is usable until Jet is installed on a supported host. | Reconnect and finish install/fetch; on an unsupported release host, use the platform-specific track. | Do not continue with a partial install or replace the local workflow with a manual remote rebuild. |
 | Learn next | Open the executable first-hour example. | `jet run Examples/Basics/FirstHour.jet` | Continue with the golden-tested example and then choose the next example from its index. |
 

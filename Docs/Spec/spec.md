@@ -65,8 +65,8 @@ vocabulary](vocabulary.md).
 - Jet's closed artifact suffix family is `.jetmap` (source maps), `.jetnb`
   (notebooks), `.jetproof` (proof evidence), `.jettrace` (performance traces),
   `.jetreplay` (game-input replays), and `.jetproof-replay` (proof replays).
-  Consumers reject a different family member by artifact kind; retired suffixes
-  have no compatibility aliases (D-ARTIFACT-EXT1=A).
+  Consumers reject a different family member by artifact kind; no other suffix
+  is a compatibility alias (D-ARTIFACT-EXT1=A).
 - A line comment starts with `//` and ends at the line ending. A block comment
   starts with `/*` and ends with the matching `*/`; block comments nest. An
   unbalanced block comment is E0002 (S5).
@@ -124,8 +124,8 @@ vocabulary](vocabulary.md).
   audited `Sh.raw(text)` operation is the escape hatch. A bare string never
   silently changes into one of these types (D-TYPEDTEXT1/2, D-FFI-SH1,
   D-UNIFYLIT1=A). Jet has no string prefixes: a name written against quoted
-  text, such as the retired `sql"…"`, `html"…"` and `sh"…"`, is E0003, and
-  the retired three name their `SQL{…}`, `HTML{…}` or `Sh{…}` head.
+  text, such as `sql"…"`, `html"…"` or `sh"…"`, is E0003, and those three
+  name their `SQL{…}`, `HTML{…}` or `Sh{…}` head.
 - A DSL type is any nominal with one `DSL` impl. Its
   `parse: fn(raw: String) -[]> DSLParseResult<Shape, Slot>` receives the
   literal's raw body, holes included as written, and runs before the program
@@ -347,7 +347,7 @@ vocabulary](vocabulary.md).
   `group: #[Inline, Scalar]`; it has at least two members and no parameters,
   and expands through the same
   argument, site and duplicate checks as its written members. Gates, refusals,
-  retired markers and other named groups cannot be hidden inside it
+  unregistered markers and other named groups cannot be hidden inside it
   (D-MARKER-GROUP1=A).
   Markers declared by the current module, or by another file of its package's
   namespace, may be bare; imported markers always
@@ -447,7 +447,7 @@ vocabulary](vocabulary.md).
   leading `.`, binary operator, or logical operator continues the expression
   (S6-R). A `;` is that line break written on one line (D-SEMI-LINE1): it
   stands only where a line break would end the statement (E0447 elsewhere),
-  not right after a retired `->` body (E0450) with code after it (E0448),
+  not right after an arrow body (E0450) with code after it (E0448),
   and not inside a member list, an argument list, a type, a loop header or an
   interpolation hole (E0373); `jet fmt` writes the line break. The lexer
   recovers from bad characters and reports every lexical error found in one
@@ -495,8 +495,8 @@ assign   = place ( "=" | "+=" | "-=" | "*=" | "/=" | "/%=" | "%=" | "%%="
 A parameter's access marker is on its type (`x: ^T` or `x: ^^T`); receivers
 write `^self` or `^^self`. A type is never written between a binding name and its
 binding sigil. Types ride values (`Type{…}` or an expected-type-inferred
-`{…}`), or appear on signatures and fields. The old `name: Type: value` and
-`name: Type := value` forms are retired (D-BIND-BARE1=A).
+`{…}`), or appear on signatures and fields. A binding has no type annotation:
+`name: Type: value` and `name: Type := value` are not Jet (D-BIND-BARE1=A).
 View-typed parameters may add `from owner` or `from owner | other_owner`; the
 names identify sibling owners in the published provenance relation.
 
@@ -985,7 +985,7 @@ bare infinite and condition-only headers are rejected with E0072.
 `break` and `skip` are legal only inside loops (E0115). A loop may have an
 ordinary-name label, `outer: loop … { … }`; `break(outer)`,
 `break(outer, value)`, and `skip(outer)` target it from a nested loop. E0987
-reports an out-of-scope label. E0988 teaches retired loop-name and `@` forms,
+reports an out-of-scope label. E0988 teaches loop-name and `@` label forms,
 rejects `^outer: loop`, and explains that a loop name is not a runtime value.
 Normal explicit-state fallthrough and targeted `skip` run the afterthought once
 and retest. Source fallthrough and targeted `skip` pull the stride and use the
@@ -1068,11 +1068,10 @@ Core are E0945. Its `.jet/lock` row keeps the `toolchain:` name.
 
 When a ratified feature has a staged diagnostic, unsupported syntax receives that
 registered error and its milestone rather than a generic syntax failure. A spelling
-with no ratified language rule is not silently accepted as a new feature: the
-parser or sema may recognize a retired spelling to emit a teaching diagnostic and
-its canonical fix; otherwise it is an ordinary parse or type error. Old Jet and
-foreign-syntax teaching remains paused until post-Epoch 6 (D-S14-PAUSE); active
-docs and fixtures use canonical syntax only.
+with no ratified language rule is not silently accepted as a new feature: a
+removed form gets only the ordinary parse or type error any unknown token, name
+or type gets. Old Jet and foreign-syntax teaching remains paused until post-Epoch 6
+(D-S14-PAUSE); active docs and fixtures use canonical syntax only.
 
 ## Data types and methods
 
@@ -1592,8 +1591,8 @@ another wasm32 target is E0744 (D-SECRET-CT1).
 
 `#Rule` or `#[A, B]` applies a rule on the line before a declaration. Block
 markers use PascalCase and parenthesized arguments when needed. An explicit empty
-effect row is `-[]>`. Compile-time demand uses the prefix `@`; the retired `$`
-spelling is not an alias (D-ONCE-AT1=D).
+effect row is `-[]>`. Compile-time demand uses the prefix `@`; `$` is not an
+alias (D-ONCE-AT1=D).
 
 A declaration may instead write its markers inside its body, one per line, as
 `#X: value`: anywhere directly in the body of a struct, enum, trait, impl,
@@ -4347,7 +4346,7 @@ covers its target: a statement, a function or method, a struct field, or a
 whole struct or enum type with its fields and cases.
 `#Allow(Jet.AllowReason)` cannot suppress that audit and is E0355. Reviewed
 corpus exemptions keep reasons at these source sites, not in manifest rows.
-`jet fix` rewrites the retired `#allow(lint_name, …)` spelling to `#Allow`.
+`jet fix` rewrites a lowercase `#allow(lint_name, …)` to `#Allow`.
 
 `jet inspect gates` reports every kind, including lint allowances and their
 written reasons. Structure gates record deliberate suppressions such as
@@ -9016,8 +9015,8 @@ inspection: `on` writes them, `off` writes none. A module written there that
 was edited by hand since, so its bytes are neither this build's module nor
 the hash the lock records for it, stops the build with E3510 and stays as it
 is. The option is the profile field
-`write_generated: on`, the flag `--write-generated on` (which replaces the
-retired `--emit-generated`) and the `build: fn` call `b.write_generated(.On)`.
+`write_generated: on`, the flag `--write-generated on` and the `build: fn` call
+`b.write_generated(.On)`.
 Example:
 [`Examples/Metaprogramming/BuildTime/BuildWriteGenerated`](../../Examples/Metaprogramming/BuildTime/BuildWriteGenerated/run.jet).
 
@@ -9286,11 +9285,11 @@ These are intentional boundaries, not implied promises:
 - Importers never infer unsupported foreign behavior, and the command does not
   silently discard omissions. Foreign-language support outside the published
   tier boundary requires the binder or an explicit importer contract.
-- Retired spellings and routes are not compatibility aliases. The command
+- Spellings and routes outside the registry are not compatibility aliases. The command
   registry and its canonical grouped routes are the only CLI contract.
 - The compiler is written in Jet and builds programs through its own back end;
   no Rust-hosted compiler or Rust emission path is part of the toolchain.
 
 For teaching diagnostics, staged parser errors should point toward the current
 operator spelling—for example, `and` should teach `&&`—rather than accepting a
-retired form (S14).
+foreign form (S14).

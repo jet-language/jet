@@ -541,7 +541,7 @@ every manifest entry.
 ### Resident environment column transport
 
 Core binds the canonical `jet.runtime.sys` `env_columns` and
-`startup_env_columns` leaves, not the retired count/name/value transport.
+`startup_env_columns` leaves.
 Logical columns come from one snapshot under the existing logical-cell lock;
 startup columns read the environment the process started with, separately.
 Both preserve platform encoded name/value bytes and let source `env_columns`

@@ -3,7 +3,7 @@
 This page is the single definition home for **collecting loop**, **event**,
 **reader**, and **stream**. It is for language authors and documentation
 writers; the governing decisions are linked beside each definition, and
-the `vocabulary_page_has_one_definition_and_no_retired_senses` test in
+the `vocabulary_page_has_one_definition_and_no_banned_senses` test in
 `Tests/Guards/truthfulness.jet` checks the home and its cross-page link rule.
 
 ## Collecting loop
@@ -65,9 +65,9 @@ effect. Expert source may use `#FX`; beginner source omits routine effect rows.
 Inspect, hover, JSON, receipts, lock provenance, and Canvas use the same four
 labels so a policy decision cannot be mistaken for a sema requirement.
 
-## Retired senses
+## Banned senses
 
-| Retired wording | Write this |
+| Banned wording | Write this |
 |---|---|
 | a codec mode, codec adapter, or format handle called a stream | reader or writer |
 | an event or event sequence called a stream | event or event sequence |
@@ -79,14 +79,14 @@ prose uses the current term.
 ## Link and lint rule
 
 Every Markdown page that uses one of the four terms links to this page and uses
-the definitions above. The doc lint rejects these retired senses:
+the definitions above. The doc lint rejects these banned senses:
 
 1. a codec mode called a stream;
 2. an event called a stream;
 3. a collecting loop called yielding.
 
 The vocabulary page and this rule are checked by
-`vocabulary_page_has_one_definition_and_no_retired_senses` in
+`vocabulary_page_has_one_definition_and_no_banned_senses` in
 `Tests/Guards/truthfulness.jet`; the truth row is registered in the corpus table.
 
 ## Corpus truth row
