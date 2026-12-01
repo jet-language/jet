@@ -398,10 +398,10 @@ Nested callable results apply that rule independently of their outer callable's
 capture lifetime; argument elision must not turn an owned callback into a view
 of its reader argument. Reference storage initialized by an iteration's `None`
 reset has that iteration's scope, with the same indentation as its instructions.
-Before a checked write changes an owner, hosted emission retires its dead
+Before a checked write changes an owner, hosted emission ends its dead
 in-place payload, cursor, and nested-field reference storage, deepest loan
 first. This includes mutable parameter places, preserving their projections
-so a disjoint-field write does not retire a still-live view.
+so a disjoint-field write does not end a still-live view.
 
 Native lowering must fail closed when a construct cannot preserve the shared
 runtime's ABI, error behavior, or observable output. Report an unsupported
@@ -458,9 +458,9 @@ owners in its low 32 bits and physical pins in its high 32 bits; each half is
 bounded by `2^31 - 1`, a deliberately tighter native limit than Rust Arc's
 `isize::MAX` refcount-abort bound. Exhausting either packed half stops through
 the existing overflow door rather than spilling into the other half. Payload
-retirement requires zero logical owners and zero lifetime physical borrows at
+reclamation requires zero logical owners and zero lifetime physical borrows at
 byte 72, including suspended physical guards.
-Retirement clears the payload and descriptor under the cell mutex, then invokes
+Reclamation clears the payload and descriptor under the cell mutex, then invokes
 the thunk exactly once outside all Shared locks. The glue performs complete
 typed destruction, including `T.Close` and owned fields. The provider must not
 also invoke the descriptor's drop callback. A null function is reserved for
@@ -472,7 +472,7 @@ owners and physical pins collectively hold one implicit weak reservation.
 Downgrade reserves a weak without retaining the payload; upgrade atomically
 reserves a logical owner only while the low reference half is nonzero, writing
 its out slot only on success. Physical pins alone cannot resurrect an expired
-logical owner. The implicit weak retires when the entire packed reference word
+logical owner. The implicit weak is reclaimed when the entire packed reference word
 reaches zero; final weak release alone frees the cell. Payload destruction may
 precede that transition when only passive pins remain. Temporary weak ownership
 keeps the cell live across out-of-lock drop-glue reentry and concurrent final
