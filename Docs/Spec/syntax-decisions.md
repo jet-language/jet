@@ -5,7 +5,8 @@ decisions, alternatives, and rationale. Live spellings live in
 `Compiler/JetFoundation/Data/Syntax/`. Historical prose narratives from earlier
 slates remain in git history (`git show 20be9d938a5:Docs/Spec/syntax-decisions.md`).
 
-This file holds only the generated lookup tables and guard-pinned tombstones.
+This file holds only the generated lookup tables and the teaching prose for
+decisions that changed user-typeable syntax.
 
 Terms such as stream, reader and event are used as
 [Jet vocabulary](vocabulary.md) defines them.
@@ -27,7 +28,7 @@ Do not hand-edit these rows. Add or change a spelling in Spellings.jet, then rer
 | `x.copy()` | the one deliberate copy: a compiler-owned method returning an independent owned value |
 | `name: T -> expr` | computed struct field: a read-time formula read like a field; nothing assigns, lends for writing or takes it, even inside its module (E0339), so a public one over `priv` storage is a read-only field |
 | `Name: enum { A, B(T) } / .A / Name.A` | enum declaration: its cases are written bare and separated as struct fields are; a value or pattern names a case with its leading dot where the type is known (`.A`) or with the enum's name (`Name.A`); a dotted declaration is not Jet syntax |
-| `state { A -> B; Group: A \| B } / Type.A` | state list inside a struct or enum: lists each state, its legal transitions (`->`), and optional state groups (`Group: A \| B`); `Type.A` is a state type, `Type.A \| Type.B` is a state set, and plain `Type` is any state; struct states erase in codegen, undeclared moves fail E0174, wrong-state calls fail E0150, and `#State`/`#Transition` are retired |
+| `state { A -> B; Group: A \| B } / Type.A` | state list inside a struct or enum: lists each state, its legal transitions (`->`), and optional state groups (`Group: A \| B`); `Type.A` is a state type, `Type.A \| Type.B` is a state set, and plain `Type` is any state; struct states erase in codegen, undeclared moves fail E0174 and wrong-state calls fail E0150 |
 | `[T#N] / x.xyzw / x.swizzle(i, …)` | numeric fixed arrays `[T#N]` support element-wise `+ - * / %`, bitwise ops, unary `-`, and `==` with another `[T#N]` or scalar; SIMD lane types support element-wise `+ - * /` with their exact element scalar on either side and integer-lane shifts/bit ops; `.xyzw`/`.rgba` swizzles work on every `[T#N]` (`N <= 4`) and vector/lane type, and `.swizzle(i, …)` picks constant numeric slots (invalid lanes fail E3110/E3111) |
 | `#` | attached marker; #[A, B] stacks |
 | `.expect_fail(message: "text")` | test region requires a stop with an optional runtime stop name (`Jet.Panic`) and non-empty case-sensitive raw-message substring |
@@ -37,9 +38,8 @@ Do not hand-edit these rows. Add or change a spelling in Spellings.jet, then rer
 | `#DevPanel` | exported typed devtools panel marker |
 | `web.form(Model, action: handler)` | struct-derived headless form with progressive action |
 | `#Layout(c, align(N)) / #Layout(c, align(target, N))` | C layout with portable or target-supported explicit alignment |
-| `#Align` | retired standalone alignment marker |
 | `Atomic<T>` | safe lock-free scalar cell |
-| `#run` | compiler request: `#run { … }` runs while building; `NAME: #run build_table()` is the only binding that forces compile time (a plain `NAME: value` folds while building when it can); an unbraced `#run` takes one postfix operand, a call, a name or a literal, and anything larger keeps its braces; the `#run` word, `@ { … }` and `prep` are retired |
+| `#run` | compiler request: `#run { … }` runs while building; `NAME: #run build_table()` is the only binding that forces compile time (a plain `NAME: value` folds while building when it can); an unbraced `#run` takes one postfix operand, a call, a name or a literal, and anything larger keeps its braces |
 | `#if` | build-time branch; unchosen arms are name-checked only |
 | `#loop` | build-time loop over statements or declarations |
 | `#run fn` | build-time literal-hook method |
@@ -110,7 +110,6 @@ Do not hand-edit these rows. Add or change a spelling in Spellings.jet, then rer
 | `__core_intrinsic` | compiler-only namespace |
 | `<:` | open a lock-step statement-expansion fence |
 | `:>` | close a lock-step statement-expansion fence |
-| `@[ … ]@` | retired fence spelling; the fence is `<: … :>` |
 
 <!-- END GENERATED LEXICAL LEDGER -->
 
@@ -184,8 +183,7 @@ braces. Match arms, hole
 tables, type tables, the `else ->` arm inside an arm block, and signatures keep
 `->`. A collecting loop is written inside its container: `[loop x in xs { item }]`
 builds a list, and `Set{loop …}` or `[K: V]{loop …}` builds a set or map. Its
-body's last value is the item. The `loop x in xs -> item` yielding form is
-retired. The full rules are Laws 1, 2 and 7 of
+body's last value is the item. The full rules are Laws 1, 2 and 7 of
 `Docs/Spec/composition-laws.md`.
 
 **Prefix markers and stacked lists** *(2026-11-28, card #7049)*: a marker is
@@ -251,11 +249,11 @@ function effect row is written inside the arrow, `-[Effects]>`, in
 declarations, trait methods, function values and callback types; `-[]>` bounds
 the row empty.
 
-**Marker families** *(card #511 census)*: D-MARKER-FAMILY1 and its D-MARKERMOVE
-moves are tombstoned below. D-UNSAFE2 makes the reason the argument of the
+**Marker families** *(card #511 census)*: every marker is written with `#`, and
+`@` is reserved for locations and sources. D-UNSAFE2 makes the reason the argument of the
 `#Unsafe("reason")` gate. D-TESTPAREN1 spells a test `#Test("name") { … }`.
-D-BENCH1, the region benchmark marker, is superseded by D-CLAIM-BENCH1=A and
-retired. D-CAPBUNDLE1 / D-CAPPLANE1=A *(card #762)* give each derived rule one
+D-BENCH1, the region benchmark marker, is superseded by D-CLAIM-BENCH1=A.
+D-CAPBUNDLE1 / D-CAPPLANE1=A *(card #762)* give each derived rule one
 concept on every type. D-MARK-META1=B *(ratified 2026-07-12, card #509)* folds
 the maturity trio into a `#Meta(maturity: …)` field. D-DET1: a
 `#Nondeterministic("reason") { … }` block is the reason-gated escape from
@@ -263,48 +261,16 @@ determinism. D-REPLAY1: `#Replayable` rejects any reachable `Time`, `Rand`,
 `Net` or `IO` effect not routed through a deterministic handle (E0725).
 
 **D-CHOOSE-TEST1=A** *(card #1651)*: a refutable test statement gives the
-subject, its expected shape and the route for a miss. This
-retires S74's pattern-left refutable binding; no pattern-left parser path
+subject, its expected shape and the route for a miss. It
+replaces S74's pattern-left refutable binding; no pattern-left parser path
 exists. **D-ONCE-UITREE1=C**: the
 ratified-but-unbuilt `.Button{ }` UI-tree spelling stays unbuilt; the spelling
 decision reopens with card #1588's architecture result.
 
-### Superseded IDs (tombstones)
-
-**S6 — semicolons**: superseded by S6-R (see Formatting).
-**S10 — ownership keywords**: superseded by D-CAP7 sigils (see Capabilities).
-**S24 — `when` dispatch**: superseded by D-IF1/D-IF3 `if … == { }` (see
-Control flow).
-**S25 — comparison distribution**: retired by D-S25-RETIRE1; use `|`.
-**S29 — dotless struct literal**: restored and canonicalized by D-LIT-DOT1 as
-`T{ }`.
-**S35 — `or` fallback**: superseded by `??` (S71).
-**S43 — `test` blocks**: superseded by `#Test("name")` (see Testing).
-**S53 — concurrency**: superseded as a deferral. Concurrency is live ratified
-law; see the D-CONC entries above.
-**S81 — `?continue`**: superseded by `expr ?? next` (D-LOOP-CONTROLWORD1=B), now spelled `expr ?? skip` (#7048 A8).
-**D-MARKER-FAMILY1 / D-MARKERMOVE1/2/3 — two-plane `@`/`#` sigil law**:
-superseded by D-VERDICT-732-1; every marker is back on `#`, `@` is reserved
-for locations/sources.
-**D-MEMREF1 / D-LINK-ITEM1**: superseded by the zero-magic memory trio (card
-#7059): `Shared<T>` shares one object, `Shared.Weak<T>` links back to it, and
-a place is a read parameter.
-**D-CTMARKER1 — `$name` splice marker**: retired outright by D-META-STAGE1=B;
-`$` is the one compile-time mark, not a splice-only sigil.
-**D-AUTH-AMBIENT1 — manifest-less beginner default**: superseded by
-D-AUTH-DEFAULT1=A. A program with no `package.jet` held only the floor, and
-any other effect stopped the run with E1803; every effect is now allowed.
-**D-SCRIPT-CONFIRM1 — interactive confirmation of undecided rights**:
-superseded by D-AUTH-DEFAULT1=A (never ported); the run notice replaces it.
-**U1 / U10 filenames, D-JPK3/8/13, D-BIND1/2, D-ATTR1/3, D-CAP1/2-words,
-D-JSONOUT1, D-LITSUFFIX-SCOPE, D-UNIT1-spelling**: all
-superseded by the entries above; law as written in this file is final.
-
 ## Enforcement
 
-`Tests/Guards/decisions.jet` requires superseded IDs to retain tombstone
-provenance and keeps decision IDs out of Compiler, Core and Jetpack source,
-which states each rule itself.
+`Tests/Guards/decisions.jet` keeps decision IDs out of Compiler, Core and
+Jetpack source, which states each rule itself.
 
 ## Ratified decision index
 
