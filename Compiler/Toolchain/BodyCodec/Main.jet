@@ -1,18 +1,20 @@
 // The checked-body codecs: a put and a get function for every struct and
 // enum a checked function body (FnBody) holds, written into
-// JetFoundation/Source/Facts/BodyCodec.jet from the declarations under
+// JetCodec/Source/BodyCodec.jet from the declarations under
 // JetFoundation/Source; for every one a parsed program (Program) holds
-// besides, written into JetFoundation/Source/Facts/SyntaxCodec.jet; and for
-// every one the packet a function's check leaves for its module pass
+// besides, written into JetCodec/Source/SyntaxCodec.jet; and for every one
+// the packet a function's check leaves for its module pass
 // (SemaParallelBody) holds besides, written into
 // JetSema/Source/Sema/BodyPacketCodec.jet. A put writes a value's fields in
 // declaration order, an enum its variant's position first; a get reads them
 // back in the same order and builds the value. The halves no declaration
 // spells (integers, strings, the symbol, declaration and module ids a body
-// names) are written by hand in Facts/BodyCodecRows.jet. This tool's
-// --check, one of the ratchets every commit keeps (Tools/Agent/Land.jet
-// RATCHETS), fails on a stale codec, so an edited body or syntax type fails
-// until this runs again.
+// names) are written by hand in JetCodec/Source/BodyCodecRows.jet. This tool
+// builds with JetFoundation and JetParser, which hold none of the files it
+// writes, so a codec gone stale never stops it from building. Its --check,
+// one of the ratchets every commit keeps (Tools/Agent/Land.jet RATCHETS),
+// fails on a stale codec, so an edited body or syntax type fails until this
+// runs again.
 // Usage (from the checkout root): jet Compiler/Toolchain/BodyCodec/Main.jet [--check|--write]
 // --check fails when a generated file differs in any byte; --write
 // rewrites them.
@@ -29,34 +31,43 @@ FOUNDATION_SOURCE: "Compiler/JetFoundation/Source"
 
 SEMA_SOURCE: "Compiler/JetSema/Source"
 
-BODY_CODEC: "Compiler/JetFoundation/Source/Facts/BodyCodec.jet"
+BODY_CODEC: "Compiler/JetCodec/Source/BodyCodec.jet"
 
-SYNTAX_CODEC: "Compiler/JetFoundation/Source/Facts/SyntaxCodec.jet"
+SYNTAX_CODEC: "Compiler/JetCodec/Source/SyntaxCodec.jet"
 
 // The hand-written half: a named type whose put it declares
 // (`body_codec_put_<lowercase name>`), such as a fixed-width integer or an id
 // that names a row of a compile's own tables, is written by it.
-BODY_CODEC_ROWS: "Compiler/JetFoundation/Source/Facts/BodyCodecRows.jet"
+BODY_CODEC_ROWS: "Compiler/JetCodec/Source/BodyCodecRows.jet"
 
 HAND_PUT: "body_codec_put_"
 
+// A file or folder a target reads, and the package that declares what it
+// holds: "" when that is the output's own package.
+CodecFrom: struct {
+    path: String,
+    package: String,
+}
+
+// A name an output imports from `package` though its own text may not spell
+// it: a type the signature of a called hand put spells bare.
+CodecName: struct {
+    name: String,
+    package: String,
+}
+
 // One generated file: the codec of every named type `roots` reach, from the
 // declarations under `shape_dirs`, written into `output`. A named type one of
-// `hand_files` declares a put for is written there. When `package` is not
-// empty the hand files, and the declarations outside `own_dir`, are that
-// package's, and the output imports the names it uses of them, and the
-// names in `named` besides: a type the signature of a called hand put spells
-// bare, which the output names as that package does even where its own
-// text does not. `header` is the comment the output starts with.
+// `hand_files` declares a put for is written there. The output imports each
+// name it uses that another package declares (a CodecFrom's), and the names
+// in `named` besides. `header` is the comment the output starts with.
 CodecTarget: struct {
     output: String,
     header: String,
     roots: [String],
-    shape_dirs: [String],
-    own_dir: String,
-    hand_files: [String],
-    package: String,
-    named: [String],
+    shape_dirs: [CodecFrom],
+    hand_files: [CodecFrom],
+    named: [CodecName],
 }
 
 // The generated files, in the order they are written: a later one's hand
@@ -65,13 +76,15 @@ codec_targets: fn() -> [CodecTarget] {
     // A checked function body, and a checked standalone expression. A
     // compile-time value is written by hand (its TypeId names a type row),
     // so the parts it holds are roots of their own.
-    body: CodecTarget{output: BODY_CODEC, header: BODY_HEADER, roots: [String]{"FnBody", "BodyExpr", "TComptimeField", "TComptimeMapEntry", "TComptimeEnumArg", "TComptimeReport"}, shape_dirs: [String]{FOUNDATION_SOURCE}, own_dir: FOUNDATION_SOURCE, hand_files: [String]{BODY_CODEC_ROWS}, package: "", named: [String]{}}
+    foundation: CodecFrom{path: FOUNDATION_SOURCE, package: "jet_foundation"}
+    rows: CodecFrom{path: BODY_CODEC_ROWS, package: ""}
+    body: CodecTarget{output: BODY_CODEC, header: BODY_HEADER, roots: [String]{"FnBody", "BodyExpr", "TComptimeField", "TComptimeMapEntry", "TComptimeEnumArg", "TComptimeReport"}, shape_dirs: [CodecFrom]{foundation}, hand_files: [CodecFrom]{rows}, named: [CodecName]{}}
     // A parsed program: what a Core unit's declaration heads parse to, which
     // the Core interface holds (JetDriver CoreInterface.jet).
-    syntax: CodecTarget{output: SYNTAX_CODEC, header: SYNTAX_HEADER, roots: [String]{"Program"}, shape_dirs: [String]{FOUNDATION_SOURCE}, own_dir: FOUNDATION_SOURCE, hand_files: [String]{BODY_CODEC_ROWS, BODY_CODEC}, package: "", named: [String]{}}
+    syntax: CodecTarget{output: SYNTAX_CODEC, header: SYNTAX_HEADER, roots: [String]{"Program"}, shape_dirs: [CodecFrom]{foundation}, hand_files: [CodecFrom]{rows, CodecFrom{path: BODY_CODEC, package: ""}}, named: [CodecName]{}}
     // What one function's check leaves for its module pass: its result, and
     // the diagnostics and facts the check gathered.
-    packet: CodecTarget{output: "Compiler/JetSema/Source/Sema/BodyPacketCodec.jet", header: PACKET_HEADER, roots: [String]{"SemaParallelBody"}, shape_dirs: [String]{FOUNDATION_SOURCE, SEMA_SOURCE}, own_dir: SEMA_SOURCE, hand_files: [String]{BODY_CODEC_ROWS, BODY_CODEC, SYNTAX_CODEC}, package: "jet_foundation", named: [String]{"Type"}}
+    packet: CodecTarget{output: "Compiler/JetSema/Source/Sema/BodyPacketCodec.jet", header: PACKET_HEADER, roots: [String]{"SemaParallelBody"}, shape_dirs: [CodecFrom]{foundation, CodecFrom{path: SEMA_SOURCE, package: ""}}, hand_files: [CodecFrom]{CodecFrom{path: BODY_CODEC_ROWS, package: "jet_codec"}, CodecFrom{path: BODY_CODEC, package: "jet_codec"}, CodecFrom{path: SYNTAX_CODEC, package: "jet_codec"}}, named: [CodecName]{CodecName{name: "Type", package: "jet_foundation"}}}
     [CodecTarget]{body, syntax, packet}
 }
 
@@ -114,8 +127,8 @@ CodecShape: struct {
     // Whether a value of it can take no bytes (a struct with no field that
     // takes any).
     empty: Bool,
-    // Whether the target's package declares it (CodecTarget.package).
-    imported: Bool,
+    // The package that declares it, "" for the output's own (CodecFrom).
+    package: String,
 }
 
 CodecOut: struct {
@@ -124,8 +137,9 @@ CodecOut: struct {
     index: [String:Int],
     // The put functions the hand files declare, by name.
     hand: [String:Bool],
-    // The top-level names the target's package declares in its hand files.
-    imported: [String:Bool],
+    // The package of each top-level name a hand file of another package
+    // declares.
+    imported: [String:String],
     // The named types the roots reach, in the order they were reached.
     reached: [String],
     seen: [String:Bool],
@@ -134,17 +148,15 @@ CodecOut: struct {
     blocks: [String],
 }
 
-// The put functions the hand file at `path` declares: each top-level
-// function whose name starts with HAND_PUT. When the target imports from a
-// package, the hand files are that package's, and every top-level name they
-// declare is `imported`.
-read_hand: fn(out: ^CodecOut, path: String, target: CodecTarget) -[FS]> BodyCodecError! {
-    imported: target.package != ""
-    text: files.read(path) !! return Err(codec_fail("cannot read {path}: {err}"))
+// The put functions the hand file `from` declares: each top-level function
+// whose name starts with HAND_PUT. When the file is another package's, every
+// top-level name it declares is `imported` from that package.
+read_hand: fn(out: ^CodecOut, from: CodecFrom) -[FS]> BodyCodecError! {
+    text: files.read(from.path) !! return Err(codec_fail("cannot read {from.path}: {err}"))
     loop line in text.split("\n") {
         name: top_level_name(line)
         if name == "" { skip }
-        if imported { out.imported["{name}"] = true }
+        if from.package != "" { out.imported["{name}"] = from.package }
         if name.starts_with(HAND_PUT) { out.hand[name] = true }
     }
     Ok()
@@ -164,11 +176,10 @@ word_scalar: fn(piece: String) -> Bool {
     piece.is_alphabetic() || piece.is_numeric() || piece == "_"
 }
 
-// The struct, enum and alias declarations of every file under `dir`; when
-// the target imports from a package and `dir` is not its own, those it adds
-// are that package's.
-read_shapes: fn(out: ^CodecOut, dir: String, target: CodecTarget) -[FS]> BodyCodecError! {
-    imported: target.package != "" && dir != target.own_dir
+// The struct, enum and alias declarations of every file under the folder
+// `from`, each one that folder's package's.
+read_shapes: fn(out: ^CodecOut, from: CodecFrom) -[FS]> BodyCodecError! {
+    dir: from.path
     entries: files.walk_files(dir).list() !! return Err(codec_fail("cannot list {dir}: {err}"))
     ^paths: [String]{}
     loop entry in entries.move() {
@@ -187,9 +198,7 @@ read_shapes: fn(out: ^CodecOut, dir: String, target: CodecTarget) -[FS]> BodyCod
         }
         loop item in parsed.program.items.move() { add_item(^out, item.move()) }
     }
-    if imported {
-        loop position in first..<out.shapes.len() { out.shapes[position].imported = true }
-    }
+    loop position in first..<out.shapes.len() { out.shapes[position].package = from.package }
     Ok()
 }
 
@@ -206,7 +215,7 @@ add_item: fn(out: ^CodecOut, item: ^^Item) {
 }
 
 empty_shape: fn() -> CodecShape {
-    CodecShape{is_enum: false, alias: None, fields: [CodecField]{}, variants: [CodecVariant]{}, twice: false, generic: false, ends: false, fallback: 0, empty: false, imported: false}
+    CodecShape{is_enum: false, alias: None, fields: [CodecField]{}, variants: [CodecVariant]{}, twice: false, generic: false, ends: false, fallback: 0, empty: false, package: ""}
 }
 
 add_struct: fn(out: ^CodecOut, def: ^^StructDef) {
@@ -647,19 +656,18 @@ BODY_HEADER: "// The checked-body codec, generated by Compiler/Toolchain/BodyCod
 
 SYNTAX_HEADER: "// The syntax codec, generated by Compiler/Toolchain/BodyCodec; do not edit.\n// Regenerate it from the checkout root with `{WRITE_COMMAND}`.\n// It stays committed: the seed builds the compiler from the checkout, and\n// `jet check` reads it before any build step runs.\n// Each struct and enum a parsed program (Program) holds, besides those of a\n// checked body (BodyCodec.jet), has a put, which writes its fields in\n// declaration order (an enum its variant's position first), and a get, which\n// reads them back in that order. The hand-written halves are in\n// BodyCodecRows.jet.\n"
 
-PACKET_HEADER: "// The checked-body packet codec, generated by Compiler/Toolchain/BodyCodec;\n// do not edit. Regenerate it from the checkout root with\n// `{WRITE_COMMAND}`.\n// It stays committed: the seed builds the compiler from the checkout, and\n// `jet check` reads it before any build step runs.\n// Each struct and enum a function check's packet (SemaParallelBody) holds,\n// besides those of the body (JetFoundation Facts/BodyCodec.jet) and of a\n// parsed program (Facts/SyntaxCodec.jet), has a put, which writes its fields\n// in declaration order (an enum its variant's position first), and a get,\n// which reads them back in that order. The hand-written halves are in\n// JetFoundation Facts/BodyCodecRows.jet.\n"
+PACKET_HEADER: "// The checked-body packet codec, generated by Compiler/Toolchain/BodyCodec;\n// do not edit. Regenerate it from the checkout root with\n// `{WRITE_COMMAND}`.\n// It stays committed: the seed builds the compiler from the checkout, and\n// `jet check` reads it before any build step runs.\n// Each struct and enum a function check's packet (SemaParallelBody) holds,\n// besides those of the body (JetCodec BodyCodec.jet) and of a parsed\n// program (JetCodec SyntaxCodec.jet), has a put, which writes its fields in\n// declaration order (an enum its variant's position first), and a get, which\n// reads them back in that order. The hand-written halves are in JetCodec\n// BodyCodecRows.jet.\n"
 
 render: fn(target: CodecTarget) -[FS]> String BodyCodecError! {
-    ^out: CodecOut{shapes: [CodecShape]{}, index: [String:Int]{}, hand: [String:Bool]{}, imported: [String:Bool]{}, reached: [String]{}, seen: [String:Bool]{}, written: [String:Bool]{}, blocks: [String]{}}
-    importing: target.package != ""
-    loop path in target.hand_files { read_hand(^out, path, target) !! return Err(err) }
-    loop dir in target.shape_dirs { read_shapes(^out, dir, target) !! return Err(err) }
+    ^out: CodecOut{shapes: [CodecShape]{}, index: [String:Int]{}, hand: [String:Bool]{}, imported: [String:String]{}, reached: [String]{}, seen: [String:Bool]{}, written: [String:Bool]{}, blocks: [String]{}}
+    loop from in target.hand_files { read_hand(^out, from) !! return Err(err) }
+    loop from in target.shape_dirs { read_shapes(^out, from) !! return Err(err) }
     loop root in target.roots { reach_named(^out, root, root) !! return Err(err) }
     settle(^out) !! return Err(err)
     names: [loop name in out.reached { name }]
     loop name in names { write_shape(^out, name) !! return Err(err) }
     body: out.blocks.join("\n\n")
-    uses: if importing { imports_of(out, target.package, body, target.named) } else { "" }
+    uses: imports_of(out, body, target.named)
     // Written as `jet fmt` writes it, so the formatter leaves the file as is.
     formatted: jet_format_source("{target.header}\n{uses}{body}\n", false)
     if !formatted.ok {
@@ -668,12 +676,13 @@ render: fn(target: CodecTarget) -[FS]> String BodyCodecError! {
     Ok(formatted.text)
 }
 
-// The `use` line of the names `text` uses that `package` declares and of
-// `named`, sorted, or "" when there are none. A name after a `.` is a field
-// or variant, not one.
-imports_of: fn(out: CodecOut, package: String, text: String, named: [String]) -> String {
-    ^names: [String:Bool]{}
-    loop name in named { names[name] = true }
+// The `use` of the names `text` uses that another package declares and of
+// `named`, by package, each sorted, or "" when there are none. A name after a
+// `.` is a field or variant, not one.
+imports_of: fn(out: CodecOut, text: String, named: [CodecName]) -> String {
+    // Each imported name's package.
+    ^names: [String:String]{}
+    loop entry in named { names[entry.name] = entry.package }
     ^word: ""
     ^after_dot: false
     ^previous: ""
@@ -685,23 +694,37 @@ imports_of: fn(out: CodecOut, package: String, text: String, named: [String]) ->
             previous = piece
             skip
         }
-        if word != "" && !after_dot && is_imported(out, word) { names[word] = true }
+        if word != "" && !after_dot {
+            package: imported_from(out, word)
+            if package != "" { names[word] = package }
+        }
         word = ""
         previous = piece
     }
-    if names.len() == 0 { return "" }
+    ^packages: [String]{}
     ^used: [String]{}
-    loop (name, _) in names { used.push("{name}") }
+    loop (name, package) in names {
+        used.push("{name}")
+        if !packages.contains(package) { packages.push("{package}") }
+    }
+    packages.sort()
     used.sort()
-    "use {package}.[{used.join(", ")}]\n\n"
+    ^lines: [String]{}
+    loop package in packages {
+        from_package: [loop name in used if names[name] == package { name }]
+        lines.push("{package}.[{from_package.join(", ")}]")
+    }
+    if lines.len() == 0 { return "" }
+    if lines.len() == 1 { return "use {lines[0]}\n\n" }
+    "use {{\n    {lines.join("\n    ")}\n}}\n\n"
 }
 
-// Whether `word` names a hand file's declaration or a declaration of the
-// target's package.
-is_imported: fn(out: CodecOut, word: String) -> Bool {
-    if out.imported.get(word) != None { return true }
-    position: out.index.get(word) ?? return false
-    out.shapes[position].imported
+// The package that declares `word`, when it names a declaration of a hand
+// file or folder of another package, else "".
+imported_from: fn(out: CodecOut, word: String) -> String {
+    if out.imported.get(word) == .Val(package) { return package }
+    position: out.index.get(word) ?? return ""
+    out.shapes[position].package
 }
 
 body_codec_main: fn(args: [String]) -[FS]> String BodyCodecError! {
