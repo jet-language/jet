@@ -33,6 +33,7 @@ use {
         type_written_head,
         ExprNode,
         ASTTables,
+        NameTable,
         ast_expr_bool,
         ast_expr_enum_lit,
         ast_expr_float,
@@ -40,9 +41,18 @@ use {
         ast_expr_int,
         ast_expr_kind,
         ast_expr_str,
+        name_table_compilation,
+        name_table_merge_resolved,
+        name_table_resolve,
+    ]
+    jet_lexer.[
+        lex_generated,
+        lexed_sweep_names,
     ]
     jet_parser.[
         parse_generated_source,
+        parse_lexed_with_source,
+        parser_line_starts,
     ]
 }
 
@@ -151,6 +161,13 @@ sema_cli_entry_output_wrapper: fn(address: String) -> String {
 // every file's `#CLI` projections. The fragment lexes as generated code: its
 // `__` names are the compiler's.
 sema_cli_entry_expand: fn(program: ^Program) {
+    ^names: name_table_compilation()
+    sema_cli_entry_expand_into(^program, ^names)
+}
+
+// Like `sema_cli_entry_expand`, merging the generated fragment's spellings
+// into the compilation `NameTable` `names` (lex -> merge -> sweep -> parse).
+sema_cli_entry_expand_into: fn(program: ^Program, names: ^NameTable) {
     targets: sema_cli_entry_pending(program.tables, program.items)
     ^entries: sema_cli_entry_projections(program.tables, program.items)
     if targets.len() == 0 && entries.len() == 0 {
@@ -175,7 +192,12 @@ sema_cli_entry_expand: fn(program: ^Program) {
     if entries.len() == 0 && !later {
         return
     }
-    parsed: parse_generated_source("{SEMA_CLI_ENTRY_IMPORTS}\n{entries.join("\n")}".bytes())
+    source: "{SEMA_CLI_ENTRY_IMPORTS}\n{entries.join("\n")}".bytes()
+    ^lexed: lex_generated(source)
+    ^resolved: name_table_resolve(names, lexed.tables.names)
+    name_table_merge_resolved(^names, lexed.tables.names, ^resolved)
+    lexed_sweep_names(^lexed, resolved.remap)
+    parsed: parse_lexed_with_source(lexed.move(), source, parser_line_starts(source))
     if parsed.diagnostics.len() > 0 {
         return
     }

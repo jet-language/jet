@@ -3,8 +3,19 @@
 // Each output row is [event, raw_token_index, byte_position].
 use jet_foundation.[
     Diagnostic,
+    NAME_KW_FN,
+    NAME_MAIN,
+    NAME_SELF,
+    NAME_WELL_KNOWN_COUNT,
     Span,
+    ast_name_text,
     diagnostic_from_registry,
+    name_find,
+    name_index,
+    name_intern,
+    name_table_compilation,
+    name_table_merge_resolved,
+    name_table_resolve,
 ]
 
 // Facts hold four ints per token, so `index * 4 < facts.len()` is the bound
@@ -597,4 +608,68 @@ statement_starts: fn(tokens: [Token]) -> [Int] {
         }
     }
     starts
+}
+
+#Test("token_tables seeds the compilation well-known prefix so well-known tokens keep their ids") {
+    tables: token_tables()
+    assert_eq(name_find(tables.names, "main"), Val(NAME_MAIN))
+    assert_eq(name_find(tables.names, "self"), Val(NAME_SELF))
+    assert_eq(name_find(tables.names, "fn"), Val(NAME_KW_FN))
+    lexed: lex(`main: fn(self) { }`.bytes())
+    assert_eq(lexed.tokens[0].kind, TOKEN_IDENT)
+    assert_eq(lexed.tokens[0].decoded, NAME_MAIN)
+    assert_eq(lexed.tokens[2].kind, TOKEN_KW_FN)
+    assert_eq(lexed.tokens[2].decoded, NAME_KW_FN)
+    assert_eq(lexed.tokens[4].kind, TOKEN_SELF)
+    assert_eq(lexed.tokens[4].decoded, NAME_SELF)
+}
+
+#Test("lexer pre-interns touching dotted library marker paths without interning spaced dot arms") {
+    source: "#Server.Get\n#!Auth.Role.Admin\n#[Api.Route(path: \"/\"), !Audit.Log]\n#Through .Error\n"
+    lexed: lex(source.bytes())
+    assert_eq(name_find(lexed.tables.names, "Server.Get") != None, true)
+    assert_eq(name_find(lexed.tables.names, "Auth.Role") != None, true)
+    assert_eq(name_find(lexed.tables.names, "Auth.Role.Admin") != None, true)
+    assert_eq(name_find(lexed.tables.names, "Api.Route") != None, true)
+    assert_eq(name_find(lexed.tables.names, "Audit.Log") != None, true)
+    assert_eq(name_find(lexed.tables.names, "Through.Error"), None)
+}
+
+#Test("lexed_sweep_names remaps tokens, string parts and interpolations into the compilation NameTable") {
+    ^compilation: name_table_compilation()
+    _: name_intern(^compilation, "prior_a")
+    _: name_intern(^compilation, "prior_b")
+    ^lexed: lex(`hello: fn() -> String { "hi {world}" }`.bytes())
+    ^resolved: name_table_resolve(compilation, lexed.tables.names)
+    name_table_merge_resolved(^compilation, lexed.tables.names, ^resolved)
+    lexed_sweep_names(^lexed, resolved.remap)
+    hello_tok: lexed.tokens[0]
+    assert_eq(name_index(hello_tok.decoded) >= NAME_WELL_KNOWN_COUNT + 2, true)
+    assert_eq(ast_name_text(compilation, hello_tok.decoded), "hello")
+    assert_eq(token_decoded(lexed.tables, hello_tok), "hello")
+    assert_eq(token_text(lexed.tables, hello_tok), "hello")
+    assert_eq(token_find_name(lexed.tables, "hello"), Val(hello_tok.decoded))
+    assert_eq(lexed.tokens[2].decoded, NAME_KW_FN)
+    ^saw_world: false
+    ^saw_hi: false
+    loop tok in lexed.tokens {
+        if tok.kind == TOKEN_STRING && tok.literal >= 0 {
+            loop part in lexed.tables.literals[tok.literal].string_parts {
+                if part.kind == STRING_PART_TEXT && ast_name_text(compilation, part.text) == "hi " {
+                    assert_eq(token_name_text(lexed.tables, part.text), "hi ")
+                    saw_hi = true
+                }
+                if part.kind == STRING_PART_INTERPOLATION {
+                    loop nested in part.tokens {
+                        if nested.kind == TOKEN_IDENT && ast_name_text(compilation, nested.decoded) == "world" {
+                            assert_eq(token_decoded(lexed.tables, nested), "world")
+                            saw_world = true
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq(saw_hi, true)
+    assert_eq(saw_world, true)
 }

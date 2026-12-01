@@ -8,7 +8,10 @@ use jet_foundation.[
     NameTable,
     Span,
     name_empty,
-    name_table,
+    name_find,
+    name_index,
+    name_intern,
+    name_table_compilation,
     name_text,
 ]
 
@@ -77,6 +80,15 @@ TokenTables: struct {
     spellings: [Int],
     has_fences: Bool{false},
     has_paste: Bool{false},
+    // Set by `lexed_sweep_names`: `name_remap[local_id]` is the compilation
+    // `Name` id for each local spelling, `global_slots` maps `global_id ->
+    // local_id` in O(1) (`(global_id << 32) | (local_id + 1)`), and
+    // `global_next` is the next unused synthetic id if a late expansion
+    // (such as fence expansion) adds a new spelling after the sweep.
+    name_remap: [Name]{[Name]{}},
+    global_slots: [Int]{[Int]{}},
+    global_mask: Int{0},
+    global_next: Int{0},
 }
 
 Lexed: struct {
@@ -91,7 +103,132 @@ TOKEN_KIND_SLOTS: 115
 token_tables: fn() -> TokenTables {
     ^spellings: [Int]{}
     loop _ in 0..<TOKEN_KIND_SLOTS { spellings.push(-1) }
-    TokenTables{names: name_table(), literals: [TokenLiteral]{}, spellings: spellings.move()}
+    TokenTables{names: name_table_compilation(), literals: [TokenLiteral]{}, spellings: spellings.move()}
+}
+
+token_global_slot_insert: fn(slots: ^[Int], mask: Int, global_id: Int, local_id: Int) {
+    ^slot: Int{wrapping(I64{global_id} * I64{2654435761}) & I64{mask}}
+    loop {
+        entry: slots[slot]
+        if entry == 0 || (entry >> 32) == global_id {
+            slots[slot] = (global_id << 32) | (local_id + 1)
+            return
+        }
+        slot = (slot + 1) & mask
+    }
+}
+
+// Maps a swept compilation `Name` id back to its local id in `tables.names`
+// in O(1); returns `name` unchanged when `tables` has not been swept or when
+// `name` maps to itself (including id 0 and the well-known prefix).
+token_local_name: fn(tables: TokenTables, name: Name) -> Name {
+    if tables.global_mask == 0 { return Name{id: name.id} }
+    g: name_index(name)
+    if g < tables.name_remap.len() && tables.name_remap[g] == name { return Name{id: name.id} }
+    mask: tables.global_mask
+    ^slot: Int{wrapping(I64{g} * I64{2654435761}) & I64{mask}}
+    loop {
+        entry: tables.global_slots[slot]
+        if entry == 0 { return Name{id: name.id} }
+        if (entry >> 32) == g { return Name{id: U32{(entry & 0xffffffff) - 1}} }
+        slot = (slot + 1) & mask
+    }
+    Name{id: name.id}
+}
+
+// The spelling of `name` (swept or unswept) in `tables`.
+token_name_text: fn(tables: TokenTables, name: Name) -> String {
+    name_text(tables.names, token_local_name(tables, name))
+}
+
+// The `Name` id of `text` in `tables` (in the swept compilation id space when
+// `lexed_sweep_names` has run, otherwise local); never interns.
+token_find_name: fn(tables: TokenTables, text: String) -> Name? {
+    local: name_find(tables.names, text) ?? return None
+    if tables.name_remap.len() == 0 { return Val(local) }
+    Val(tables.name_remap[name_index(local)])
+}
+
+// Returns `text`'s existing `Name` id in `tables` without interning when
+// already present (well-known spellings, pre-interned marker paths); falls
+// back to interning into `tables.names` for late synthetic spellings (e.g.
+// fence expansions).
+token_intern_name: fn(tables: ^TokenTables, text: String) -> Name {
+    if token_find_name(tables, text) == .Val(existing) { return existing }
+    local: name_intern(^tables.names, text)
+    if tables.global_mask == 0 { return local }
+    local_id: name_index(local)
+    g: tables.global_next
+    tables.global_next += 1
+    loop tables.name_remap.len() <= local_id { tables.name_remap.push(name_empty()) }
+    tables.name_remap[local_id] = Name{id: U32{g}}
+    if {
+        tables.name_remap.len() * 2 > tables.global_mask -> {
+            new_cap: (tables.global_mask + 1) * 2
+            new_mask: new_cap - 1
+            ^new_slots: [Int]{}
+            new_slots.try_reserve(new_cap) !! ()
+            loop _ in 0..<new_cap { new_slots.push(0) }
+            loop lid in 0..<tables.name_remap.len() {
+                token_global_slot_insert(^new_slots, new_mask, name_index(tables.name_remap[lid]), lid)
+            }
+            tables.global_slots = new_slots.move()
+            tables.global_mask = new_mask
+        }
+        else -> token_global_slot_insert(^tables.global_slots, tables.global_mask, g, local_id)
+    }
+    Name{id: U32{g}}
+}
+
+lexer_sweep_tokens: fn(tokens: ^[Token], remap: [Name]) {
+    loop index in 0..<tokens.len() {
+        tokens[index].text = remap[name_index(tokens[index].text)]
+        tokens[index].decoded = remap[name_index(tokens[index].decoded)]
+    }
+}
+
+// Flat O(tokens + literals) sweep updating every `Name` id in `lexed`
+// (`token.text`, `token.decoded`, literal suffixes, typed-head decoded
+// spellings, string-part texts and nested interpolation tokens) through
+// `remap` into the compilation `NameTable` id space, and indexing the compact
+// reverse lookup on `lexed.tables` so readers keep zero-copy access.
+lexed_sweep_names: fn(lexed: ^Lexed, remap: [Name]) {
+    lexer_sweep_tokens(^lexed.tokens, remap)
+    loop row in 0..<lexed.tables.literals.len() {
+        lexed.tables.literals[row].suffix = remap[name_index(lexed.tables.literals[row].suffix)]
+        lexed.tables.literals[row].head_decoded = remap[name_index(lexed.tables.literals[row].head_decoded)]
+        loop part_index in 0..<lexed.tables.literals[row].string_parts.len() {
+            lexed.tables.literals[row].string_parts[part_index].text = remap[name_index(lexed.tables.literals[row].string_parts[part_index].text)]
+            lexer_sweep_tokens(^lexed.tables.literals[row].string_parts[part_index].tokens, remap)
+        }
+    }
+    loop kind in 0..<lexed.tables.spellings.len() {
+        cached: lexed.tables.spellings[kind]
+        if cached >= 0 && cached < remap.len() {
+            lexed.tables.spellings[kind] = name_index(remap[cached])
+        }
+    }
+    count: remap.len()
+    ^capacity: 4
+    loop capacity < count * 2 { capacity *= 2 }
+    mask: capacity - 1
+    ^slots: [Int]{}
+    slots.try_reserve(capacity) !! ()
+    loop _ in 0..<capacity { slots.push(0) }
+    ^local_to_global: [Name]{}
+    local_to_global.try_reserve(count) !! ()
+    ^max_global: 0
+    loop local_id in 0..<count {
+        global_name: remap[local_id]
+        g: name_index(global_name)
+        if g > max_global { max_global = g }
+        local_to_global.push(global_name)
+        token_global_slot_insert(^slots, mask, g, local_id)
+    }
+    lexed.tables.name_remap = local_to_global.move()
+    lexed.tables.global_slots = slots.move()
+    lexed.tables.global_mask = mask
+    lexed.tables.global_next = max_global + 1
 }
 
 // A token with no spelling and no literal facts.
@@ -114,11 +251,11 @@ token_is_authored_semicolon: fn(token: Token) -> Bool {
 }
 
 token_text: fn(tables: TokenTables, token: Token) -> String {
-    name_text(tables.names, token.text)
+    token_name_text(tables, token.text)
 }
 
 token_decoded: fn(tables: TokenTables, token: Token) -> String {
-    name_text(tables.names, token.decoded)
+    token_name_text(tables, token.decoded)
 }
 
 token_integer: fn(tables: TokenTables, token: Token) -> Int? {
@@ -133,7 +270,7 @@ token_decimal: fn(tables: TokenTables, token: Token) -> Float? {
 
 token_suffix: fn(tables: TokenTables, token: Token) -> String {
     if token.literal < 0 { return "" }
-    name_text(tables.names, tables.literals[token.literal].suffix)
+    token_name_text(tables, tables.literals[token.literal].suffix)
 }
 
 token_interpolations: fn(tables: TokenTables, token: Token) -> Int {

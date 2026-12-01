@@ -1,5 +1,6 @@
-// Parallel parsing: the waves, claims, and streams that parse a load's
-// units across compiler threads.
+// Parallel parsing: the waves, claims, and streams that lex, merge spellings
+// deterministically into the compilation NameTable, sweep tokens, and parse a
+// load's units across compiler threads.
 use jet_foundation.[
     CompilerThreads,
     NameTable,
@@ -10,41 +11,25 @@ use jet_foundation.[
     compiler_threads_slot_taken,
     compiler_threads_heaviest_first,
     compiler_threads_single,
-    name_table,
-    name_pool_fold,
+    name_table_compilation,
 ]
 
-// One parse thread's jobs, held last-first; parsed and returned first-first.
-// `threads` is the budget each unit's parse may split across: a wave's
-// single part gets the compiler threads; a claimed unit (a wave of several
-// threads) parses on its own thread, so no spawned thread spawns. The units
-// take their spellings' Strings from the pool `shared` and `own`
-// (name_pool_adopt).
-jet_driver_parse_part: fn(jobs: [JetDriverParseJob], threads: CompilerThreads, shared: NameTable, own: ^NameTable) -> [JetDriverParsedUnit] Err! {
-    ^results: [JetDriverParsedUnit]{}
-    ^index: jobs.len()
-    loop index > 0 {
-        index -= 1
-        results.push(jet_driver_parse_unit(jobs[index], threads, shared, ^own)!)
-    }
-    results
+// One unit queued into wave step 1 (parallel lex + resolve).
+JetDriverLexStageJob: struct {
+    position: Int,
+    job: JetDriverParseJob,
 }
 
-// What every parse thread reads: the wave's jobs in `pending` order, the
-// claim order, heaviest first, so the largest files start first and the
-// small ones fill the threads' tails, and the load's spellings from the
-// waves before (the pool's `shared`, name_pool_adopt), which the wave takes
-// back after the join.
-JetDriverParseInputs: struct {
-    jobs: [JetDriverParseJob],
-    order: [Int],
-    spellings: NameTable,
+// One claimed unit's lex output, at its position in the wave.
+JetDriverLexClaimed: struct {
+    position: Int,
+    unit: JetDriverLexedUnit,
 }
 
-// The next unclaimed rank, taken with one atomic add; every thread reads the
-// queue in place.
-JetDriverParseQueue: struct {
-    next: Atomic<Int>,
+// One unit queued into wave step 3 (parallel sweep + parse).
+JetDriverParseStageJob: struct {
+    position: Int,
+    unit: JetDriverLexedUnit,
 }
 
 // One claimed job's parse, at its position in the wave.
@@ -53,44 +38,64 @@ JetDriverParseClaimed: struct {
     unit: JetDriverParsedUnit,
 }
 
-// What one parse thread returns: its claimed parses and the spellings it
-// met first (its pool's `own`, name_pool_adopt).
-JetDriverParseThread: struct {
-    claimed: [JetDriverParseClaimed],
-    spellings: NameTable,
+// Runs claiming lex threads `from..<workers`, one task each, reading the frozen
+// compilation `NameTable` `names` with zero copy, and places each lexed unit
+// into its position's slot of `placed`.
+jet_driver_lex_claimers: fn(claims: Receiver<JetDriverLexStageJob>, names: NameTable, from: Int, workers: Int, placed: ^[Int:JetDriverLexedUnit]) Err! {
+    if from >= workers {
+        return
+    }
+    task.group lex_threads {
+        head: task jet_driver_lex_claimed(claims, names)!
+        jet_driver_lex_claimers(claims, names, from + 1, workers, ^placed)!
+        ^claimed: compiler_threads_joined(head)
+        loop claimed.len() > 0 {
+            done: claimed.pop() ?? break
+            position: done.position
+            placed[position] = done.unit.move()
+        }
+    }
 }
 
-// Runs claiming threads `from..<workers`, one task each, moves every unit a
-// thread parsed into its position's slot of `placed` and adds the spellings
-// each thread met first to `spellings`.
-jet_driver_parse_claimers: fn(inputs: JetDriverParseInputs, queue: JetDriverParseQueue, from: Int, workers: Int, placed: ^[JetDriverParsedUnit?], spellings: ^[NameTable]) Err! {
+// One thread: lexes and resolves each job it claims until the channel closes.
+jet_driver_lex_claimed: fn(claims: Receiver<JetDriverLexStageJob>, names: NameTable) -> [JetDriverLexClaimed] Err! {
+    ^claimed: [JetDriverLexClaimed]{}
+    loop {
+        next: claims.receive() !! break
+        lexed: jet_driver_lex_unit(next.job.move(), compiler_threads_single(), names, do_resolve: true)!
+        claimed.push(JetDriverLexClaimed{position: next.position, unit: lexed.move()})
+    }
+    claimed
+}
+
+// Runs claiming parse threads `from..<workers`, one task each, sweeping and
+// parsing each merged unit and placing the parsed result into `placed`.
+jet_driver_parse_claimers: fn(claims: Receiver<JetDriverParseStageJob>, from: Int, workers: Int, placed: ^[JetDriverParsedUnit?]) Err! {
     if from >= workers {
         return
     }
     task.group parse_threads {
-        head: task jet_driver_parse_claimed(inputs, queue)!
-        jet_driver_parse_claimers(inputs, queue, from + 1, workers, ^placed, ^spellings)!
-        ^thread: compiler_threads_joined(head)
-        loop thread.claimed.len() > 0 {
-            done: thread.claimed.pop() ?? break
+        head: task jet_driver_parse_claimed(claims)!
+        jet_driver_parse_claimers(claims, from + 1, workers, ^placed)!
+        ^claimed: compiler_threads_joined(head)
+        loop claimed.len() > 0 {
+            done: claimed.pop() ?? break
             position: done.position
             placed[position] = Val(done.unit.move())
         }
-        spellings.push(thread.spellings.move())
     }
 }
 
-// One thread: parses the jobs it claims until none is left.
-jet_driver_parse_claimed: fn(inputs: JetDriverParseInputs, queue: JetDriverParseQueue) -> JetDriverParseThread Err! {
+// One thread: sweeps and parses each merged unit it claims until the channel
+// closes.
+jet_driver_parse_claimed: fn(claims: Receiver<JetDriverParseStageJob>) -> [JetDriverParseClaimed] Err! {
     ^claimed: [JetDriverParseClaimed]{}
-    ^own: name_table()
     loop {
-        rank: queue.next.add(1)
-        if rank >= inputs.order.len() { break }
-        position: inputs.order[rank]
-        claimed.push(JetDriverParseClaimed{position: position, unit: jet_driver_parse_unit(inputs.jobs[position], compiler_threads_single(), inputs.spellings, ^own)!})
+        next: claims.receive() !! break
+        parsed: jet_driver_finish_lexed(next.unit.move(), compiler_threads_single())!
+        claimed.push(JetDriverParseClaimed{position: next.position, unit: parsed.move()})
     }
-    JetDriverParseThread{claimed: claimed.move(), spellings: own.move()}
+    claimed
 }
 
 // A parse thread is admitted for at least this much source, so a small
@@ -101,24 +106,23 @@ JET_DRIVER_PARSE_MIN_BYTES_PER_THREAD: 262144
 // parse (tokens, line starts, and parser state beside the retained program).
 JET_DRIVER_PARSE_SCRATCH_PER_BYTE: 64
 
-// A parse wave's units, in `pending` order, last-first, and the load's
-// spellings (name_pool_adopt) with the ones the wave met first added.
+// A parse wave's units, in `pending` order, last-first, and the compilation
+// `NameTable` with the wave's new spellings merged in `pending` order.
 JetDriverParseWave: struct {
     units: [JetDriverParsedUnit],
-    spellings: NameTable,
+    names: NameTable,
 }
 
 // Parses `pending[first..]` at once on the admitted threads; the results come
 // back in `pending` order, last-first, so the caller pops them in order.
-// Parsing reads nothing but each unit's own text, so a wave gives the same
-// programs and diagnostics as parsing each unit alone (the load's own parses
-// stream instead: JetDriverParseStream).
+// 1. Parallel lex + `name_table_resolve` against frozen `compilation_names`.
+// 2. Deterministic serial `name_table_merge_resolved` in `pending` order.
+// 3. Parallel `lexed_sweep_names` + parse.
 // `runtime_entry` is the source-unit index of an exact runtime entry, or -1;
 // `prelude_entry` is the index of a `jet check --prelude` entry, or -1.
 // `interface` is what the load has read of the host's Core interface
-// (jet_driver_parse_job). `spellings` holds the load's spellings so far:
-// the wave's units take their Strings from it.
-jet_driver_parse_wave: fn(request: JetDriverCompileRequest, source_units: [JetDriverSourceUnit], pending: [Int], first: Int, runtime_entry: Int, prelude_entry: Int, interface: ^JetDriverCoreInterfaceIndex, spellings: ^^NameTable) -> JetDriverParseWave Err! {
+// (jet_driver_parse_job).
+jet_driver_parse_wave: fn(request: JetDriverCompileRequest, source_units: [JetDriverSourceUnit], pending: [Int], first: Int, runtime_entry: Int, prelude_entry: Int, interface: ^JetDriverCoreInterfaceIndex, compilation_names: ^^NameTable) -> JetDriverParseWave Err! {
     ^jobs: [JetDriverParseJob]{}
     ^weights: [Int]{}
     ^total: 0
@@ -137,33 +141,63 @@ jet_driver_parse_wave: fn(request: JetDriverCompileRequest, source_units: [JetDr
     }
     workers: compiler_threads_admit(request.compiler_threads, jobs.len(), total, JET_DRIVER_PARSE_MIN_BYTES_PER_THREAD, largest * JET_DRIVER_PARSE_SCRATCH_PER_BYTE, 0)
     ^results: [JetDriverParsedUnit]{}
-    ^pooled: spellings.move()
-    if workers <= 1 {
-        // One part: it parses on this thread, and each unit may split its own
-        // parse across the compiler threads.
-        jobs.reverse()
-        ^own: name_table()
-        results = jet_driver_parse_part(jobs, request.compiler_threads, pooled, ^own)!
-        results.reverse()
-        name_pool_fold(^pooled, own)
-    } else {
-        // Claimed heaviest first: a static byte partition left most threads
-        // idle while the ones holding the largest files finished.
-        count: jobs.len()
-        inputs: JetDriverParseInputs{jobs: jobs.move(), order: compiler_threads_heaviest_first(weights), spellings: pooled.move()}
-        queue: JetDriverParseQueue{next: 0}
-        ^placed: [JetDriverParsedUnit?]{}
-        loop _ in 0..<count { placed.push(None) }
-        ^met: [NameTable]{}
-        jet_driver_parse_claimers(inputs, queue, 0, workers, ^placed, ^met)!
-        loop placed.len() > 0 {
-            slot: placed.pop() ?? break
-            unit: compiler_threads_slot_taken(slot)
-            results.push(unit)
+    ^names: compilation_names.move()
+    if {
+        workers <= 1 -> {
+            // One part: lex -> merge -> sweep -> parse in `pending` order, and
+            // each unit may split its own lex/parse across the compiler threads.
+            jobs.reverse()
+            loop jobs.len() > 0 {
+                job: jobs.pop() ?? break
+                ^lexed: jet_driver_lex_unit(job.move(), request.compiler_threads, names, do_resolve: true)!
+                jet_driver_merge_lexed(^names, ^lexed)
+                results.push(jet_driver_finish_lexed(lexed.move(), request.compiler_threads)!)
+            }
+            results.reverse()
         }
-        // The load's spellings, back from the inputs after the join.
-        pooled = inputs.spellings.move()
-        loop own in met { name_pool_fold(^pooled, own) }
+        else -> {
+            count: jobs.len()
+            order: compiler_threads_heaviest_first(weights)
+            ^job_slots: [Int:JetDriverParseJob]{}
+            jobs.reverse()
+            ^slot_index: 0
+            loop jobs.len() > 0 {
+                job: jobs.pop() ?? break
+                job_slots[slot_index] = job.move()
+                slot_index += 1
+            }
+            // Step 1: parallel lex + read-only resolve against frozen `names`.
+            { sender: lex_tx, receiver: lex_rx }: channel<JetDriverLexStageJob>()
+            loop position in order {
+                job: job_slots.remove(position) ?? skip
+                lex_tx.send(JetDriverLexStageJob{position: position, job: job.move()}) !! compiler_threads_failed(TaskFailure.Canceled)
+            }
+            lex_tx.close()
+            ^lex_placed: [Int:JetDriverLexedUnit]{}
+            jet_driver_lex_claimers(lex_rx, names, 0, workers, ^lex_placed)!
+            // Step 2: deterministic serial merge in `pending` order `0..<count`.
+            ^merged_slots: [Int:JetDriverLexedUnit]{}
+            loop position in 0..<count {
+                ^unit: lex_placed.remove(position) ?? skip
+                jet_driver_merge_lexed(^names, ^unit)
+                merged_slots[position] = unit.move()
+            }
+            // Step 3 & 4: parallel token sweep + parse, claimed heaviest first.
+            { sender: parse_tx, receiver: parse_rx }: channel<JetDriverParseStageJob>()
+            loop position in order {
+                unit: merged_slots.remove(position) ?? skip
+                parse_tx.send(JetDriverParseStageJob{position: position, unit: unit.move()}) !! compiler_threads_failed(TaskFailure.Canceled)
+            }
+            parse_tx.close()
+            ^placed: [JetDriverParsedUnit?]{}
+            loop _ in 0..<count { placed.push(None) }
+            jet_driver_parse_claimers(parse_rx, 0, workers, ^placed)!
+            loop placed.len() > 0 {
+                slot: placed.pop() ?? break
+                unit: compiler_threads_slot_taken(slot)
+                results.push(unit)
+            }
+        }
     }
     // One input-volume delta per completed wave, summed by the trace reader.
     if request.trace_sink == .Val(_) {
@@ -173,7 +207,7 @@ jet_driver_parse_wave: fn(request: JetDriverCompileRequest, source_units: [JetDr
         }
         jet_driver_parse_volume_emit(request, volume)
     }
-    JetDriverParseWave{units: results.move(), spellings: pooled.move()}
+    JetDriverParseWave{units: results.move(), names: names.move()}
 }
 
 // What the parse counters count of the units a load parses, summed by the
@@ -264,37 +298,42 @@ jet_driver_parse_volume_emit: fn(request: JetDriverCompileRequest, volume: JetDr
     }
 }
 
-// One unit the load streams to its parse threads: the job of the unit at
-// `position` of `pending`.
+// One work item the load streams to its worker threads: either a lex job
+// (`is_parse == false`, `job` populated) or a merged unit ready for sweep +
+// parse (`is_parse == true`, `lexed` populated).
 JetDriverParseStreamJob: struct {
     position: Int,
-    job: JetDriverParseJob,
+    is_parse: Bool{false},
+    job: JetDriverParseJob?{None},
+    lexed: JetDriverLexedUnit?{None},
 }
 
-// A parse thread's answer: the unit at `position` of `pending`, parsed, or
-// the failure that stopped the thread (no unit, position -1).
+// A worker thread's answer: a lexed unit (`is_parse == false`, `lexed`
+// populated), a parsed unit (`is_parse == true`, `unit` populated), or the
+// failure that stopped the thread (position -1).
 JetDriverParseStreamed: struct {
     position: Int,
+    is_parse: Bool{false},
+    lexed: JetDriverLexedUnit?{None},
     unit: JetDriverParsedUnit?{None},
     failure: TaskFailure?{None},
 }
 
-// The load's parse stream (jet_driver_load_walk). Each turn of the load hands
-// the units queued since the last, `pending[sent..]`, to the parse
-// (jet_driver_parse_stream_send) and takes the next unit's parse in `pending`
-// order (jet_driver_parse_stream_take): a unit's imports parse while the load
-// walks the units before it, and the load walks each unit once its own parse
-// is in, not once a whole wave's is. The walk is the one a wave-at-a-time
-// load makes, in the same order, so the load's result does not depend on
-// which thread parsed what or when. `threads` parse threads run;
-// `outstanding` units are sent to them and not back; `arrived` holds the
-// parses back before their unit's turn; `local` holds the jobs of the
-// batches that parse on the load's thread, each at its unit's turn. `loads`
-// and `volume` feed the parse counters (tracing only).
+// The load's parse stream (jet_driver_load_walk). Each turn hands newly
+// queued units `pending[sent..]` to the worker pool for parallel lexing; as
+// lexed units return, the load thread merges their spellings into the
+// compilation `NameTable` strictly in `pending` order (`next_merge`), never
+// waiting for earlier units' parses, and dispatches merged units back to the
+// pool for parallel sweep + parse. `threads` worker threads run; `outstanding`
+// worker jobs (lex or parse) are in flight; `lex_arrived` holds lexed units
+// waiting for earlier lexes to merge; `arrived` holds parsed units waiting for
+// their turn; `local` holds jobs of batches that run on the load thread.
 JetDriverParseStream: struct {
     sent: Int,
+    next_merge: Int,
     threads: Int,
     outstanding: Int,
+    lex_arrived: [Int:JetDriverLexedUnit],
     arrived: [Int:JetDriverParsedUnit],
     local: [Int:JetDriverParseJob],
     loads: [Int:JetDriverParseLoad],
@@ -302,21 +341,14 @@ JetDriverParseStream: struct {
 }
 
 jet_driver_parse_stream: fn() -> JetDriverParseStream {
-    JetDriverParseStream{sent: 0, threads: 0, outstanding: 0, arrived: [Int:JetDriverParsedUnit]{}, local: [Int:JetDriverParseJob]{}, loads: [Int:JetDriverParseLoad]{}, volume: jet_driver_parse_volume()}
+    JetDriverParseStream{sent: 0, next_merge: 0, threads: 0, outstanding: 0, lex_arrived: [Int:JetDriverLexedUnit]{}, arrived: [Int:JetDriverParsedUnit]{}, local: [Int:JetDriverParseJob]{}, loads: [Int:JetDriverParseLoad]{}, volume: jet_driver_parse_volume()}
 }
 
 // Hands the units queued since the last turn, `pending[stream.sent..]`, to
-// the parse. A batch the compiler threads admit one thread for, while no unit
-// sent before is still out, stays on the load's thread: each of its units
-// parses at its turn and may split across the compiler threads, as a wave of
-// one unit did. Any other batch goes to the parse threads in `pending` order,
-// the order the load takes them in, so the load starts on the batch's first
-// unit as soon as it parses rather than after the batch's heaviest ones; it
-// starts the threads the batch admits beside the load's own thread
-// (compiler_threads_beside: the load walks the units while they parse)
-// beyond those already running (jet_driver_parse_stream_thread), in the
-// load's `group`. `runtime_entry` and `prelude_entry` are as for
-// jet_driver_parse_wave.
+// the stream. A small batch while no worker job is out stays on the load
+// thread so each unit may split its own lex/parse across the compiler threads;
+// any other batch goes to the worker pool for parallel lexing in `pending`
+// order.
 jet_driver_parse_stream_send: fn(
     group: Group,
     stream: ^JetDriverParseStream,
@@ -367,19 +399,19 @@ jet_driver_parse_stream_send: fn(
     // when the load is canceled.
     loop index in 0..<count {
         job: batch.remove(index) ?? skip
-        jobs.send(JetDriverParseStreamJob{position: first + index, job: job.move()}) !! compiler_threads_failed(TaskFailure.Canceled)
+        jobs.send(JetDriverParseStreamJob{position: first + index, is_parse: false, job: Val(job.move())}) !! compiler_threads_failed(TaskFailure.Canceled)
         stream.outstanding += 1
     }
 }
 
-// Starts `count` more parse threads of the load in its `group`.
+// Starts `count` more worker threads of the load in its `group`.
 jet_driver_parse_stream_spawn: fn(group: Group, count: Int, claims: Receiver<JetDriverParseStreamJob>, done: Sender<JetDriverParseStreamed>) Err! {
     loop _ in 0..<count { task jet_driver_parse_stream_thread(claims.copy(), done.copy())! }
 }
 
-// One parse thread of the load. Its parses run on a task of its own
-// (jet_driver_parse_stream_parse), so a parse that stops the thread reaches
-// the load as an answer, and the load does not wait for that unit forever.
+// One worker thread of the load. Its work runs on a task of its own
+// (jet_driver_parse_stream_parse), so a failure reaches the load as an answer,
+// and the load does not wait forever.
 jet_driver_parse_stream_thread: fn(claims: ^^Receiver<JetDriverParseStreamJob>, done: ^^Sender<JetDriverParseStreamed>) Err! {
     task.group jet_driver_parse_stream_guard {
         parses: task jet_driver_parse_stream_parse(claims.move(), done.copy())!
@@ -388,15 +420,24 @@ jet_driver_parse_stream_thread: fn(claims: ^^Receiver<JetDriverParseStreamJob>, 
     }
 }
 
-// Parses each unit it takes from `claims`, on one thread, until the load
-// closes the stream, and sends each back on `done`. The units' spellings'
-// Strings come from a pool of this thread's own (name_pool_adopt).
+// Worker loop: lexes raw jobs (step 1) and sweeps+parses merged jobs (steps
+// 3-4) until the load closes the stream.
 jet_driver_parse_stream_parse: fn(claims: ^^Receiver<JetDriverParseStreamJob>, done: ^^Sender<JetDriverParseStreamed>) Err! {
-    shared: name_table()
-    ^own: name_table()
+    seed_names: name_table_compilation()
     loop {
         claimed: claims.receive() !! break
-        jet_driver_parse_stream_answer(done, JetDriverParseStreamed{position: claimed.position, unit: Val(jet_driver_parse_unit(claimed.job, compiler_threads_single(), shared, ^own)!)}) !! break
+        if {
+            !claimed.is_parse -> {
+                job: claimed.job.move() ?? skip
+                lexed: jet_driver_lex_unit(job.move(), compiler_threads_single(), seed_names, do_resolve: false)!
+                jet_driver_parse_stream_answer(done, JetDriverParseStreamed{position: claimed.position, is_parse: false, lexed: Val(lexed.move())}) !! break
+            }
+            else -> {
+                lexed: claimed.lexed.move() ?? skip
+                parsed: jet_driver_finish_lexed(lexed.move(), compiler_threads_single())!
+                jet_driver_parse_stream_answer(done, JetDriverParseStreamed{position: claimed.position, is_parse: true, unit: Val(parsed.move())}) !! break
+            }
+        }
     }
 }
 
@@ -405,14 +446,34 @@ jet_driver_parse_stream_answer: fn(done: Sender<JetDriverParseStreamed>, streame
     done.send(streamed)!
 }
 
+// Merges every arrived lexed unit starting at `stream.next_merge` in
+// deterministic `pending` order into `compilation_names`. Any merged unit
+// other than `target_position` is immediately dispatched to the worker pool
+// for sweep + parse; `target_position` is returned directly so the load thread
+// can finish it without an extra channel round-trip.
+jet_driver_parse_stream_flush_merges: fn(stream: ^JetDriverParseStream, jobs: Sender<JetDriverParseStreamJob>, compilation_names: ^NameTable, target_position: Int) -> JetDriverLexedUnit? {
+    ^target: JetDriverLexedUnit?{None}
+    loop {
+        pos: stream.next_merge
+        arrived: stream.lex_arrived.remove(pos) ?? break
+        ^lexed: arrived
+        jet_driver_merge_lexed(^compilation_names, ^lexed)
+        stream.next_merge += 1
+        if {
+            pos == target_position -> target = Val(lexed.move())
+            else -> {
+                jobs.send(JetDriverParseStreamJob{position: pos, is_parse: true, lexed: Val(lexed.move())}) !! compiler_threads_failed(TaskFailure.Canceled)
+                stream.outstanding += 1
+            }
+        }
+    }
+    target
+}
+
 // The parse of `unit`, at `position` of the `queued` units of `pending`, at
-// its turn: parsed here when its batch stayed on the load's thread (on one
-// thread while units sent to the parse threads are out), else the parse a
-// parse thread sent back, waited for while it is not back. Units the parse
-// threads send back first wait in `stream.arrived` for their turn. The parse
-// here or the wait is the load's `parse` span. `spellings` is the load's pool
-// (name_pool_adopt) for the parses here.
-jet_driver_parse_stream_take: fn(stream: ^JetDriverParseStream, finished: Receiver<JetDriverParseStreamed>, request: JetDriverCompileRequest, unit: JetDriverSourceUnit, position: Int, queued: Int, spellings: ^NameTable) -> JetDriverParsedUnit Err! {
+// its turn. Every unit's spellings merge into `compilation_names` strictly in
+// `pending` order (`0, 1, 2, ...`).
+jet_driver_parse_stream_take: fn(stream: ^JetDriverParseStream, jobs: Sender<JetDriverParseStreamJob>, finished: Receiver<JetDriverParseStreamed>, request: JetDriverCompileRequest, unit: JetDriverSourceUnit, position: Int, queued: Int, compilation_names: ^NameTable) -> JetDriverParsedUnit Err! {
     ^parsed: stream.arrived.remove(position)
     waited: parsed == None
     if waited {
@@ -421,12 +482,16 @@ jet_driver_parse_stream_take: fn(stream: ^JetDriverParseStream, finished: Receiv
         }
         local: stream.local.remove(position)
         if local == .Val(job) {
-            ^own: name_table()
-            parsed = Val(jet_driver_parse_unit(job, if stream.outstanding > 0 { compiler_threads_single() } else { request.compiler_threads }, spellings, ^own)!)
-            name_pool_fold(^spellings, own)
+            ^lexed: jet_driver_lex_unit(job.move(), if stream.outstanding > 0 { compiler_threads_single() } else { request.compiler_threads }, compilation_names, do_resolve: true)!
+            jet_driver_merge_lexed(^compilation_names, ^lexed)
+            stream.next_merge += 1
+            // Flush any worker lexes that were waiting behind this local unit
+            // so workers begin parsing them while this local unit parses.
+            ^_: jet_driver_parse_stream_flush_merges(^stream, jobs, ^compilation_names, -1)
+            parsed = Val(jet_driver_finish_lexed(lexed.move(), if stream.outstanding > 0 { compiler_threads_single() } else { request.compiler_threads })!)
         }
     }
-    taken: parsed.move() ?? jet_driver_parse_stream_receive(^stream, finished, position)
+    taken: parsed.move() ?? jet_driver_parse_stream_receive(^stream, jobs, finished, request, position, ^compilation_names)!
     if request.trace_sink == .Val(sink) {
         if waited { sink.end("parse", taken.parsed.program.items.len()) }
         load: stream.loads.remove(position) ?? JetDriverParseLoad{user: false, core_bytes: -1}
@@ -435,15 +500,25 @@ jet_driver_parse_stream_take: fn(stream: ^JetDriverParseStream, finished: Receiv
     taken
 }
 
-// The parse of the unit at `position`, received from the parse threads. The
-// units they send back first wait in `stream.arrived` for their turn. The load
-// holds a sender of `finished` itself, so a receive ends without an answer
-// only when the load is canceled.
-jet_driver_parse_stream_receive: fn(stream: ^JetDriverParseStream, finished: Receiver<JetDriverParseStreamed>, position: Int) -> JetDriverParsedUnit {
+// Receives worker answers until the unit at `position` is parsed, merging
+// arriving lexes in deterministic `pending` order and dispatching them for
+// parallel sweep + parse as soon as their earlier lexes have merged.
+jet_driver_parse_stream_receive: fn(stream: ^JetDriverParseStream, jobs: Sender<JetDriverParseStreamJob>, finished: Receiver<JetDriverParseStreamed>, request: JetDriverCompileRequest, position: Int, compilation_names: ^NameTable) -> JetDriverParsedUnit Err! {
+    if jet_driver_parse_stream_flush_merges(^stream, jobs, ^compilation_names, position) == .Val(ready_lexed) {
+        return jet_driver_finish_lexed(ready_lexed.move(), if stream.outstanding > 0 { compiler_threads_single() } else { request.compiler_threads })!
+    }
     loop {
         streamed: finished.receive() !! compiler_threads_failed(TaskFailure.Canceled)
         if streamed.failure == .Val(failure) { compiler_threads_failed(failure) }
         stream.outstanding -= 1
+        if !streamed.is_parse {
+            lexed: streamed.lexed.move() ?? skip
+            stream.lex_arrived[streamed.position] = lexed.move()
+            if jet_driver_parse_stream_flush_merges(^stream, jobs, ^compilation_names, position) == .Val(ready_lexed) {
+                return jet_driver_finish_lexed(ready_lexed.move(), if stream.outstanding > 0 { compiler_threads_single() } else { request.compiler_threads })!
+            }
+            skip
+        }
         unit: streamed.unit.move() ?? skip
         if streamed.position == position { return unit }
         stream.arrived[streamed.position] = unit

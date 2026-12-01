@@ -25,6 +25,7 @@ use {
         source_file_id,
         name_column_get,
         name_table,
+        name_table_compilation,
         ModuleTable,
         module_intern,
         module_none,
@@ -33,6 +34,7 @@ use {
     jet_sema.[
         SemaRegistrationImportEdge,
         SemaSourceOrigin,
+        sema_cli_entry_expand_into,
         sema_eval_entry_show,
         sema_script_entry,
         sema_unknown_module_alias,
@@ -243,13 +245,14 @@ jet_driver_load_reach: fn(request: JetDriverCompileRequest, use_driven: Bool) ->
     // Core interface, read once a Core unit asks, only when reach is on.
     ^lazy_modules: [JetDriverCoreLazyModule]{}
     ^interface: jet_driver_core_interface_index(reach.enabled)
+    ^compilation_names: name_table_compilation()
     ^spells_program: false
     // The load's parse stream (JetDriverParseStream): the units go to the
-    // parse threads on `jobs`, and their parses come back on `finished`.
+    // worker threads on `jobs`, and their lex/parse results come back on `finished`.
     { sender: jobs, receiver: claims }: channel<JetDriverParseStreamJob>()
     { sender: done, receiver: finished }: channel<JetDriverParseStreamed>()
     task.group load_parse_threads {
-        spells_program = jet_driver_load_walk(load_parse_threads, jobs, claims, done, finished, request, catalog.packages, source_index_result, entry_index, co_entry_indices, entry_module, root_policies, ^table, ^diagnostics, ^failed_stage, ^source_units, ^pending, ^queued, ^modules, ^namespace_expanded, ^resolved_imports, ^declared_modules, ^module_edges, ^generated_records, ^bare_modules, ^unit_receivers, ^reach, ^held_modules, ^lazy_modules, ^interface)!
+        spells_program = jet_driver_load_walk(load_parse_threads, jobs, claims, done, finished, request, catalog.packages, source_index_result, entry_index, co_entry_indices, entry_module, root_policies, ^table, ^compilation_names, ^diagnostics, ^failed_stage, ^source_units, ^pending, ^queued, ^modules, ^namespace_expanded, ^resolved_imports, ^declared_modules, ^module_edges, ^generated_records, ^bare_modules, ^unit_receivers, ^reach, ^held_modules, ^lazy_modules, ^interface)!
         // Every unit is in: the parse threads stop.
         jobs.close()
     }
@@ -362,6 +365,7 @@ jet_driver_load_reach: fn(request: JetDriverCompileRequest, use_driven: Bool) ->
         co_roots: co_roots,
         deferred_entries: catalog.deferred_entries,
         module_table: table,
+        compilation_names: compilation_names.move(),
         modules: modules,
         imports: resolved_imports,
         source_files: provenance.files,
@@ -454,6 +458,7 @@ jet_driver_load_walk: fn(
     entry_module: String,
     root_policies: [[PolicyDeclaration]],
     table: ^ModuleTable,
+    compilation_names: ^NameTable,
     diagnostics: ^[Diagnostic],
     failed_stage: ^JetDriverStage?,
     source_units: ^[JetDriverSourceUnit],
@@ -478,9 +483,6 @@ jet_driver_load_walk: fn(
     // (JetDriverLoadResult.spells_program).
     ^spells_program: false
     ^stream: jet_driver_parse_stream()
-    // The spellings of the units parsed on this thread (name_pool_adopt),
-    // whose Strings the later ones share.
-    ^spellings: name_table()
     loop {
         if pending_index == pending.len() {
             // Every queued unit is loaded: when a module carries a Module
@@ -548,11 +550,11 @@ jet_driver_load_walk: fn(
             if !followed { break }
             skip
         }
-        // The units queued since the last turn start parsing, and this unit's
-        // parse comes in.
+        // The units queued since the last turn start lexing, and this unit's
+        // merged and swept parse comes in.
         jet_driver_parse_stream_send(group, ^stream, jobs, claims, done, request, source_units, pending, if entry_module != "" { entry_index ?? 0 } else { -1 }, if request.prelude_entry { entry_index ?? 0 } else { -1 }, ^interface)!
         source_unit_index: pending[pending_index]
-        parsed_unit: jet_driver_parse_stream_take(^stream, finished, request, source_units[source_unit_index], pending_index, pending.len(), ^spellings)!
+        parsed_unit: jet_driver_parse_stream_take(^stream, jobs, finished, request, source_units[source_unit_index], pending_index, pending.len(), ^compilation_names)!
         pending_index += 1
         // copy: `unit` must stay readable while loading a Core import appends to `source_units`. A
         // view into the list would dangle when the list grows, so the unit row and this snapshot
@@ -600,6 +602,12 @@ jet_driver_load_walk: fn(
             }
         }
         ^parse_result: parsed_unit.parsed.move()
+        // A typed `run: fn(args: T)` or typed Output entry gets its generated
+        // argv entry on the load thread after the unit's merge.
+        is_prelude_entry: request.prelude_entry && source_unit_index == (entry_index ?? -1)
+        if !embedded && !is_runtime_entry && !is_prelude_entry && !jet_driver_has_errors(parse_result.diagnostics) {
+            sema_cli_entry_expand_into(^parse_result.program, ^compilation_names)
+        }
         // Runtime member imports consult shared rows only on the load thread.
         if importer_core {
             jet_driver_core_runtime_member_imports(^parse_result.program, request.core_sources)

@@ -42,7 +42,6 @@ use {
         name_intern_bytes,
         name_start,
         name_table_sized,
-        name_text,
         sema_casing_marker_qualifier,
         target_os_gates,
         target_os_named,
@@ -124,6 +123,9 @@ use {
         lex_generated,
         lex_with_dsl_overrides,
         token_decoded,
+        token_find_name,
+        token_local_name,
+        token_name_text,
         token_tables,
     ]
 }
@@ -661,7 +663,7 @@ parser_chunk_file_rules: fn(tables: TokenTables) -> [Int] {
     ^file_rules: [Int]{}
     file_rule_names: [String]{MARKER_NO_PRELUDE, MARKER_HTML, MARKER_TARGET}
     loop rule in file_rule_names {
-        if name_find(tables.names, rule) == .Val(name) { file_rules.push(name_index(name)) }
+        if token_find_name(tables, rule) == .Val(name) { file_rules.push(name_index(name)) }
     }
     file_rules
 }
@@ -777,13 +779,14 @@ parser_group_run_bounds: fn(runs: [Int], workers: Int) -> [Int] {
     bounds
 }
 
-// Remaps one `Name` from `old_names` into a compact chunk-local `new_names`
-// table, caching each seen old id in `name_map`.
-parser_chunk_remap_name: fn(old: Name, old_names: NameTable, new_names: ^NameTable, name_map: ^[Int]) -> Name {
-    id: name_index(old)
+// Remaps one `Name` from `old_tables` into a compact chunk-local `new_names`
+// table, caching each seen old local id in `name_map`.
+parser_chunk_remap_name: fn(old: Name, old_tables: TokenTables, new_names: ^NameTable, name_map: ^[Int]) -> Name {
+    id: name_index(token_local_name(old_tables, old))
     if id <= 0 { return name_empty() }
     mapped: name_map[id]
     if mapped >= 0 { return Name{id: U32{mapped}} }
+    old_names: old_tables.names
     new_id: name_index(name_intern_bytes(^new_names, old_names.bytes, name_start(old_names, id), old_names.ends[id]))
     name_map[id] = new_id
     Name{id: U32{new_id}}
@@ -794,8 +797,8 @@ parser_chunk_remap_name: fn(old: Name, old_names: NameTable, new_names: ^NameTab
 parser_chunk_remap_literal: fn(old_row: Int, old_tables: TokenTables, new_tables: ^TokenTables, name_map: ^[Int]) -> Int {
     literal: old_tables.literals[old_row]
     head: if literal.head >= 0 { parser_chunk_remap_literal(literal.head, old_tables, ^new_tables, ^name_map) } else { -1 }
-    head_decoded: parser_chunk_remap_name(literal.head_decoded, old_tables.names, ^new_tables.names, ^name_map)
-    suffix: parser_chunk_remap_name(literal.suffix, old_tables.names, ^new_tables.names, ^name_map)
+    head_decoded: parser_chunk_remap_name(literal.head_decoded, old_tables, ^new_tables.names, ^name_map)
+    suffix: parser_chunk_remap_name(literal.suffix, old_tables, ^new_tables.names, ^name_map)
     ^parts: [StringPart]{}
     if literal.string_parts.len() > 0 {
         parts.try_reserve(literal.string_parts.len()) !! ()
@@ -804,13 +807,13 @@ parser_chunk_remap_literal: fn(old_row: Int, old_tables: TokenTables, new_tables
             if part.tokens.len() > 0 {
                 nested.try_reserve(part.tokens.len()) !! ()
                 loop tok in part.tokens {
-                    text: parser_chunk_remap_name(tok.text, old_tables.names, ^new_tables.names, ^name_map)
-                    decoded: parser_chunk_remap_name(tok.decoded, old_tables.names, ^new_tables.names, ^name_map)
+                    text: parser_chunk_remap_name(tok.text, old_tables, ^new_tables.names, ^name_map)
+                    decoded: parser_chunk_remap_name(tok.decoded, old_tables, ^new_tables.names, ^name_map)
                     lit: if tok.literal >= 0 { parser_chunk_remap_literal(tok.literal, old_tables, ^new_tables, ^name_map) } else { tok.literal }
                     nested.push(Token{kind: tok.kind, span: tok.span, text: text, decoded: decoded, literal: lit})
                 }
             }
-            parts.push(StringPart{kind: part.kind, span: part.span, text: parser_chunk_remap_name(part.text, old_tables.names, ^new_tables.names, ^name_map), byte: part.byte, tokens: nested.move()})
+            parts.push(StringPart{kind: part.kind, span: part.span, text: parser_chunk_remap_name(part.text, old_tables, ^new_tables.names, ^name_map), byte: part.byte, tokens: nested.move()})
         }
     }
     new_tables.literals.push(TokenLiteral{integer: literal.integer, decimal: literal.decimal, suffix: suffix, interpolations: literal.interpolations, string_parts: parts.move(), head: head, head_decoded: head_decoded, deferred: literal.deferred.copy(), escapes: literal.escapes.copy()})
@@ -834,8 +837,8 @@ parser_slice_chunk_tokens_and_tables: fn(tokens: [Token], tok_start: Int, tok_en
     if total_names > 0 { name_map[0] = 0 }
     loop index in tok_start..<tok_end {
         tok: tokens[index]
-        text: parser_chunk_remap_name(tok.text, old_tables.names, ^local_tables.names, ^name_map)
-        decoded: parser_chunk_remap_name(tok.decoded, old_tables.names, ^local_tables.names, ^name_map)
+        text: parser_chunk_remap_name(tok.text, old_tables, ^local_tables.names, ^name_map)
+        decoded: parser_chunk_remap_name(tok.decoded, old_tables, ^local_tables.names, ^name_map)
         lit: if tok.literal >= 0 { parser_chunk_remap_literal(tok.literal, old_tables, ^local_tables, ^name_map) } else { tok.literal }
         local_tokens.push(Token{kind: tok.kind, span: tok.span, text: text, decoded: decoded, literal: lit})
     }
@@ -1017,10 +1020,10 @@ parser_chunk_scan_imports: fn(tokens: [Token], tables: TokenTables, imports: [Im
     ident_seen.try_reserve(total_names) !! ()
     loop _ in 0..<total_names { ident_seen.push(false) }
     ^marker_qualifiers: [String]{}
-    uninit_id: if name_find(tables.names, "uninit") == .Val(id) { name_index(id) } else { -1 }
-    ptr_id: if name_find(tables.names, "Ptr") == .Val(id) { name_index(id) } else { -1 }
-    asm_id: if name_find(tables.names, "asm") == .Val(id) { name_index(id) } else { -1 }
-    ffi_id: if name_find(tables.names, "FFI") == .Val(id) { name_index(id) } else { -1 }
+    uninit_id: if token_find_name(tables, "uninit") == .Val(id) { name_index(id) } else { -1 }
+    ptr_id: if token_find_name(tables, "Ptr") == .Val(id) { name_index(id) } else { -1 }
+    asm_id: if token_find_name(tables, "asm") == .Val(id) { name_index(id) } else { -1 }
+    ffi_id: if token_find_name(tables, "FFI") == .Val(id) { name_index(id) } else { -1 }
     has_asm_ffi: asm_id >= 0 && ffi_id >= 0
     has_ll_idents: uninit_id >= 0 || ptr_id >= 0 || has_asm_ffi
     ^low_level: false
@@ -1041,9 +1044,10 @@ parser_chunk_scan_imports: fn(tokens: [Token], tables: TokenTables, imports: [Im
         if {
             kind == TOKEN_IDENT -> {
                 id: name_index(token.decoded)
-                if id < total_names && !ident_seen[id] {
+                local_id: name_index(token_local_name(tables, token.decoded))
+                if local_id < total_names && !ident_seen[local_id] {
                     if !has_spans || !parser_inside_import_span(indexed_spans, token.span) {
-                        ident_seen[id] = true
+                        ident_seen[local_id] = true
                     }
                 }
                 if index > 0 && index + 1 < count && tokens[index + 1].kind == TOKEN_DOT {
@@ -1088,7 +1092,7 @@ parser_chunk_scan_interp_idents: fn(tokens: [Token], tables: TokenTables, indexe
     total: ident_seen.len()
     loop token in tokens {
         if token.kind == TOKEN_IDENT {
-            id: name_index(token.decoded)
+            id: name_index(token_local_name(tables, token.decoded))
             if id < total && !ident_seen[id] {
                 if !has_spans || !parser_inside_import_span(indexed_spans, token.span) {
                     ident_seen[id] = true
@@ -1229,15 +1233,14 @@ parser_finish_prepared_slots: fn(ready_input: ^^[ParserChunkPrepared], source: [
         ^declared_others: [String]{}
         loop chunk in 0..<chunk_count {
             data: ready[chunk_count - 1 - chunk]
-            names: data.tables.names
             loop id in data.colon.declared_modules {
-                declared_modules.push(name_text(names, Name{id: U32{id}}))
+                declared_modules.push(token_name_text(data.tables, Name{id: U32{id}}))
             }
             loop id in data.colon.declared_others {
-                declared_others.push(name_text(names, Name{id: U32{id}}))
+                declared_others.push(token_name_text(data.tables, Name{id: U32{id}}))
             }
             loop cand in data.colon.candidates {
-                named_candidates.push(ParserColonNamedCandidate{chunk: chunk, head: cand.head, name: name_text(names, Name{id: U32{cand.name}}), target: name_text(names, Name{id: U32{cand.target}}), typed: cand.typed, snake: cand.snake})
+                named_candidates.push(ParserColonNamedCandidate{chunk: chunk, head: cand.head, name: token_name_text(data.tables, Name{id: U32{cand.name}}), target: token_name_text(data.tables, Name{id: U32{cand.target}}), typed: cand.typed, snake: cand.snake})
             }
         }
         chosen_by_chunk = parser_colon_resolve_named_instances(chunk_count, named_candidates, declared_modules, declared_others)
@@ -1470,10 +1473,10 @@ parser_collect_core_mem_gate_names: fn(imports: [ImportDecl], used: ^[String]) {
 // `*` where an operand starts (`*x`, and `p.*` after its `.`) or an `FFI(asm)`
 // marker. None (Jet-only pass)
 parser_low_level_tier_spelled: fn(tokens: [Token], tables: TokenTables) -> Bool {
-    uninit_id: if name_find(tables.names, "uninit") == .Val(id) { name_index(id) } else { -1 }
-    ptr_id: if name_find(tables.names, "Ptr") == .Val(id) { name_index(id) } else { -1 }
-    asm_id: if name_find(tables.names, "asm") == .Val(id) { name_index(id) } else { -1 }
-    ffi_id: if name_find(tables.names, "FFI") == .Val(id) { name_index(id) } else { -1 }
+    uninit_id: if token_find_name(tables, "uninit") == .Val(id) { name_index(id) } else { -1 }
+    ptr_id: if token_find_name(tables, "Ptr") == .Val(id) { name_index(id) } else { -1 }
+    asm_id: if token_find_name(tables, "asm") == .Val(id) { name_index(id) } else { -1 }
+    ffi_id: if token_find_name(tables, "FFI") == .Val(id) { name_index(id) } else { -1 }
     has_asm_ffi: asm_id >= 0 && ffi_id >= 0
     has_idents: uninit_id >= 0 || ptr_id >= 0 || has_asm_ffi
     count: tokens.len()
@@ -1591,7 +1594,7 @@ parser_inside_import_span: fn(indexed_spans: [Span], span: Span) -> Bool {
 
 parser_collect_used_import_names: fn(tokens: [Token], tables: TokenTables, indexed_spans: [Span], candidate_ids: [Bool], used_ids: ^[Bool], used: ^[String]) {
     loop token in tokens {
-        id: name_index(token.decoded)
+        id: name_index(token_local_name(tables, token.decoded))
         if token.kind == TOKEN_IDENT && id < candidate_ids.len() && candidate_ids[id] && !used_ids[id] {
             if !parser_inside_import_span(indexed_spans, token.span) {
                 used_ids[id] = true
@@ -1637,7 +1640,7 @@ parser_debug_trace_sites: fn(tokens: [Token], tables: TokenTables, source: [U8])
 parser_debug_trace_sites_at: fn(tokens: [Token], tables: TokenTables, source: [U8], source_offset: Int) -> [DebugTraceSite] {
     ^sites: [DebugTraceSite]{}
     if source.len() == 0 { return sites }
-    debug_name: name_find(tables.names, "debug") ?? return sites
+    debug_name: token_find_name(tables, "debug") ?? return sites
     parser_collect_debug_trace_sites_at(tokens, tables, debug_name, source, source_offset, ^sites)
     sites
 }

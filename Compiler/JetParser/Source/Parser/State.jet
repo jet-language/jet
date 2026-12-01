@@ -19,11 +19,8 @@ use {
         diagnostic_with_edit,
         diagnostic_with_edit_grade,
         diagnostic_with_label,
-        name_find,
         name_index,
-        name_intern,
         name_start,
-        name_text,
     ]
     jet_lexer.[
         StringPart,
@@ -69,8 +66,12 @@ use {
         text_reading_diagnostics,
         token_decimal,
         token_decoded,
+        token_find_name,
         token_integer,
+        token_intern_name,
         token_interpolations,
+        token_local_name,
+        token_name_text,
         token_string_part_count,
         token_string_parts,
         token_suffix,
@@ -229,7 +230,7 @@ ParserWordIds: struct {
 }
 
 parser_word_id_of: fn(tables: TokenTables, text: String) -> Int {
-    if name_find(tables.names, text) == .Val(id) { name_index(id) } else { -1 }
+    if token_find_name(tables, text) == .Val(id) { name_index(id) } else { -1 }
 }
 
 parser_word_ids_for: fn(tables: TokenTables) -> ParserWordIds {
@@ -258,8 +259,9 @@ parser_word_ids_for: fn(tables: TokenTables) -> ParserWordIds {
 
 // First UTF-8 byte of `token.decoded`, or -1 when empty, without allocating.
 parser_decoded_first_byte: fn(state: JetParserState, token: Token) -> Int {
-    id: name_index(token.decoded)
-    if id <= 0 || state.tables.len() == 0 { return -1 }
+    if state.tables.len() == 0 { return -1 }
+    id: name_index(token_local_name(state.tables[0], token.decoded))
+    if id <= 0 { return -1 }
     names: state.tables[0].names
     start: name_start(names, id)
     if start >= names.ends[id] { return -1 }
@@ -282,9 +284,10 @@ ParsedBlock: struct {
 
 parser_synthetic_token: fn(kind: Int, span: Span) -> Token { token_synthetic(kind, span) }
 
-// A synthetic token spelled `text`, interned in the state's names.
+// A synthetic token spelled `text`, reusing its existing id without interning
+// when already present in the state's names (keywords, pre-interned `#A.B` paths).
 parser_spelled_token: fn(state: ^JetParserState, kind: Int, span: Span, text: String) -> Token {
-    name: name_intern(^state.tables[0].names, text)
+    name: token_intern_name(^state.tables[0], text)
     ^token: token_synthetic(kind, span)
     token.text = name
     token.decoded = name
@@ -332,7 +335,7 @@ parser_string_parts: fn(state: JetParserState, token: Token) -> [StringPart] {
 }
 
 parser_part_text: fn(state: JetParserState, part: StringPart) -> String {
-    name_text(state.tables[0].names, part.text)
+    token_name_text(state.tables[0], part.text)
 }
 
 // The reading of quoted text `token` takes. The lexer can't tell a typed

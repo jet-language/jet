@@ -313,12 +313,88 @@ name_pool_fold: fn(shared: ^NameTable, own: NameTable) {
     }
 }
 
+// The AST's edge text reader (`Docs/Spec/compiler-data.md`): resolves a `Name`
+// against the compilation `NameTable` only where a `String` is needed.
+ast_name_text: fn(names: NameTable, name: Name) -> String { name_text(names, name) }
+
+// Whether `name` in `names` spells `text`: `name_find` plus an id compare,
+// with no allocation.
+ast_name_is: fn(names: NameTable, name: Name, text: String) -> Bool {
+    found: name_find(names, text) ?? return false
+    found == name
+}
+
+// The read-only match of a unit-local `NameTable` against a frozen compilation
+// `NameTable` (name_table_resolve): `remap[local]` holds the global `Name` for
+// each known spelling (or `name_empty()` for a new one whose local id > 0),
+// and `unresolved` lists the new local ids in ascending local id order so
+// `name_table_merge_resolved` interns them deterministically.
+NameResolve: struct {
+    remap: [Name],
+    unresolved: [Int],
+}
+
+// Matches every spelling of `local` against the frozen compilation table
+// `table` without mutating `table`. Well-known prefix entries at matching ids
+// resolve in O(1) without probing the hash table.
+name_table_resolve: fn(table: NameTable, local: NameTable) -> NameResolve {
+    count: local.texts.len()
+    ^remap: [Name]{}
+    remap.try_reserve(count) !! ()
+    ^unresolved: [Int]{}
+    table_count: table.texts.len()
+    loop id in 0..<count {
+        if id == 0 {
+            remap.push(name_empty())
+            skip
+        }
+        start: name_start(local, id)
+        end: local.ends[id]
+        hash: local.hashes[id]
+        if id < table_count && table.hashes[id] == hash && name_bytes_match(table, id, local.bytes, start, end) {
+            remap.push(Name{id: U32{id}})
+            skip
+        }
+        slot: name_slot(table, hash, local.bytes, start, end)
+        entry: table.slots[slot]
+        if {
+            entry != 0 -> remap.push(Name{id: U32{(entry & 0xffffffff) - 1}})
+            else -> {
+                remap.push(name_empty())
+                unresolved.push(id)
+            }
+        }
+    }
+    NameResolve{remap: remap.move(), unresolved: unresolved.move()}
+}
+
+// Deterministically interns `resolve.unresolved` from `local` into `table` in
+// local first-seen order and completes `resolve.remap`. Safe when another unit
+// already interned one of the unresolved spellings after `name_table_resolve`
+// ran: it re-probes `table` and reuses that global id.
+name_table_merge_resolved: fn(table: ^NameTable, local: NameTable, resolve: ^NameResolve) {
+    loop id in resolve.unresolved {
+        start: name_start(local, id)
+        end: local.ends[id]
+        hash: local.hashes[id]
+        slot: name_slot(table, hash, local.bytes, start, end)
+        entry: table.slots[slot]
+        if {
+            entry != 0 -> resolve.remap[id] = Name{id: U32{(entry & 0xffffffff) - 1}}
+            else -> resolve.remap[id] = name_insert(^table, slot, hash, local.bytes, start, end, name_text(local, Name{id: U32{id}}))
+        }
+    }
+    resolve.unresolved = [Int]{}
+}
+
 // The compilation's NameTable (Docs/Spec/compiler-data.md): every name the
 // phases share, a `Name` of it, such as a type's (TypeIDs.jet). Its first
-// ids are the spellings the compiler itself writes, one constant each below,
-// so a phase names them without the table; the loader then merges each
-// source's table into it in source-unit order (name_table_merge), so one
-// input always gets the same ids.
+// ids are the spellings the compiler itself writes and the lexer keyword
+// spellings, one constant each below, so a phase names them without the table
+// and every lexer table seeded with it maps well-known ids to themselves; the
+// loader then merges each source's table into it in source-unit order
+// (name_table_resolve / name_table_merge_resolved), so one input always gets
+// the same ids.
 name_table_compilation: fn() -> NameTable {
     ^table: name_table()
     _: name_intern(^table, "Unit")
@@ -329,14 +405,43 @@ name_table_compilation: fn() -> NameTable {
     _: name_intern(^table, "V")
     _: name_intern(^table, "Err")
     _: name_intern(^table, "Pointer")
+    _: name_intern(^table, "Val")
+    _: name_intern(^table, "Ok")
+    _: name_intern(^table, "self")
+    _: name_intern(^table, "main")
+    _: name_intern(^table, "copy")
+    _: name_intern(^table, "move")
+    _: name_intern(^table, "__jet_error")
+    _: name_intern(^table, "<>")
+    _: name_intern(^table, "Shared")
+    _: name_intern(^table, "true")
+    _: name_intern(^table, "false")
+    _: name_intern(^table, "None")
+    _: name_intern(^table, "break")
+    _: name_intern(^table, "return")
+    _: name_intern(^table, "fn")
+    _: name_intern(^table, "priv")
+    _: name_intern(^table, "if")
+    _: name_intern(^table, "else")
+    _: name_intern(^table, "in")
+    _: name_intern(^table, "struct")
+    _: name_intern(^table, "enum")
+    _: name_intern(^table, "impl")
+    _: name_intern(^table, "trait")
+    _: name_intern(^table, "loop")
+    _: name_intern(^table, "use")
+    _: name_intern(^table, "extern")
+    _: name_intern(^table, "module")
     table
 }
+
+NAME_EMPTY: Name{id: U32{0}}
 
 NAME_UNIT: Name{id: U32{1}}
 
 NAME_NEVER: Name{id: U32{2}}
 
-NAME_SELF: Name{id: U32{3}}
+NAME_CAP_SELF: Name{id: U32{3}}
 
 NAME_T: Name{id: U32{4}}
 
@@ -347,6 +452,62 @@ NAME_V: Name{id: U32{6}}
 NAME_ERR: Name{id: U32{7}}
 
 NAME_POINTER: Name{id: U32{8}}
+
+NAME_VAL: Name{id: U32{9}}
+
+NAME_OK: Name{id: U32{10}}
+
+NAME_SELF: Name{id: U32{11}}
+
+NAME_MAIN: Name{id: U32{12}}
+
+NAME_COPY: Name{id: U32{13}}
+
+NAME_MOVE: Name{id: U32{14}}
+
+NAME_JET_ERROR: Name{id: U32{15}}
+
+NAME_HOLE: Name{id: U32{16}}
+
+NAME_SHARED: Name{id: U32{17}}
+
+NAME_KW_TRUE: Name{id: U32{18}}
+
+NAME_KW_FALSE: Name{id: U32{19}}
+
+NAME_KW_NONE: Name{id: U32{20}}
+
+NAME_KW_BREAK: Name{id: U32{21}}
+
+NAME_KW_RETURN: Name{id: U32{22}}
+
+NAME_KW_FN: Name{id: U32{23}}
+
+NAME_KW_PRIV: Name{id: U32{24}}
+
+NAME_KW_IF: Name{id: U32{25}}
+
+NAME_KW_ELSE: Name{id: U32{26}}
+
+NAME_KW_IN: Name{id: U32{27}}
+
+NAME_KW_STRUCT: Name{id: U32{28}}
+
+NAME_KW_ENUM: Name{id: U32{29}}
+
+NAME_KW_IMPL: Name{id: U32{30}}
+
+NAME_KW_TRAIT: Name{id: U32{31}}
+
+NAME_KW_LOOP: Name{id: U32{32}}
+
+NAME_KW_USE: Name{id: U32{33}}
+
+NAME_KW_EXTERN: Name{id: U32{34}}
+
+NAME_KW_MODULE: Name{id: U32{35}}
+
+NAME_WELL_KNOWN_COUNT: 36
 
 // Adds every spelling of `from` from id `first` on that `into` lacks, in
 // `from`'s id order, and returns each such id's id in `into`, by id - first:
@@ -373,14 +534,46 @@ name_table_merge: fn(into: ^NameTable, from: NameTable, first: Int) -> [Name] {
     assert_eq(NAME_EMPTY_HASH, name_hash([U8]{}, 0, 0))
     assert_eq(NAME_EMPTY_HASH, name_text_hash(""))
     ^table: name_table_compilation()
-    assert_eq(name_text(table, NAME_NEVER), "Never")
-    assert_eq(name_text(table, NAME_SELF), "Self")
-    assert_eq(name_text(table, NAME_T), "T")
-    assert_eq(name_text(table, NAME_K), "K")
-    assert_eq(name_text(table, NAME_V), "V")
-    assert_eq(name_text(table, NAME_UNIT), "Unit")
-    assert_eq(name_text(table, NAME_ERR), "Err")
-    assert_eq(name_text(table, NAME_POINTER), "Pointer")
+    assert_eq(name_count(table), NAME_WELL_KNOWN_COUNT)
+    assert_eq(ast_name_text(table, NAME_EMPTY), "")
+    assert_eq(ast_name_text(table, NAME_UNIT), "Unit")
+    assert_eq(ast_name_text(table, NAME_NEVER), "Never")
+    assert_eq(ast_name_text(table, NAME_CAP_SELF), "Self")
+    assert_eq(ast_name_text(table, NAME_T), "T")
+    assert_eq(ast_name_text(table, NAME_K), "K")
+    assert_eq(ast_name_text(table, NAME_V), "V")
+    assert_eq(ast_name_text(table, NAME_ERR), "Err")
+    assert_eq(ast_name_text(table, NAME_POINTER), "Pointer")
+    assert_eq(ast_name_text(table, NAME_VAL), "Val")
+    assert_eq(ast_name_text(table, NAME_OK), "Ok")
+    assert_eq(ast_name_text(table, NAME_SELF), "self")
+    assert_eq(ast_name_text(table, NAME_MAIN), "main")
+    assert_eq(ast_name_text(table, NAME_COPY), "copy")
+    assert_eq(ast_name_text(table, NAME_MOVE), "move")
+    assert_eq(ast_name_text(table, NAME_JET_ERROR), "__jet_error")
+    assert_eq(ast_name_text(table, NAME_HOLE), "<>")
+    assert_eq(ast_name_text(table, NAME_SHARED), "Shared")
+    assert_eq(ast_name_text(table, NAME_KW_TRUE), "true")
+    assert_eq(ast_name_text(table, NAME_KW_FALSE), "false")
+    assert_eq(ast_name_text(table, NAME_KW_NONE), "None")
+    assert_eq(ast_name_text(table, NAME_KW_BREAK), "break")
+    assert_eq(ast_name_text(table, NAME_KW_RETURN), "return")
+    assert_eq(ast_name_text(table, NAME_KW_FN), "fn")
+    assert_eq(ast_name_text(table, NAME_KW_PRIV), "priv")
+    assert_eq(ast_name_text(table, NAME_KW_IF), "if")
+    assert_eq(ast_name_text(table, NAME_KW_ELSE), "else")
+    assert_eq(ast_name_text(table, NAME_KW_IN), "in")
+    assert_eq(ast_name_text(table, NAME_KW_STRUCT), "struct")
+    assert_eq(ast_name_text(table, NAME_KW_ENUM), "enum")
+    assert_eq(ast_name_text(table, NAME_KW_IMPL), "impl")
+    assert_eq(ast_name_text(table, NAME_KW_TRAIT), "trait")
+    assert_eq(ast_name_text(table, NAME_KW_LOOP), "loop")
+    assert_eq(ast_name_text(table, NAME_KW_USE), "use")
+    assert_eq(ast_name_text(table, NAME_KW_EXTERN), "extern")
+    assert_eq(ast_name_text(table, NAME_KW_MODULE), "module")
+    assert_eq(ast_name_is(table, NAME_MAIN, "main"), true)
+    assert_eq(ast_name_is(table, NAME_MAIN, "other"), false)
+    assert_eq(ast_name_is(table, NAME_MAIN, "never_interned"), false)
     ^source: name_table()
     point: name_intern(^source, "Point")
     unit: name_intern(^source, "Unit")
@@ -392,6 +585,54 @@ name_table_merge: fn(into: ^NameTable, from: NameTable, first: Int) -> [Name] {
     ^other: name_table()
     again: name_intern(^other, "Point")
     assert_eq(name_table_merge(^table, other, 0)[name_index(again)], ids[name_index(point)])
+}
+
+#Test("name_table_resolve and name_table_merge_resolved are deterministic across parallel resolves") {
+    // Two unit tables seeded with the well-known prefix resolve against the
+    // same frozen compilation table in parallel, sharing one new spelling.
+    ^table_a: name_table_compilation()
+    ^u1: name_table_compilation()
+    u1_alpha: name_intern(^u1, "alpha")
+    u1_shared: name_intern(^u1, "shared_sym")
+    ^u2: name_table_compilation()
+    u2_shared: name_intern(^u2, "shared_sym")
+    u2_beta: name_intern(^u2, "beta")
+    // Resolve both against the frozen table_a before either merges.
+    ^r1: name_table_resolve(table_a, u1)
+    ^r2: name_table_resolve(table_a, u2)
+    // Well-known prefix maps to itself and is never unresolved.
+    loop id in 0..<NAME_WELL_KNOWN_COUNT {
+        assert_eq(r1.remap[id], Name{id: U32{id}})
+        assert_eq(r2.remap[id], Name{id: U32{id}})
+    }
+    assert_eq(r1.unresolved.len(), 2)
+    assert_eq(r2.unresolved.len(), 2)
+    // Deterministic merge in unit order: u1 then u2.
+    name_table_merge_resolved(^table_a, u1, ^r1)
+    name_table_merge_resolved(^table_a, u2, ^r2)
+    assert_eq(r1.unresolved.len(), 0)
+    assert_eq(r2.unresolved.len(), 0)
+    assert_eq(r1.remap[name_index(u1_shared)], r2.remap[name_index(u2_shared)])
+    assert_eq(ast_name_text(table_a, r1.remap[name_index(u1_alpha)]), "alpha")
+    assert_eq(ast_name_text(table_a, r1.remap[name_index(u1_shared)]), "shared_sym")
+    assert_eq(ast_name_text(table_a, r2.remap[name_index(u2_beta)]), "beta")
+    assert_eq(name_count(table_a), NAME_WELL_KNOWN_COUNT + 3)
+    // Sequential name_table_merge in the same order produces identical ids.
+    ^table_b: name_table_compilation()
+    s1: name_table_merge(^table_b, u1, 0)
+    s2: name_table_merge(^table_b, u2, 0)
+    assert_eq(r1.remap[name_index(u1_alpha)], s1[name_index(u1_alpha)])
+    assert_eq(r1.remap[name_index(u1_shared)], s1[name_index(u1_shared)])
+    assert_eq(r2.remap[name_index(u2_shared)], s2[name_index(u2_shared)])
+    assert_eq(r2.remap[name_index(u2_beta)], s2[name_index(u2_beta)])
+    // A subsequent wave resolving against table_a finds all three with zero unresolved.
+    ^u3: name_table_compilation()
+    u3_beta: name_intern(^u3, "beta")
+    u3_alpha: name_intern(^u3, "alpha")
+    r3: name_table_resolve(table_a, u3)
+    assert_eq(r3.unresolved.len(), 0)
+    assert_eq(r3.remap[name_index(u3_beta)], r2.remap[name_index(u2_beta)])
+    assert_eq(r3.remap[name_index(u3_alpha)], r1.remap[name_index(u1_alpha)])
 }
 
 // Loaded modules by identity (#6793, Docs/Spec/compiler-data.md). The loader

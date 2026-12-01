@@ -582,6 +582,9 @@ lex_payload_from_facts_range: fn(source: [U8], facts: [Int], events: [Int], conf
             taken -> {}
             fixed_spelling_kind(kind) -> {
                 text: intern_token_source(^tables, kind, source, start, end)
+                if kind == TOKEN_HASH {
+                    lexer_preintern_marker_paths(source, facts, index, fact_count, ^tables)
+                }
                 tokens.push(Token{kind: kind, span: Span{start: start, end: end}, text: text, decoded: text, literal: -1})
             }
             kind == TOKEN_IDENT -> {
@@ -621,6 +624,105 @@ lex_payload_from_facts_range: fn(source: [U8], facts: [Int], events: [Int], conf
     // already covers.
     if depth == 0 { lexer_report_bidi_controls(source, from, to, ^bidi_diagnostics) }
     LexedTokens{tokens: tokens.move(), diagnostics: diagnostics.move()}
+}
+
+// Pre-interns touching `#A.B` (and `#!A.B`, `#A.B.C`, `#[A.B, !C.D]`) dotted
+// library marker paths into `tables.names` so the parser can look them up via
+// `name_find` / `token_find_name` without interning during parse.
+lexer_preintern_marker_paths: fn(source: [U8], facts: [Int], hash_index: Int, fact_count: Int, tables: ^TokenTables) {
+    ^at: hash_index + 1
+    if at >= fact_count { return }
+    kind: facts[at * 4]
+    if kind == TOKEN_BANG {
+        at += 1
+        if at < fact_count && facts[at * 4] == TOKEN_IDENT {
+            lexer_preintern_dotted_path(source, facts, at, fact_count, ^tables)
+        }
+        return
+    }
+    if kind == TOKEN_IDENT {
+        lexer_preintern_dotted_path(source, facts, at, fact_count, ^tables)
+        return
+    }
+    if kind == TOKEN_LBRACKET {
+        ^cursor: at + 1
+        ^depth: 1
+        ^expect_entry: true
+        loop cursor < fact_count && depth > 0 {
+            entry_kind: facts[cursor * 4]
+            if entry_kind == TOKEN_LINE_COMMENT || entry_kind == TOKEN_BLOCK_COMMENT {
+                cursor += 1
+                skip
+            }
+            if entry_kind == TOKEN_LBRACKET || entry_kind == TOKEN_LPAREN || entry_kind == TOKEN_LBRACE {
+                depth += 1
+                expect_entry = false
+                cursor += 1
+                skip
+            }
+            if entry_kind == TOKEN_RBRACKET || entry_kind == TOKEN_RPAREN || entry_kind == TOKEN_RBRACE {
+                depth -= 1
+                expect_entry = false
+                cursor += 1
+                skip
+            }
+            if depth == 1 {
+                if entry_kind == TOKEN_COMMA {
+                    expect_entry = true
+                    cursor += 1
+                    skip
+                }
+                if expect_entry && entry_kind == TOKEN_BANG {
+                    cursor += 1
+                    skip
+                }
+                if expect_entry && entry_kind == TOKEN_IDENT {
+                    lexer_preintern_dotted_path(source, facts, cursor, fact_count, ^tables)
+                }
+                expect_entry = false
+            }
+            cursor += 1
+        }
+    }
+}
+
+lexer_preintern_dotted_path: fn(source: [U8], facts: [Int], start_index: Int, fact_count: Int, tables: ^TokenTables) {
+    path_start: facts[start_index * 4 + 1]
+    ^prev_end: facts[start_index * 4 + 2]
+    ^cursor: start_index + 1
+    ^touching_ascii: lexer_range_is_ascii(source, path_start, prev_end)
+    ^joined: ""
+    loop cursor + 1 < fact_count && facts[cursor * 4] == TOKEN_DOT && facts[cursor * 4 + 1] == prev_end && facts[(cursor + 1) * 4] == TOKEN_IDENT {
+        dot_end: facts[cursor * 4 + 2]
+        seg_start: facts[(cursor + 1) * 4 + 1]
+        seg_end: facts[(cursor + 1) * 4 + 2]
+        if {
+            touching_ascii && seg_start == dot_end && lexer_range_is_ascii(source, seg_start, seg_end) -> {
+                ^_: name_intern_bytes(^tables.names, source, path_start, seg_end)
+            }
+            else -> {
+                if touching_ascii || joined == "" {
+                    joined = unicode.nfc(foundation_byte_text(source, path_start, prev_end))
+                    touching_ascii = false
+                }
+                seg_text: unicode.nfc(foundation_byte_text(source, seg_start, seg_end))
+                joined = "{joined}.{seg_text}"
+                ^_: name_intern(^tables.names, joined)
+            }
+        }
+        prev_end = seg_end
+        cursor += 2
+    }
+}
+
+lexer_range_is_ascii: fn(source: [U8], start: Int, end: Int) -> Bool {
+    ^at: start
+    limit: if end < source.len() { end } else { source.len() }
+    loop at < limit {
+        if (Int{source[at]}) >= 128 { return false }
+        at += 1
+    }
+    true
 }
 
 // A literal bidirectional control (U+202A-U+202E, U+2066-U+2069) starts at
