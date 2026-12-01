@@ -1,0 +1,316 @@
+use greenfield_files: core.files
+
+// The greenfield ratchet. Jet is greenfield until 1.0 (AGENTS.md,
+// "Greenfield cutover"): no retired or reserved diagnostic rows, no tests,
+// syntax data or migrations kept for removed forms, and no retired wording.
+// What is left is counted here, item by item, against the ledger's rows. A
+// count only falls: an item over its row's ceiling, or with no row, fails
+// and names the item; an item under its row's ceiling fails until the patch
+// that removed it lowers the row, or deletes it once nothing is left.
+//
+// The categories, the ledger's first column; the item, its second:
+// - status: a Compiler/Prelude/Diagnostics.jet row whose status is not
+//   Active, by code;
+// - name: a diagnostic in that file whose name or code says Retired, Legacy
+//   or Removed, by name (or code);
+// - test-path: a file under Tests/UI or Tests/Cases with a file or folder
+//   name below the corpus that says retired or legacy in any case, counted
+//   by the path to the first such name (a folder holds all its files);
+// - constant: a constant in Compiler/JetFoundation/Data/Syntax named
+//   `*_RETIRED` or `*_LEGACY`, by name;
+// - word: the words starting `retir` in any case (retire, retired,
+//   retirement, ...) in a Compiler/JetFoundation/Data/Syntax .jet file or a
+//   Docs/Spec .md file, by file;
+// - migration: a file under Compiler/Migrations, by path.
+GREENFIELD_LEDGER: "Tests/Guards/greenfield/ceilings.tsv"
+
+GREENFIELD_DIAGNOSTICS: "Compiler/Prelude/Diagnostics.jet"
+
+GREENFIELD_TEST_CORPORA: [String]{"Tests/UI", "Tests/Cases"}
+
+GREENFIELD_SYNTAX: "Compiler/JetFoundation/Data/Syntax"
+
+GREENFIELD_SPEC: "Docs/Spec"
+
+GREENFIELD_MIGRATIONS: "Compiler/Migrations"
+
+GREENFIELD_CATEGORIES: [String]{"status", "name", "test-path", "constant", "word", "migration"}
+
+// What removes an item of each category, said when one rises.
+greenfield_advice: fn(category: String) -> String {
+    if category == "status" { return "delete the row instead of keeping a code that is not Active" }
+    if category == "name" { return "name a diagnostic for what it reports, never for a removed form" }
+    if category == "test-path" { return "test the current language; a removed form is a plain parse or check error" }
+    if category == "constant" { return "delete the spelling instead of keeping it as a constant" }
+    if category == "word" { return "describe the current language without retired wording" }
+    "delete the migration; greenfield Jet keeps no rewrite of a removed form"
+}
+
+// The hits, `category\titem` to its count, and to the detail a message
+// names beside the item (a file, a status, line numbers).
+GreenfieldHits: struct {
+    counts: [String:Int],
+    details: [String:String],
+}
+
+greenfield_add: fn(hits: ^GreenfieldHits, category: String, item: String, count: Int, detail: String) {
+    key: "{category}\t{item}"
+    hits.counts[key] = (hits.counts.get(key) ?? 0) + count
+    if detail != "" { hits.details[key] = detail }
+}
+
+// Does `text` say retired or legacy, in any case.
+greenfield_retired_name: fn(text: String) -> Bool {
+    lower: text.to_lower()
+    lower.contains("retired") || lower.contains("legacy")
+}
+
+// The status and name hits of the diagnostic declarations `text`: each
+// top-level `Name: struct {` is one diagnostic, its `code:` and `status:`
+// lines inside it.
+greenfield_diagnostic_hits: fn(text: String, hits: ^GreenfieldHits) {
+    ^name: ""
+    ^code: ""
+    loop line in text.lines() {
+        if line.ends_with(": struct {{") && !line.starts_with(" ") && !line.starts_with("\t") {
+            name = line.removesuffix(": struct {{")
+            code = ""
+            if name.contains("Retired") || name.contains("Legacy") || name.contains("Removed") {
+                greenfield_add(^hits, "name", name, 1, "")
+            }
+            skip
+        }
+        trimmed: line.trim()
+        if trimmed.starts_with("code: \"") {
+            code = trimmed.removeprefix("code: \"").removesuffix(",").removesuffix("\"")
+            if code.contains("Retired") || code.contains("Legacy") || code.contains("Removed") {
+                greenfield_add(^hits, "name", code, 1, "")
+            }
+            skip
+        }
+        if trimmed.starts_with("status: .") {
+            status: trimmed.removeprefix("status: .").removesuffix(",")
+            if status != "Active" {
+                greenfield_add(^hits, "status", code, 1, "{name} is {status}")
+            }
+        }
+    }
+}
+
+// The files below `path`, symbolic links and dot-named entries (build
+// output such as `.jet`) left out.
+greenfield_files_below: fn(path: String, out: ^[String]) {
+    kind: greenfield_files.stat(path) !! return
+    if kind.is_symlink { return }
+    if !kind.is_dir {
+        out.push(path.copy())
+        return
+    }
+    loop child in (greenfield_files.list_dir(path) !! panic("list {path}: {err}")) {
+        if child.name.starts_with(".") { skip }
+        greenfield_files_below("{path}/{child.name}", ^out)
+    }
+}
+
+// The test-path hits of the corpus `root`: each file whose path below it
+// has a part that says retired or legacy, counted against the path up to
+// that part, so a retired folder is one item however many files it holds.
+greenfield_test_path_hits: fn(root: String, hits: ^GreenfieldHits) {
+    ^paths: [String]{}
+    greenfield_files_below(root, ^paths)
+    loop path in paths {
+        ^item: root.copy()
+        loop part in path.removeprefix("{root}/").split("/") {
+            item = "{item}/{part}"
+            if greenfield_retired_name(part) {
+                greenfield_add(^hits, "test-path", item, 1, "")
+                break
+            }
+        }
+    }
+}
+
+// The constant declared by `line`, `NAME: ...` at its start in capitals,
+// digits and underscores, else "".
+greenfield_constant: fn(line: String) -> String {
+    parts: line.split(":").to_list()
+    if parts.len() < 2 { return "" }
+    name: parts[0]
+    if name == "" { return "" }
+    loop b in name.bytes() {
+        c: Int{b}
+        if !((c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 95) { return "" }
+    }
+    name.copy()
+}
+
+greenfield_letter: fn(c: Int) -> Bool { (c >= 65 && c <= 90) || (c >= 97 && c <= 122) }
+
+// The line numbers of the words in `text` that start `retir` in any case.
+// A word is a run of ASCII letters, so `RetiredX` and `KW_X_RETIRED` both
+// hold one.
+greenfield_word_lines: fn(text: String) -> [Int] {
+    ^found: [Int]{}
+    prefix: "retir".bytes()
+    loop (index, line) in text.lines() {
+        bytes: line.bytes()
+        ^at: 0
+        loop at + prefix.len() <= bytes.len() {
+            starts: at == 0 || !greenfield_letter(Int{bytes[at - 1]})
+            ^matched: starts
+            ^offset: 0
+            loop matched && offset < prefix.len() {
+                c: Int{bytes[at + offset]}
+                lower: if c >= 65 && c <= 90 { c + 32 } else { c }
+                want: Int{prefix[offset]}
+                if lower != want { matched = false }
+                offset += 1
+            }
+            if matched { found.push(index + 1) }
+            at += 1
+        }
+    }
+    found
+}
+
+greenfield_word_hits: fn(path: String, text: String, hits: ^GreenfieldHits) {
+    lines: greenfield_word_lines(text)
+    if lines.len() == 0 { return }
+    ^shown: [String]{}
+    loop number in lines { shown.push("{number}") }
+    greenfield_add(^hits, "word", path, lines.len(), "lines {shown.join(", ")}")
+}
+
+// Every hit in the tree, read from the working directory.
+greenfield_scan: fn() -> GreenfieldHits {
+    ^hits: GreenfieldHits{counts: [String:Int]{}, details: [String:String]{}}
+    diagnostics: greenfield_files.read(GREENFIELD_DIAGNOSTICS) !! panic("read {GREENFIELD_DIAGNOSTICS}: {err}")
+    greenfield_diagnostic_hits(diagnostics, ^hits)
+    loop root in GREENFIELD_TEST_CORPORA { greenfield_test_path_hits(root, ^hits) }
+    ^syntax: [String]{}
+    greenfield_files_below(GREENFIELD_SYNTAX, ^syntax)
+    loop path in syntax {
+        if !path.ends_with(".jet") { skip }
+        text: greenfield_files.read(path) !! panic("read {path}: {err}")
+        loop line in text.lines() {
+            name: greenfield_constant(line)
+            if name.contains("_RETIRED") || name.contains("_LEGACY") {
+                greenfield_add(^hits, "constant", name, 1, path)
+            }
+        }
+        greenfield_word_hits(path, text, ^hits)
+    }
+    ^spec: [String]{}
+    greenfield_files_below(GREENFIELD_SPEC, ^spec)
+    loop path in spec {
+        if !path.ends_with(".md") || guards_dated_evidence(path) { skip }
+        text: greenfield_files.read(path) !! panic("read {path}: {err}")
+        greenfield_word_hits(path, text, ^hits)
+    }
+    ^migrations: [String]{}
+    greenfield_files_below(GREENFIELD_MIGRATIONS, ^migrations)
+    loop path in migrations { greenfield_add(^hits, "migration", path, 1, "") }
+    hits
+}
+
+// Every item whose count differs from its row's ceiling, and every ledger
+// row that is malformed, repeated, of no category, or names nothing left.
+greenfield_problems: fn(hits: GreenfieldHits, ledger: String) -> [String] {
+    ^problems: [String]{}
+    ^ceilings: [String:Int]{}
+    loop line in ledger.lines() {
+        if line == "" || line.starts_with("#") { skip }
+        row: line.split("\t").to_list()
+        ceiling: if row.len() == 3 { Int.parse(row[2]) !! -1 } else { -1 }
+        if ceiling < 1 {
+            problems.push("malformed ledger row `{line}`: write the category, a tab, the item, a tab and a ceiling above zero")
+            skip
+        }
+        if !GREENFIELD_CATEGORIES.contains(row[0]) {
+            problems.push("ledger row `{line}`: `{row[0]}` is no category; write one of {GREENFIELD_CATEGORIES.join(", ")}")
+            skip
+        }
+        key: "{row[0]}\t{row[1]}"
+        if ceilings.get(key) != None {
+            problems.push("{row[0]} {row[1]}: the ledger names it twice")
+            skip
+        }
+        ceilings[key] = ceiling
+    }
+    loop (key, found) in hits.counts {
+        parts: key.split("\t").to_list()
+        category: parts[0]
+        item: parts[1]
+        detail: hits.details.get(key) ?? ""
+        named: if detail == "" { item.copy() } else { "{item} ({detail})" }
+        ceiling: ceilings.get(key) ?? 0
+        if found > ceiling {
+            problems.push("{category} {named}: {found} over its ceiling of {ceiling}; {greenfield_advice(category)}")
+        }
+        if found < ceiling {
+            problems.push("{category} {named}: {found} under its ceiling of {ceiling}; lower its row in {GREENFIELD_LEDGER} to {found} in this patch")
+        }
+    }
+    loop (key, ceiling) in ceilings {
+        if hits.counts.get(key) == None {
+            parts: key.split("\t").to_list()
+            problems.push("{parts[0]} {parts[1]}: none left; delete its row from {GREENFIELD_LEDGER} in this patch")
+        }
+    }
+    problems.sort()
+    problems
+}
+
+// Each category's count, for the run's log.
+greenfield_totals: fn(hits: GreenfieldHits) -> String {
+    ^totals: [String:Int]{}
+    loop (key, found) in hits.counts {
+        category: key.split("\t").to_list()[0]
+        totals[category] = (totals.get(category) ?? 0) + found
+    }
+    ^shown: [String]{}
+    loop category in GREENFIELD_CATEGORIES { shown.push("{category} {totals.get(category) ?? 0}") }
+    shown.join(", ")
+}
+
+#Test("greenfield_retired_machinery_only_shrinks") {
+    guards_enter_root()
+    hits: greenfield_scan()
+    print("greenfield: {greenfield_totals(hits)}")
+    ledger: greenfield_files.read(GREENFIELD_LEDGER) !! panic("read {GREENFIELD_LEDGER}: {err}")
+    problems: greenfield_problems(hits, ledger)
+    assert(problems.len() == 0, "the greenfield ratchet only falls:\n{problems.join("\n")}")
+}
+
+#Test("greenfield_ratchet_reads_each_category_and_reports_rises_drops_and_bad_rows") {
+    ^hits: GreenfieldHits{counts: [String:Int]{}, details: [String:String]{}}
+    diagnostics: "Live: struct {{\n    impl Diagnostic {{\n        code: \"E0001\",\n        status: .Active,\n    }}\n}}\n\nRemovedThing: struct {{\n    impl Diagnostic {{\n        code: \"E0002\",\n        status: .Retired,\n    }}\n}}\n\nHeld: struct {{\n    impl Diagnostic {{\n        code: \"E0003\",\n        status: .Reserved,\n    }}\n}}\n"
+    greenfield_diagnostic_hits(diagnostics, ^hits)
+    assert_eq(greenfield_constant("KW_DROP_RETIRED: \"drop\""), "KW_DROP_RETIRED")
+    assert_eq(greenfield_constant("    KW_DROP_RETIRED: \"drop\""), "")
+    assert_eq(greenfield_constant("Kw_drop: 1"), "")
+    assert_eq(greenfield_word_lines("Retired\nretirement, KW_X_RETIRED\nunretired retiree\nretiR\nretry"), [Int]{1, 2, 2, 3, 4})
+    assert(greenfield_retired_name("Parser/LegacyArrow/main.jet"), "a Legacy folder is a hit in any case")
+    assert(!greenfield_retired_name("Parser/Arrow/main.jet"), "a plain path is no hit")
+    greenfield_word_hits("Docs/Spec/a.md", "retired\nnone\nretire", ^hits)
+    greenfield_add(^hits, "test-path", "Tests/UI/retired_probe.jet", 1, "")
+    ledger: "# comment\nstatus\tE0002\t1\nstatus\tE0003\t1\nstatus\tE0009\t1\nname\tRemovedThing\t1\nword\tDocs/Spec/a.md\t3\n"
+    assert_eq(
+        greenfield_problems(hits, ledger),
+        [String]{
+            "status E0009: none left; delete its row from Tests/Guards/greenfield/ceilings.tsv in this patch",
+            "test-path Tests/UI/retired_probe.jet: 1 over its ceiling of 0; test the current language; a removed form is a plain parse or check error",
+            "word Docs/Spec/a.md (lines 1, 3): 2 under its ceiling of 3; lower its row in Tests/Guards/greenfield/ceilings.tsv to 2 in this patch",
+        },
+    )
+    assert_eq(
+        greenfield_problems(GreenfieldHits{counts: [String:Int]{}, details: [String:String]{}}, "status\tE0001\tx\nstatus\tE0001\t0\nnone\tE0001\t1\nmigration\tA.jet\t1\nmigration\tA.jet\t1\n"),
+        [String]{
+            "ledger row `none\tE0001\t1`: `none` is no category; write one of status, name, test-path, constant, word, migration",
+            "malformed ledger row `status\tE0001\t0`: write the category, a tab, the item, a tab and a ceiling above zero",
+            "malformed ledger row `status\tE0001\tx`: write the category, a tab, the item, a tab and a ceiling above zero",
+            "migration A.jet: none left; delete its row from Tests/Guards/greenfield/ceilings.tsv in this patch",
+            "migration A.jet: the ledger names it twice",
+        },
+    )
+}
