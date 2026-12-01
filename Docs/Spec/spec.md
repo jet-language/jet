@@ -2940,7 +2940,9 @@ A local view may chain another string-view operation, be interpolated, or be
 copied with `.copy()`. An owning destination holds it as any slice is held (see
 String storage); returning it does not move the original owner. Text crosses a
 function boundary as a plain `String`, whose slices already share their
-source's bytes.
+source's bytes, so a `from` clause cannot lend one: a `from` clause on a
+`String` result or parameter, or on a function type's `String` result, is
+E2308.
 Under `copies: .Explicit`, reading a local view where an owned `String` is
 needed is E2307 until the copy is written. See
 [`string_view.jet`](../../Examples/Memory/Views/StringView.jet) and

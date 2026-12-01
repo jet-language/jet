@@ -7,8 +7,10 @@ use jet_foundation.[
     InternerDelta,
     module_index,
     Func,
+    Span,
     SymbolID,
     TFuncKind,
+    TextEdit,
     Type,
     ViewProvenance,
     ViewProvenanceEntry,
@@ -16,6 +18,7 @@ use jet_foundation.[
     ViewSource,
     ViewSourcePath,
     ViewSourceProjection,
+    diagnostic_with_edit,
 ]
 
 sema_function_view_source_equal: fn(left: ViewSource, right: ViewSource) -> Bool {
@@ -549,4 +552,183 @@ sema_check_view_summary_method: fn(method: SemaMethodJob, declaration: Func, mod
     if checked.value == .Val(function) { provenance = function.return_view_provenance }
     if provenance == .Val(map) { scopes.method_return_views[owner_id.id] = map }
     provenance
+}
+
+// E2308: a `String` is always owned, so no `from` clause lends one, on a
+// parameter, on the declared result, or on a function type written in either.
+// Each report stands at its clause, read from the module's source text
+// (`module_row`) after the written `String` slot, and its edit deletes it.
+sema_check_string_from_clauses: fn(func: Func, graph: SemaRegistrationGraph, module_row: Int?, diagnostics: ^[Diagnostic]) {
+    if func.compiler_generated { return }
+    row: module_row ?? return
+    loop param in func.params {
+        if param.declared_view_from_names != None && sema_type_is_string_slot(param.ty) {
+            sema_report_string_from(param.ty_span, sema_string_slot_from_clause(graph.modules[row].source_bytes, param.ty_span.start), graph.modules[row].source_bytes, ^diagnostics)
+        }
+        if sema_type_lends_string(param.ty) {
+            sema_report_string_from_in_type(param.ty_span, graph.modules[row].source_bytes, ^diagnostics)
+        }
+    }
+    if func.return_type == .Val(written) {
+        span: func.return_type_span ?? func.name_span
+        if func.declared_return_view_provenance != None && sema_type_is_string_slot(written) {
+            sema_report_string_from(span, sema_string_slot_from_clause(graph.modules[row].source_bytes, span.start), graph.modules[row].source_bytes, ^diagnostics)
+        }
+        if sema_type_lends_string(written) {
+            sema_report_string_from_in_type(span, graph.modules[row].source_bytes, ^diagnostics)
+        }
+    }
+}
+
+// E2308 for the `from` clause `clause` (its text from the end of the
+// `String` slot through its last owner), shown from its `from` and deleted
+// by its edit; at `fallback`, with no edit, when its text was not found.
+sema_report_string_from: fn(fallback: Span, clause: Span?, raw: [U8], diagnostics: ^[Diagnostic]) {
+    row: sema_diagnostic_row("E2308")
+    if clause == .Val(cut) {
+        shown: Span{start: sema_source_skip_spaces(raw, cut.start), end: cut.end}
+        diagnostics.push(diagnostic_with_edit(sema_error("E2308", shown, row.what, row.why, row.fix), TextEdit{span: cut, new_text: ""}))
+        return
+    }
+    diagnostics.push(sema_error("E2308", fallback, row.what, row.why, row.fix))
+}
+
+// The `from` clause after the `String` slot written at `at`.
+sema_string_slot_from_clause: fn(raw: [U8], at: Int) -> Span? {
+    slot_end: sema_string_slot_text_end(raw, at) ?? return None
+    sema_string_from_clause_span(raw, slot_end)
+}
+
+// E2308 for each function type written in `span` whose `String` slot result
+// takes a `from` clause: each `->` there followed by `String`, `String?` or
+// either with a failure mark, then `from`. The type says one is there, so a
+// text this reading misses is still reported, without an edit.
+sema_report_string_from_in_type: fn(span: Span, raw: [U8], diagnostics: ^[Diagnostic]) {
+    ^at: span.start
+    ^found: false
+    loop at + 1 < span.end && at + 1 < raw.len() {
+        if raw[at] != U8{45} || raw[at + 1] != U8{62} {
+            at += 1
+            skip
+        }
+        at += 2
+        clause: sema_string_slot_from_clause(raw, sema_source_skip_spaces(raw, at)) ?? skip
+        sema_report_string_from(span, Val(clause), raw, ^diagnostics)
+        found = true
+    }
+    if !found { sema_report_string_from(span, None, raw, ^diagnostics) }
+}
+
+// Where the `String` slot spelled at `at` ends: `String`, then `?`, then a
+// failure mark (` Name!`), each optional after the first.
+sema_string_slot_text_end: fn(raw: [U8], at: Int) -> Int? {
+    if !sema_source_word_at(raw, at, "String") { return None }
+    ^end: at + 6
+    if end < raw.len() && raw[end] == U8{63} { end += 1 }
+    mark: sema_source_skip_spaces(raw, end)
+    mark_end: sema_source_name_end(raw, mark)
+    if mark_end > mark && mark_end < raw.len() && raw[mark_end] == U8{33} && !sema_source_word_at(raw, mark, "from") {
+        end = mark_end + 1
+    }
+    Val(end)
+}
+
+// The `from` clause that starts at `at`, just after a written `String` slot,
+// from `at` through its last owner: spaces, `from`, then a parenthesized slot
+// list or owners joined by `|`. None when the text there is not one.
+sema_string_from_clause_span: fn(raw: [U8], at: Int) -> Span? {
+    word: sema_source_skip_spaces(raw, at)
+    if !sema_source_word_at(raw, word, "from") { return None }
+    ^next: sema_source_skip_spaces(raw, word + 4)
+    if next == word + 4 { return None }
+    if next < raw.len() && raw[next] == U8{40} {
+        ^depth: 0
+        loop next < raw.len() {
+            if raw[next] == U8{40} { depth += 1 }
+            if raw[next] == U8{41} {
+                depth -= 1
+                if depth == 0 { return Val(Span{start: at, end: next + 1}) }
+            }
+            next += 1
+        }
+        return None
+    }
+    ^end: -1
+    loop {
+        owner_end: sema_source_name_end(raw, next)
+        if owner_end == next { break }
+        end = owner_end
+        bar: sema_source_skip_spaces(raw, owner_end)
+        if bar >= raw.len() || raw[bar] != U8{124} { break }
+        next = sema_source_skip_spaces(raw, bar + 1)
+    }
+    if end < 0 { return None }
+    Val(Span{start: at, end: end})
+}
+
+sema_source_skip_spaces: fn(raw: [U8], at: Int) -> Int {
+    ^k: at
+    loop k < raw.len() && (raw[k] == U8{32} || raw[k] == U8{9}) { k += 1 }
+    k
+}
+
+// The end of the name or dotted path at `at` (`at` itself: none).
+sema_source_name_end: fn(raw: [U8], at: Int) -> Int {
+    ^k: at
+    loop k < raw.len() && sema_source_name_byte(raw[k]) { k += 1 }
+    k
+}
+
+sema_source_name_byte: fn(byte: U8) -> Bool {
+    (byte >= U8{97} && byte <= U8{122}) || (byte >= U8{65} && byte <= U8{90}) || (byte >= U8{48} && byte <= U8{57}) || byte == U8{95} || byte == U8{46}
+}
+
+// Whether `word` is written at `at` as a whole word.
+sema_source_word_at: fn(raw: [U8], at: Int, word: String) -> Bool {
+    bytes: word.bytes()
+    if at < 0 || at + bytes.len() > raw.len() { return false }
+    loop k in 0..<bytes.len() {
+        if raw[at + k] != bytes[k] { return false }
+    }
+    at + bytes.len() == raw.len() || !sema_source_name_byte(raw[at + bytes.len()])
+}
+
+// Whether `ty` is a `String` slot: `String`, `String?`, or a failure result
+// whose success is one of those.
+sema_type_is_string_slot: fn(ty: Type) -> Bool {
+    if ty == .Result(success, _) {
+        return success == Type.String || success == (Type.Option{inner: Type.String})
+    }
+    ty == Type.String || ty == (Type.Option{inner: Type.String})
+}
+
+// Whether `ty` writes a function type whose `from` clause is on a `String`
+// slot result, at any depth.
+sema_type_lends_string: fn(ty: Type) -> Bool {
+    if ty == {
+        .Fn(params, ret, _, _, _, provenance) -> {
+            if ret == .Val(returned) {
+                if (provenance != None && sema_type_is_string_slot(returned)) || sema_type_lends_string(returned) { return true }
+            }
+            loop parameter in params {
+                if sema_type_lends_string(parameter) { return true }
+            }
+            false
+        }
+        .Apply(_, args) | .Union(args) -> {
+            loop arg in args {
+                if sema_type_lends_string(arg) { return true }
+            }
+            false
+        }
+        .List(inner) | .Shared(inner) | .Option(inner) | .Tagged(_, inner) | .FixedList(inner, _) | .InlineRange(inner, _, _) | .Quantity(inner, _) | .Case(_, inner) -> sema_type_lends_string(inner)
+        .Map(key, _, value) | .Result(key, value) -> sema_type_lends_string(key) || sema_type_lends_string(value)
+        .Tuple(fields) -> {
+            loop field in fields {
+                if sema_type_lends_string(field.ty) { return true }
+            }
+            false
+        }
+        .Named(_) | .Never | .Int | .Float | .Bool | .String | .Char | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> false
+    }
 }
