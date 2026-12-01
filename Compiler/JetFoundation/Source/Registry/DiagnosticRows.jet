@@ -409,8 +409,8 @@ diagnostic_source_plain_fix: fn(name: String) -> DiagnosticRegistryFix? {
 
 // The value of the string constant `name`'s literal, `fallback` when the
 // block omits it; a problem names `at`.
-diagnostic_source_string: fn(written: DiagnosticSourceType, name: String, fallback: String, at: String, problems: ^[String]) -> String? {
-    found: diagnostic_source_entry(written.constants, name) ?? return Val(fallback.copy())
+diagnostic_source_string: fn(written: DiagnosticSourceType, name: String, fallback: ^^String, at: String, problems: ^[String]) -> String? {
+    found: diagnostic_source_entry(written.constants, name) ?? return Val(fallback)
     if diagnostic_source_literal_body(found.value) == .Val(body) {
         value: diagnostic_source_value(body, None)
         if value.problem == "" { return Val(value.value) }
@@ -429,8 +429,8 @@ diagnostic_source_refused: fn(problems: ^[String], problem: ^^String) -> Diagnos
 
 // The case of the `.Case` constant `name`, `fallback` when the block omits
 // it; a problem names `at`.
-diagnostic_source_case_of: fn(written: DiagnosticSourceType, name: String, fallback: String, at: String, problems: ^[String]) -> String? {
-    found: diagnostic_source_entry(written.constants, name) ?? return Val(fallback.copy())
+diagnostic_source_case_of: fn(written: DiagnosticSourceType, name: String, fallback: ^^String, at: String, problems: ^[String]) -> String? {
+    found: diagnostic_source_entry(written.constants, name) ?? return Val(fallback)
     case_name: diagnostic_source_case(found.value)
     if case_name == "" {
         problems.push("{at}: `{name}` is a `.Case`, not `{found.value}`")
@@ -538,7 +538,8 @@ diagnostic_source_row: fn(written: DiagnosticSourceType, problems: ^[String]) ->
         problems.push("{at}: the stage `{stage}` is not in DIAGNOSTIC_STAGES")
     }
     written_meaning: diagnostic_source_entry(written.constants, "meaning") != None
-    meaning: diagnostic_source_string(written, "meaning", texts[0], at, ^problems) ?? return None
+    // A row with no written meaning is refused below, so its fallback is never kept.
+    meaning: diagnostic_source_string(written, "meaning", "", at, ^problems) ?? return None
     if written_meaning {
         id: diagnostic_source_decision(meaning)
         if id != "" { rubric.push("{code} meaning names decision {id}") }
@@ -550,7 +551,7 @@ diagnostic_source_row: fn(written: DiagnosticSourceType, problems: ^[String]) ->
         meaning == texts[0] -> rubric.push("{code} meaning repeats its what")
     }
     has_next: diagnostic_source_entry(written.constants, "fix_next") != None
-    next: diagnostic_source_string(written, "fix_next", texts[2], at, ^problems) ?? return None
+    next: diagnostic_source_string(written, "fix_next", "", at, ^problems) ?? return None
     next_id: if has_next { diagnostic_source_decision(next) } else { "" }
     if next_id != "" { rubric.push("{code} fix_next names decision {next_id}") }
     if texts[2].starts_with("Follow the guidance for ") { rubric.push("{code} fix is a placeholder") }
@@ -583,7 +584,8 @@ diagnostic_source_row: fn(written: DiagnosticSourceType, problems: ^[String]) ->
     if written_no_fix == "None" && has_next { problems.push("{at}: `fix_next` needs a `no_fix` reason") }
     if written_no_fix != "None" {
         kind: diagnostic_source_no_fix_kind(diagnostic_source_case(written_no_fix)) ?? return diagnostic_source_refused(^problems, "{at}: `no_fix` is `.Design`, `.Behavior`, `.Ambiguous` or `None`, not `{written_no_fix}`")
-        no_fix = Val(DiagnosticNoFixReason{kind: kind, next: next})
+        // copy: a no-fix reason with no written `fix_next` names the row's Fix as its next step, and the row keeps its Fix.
+        no_fix = Val(DiagnosticNoFixReason{kind: kind, next: if has_next { next } else { texts[2].copy() }})
     }
     if edit && no_fix != None {
         problems.push("{at}: a row has a `structured_fix` or a `no_fix` reason, not both; write `no_fix: None` beside the fix")

@@ -199,9 +199,9 @@ render_names: fn(registry: String, controls: String) -> String EnvironmentRowsEr
 
 // The runtime's accessor file: one accessor per row, in order.
 render_runtime: fn(registry: String) -> String EnvironmentRowsError! {
-    ^out: RUNTIME_HEADER.copy()
+    ^out: ""
     loop name in read_names(registry) !! return Err(err) { out = "{out}\n{runtime_accessor(name)}" }
-    Ok(out)
+    Ok("{RUNTIME_HEADER}{out}")
 }
 
 read_text: fn(path: String) -[FS]> String EnvironmentRowsError! {
@@ -221,18 +221,19 @@ environment_rows_main: fn(args: [String]) -[FS]> String EnvironmentRowsError! {
     if mode != "--write-package" {
         outputs.push({path: RUNTIME_PATH, generated: render_runtime(registry) !! return Err(err)})
     }
+    total: outputs.len()
     ^stale: [String]{}
-    loop output in outputs {
+    loop output in outputs.move() {
         // A missing generated file is written fresh, as a stale one is.
         current: if files.is_file(output.path) { read_text(output.path) !! return Err(err) } else { "" }
         if current == output.generated { skip }
-        stale.push(output.path.copy())
         if mode != "--check" {
             files.write(output.path, output.generated) !! return Err(rows_fail("cannot write {output.path}: {err}"))
         }
+        stale.push(output.path.move())
     }
     if mode != "--check" {
-        return Ok("environment names written: {stale.len()} rewritten of {outputs.len()}")
+        return Ok("environment names written: {stale.len()} rewritten of {total}")
     }
     if stale.len() == 0 {
         return Ok("environment names check passed: {NAMES_PATH} and {RUNTIME_PATH} match {REGISTRY_PATH}")

@@ -571,23 +571,30 @@ jet_driver_root_displayed: fn(diagnostic: ^^Diagnostic, entry_root: String, load
     if root < 0 || load.packages[root].identity == load.package_identity { return diagnostic }
     root_path: load.packages[root].root_path
     ^placed: diagnostic
-    if placed.source_path == .Val(path) { placed.source_path = Val(jet_driver_redisplay_path(path, entry_root, root_path)) }
+    if placed.source_path == .Val(path) {
+        if jet_driver_redisplay_path(path, entry_root, root_path) == .Val(shown) { placed.source_path = Val(shown) }
+    }
     if placed.edit == .Val(edit) && edit.path == .Val(path) {
-        ^moved: edit
-        moved.path = Val(jet_driver_redisplay_path(path, entry_root, root_path))
-        placed.edit = Val(moved)
+        if jet_driver_redisplay_path(path, entry_root, root_path) == .Val(shown) {
+            ^moved: edit
+            moved.path = Val(shown)
+            placed.edit = Val(moved)
+        }
     }
     loop index in 0..<placed.fix_edits.len() {
-        if placed.fix_edits[index].path == .Val(path) { placed.fix_edits[index].path = Val(jet_driver_redisplay_path(path, entry_root, root_path)) }
+        if placed.fix_edits[index].path == .Val(path) {
+            if jet_driver_redisplay_path(path, entry_root, root_path) == .Val(shown) { placed.fix_edits[index].path = Val(shown) }
+        }
     }
     placed
 }
 
-// Display path `path` of `entry_root` as `root` displays it; a generated
-// source's path (`<build-generated>/…`) names no root and stays.
-jet_driver_redisplay_path: fn(path: String, entry_root: String, root: String) -> String {
-    if path.starts_with("<") { return path.copy() }
-    jet_driver_display_path(root, jet_driver_physical_path(entry_root, path))
+// Display path `path` of `entry_root` as `root` displays it; None for a
+// generated source's path (`<build-generated>/…`), which names no root and
+// stays.
+jet_driver_redisplay_path: fn(path: String, entry_root: String, root: String) -> String? {
+    if path.starts_with("<") { return None }
+    Val(jet_driver_display_path(root, jet_driver_physical_path(entry_root, path)))
 }
 
 // Downstream unresolved-name/function/private-item/module-as-value reports
@@ -7480,6 +7487,8 @@ jet_driver_is_root_package: fn(load: JetDriverLoadResult, identity: String) -> B
 // (its entry, its effect budget) answers for that root; a second call
 // restores `load`.
 jet_driver_swap_root: fn(load: ^JetDriverLoadResult, at: Int) {
+    // copy: `load` owns both identities and a write parameter moves no field
+    // out (Jet.MissingMoveMarker), so the exchange copies each over the other.
     package: load.package_identity.copy()
     entry_module: load.entry_module_identity
     load.package_identity = load.co_roots[at].package_identity.copy()
@@ -8511,8 +8520,8 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, kg: ^JetD
         if budget_failed {
             return jet_driver_effect_budget_failure(^load, budgets.move(), trace)
         }
-        // The entry's own, which a captured check lowers from.
-        check_entry: check_entries[0].copy()
+        // The entry's own, row 0, which a captured check lowers from.
+        check_entry: check_entries.remove(0, .Slot) ?? None
         if capture.budget {
             if sema_budget_located_specs_graph(registration_graph) == {
                 .Ok(located) -> {

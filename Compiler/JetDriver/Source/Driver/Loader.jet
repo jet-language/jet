@@ -395,10 +395,13 @@ jet_driver_root_policies: fn(request: JetDriverCompileRequest, catalog: JetDrive
     if catalog.co_root_packages.len() == 0 { return [[PolicyDeclaration]]{entry_policy.move()} }
     ^roots: [String]{catalog.entry_package_identity}
     loop co_package in catalog.co_root_packages {
+        // copy: the catalog keeps its root list; this one holds each root once.
         if co_package != "" && !roots.contains(co_package) { roots.push(co_package.copy()) }
     }
     if roots.len() == 1 { return [[PolicyDeclaration]]{entry_policy.move()} }
-    ^policies: [loop _ in 0..<catalog.packages.len() + 1 { request.organization_policy.copy() }]
+    // From here on a workspace check has two roots or more, and each row of
+    // `policies` is a chain of its own.
+    ^policies: [loop _ in 0..<catalog.packages.len() + 1 { [PolicyDeclaration]{} }]
     ^held: [loop _ in catalog.packages { false }]
     loop root_identity in roots {
         loop (start, package) in catalog.packages {
@@ -406,13 +409,19 @@ jet_driver_root_policies: fn(request: JetDriverCompileRequest, catalog: JetDrive
             reached: jet_driver_package_closure(catalog.packages, start)
             loop index in 0..<reached.len() {
                 if !reached[index] { skip }
-                held[index] = true
+                if !held[index] {
+                    held[index] = true
+                    // copy: the request keeps the organization floor; each held row starts from it.
+                    policies[index] = request.organization_policy.copy()
+                }
+                // copy: the catalog keeps the package's declarations; each row it reaches adds them.
                 policies[index].extend(package.policy_declarations.copy())
             }
             break
         }
     }
     loop index in 0..<held.len() {
+        // copy: the last row takes the entry package's chain; any other row no root holds keeps its own.
         if !held[index] { policies[index] = entry_policy.copy() }
     }
     policies[catalog.packages.len()] = entry_policy.move()
