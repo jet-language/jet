@@ -3023,7 +3023,12 @@ write on the `Shared` does. See
 handle or its target is missing. In a chained write only the last `?.` step
 is the link and the steps before it read, so `kid.parent?.pet?.hp -= 1`,
 whose subject `kid.parent?.pet` is a `Shared.Weak<T>?`, is refused (E0178)
-with the fix `if kid.parent?.pet == .Val(item) { item?.hp -= 1 }`. See
+with the fix `if kid.parent?.pet == .Val(item) { item?.hp -= 1 }`. A
+statement `link?.path.method(args)` through a `Shared.Weak<T>` link edits as
+a `?.` write does: `kid.parent?.tags.push(tag)` is
+`if kid.parent.upgrade() == .Val(p) { p.tags.push(tag) }`, its arguments
+skipped with it when the target is gone (L0209 points at one that does
+work). See
 [`SharedOptionalHandles.jet`](../../Examples/Memory/Shared/SharedOptionalHandles.jet).
 
 ```jet

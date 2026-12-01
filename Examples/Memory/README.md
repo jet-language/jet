@@ -62,7 +62,7 @@ Specialized state holders kept outside everyday first fixes (prefer a plain valu
 - [SharedFieldWrite](Shared/SharedFieldWrite.jet)
 - [SharedGuardProjection](Shared/SharedGuardProjection.jet) — Map and split an edit guard into direct fields.
 - [SharedGuardQueue](Shared/SharedGuardQueue.jet)
-- [SharedOptionalHandles](Shared/SharedOptionalHandles.jet) — `?.` reads through a `Shared<T>?` or `Shared.Weak<T>?`.
+- [SharedOptionalHandles](Shared/SharedOptionalHandles.jet) — `?.` reads through a `Shared<T>?` or `Shared.Weak<T>?`, and edits through a link with a method.
 - [SharedSame](Shared/SharedSame.jet)
 - [SharedTaskCrossing](Shared/SharedTaskCrossing.jet)
 - [SharedTransact](Shared/SharedTransact.jet)

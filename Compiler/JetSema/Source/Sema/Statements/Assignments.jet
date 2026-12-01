@@ -1690,6 +1690,57 @@ sema_stmt_link_guard: fn(target: LValue, op: BinOp?, op_span: Span, value: Expr)
     Val(SwitchArm{cond: test, body: [Stmt]{write}, span: guard_span})
 }
 
+// A `link?.path.method(args)` statement through a `Shared.Weak<T>` link is
+// the `if` it means, as a `link?.path` write is (sema_stmt_link_guard):
+// `if link == .Val(found) { found.path.method(args) }`. The call and its
+// arguments run only when the link finds its target. The link is the last
+// `?.` step of the receiver; any other subject keeps the optional read its
+// `?.` is.
+sema_stmt_link_call: fn(call: Expr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SwitchArm? {
+    if call == .MethodCall(receiver, method, method_span, owner_type_args, type_args, args, id) {
+        found: sema_stmt_link_step(receiver) ?? return None
+        ^probe_diagnostics: [Diagnostic]{}
+        probed: sema_probe_expression(found.link, None, program, environment, ^check, ^probe_diagnostics) ?? return None
+        if sema_expression_weak_target(probed.ty) == None { return None }
+        name: "{SEMA_LINK_PLACE_PREFIX}{found.span.start}"
+        guard_span: found.span
+        test: Expr.PatternTest{subject: found.link, pattern: Pattern.Present{binding: name, binding_span: guard_span, inner: None, span: guard_span}, span: guard_span, id: AST_NODE_GENERATED}
+        // copy: the payloads are of read parameter `call`, which keeps the originals; the guarded call owns these
+        written: Expr.MethodCall{receiver: sema_stmt_link_step_rewrite(receiver, name) ?? return None, method: method, method_span: method_span, owner_type_args: owner_type_args.copy(), type_args: type_args.copy(), args: args.copy(), id: id}
+        return Val(SwitchArm{cond: test, body: [Stmt]{Stmt.Expr{expr: written}}, span: guard_span})
+    }
+    None
+}
+
+// The last `link?.member` step of a field or index chain, spanned at its
+// `?`; None for a chain with no `?.` step.
+sema_stmt_link_step: fn(chain: Expr) -> SemaLinkPlace? {
+    if chain == .Field(base, _, _, _) { return sema_stmt_link_step(base) }
+    if chain == .Index(base, _, _, _, _) { return sema_stmt_link_step(base) }
+    if chain == .OptField(base, _, member_span, flatten, _, _) && !flatten {
+        // copy: `base` is a payload of read parameter `chain`, which keeps the original
+        return Val(SemaLinkPlace{link: base.copy(), span: Span{start: member_span.start - 2, end: member_span.start - 1}})
+    }
+    None
+}
+
+// `chain` with its last `link?.member` step made the field `member` of the
+// binding `name`.
+sema_stmt_link_step_rewrite: fn(chain: Expr, name: String) -> Expr? {
+    if chain == .Field(base, member, span, id) {
+        return Val(Expr.Field{base: sema_stmt_link_step_rewrite(base, name) ?? return None, member: member, span: span, id: id})
+    }
+    if chain == .Index(base, index, span, kind, id) {
+        // copy: `index` is a payload of read parameter `chain`, which keeps the original; the new Expr.Index owns this one
+        return Val(Expr.Index{base: sema_stmt_link_step_rewrite(base, name) ?? return None, index: index.copy(), span: span, kind: kind, id: id})
+    }
+    if chain == .OptField(_, member, member_span, flatten, _, id) && !flatten {
+        mark: Span{start: member_span.start - 2, end: member_span.start - 1}
+        return Val(Expr.Field{base: Expr.Ident{name: name, span: mark, id: AST_NODE_GENERATED}, member: member, span: member_span, id: id})
+    }
+    None
+}
+
 // Whether `value` may do work a skipped `link?.` write skips with it: a
 // call, a failure route or anything else beyond names, literals, fields
 // and operators over them (L0209).
@@ -1709,23 +1760,19 @@ sema_stmt_value_may_work: fn(value: Expr) -> Bool {
 }
 
 // L0209 `skipped` with the edit that binds the value first, on a line of its
-// own above the write, which then writes the name (`name: value`, then
-// `link?.path op= name`), so the work runs whether or not the link finds its
-// target. It changes what runs, so whoever applies it reviews it: Suggested,
-// NeedsReview. `name` is the called method's, or `value`
-// (sema_expr_hole_value_name). None when the write doesn't start its line or
-// the value's end is unknown (expr_source_end).
-sema_stmt_link_bind_first: fn(skipped: Diagnostic, target: LValue, value: Expr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Diagnostic? {
+// own above the statement starting at `start`, which then uses the name
+// (`name: value`, then `link?.path op= name` or `link?.path.method(name)`),
+// so the work runs whether or not the link finds its target. It changes
+// what runs, so whoever applies it reviews it: Suggested, NeedsReview.
+// `name` is the called method's, or `value` (sema_expr_hole_value_name).
+// None when the statement doesn't start its line or the value's end is
+// unknown (expr_source_end).
+sema_stmt_link_bind_first: fn(skipped: Diagnostic, start: Int, value: Expr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Diagnostic? {
     graph: program.registration_graph
     caller: sema_scope_caller_index(environment, graph) ?? return None
     raw: graph.modules[caller].source_bytes
     written: expr_written_span(environment.tables, value) ?? return None
     text: sema_stmt_source_text(raw, written) ?? return None
-    start: if target == {
-        .Local(_, name_span) -> name_span.start
-        .Field(base, _, _) -> expr_source_start(base)
-        .Index(base, _, _, _) -> expr_source_start(base)
-    }
     if start > raw.len() { return None }
     ^line_start: start
     loop line_start > 0 && (raw[line_start - 1] == (U8{32}) || raw[line_start - 1] == (U8{9})) { line_start -= 1 }
