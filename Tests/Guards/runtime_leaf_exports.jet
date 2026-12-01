@@ -3,7 +3,8 @@
 // route its Jet signature projects (JetIR BuildRoutes.jet
 // ir_route_of_signature):
 // - a Word, Flag, Float, Text, handle, Option or written List argument
-//   takes one C parameter, a read List its data and length;
+//   takes one C parameter, a read List or a View of a scalar (its List
+//   window) its data and length;
 // - the result's out words follow: a tuple's in written field order (an
 //   Option field its tag then its payload, a List its data then length), an
 //   Option's or a fallible result's after its selector, which the export
@@ -283,15 +284,16 @@ rl_rows: fn(source: String) -> [RLRow] {
 }
 
 // The carrier of a Jet type as the route projects it: Word, Flag, Float,
-// Text, Unit, List, Option, Tuple, Callback for a function value (its
-// closure box, invoke and release words), or Handle for any other named type.
-// `Never` (an export that stops) is Unit, as JetIR ir_route_result_of has it.
+// Text, Unit, List (a View of a scalar too: its List window), Option, Tuple,
+// Callback for a function value (its closure box, invoke and release
+// words), or Handle for any other named type. `Never` (an export that
+// stops) is Unit, as JetIR ir_route_result_of has it.
 rl_carrier: fn(ty: String) -> String {
     if ty == "" || ty == "Unit" || ty == "Never" { return "Unit" }
     if ty.starts_with("fn(") { return "Callback" }
     if ty.ends_with("?") { return "Option" }
     if ty.starts_with("{{") { return "Tuple" }
-    if ty.starts_with("[") { return "List" }
+    if ty.starts_with("[") || ty.starts_with("View<") { return "List" }
     if ty == "Bool" { return "Flag" }
     if ty == "Float" || ty == "F64" || ty == "F32" { return "Float" }
     if ty == "String" { return "Text" }
@@ -1012,17 +1014,22 @@ rl_int_slots: fn(ty: String, start: Int, out: ^[Int]) {
     }
 }
 
-// The Int words of `declaration`'s binding; None when the guard can't
-// read it (rl_findings names it).
-rl_int_words: fn(declaration: String) -> RLIntWords? {
+// The Int words of `declaration`'s binding to export `symbol`, as rl_shape
+// lays its words out (a String result's `_into` value cell first); None
+// when the guard can't read it (rl_findings names it).
+rl_int_words: fn(declaration: String, symbol: String) -> RLIntWords? {
     ^text: declaration.trim()
     if text.starts_with("priv ") { text = text.slice("priv ".len(), text.len()) }
     parts: text.split_once(": fn(") ?? return None
     open: parts.before.len() + ": fn".len()
     close: rl_close(text, open)
     if close < 0 { return None }
+    ^rest: text.slice(close + 1, text.len()).trim()
+    if rest.starts_with("-[") { rest = (rest.split_once("]>") ?? return None).after.trim() } else if rest.starts_with("->") {
+        rest = rest.slice(2, rest.len()).trim()
+    }
     ^arguments: [Int]{}
-    ^at: 0
+    ^at: if rl_carrier(rest) == "Text" && symbol.ends_with("_into") { 1 } else { 0 }
     loop param in rl_split(text.slice(open + 1, close), 44) {
         pair: param.split_once(": ") ?? return None
         ^ty: pair.after.trim()
@@ -1033,10 +1040,6 @@ rl_int_words: fn(declaration: String) -> RLIntWords? {
         if RL_WIDE.contains(ty) { arguments.push(at) }
         carrier: rl_carrier(ty)
         at += if carrier == "List" && !written { 2 } else if carrier == "Callback" { 3 } else { 1 }
-    }
-    ^rest: text.slice(close + 1, text.len()).trim()
-    if rest.starts_with("-[") { rest = (rest.split_once("]>") ?? return None).after.trim() } else if rest.starts_with("->") {
-        rest = rest.slice(2, rest.len()).trim()
     }
     ^results: [Int]{}
     if rest.ends_with("!") {
@@ -1058,7 +1061,7 @@ rl_int_findings: fn(bindings: [RLBinding], functions: [String:RLFunction]) -> [S
     ^memo: [String:[String]]{}
     loop binding in bindings {
         name: "{binding.module_name}.{binding.member}"
-        words: rl_int_words(binding.declaration) ?? skip
+        words: rl_int_words(binding.declaration, binding.symbol) ?? skip
         export: functions.get(binding.symbol) ?? skip
         loop at in words.arguments {
             if at >= export.params.len() { skip }
@@ -1236,4 +1239,14 @@ rl_int_findings: fn(bindings: [RLBinding], functions: [String:RLFunction]) -> [S
     shape: rl_shape("priv bytes_into_text: fn(bytes: [U8]) -> String", "jet_raw_bytes_into_text_into") ?? panic("the guard can't read a String result")
     assert_eq(shape.inputs.join(", "), "I64, I64, I64")
     assert_eq(shape.returned, "")
+    // The Int arguments sit after the cell, at the export's words 2 and 3.
+    words: rl_int_words("priv window: fn(text: String, start: U64, end: Int) -> String", "jet_raw_window_into") ?? panic("the guard can't read a String result")
+    assert_eq(words.arguments, [Int]{2, 3})
+}
+
+#Test("a View of a scalar crosses as its List window, data and length") {
+    shape: rl_shape("priv blocks: fn(state: ^[U32], data: View<U8>, offset: Int) -> Bool", "jet_raw_blocks") ?? panic("the guard can't read a View parameter")
+    assert_eq(shape.inputs.join(", "), "I64, I64, I64, I64")
+    words: rl_int_words("priv blocks: fn(state: ^[U32], data: View<U8>, offset: Int) -> Bool", "jet_raw_blocks") ?? panic("the guard can't read a View parameter")
+    assert_eq(words.arguments, [Int]{3})
 }
