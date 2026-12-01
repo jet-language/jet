@@ -1,4 +1,4 @@
-// The six generic Rust spellings are not physical exports. Exercise their
+// The six generic spellings are not physical exports. Exercise their
 // already-existing, typed Lower-selected Jet providers without another shim.
 #include <assert.h>
 #include <stdint.h>

@@ -22,11 +22,6 @@ extern W jet_rt_alloc(W,W);
 extern void jet_rt_free(W,W,W);
 extern void jet_rt_thread_attach(void);
 extern void jet_rt_thread_detach(void);
-#ifdef JET_SEED
-// The Rust seed uses its real FS TLS, not the Jet native GS implementation.
-#define jet_rt_thread_attach() ((void)0)
-#define jet_rt_thread_detach() ((void)0)
-#endif
 extern void jet_rt_native_channel(uint8_t,int64_t,W*,W*);
 extern int64_t jet_rt_native_sender_send(W,W,const Meta*);
 extern void jet_rt_native_sender_close(W);
@@ -41,12 +36,7 @@ extern void jet_rt_native_receiver_drop(W);
 extern W jet_rt_native_receiver_iter(W,uint8_t,const Meta*);
 extern void jet_rt_native_iter_drop(W);
 extern void jet_rt_native_select_wait(Header*,Header*,uint8_t,int64_t*,W*);
-#ifdef JET_SEED
-// Seed-only client of the Rust provider: this ABI dies at native cutover.
-extern W jet_rt_native_shared_new(W,const Meta*);
-#else
 extern W jet_rt_native_shared_new(W,const Meta*,W);
-#endif
 extern W jet_rt_native_shared_clone(W);
 extern void jet_rt_native_shared_drop(W);
 extern void jet_rt_native_shared_read(W,W,W,W);
@@ -59,28 +49,6 @@ extern void jet_rt_handle_show_closed_into(W,W);
 extern W jet_rt_string_data(W);
 extern W jet_rt_string_byte_len(W);
 extern void jet_rt_string_drop(W);
-#ifdef JET_CLOSED_CROSS
-extern W jet_fixture_rust_closed_new(void);
-extern void jet_fixture_rust_closed_drop(W);
-extern W jet_fixture_rust_closed_show(W);
-static void closed_cross(void) {
-    W from_rust = jet_fixture_rust_closed_new();
-    assert(from_rust == 1);
-    W shown[3];
-    jet_rt_handle_show_closed_into((W)shown, from_rust);
-    assert(jet_rt_string_byte_len((W)shown) == 6);
-    assert(!memcmp((void *)jet_rt_string_data((W)shown), "Closed", 6));
-    jet_rt_string_drop((W)shown);
-    jet_rt_handle_drop_closed(from_rust);
-    W from_jet = jet_rt_handle_clone_closed(1);
-    shown = jet_fixture_rust_closed_show(from_jet);
-    assert(jet_rt_string_byte_len(shown) == 6);
-    assert(!memcmp((void *)jet_rt_string_data(shown), "Closed", 6));
-    jet_rt_string_drop(shown);
-    jet_fixture_rust_closed_drop(from_jet);
-    puts("Closed Rust/Jet ownership cross ok");
-}
-#endif
 #ifdef JET_CHANNEL_INTERNAL
 extern void jet_rt_channel_fixture_reservations(const Meta *);
 extern W jet_rt_channel_fixture_stop(W,W,W);
@@ -98,19 +66,8 @@ extern W jet_rt_native_shared_guard_revision(W);
 extern void jet_rt_native_shared_read_guard_drop(W);
 extern void jet_rt_native_shared_edit_guard_drop(W);
 #endif
-#if defined(JET_SEED) || defined(JET_CLOSED_CROSS)
-extern uint8_t jet_fixture_rust_select_wake_handoff(void);
-#endif
 
 static const Meta word_meta = {8,0,0,0,0,0,2,0,0};
-static W fixture_shared_new(W slot, const Meta *meta, W drop_code) {
-#ifdef JET_SEED
-    (void)drop_code;
-    return jet_rt_native_shared_new(slot, meta);
-#else
-    return jet_rt_native_shared_new(slot, meta, drop_code);
-#endif
-}
 static atomic_uint drops;
 static void payload_drop(W p) { (void)p; atomic_fetch_add_explicit(&drops,1,memory_order_relaxed); }
 static const Meta owned_meta = {8,0,(W)payload_drop,0,0,0,2,0,0};
@@ -121,9 +78,6 @@ static Header words(const W *p,size_t n) { Header h={n,n,0}; if(n){h.data=jet_rt
 static void closed(W rx) { W out=0; assert(jet_rt_native_receiver_receive(rx,(W)&out)==0); assert(out==1); assert(jet_rt_handle_clone_closed(out)==1); assert(jet_rt_handle_eq_closed(out,1)); W text[3]; jet_rt_handle_show_closed_into((W)text,out); assert(jet_rt_string_byte_len((W)text)==6); assert(!memcmp((void*)jet_rt_string_data((W)text),"Closed",6));jet_rt_string_drop((W)text);jet_rt_handle_drop_closed(out); }
 
 static void queue_tests(void) {
-#ifdef JET_CLOSED_CROSS
-    closed_cross();
-#endif
 #ifdef JET_CHANNEL_INTERNAL
     jet_rt_channel_fixture_reservations(&word_meta);
     assert(jet_rt_channel_fixture_select_wake_handoff(&word_meta) == 1);
@@ -133,10 +87,6 @@ static void queue_tests(void) {
                                 &owned_meta, (W)inspect);
     assert(atomic_load(&drops) == canceled_drops + 1);
     puts("reservations/stopped output/permit cleanup ok");
-#endif
-#if defined(JET_SEED) || defined(JET_CLOSED_CROSS)
-    assert(jet_fixture_rust_select_wake_handoff() == 1);
-    puts("select wake handoff parity ok");
 #endif
     W tx,rx;jet_rt_native_channel(1,2,&tx,&rx);
     W alias=jet_rt_native_sender_clone(tx),rxa=jet_rt_native_receiver_clone(rx);
@@ -174,7 +124,7 @@ static uint64_t inspect(W env,W input,W output){(void)env;*(W*)output=*(W*)input
 typedef struct { W shared,rounds; } Edits;
 static void *editor(void *p){jet_rt_thread_attach();Edits *e=p;W out;for(W i=0;i<e->rounds;i++)jet_rt_native_shared_edit(e->shared,0,(W)increment,(W)&out);jet_rt_native_shared_drop(e->shared);jet_rt_thread_detach();return NULL;}
 static void shared_tests(void) {
-    W value = 0, shared = fixture_shared_new((W)&value, &word_meta, 0);
+    W value = 0, shared = jet_rt_native_shared_new((W)&value, &word_meta, 0);
     pthread_t threads[4];
     Edits args[4];
     for (size_t i = 0; i < 4; i++) {
@@ -187,22 +137,20 @@ static void shared_tests(void) {
     assert(out == 100000);
     jet_rt_native_shared_drop(shared);
     unsigned before = atomic_load(&drops);
-    shared = fixture_shared_new((W)&value, &owned_meta, (W)payload_drop);
+    shared = jet_rt_native_shared_new((W)&value, &owned_meta, (W)payload_drop);
     W alias = jet_rt_native_shared_clone(shared);
     jet_rt_native_shared_drop(shared);
     assert(atomic_load(&drops) == before);
     jet_rt_native_shared_drop(alias);
     assert(atomic_load(&drops) == before + 1);
-#ifndef JET_SEED
     // No descriptor-drop fallback: null glue is a plain-free contract.
-    shared = fixture_shared_new((W)&value, &owned_meta, 0);
+    shared = jet_rt_native_shared_new((W)&value, &owned_meta, 0);
     jet_rt_native_shared_drop(shared);
     assert(atomic_load(&drops) == before + 1);
     // The supplied glue, not meta.drop, owns final payload destruction.
-    shared = fixture_shared_new((W)&value, &word_meta, (W)payload_drop);
+    shared = jet_rt_native_shared_new((W)&value, &word_meta, (W)payload_drop);
     jet_rt_native_shared_drop(shared);
     assert(atomic_load(&drops) == before + 2);
-#endif
     puts("shared concurrent edits/drop ok");
 }
 
@@ -228,7 +176,7 @@ static void *shared_clone_racer(void *argument) {
 static void shared_clone_drop_race(void) {
     W value = 17;
     unsigned before = atomic_load(&drops);
-    W shared = fixture_shared_new((W)&value, &owned_meta, (W)payload_drop);
+    W shared = jet_rt_native_shared_new((W)&value, &owned_meta, (W)payload_drop);
     atomic_uint arrived = 0, start = 0;
     SharedCloneRace owners[2] = {
         {jet_rt_native_shared_clone(shared), &arrived, &start},
@@ -258,7 +206,7 @@ static const Meta guard_meta = {8,0,(W)guard_payload_drop,0,0,0,2,0,0};
 static void shared_guard_lifetime(void) {
     W value = 19;
     unsigned before = atomic_load(&drops);
-    W shared = fixture_shared_new((W)&value, &guard_meta, (W)guard_payload_drop);
+    W shared = jet_rt_native_shared_new((W)&value, &guard_meta, (W)guard_payload_drop);
     W first = jet_rt_native_shared_guard_read(shared);
     W second = jet_rt_native_shared_guard_read(shared);
     assert(first == shared && second == shared);
@@ -271,7 +219,7 @@ static void shared_guard_lifetime(void) {
     jet_rt_native_shared_read_guard_drop(second);
     guard_drop_probe = 0;
     assert(atomic_load(&drops) == before + 1);
-    shared = fixture_shared_new((W)&value, &guard_meta, (W)guard_payload_drop);
+    shared = jet_rt_native_shared_new((W)&value, &guard_meta, (W)guard_payload_drop);
     W edit = jet_rt_native_shared_guard_edit(shared);
     assert(edit == shared && jet_rt_native_shared_guard_revision(edit) == 0);
     assert(jet_rt_native_shared_edit_guard_read(edit) == jet_rt_native_shared_edit_guard_edit(edit));
@@ -355,7 +303,7 @@ static void *guard_reader(void *arg) {
 
 static void shared_readers(bool guards) {
     void *(*start)(void *) = guards ? guard_reader : reader;
-    W value = 9, shared = fixture_shared_new((W)&value, &word_meta, 0);
+    W value = 9, shared = jet_rt_native_shared_new((W)&value, &word_meta, 0);
     atomic_uint arrived = 0, release = 0, stage = 0;
     Reader args[4];
     pthread_t threads[4];

@@ -1,5 +1,5 @@
 // Real Jet-only runtime witness for HostBuildHTTP.jet: the checked-build DNS answer as native [[U8]] carriers with
-// the exact error text of the deleted Rust bridge (lines 5536-5712). The pinned GET is Jet source;
+// its exact error text. The pinned GET is Jet source;
 // Tests/Cases/net/build_http_transport covers it.
 #define _POSIX_C_SOURCE 200809L
 #include <assert.h>

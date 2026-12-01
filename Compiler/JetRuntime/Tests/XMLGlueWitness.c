@@ -1,6 +1,5 @@
 // Real Jet object client; no runtime substitutes.
-// Native XMLABI layouts, not Rust layout. Rust goldens cite CommonTypes249-279
-// -> Core/EncodingError8-28; enum spelling cites CommonTypes223-236.
+// Native XMLABI layouts; the expected texts follow Core/EncodingError.
 #include <assert.h>
 #include <stdbool.h>
 #include <stddef.h>

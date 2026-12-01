@@ -1,4 +1,4 @@
-// Frozen existing Rust seed; official KATs are separate in the witness.
+// Frozen boundary-length digests; official KATs are separate in the witness.
 static const struct HashGolden { int64_t length; const char *sha1,*sha224,*sha384; } hash_goldens[] = {
  {0,"da39a3ee5e6b4b0d3255bfef95601890afd80709","d14a028c2a3a2bc9476102bb288234c415a2b01f828ea62ac5b3e42f","38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b"},
  {1,"094d98b399bf4ace7b8899ab7081e867fb03f869","3913e6c7ea26853215fb8e586a4ea985bb6f95a3be251dd323af316f","e9d93fbaf0a1b2a426fa5deb8ddfda2a79ea8bc59de5617c12614727fe75973a18ff5bcfa20c4b001af77d64771c31ba"},

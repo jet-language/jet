@@ -1,6 +1,6 @@
 // Allocation ledger-zero: pending RtL8a6 ProgramAllocator facts SHA.
 // Pipe40 ownership/position witnesses against real Jet allocation and OS fds.
-// No Rust layout, fake allocator, synthetic stop or fixed host line iterator.
+// No foreign layout, fake allocator, synthetic stop or fixed host line iterator.
 #define _POSIX_C_SOURCE 200809L
 #include <assert.h>
 #include <errno.h>

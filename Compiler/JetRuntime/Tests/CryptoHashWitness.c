@@ -1,5 +1,5 @@
-// Official RFC6234 section8.5 KATs and frozen existing Rust boundary outputs.
-// C transports bytes/assertions only. No C/Rust hash engine can satisfy exports.
+// Official RFC6234 section8.5 KATs and frozen boundary-length outputs.
+// C transports bytes/assertions only. No C hash engine can satisfy exports.
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>

@@ -1,5 +1,5 @@
 // Link the real Jet object. This is not a provider.
-// Native layout mirrors CoreEnumABI; Rust cites NetHTTP149-181,530-570 and NetError7-22.
+// Native layout mirrors CoreEnumABI.
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>

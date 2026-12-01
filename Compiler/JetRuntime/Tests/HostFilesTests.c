@@ -189,7 +189,7 @@ int main(void) {
     assert(!lstat(link,&expected));
     jet_fd_stat_at_raw(directory,&link_member,facts,error); assert(success(error));
     assert((facts[2]&S_IFMT)==S_IFLNK && (uint64_t)facts[1]==expected.st_ino && facts[7]==expected.st_size);
-    // Real lgetxattr is also the Rust FileHandles reference primitive.
+    // Real lgetxattr is the reference primitive.
     Text attribute=text("user.jet-host-fixture");
     ssize_t reference=lgetxattr(path,"user.jet-host-fixture",NULL,0);
     int reference_errno=errno;
