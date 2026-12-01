@@ -1,16 +1,30 @@
-use copy_ratchet_files: core.files
+use {
+    copy_ratchet_files: core.files
+    copy_ratchet_process: core.process
+}
 
 // The copy ratchet. Each compiler source file may hold at most as many
 // `.copy()` calls as its ledger row names, and a file with no row holds
 // none. A copy goes away by moving the last use of an owned value, by
 // borrowing, or by restructuring the owner; deleting the call so the copy
-// happens implicitly does not remove it. Once a file's count drops, its
-// ceiling drops to match, so the count only shrinks.
+// happens implicitly does not remove it: the implicit copies have a ledger
+// of their own (#7041 c2). Each compiler source file may hold at most as many
+// implicit copies as that ledger's row names, counted as `jet audit copies`
+// lists them for the compiler's workspace (sema's one copy-site rule, each
+// site an E0120 under `#Policy(copies: .Explicit)`). Once a file's count
+// drops, its ceiling drops to match, so either count only shrinks.
 COPY_RATCHET_ROOT: "Compiler"
 
 COPY_RATCHET_LEDGER: "Tests/Guards/copy_ratchet/ceilings.tsv"
 
 COPY_RATCHET_CALL: ".copy()"
+
+// The entry whose audit lists the compiler's implicit copies: JetCLI builds
+// the `jet` executable, so its compile loads the roots of the Compiler
+// workspace.
+COPY_RATCHET_IMPLICIT_ENTRY: "Compiler/JetCLI/run.jet"
+
+COPY_RATCHET_IMPLICIT_LEDGER: "Tests/Guards/copy_ratchet/implicit.tsv"
 
 copy_ratchet_byte: fn(bytes: [U8], index: Int) -> Int {
     if index < 0 || index >= bytes.len() { return -1 }
@@ -206,6 +220,24 @@ copy_ratchet_problems: fn(counts: [String:Int], ledger: String) -> [String] {
     problems
 }
 
+// The implicit copies of each file `jet audit copies` lists: one row per
+// site, `  <path>:<line>:<column>  span=…`, under its `Implicit read-view
+// copies: N` heading. A path under `root` (the checkout's real path) counts
+// relative to it, as the ledger names it.
+copy_ratchet_implicit_counts: fn(listing: String, root: String) -> [String:Int] {
+    ^counts: [String:Int]{}
+    loop line in listing.lines() {
+        if !line.starts_with("  ") { skip }
+        site: line.slice(2, line.len()).split_once("  ") ?? skip
+        place: site.before.split(":").to_list()
+        if place.len() < 3 { skip }
+        ^path: place.slice(0, place.len() - 2).join(":")
+        if path.starts_with("{root}/") { path = path.slice(root.len() + 1, path.len()) }
+        counts[path] = (counts.get(path) ?? 0) + 1
+    }
+    counts
+}
+
 #Test("no compiler source file holds more copies than its ledger ceiling, and every ceiling matches its file") {
     guards_enter_root()
     assert(copy_ratchet_files.is_dir(COPY_RATCHET_ROOT), "the copy ratchet root {COPY_RATCHET_ROOT} must exist")
@@ -213,6 +245,18 @@ copy_ratchet_problems: fn(counts: [String:Int], ledger: String) -> [String] {
     copy_ratchet_scan(COPY_RATCHET_ROOT, ^counts)
     ledger: copy_ratchet_files.read(COPY_RATCHET_LEDGER) !! panic("read {COPY_RATCHET_LEDGER}: {err}")
     assert_eq(copy_ratchet_problems(counts, ledger).join("\n"), "")
+}
+
+// The compiler's implicit copies, as the audit of its workspace lists them,
+// held to their own ledger by the same rule.
+#Test("no compiler source file holds more implicit copies than its ledger ceiling, and every ceiling matches its file") {
+    guards_enter_root()
+    root: copy_ratchet_files.realpath(".") !! panic("resolve the checkout root: {err}")
+    jet: md_jet()
+    ran: copy_ratchet_process.cmd([String]{jet, "audit", "copies", COPY_RATCHET_IMPLICIT_ENTRY}).env("NO_COLOR", "1").stdout(.Capture).stderr(.Capture).run() !! panic("run `jet audit copies {COPY_RATCHET_IMPLICIT_ENTRY}`: {err}")
+    assert(ran.code == 0, copy_ratchet_process.combined_output(ran))
+    ledger: copy_ratchet_files.read(COPY_RATCHET_IMPLICIT_LEDGER) !! panic("read {COPY_RATCHET_IMPLICIT_LEDGER}: {err}")
+    assert_eq(copy_ratchet_problems(copy_ratchet_implicit_counts(ran.output, root), ledger).join("\n"), "")
 }
 
 #Test("the copy ratchet reports a new copy, a missed drop and a stale row") {
@@ -238,4 +282,13 @@ copy_ratchet_problems: fn(counts: [String:Int], ledger: String) -> [String] {
             "malformed ledger row `A.jet\tx`: write the path, a tab and the ceiling",
         },
     )
+}
+
+#Test("the implicit copy ratchet counts each audited site under its checkout path") {
+    listing: "Implicit read-view copies: 3\n  /repo/Compiler/A.jet:7:16  span=90..94  size=dynamic  kind=implicit\n  /repo/Compiler/A.jet:9:3  span=120..125  size=dynamic  kind=implicit\n  /elsewhere/B.jet:1:1  span=0..1  size=dynamic  kind=implicit\n"
+    counts: copy_ratchet_implicit_counts(listing, "/repo")
+    assert_eq(counts.len(), 2)
+    assert_eq(counts.get("Compiler/A.jet"), .Val(2))
+    assert_eq(counts.get("/elsewhere/B.jet"), .Val(1))
+    assert_eq(copy_ratchet_implicit_counts("Implicit read-view copies: 0\n", "/repo").len(), 0)
 }

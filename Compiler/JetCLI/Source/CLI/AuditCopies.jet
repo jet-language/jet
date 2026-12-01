@@ -4,7 +4,10 @@
 // rule, the same one `jet fmt --explicit-copies` writes: with `#Policy(copies:
 // .Explicit)` laid over each module of the entry's source root, each implicit
 // copy is a diagnostic with a Safe `.copy()` edit, and the diagnostic's span is
-// the copied expression. Nothing is written.
+// the copied expression. An entry in a workspace member audits every root of
+// that workspace its compile loads, so one audit of a member lists the
+// workspace's sites (#7041 c2: `jet audit copies Compiler/JetCLI/run.jet` is
+// the compiler's site list). Nothing is written.
 use {
     cli_files: core.files
     jet_driver.[
@@ -98,8 +101,10 @@ jet_cli_audit_copies: fn(file: String, source: String, color: Bool, json: Bool) 
     JetDriverVerbOutput{stdout: lines, stderr: "", exit_code: JET_DRIVER_EXIT_OK}
 }
 
-// The first compile: the entry must check clean, and its source root's
-// ordinary `.jet` modules are the ones the audit lays its policy over.
+// The first compile: the entry must check clean, and the ordinary `.jet`
+// modules of its source root, and of every other root the compile loads from
+// the directory of the workspace that lists the entry's root, are the ones the
+// audit lays its policy over.
 jet_cli_audit_entry_modules: fn(file: String, source: String, color: Bool, json: Bool) -> JetCLIAuditModules Err! {
     ^modules: [JetDriverAuthorizedSourceFile]{}
     if jet_cli_compile_file(file, color, None, JetDriverCompileMode.Check)! == {
@@ -113,8 +118,9 @@ jet_cli_audit_entry_modules: fn(file: String, source: String, color: Bool, json:
             if result.internal_problem == .Val(problem) {
                 return JetCLIAuditModules{modules: modules, refusal: Val(jet_cli_ice(problem))}
             }
+            workspace: jet_cli_audit_workspace_prefix(snapshot.workspace_manifest)
             loop root in snapshot.roots {
-                if root.identity != snapshot.entry_root_identity { skip }
+                if root.identity != snapshot.entry_root_identity && (workspace == "" || !root.canonical_path.starts_with(workspace)) { skip }
                 loop member in root.files {
                     if !member.path.ends_with(".jet") || jet_cli_fmt_is_package_manifest_file(member.path) {
                         skip
@@ -125,6 +131,14 @@ jet_cli_audit_entry_modules: fn(file: String, source: String, color: Bool, json:
         }
     }
     JetCLIAuditModules{modules: modules, refusal: None}
+}
+
+// The directory, with its trailing `/`, of the workspace `package.jet` whose
+// `members:` lists the entry's root; "" for an entry outside a workspace.
+jet_cli_audit_workspace_prefix: fn(manifest: JetDriverSourceDocument?) -> String {
+    found: manifest ?? return ""
+    if !found.path.ends_with("/{JET_CLI_PACKAGE_FILE}") { return "" }
+    found.path.slice(0, found.path.len() - JET_CLI_PACKAGE_FILE.len())
 }
 
 // The second compile, every module under the explicit-copies policy: each
