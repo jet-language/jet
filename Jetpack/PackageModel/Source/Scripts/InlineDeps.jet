@@ -20,7 +20,6 @@ use {
     jet_environment_names.[ENV_JET_INLINE_DEPS_FIXTURES]
     jet_foundation.[Diagnostic, ImportDecl, Program, Span, diagnostic_from_registry]
     jetpack_foundation.[
-        FOUNDATION_U64_SHIFTS,
         TreeHashError,
         foundation_sha256_file_hex,
         foundation_try_tree_hash,
@@ -66,69 +65,6 @@ pkg_inline_deps_is_pinned: fn(selector: String) -> Bool {
     parts.len() == 3
 }
 
-// The content-addressed identity carried from an inline reference into a
-// lock, a package lift, or a build cache. The selector is kept apart from
-// the selected version: changing a loose selector is a semantic change even
-// when it selects the same source today.
-ScriptDependencyIdentity: struct {
-    name: String,
-    selector: String,
-    resolved_version: String,
-    content_hash: String,
-}
-
-// The facts that identify a prepared script result. Paths and ambient
-// process state are absent: only recorded source/dependency content plus
-// the selected toolchain and target can authorize reuse.
-ScriptCacheIdentity: struct {
-    source_hash: String,
-    dependencies: [ScriptDependencyIdentity],
-    toolchain: String,
-    target: String,
-
-    // Dependencies are held in (name, selector, resolved_version,
-    // content_hash) order so the identity is order independent.
-    new: fn(source_hash: String, dependencies: [ScriptDependencyIdentity], toolchain: String, target: String) -> ScriptCacheIdentity {
-        ^sorted: dependencies
-        sorted = [loop fresh_item in sorted { fresh_item }]
-        sorted.sort_by(fn(identity) { identity.content_hash })
-        sorted = [loop fresh_item in sorted { fresh_item }]
-        sorted.sort_by(fn(identity) { identity.resolved_version })
-        sorted = [loop fresh_item in sorted { fresh_item }]
-        sorted.sort_by(fn(identity) { identity.selector })
-        sorted = [loop fresh_item in sorted { fresh_item }]
-        sorted.sort_by(fn(identity) { identity.name })
-        ScriptCacheIdentity{source_hash: source_hash, dependencies: sorted, toolchain: toolchain, target: target}
-    }
-
-    // Stable cache key. Length framing keeps distinct fields distinct even
-    // when a name, hash, or toolchain contains delimiters.
-    digest: fn(self) -> String {
-        ^bytes: [U8]{}
-        pkg_inline_deps_framed(^bytes, "jet-script-cache.v1")
-        pkg_inline_deps_framed(^bytes, self.source_hash)
-        pkg_inline_deps_framed_count(^bytes, self.dependencies.len())
-        loop dependency in self.dependencies {
-            pkg_inline_deps_framed(^bytes, dependency.name)
-            pkg_inline_deps_framed(^bytes, dependency.selector)
-            pkg_inline_deps_framed(^bytes, dependency.resolved_version)
-            pkg_inline_deps_framed(^bytes, dependency.content_hash)
-        }
-        pkg_inline_deps_framed(^bytes, self.toolchain)
-        pkg_inline_deps_framed(^bytes, self.target)
-        "sha256-{pkg_sha256_hex(bytes)}"
-    }
-}
-
-// The identity of a resolved script, computed without reading or running
-// any dependency source, so callers can recompute it after a source edit
-// and reject a stale prepared result before execution.
-pkg_inline_deps_cache_identity: fn(source_hash: String, dependencies: [InlineDepResolved], toolchain: String, target: String) -> ScriptCacheIdentity {
-    ^identities: [ScriptDependencyIdentity]{}
-    loop dependency in dependencies { identities.push(dependency.dependency_identity()) }
-    ScriptCacheIdentity.new(source_hash, identities, toolchain, target)
-}
-
 // A resolved inline dependency: `dir` is the module search root that
 // satisfies it.
 InlineDepResolved: struct {
@@ -137,12 +73,6 @@ InlineDepResolved: struct {
     resolved_version: String,
     dir: String,
     content_hash: String,
-
-    // The portable dependency identity. `dir` is not part of it: the same
-    // prepared source identifies the same way after a clone moves.
-    dependency_identity: fn(self) -> ScriptDependencyIdentity {
-        ScriptDependencyIdentity{name: self.name, selector: self.selector, resolved_version: self.resolved_version, content_hash: self.content_hash}
-    }
 }
 
 // Why an inline dependency did not resolve (E1253's reason half).
@@ -351,17 +281,6 @@ pkg_inline_deps_valid_package_name: fn(name: String) -> Bool {
         if code == 47 || code == 92 || code == 0 { return false }
     }
     true
-}
-
-// A big-endian 64-bit length prefix, then the UTF-8 bytes.
-pkg_inline_deps_framed: fn(bytes: ^[U8], value: String) {
-    raw: value.bytes()
-    pkg_inline_deps_framed_count(^bytes, raw.len())
-    loop byte in raw { bytes.push(byte) }
-}
-
-pkg_inline_deps_framed_count: fn(bytes: ^[U8], count: Int) {
-    loop shift in FOUNDATION_U64_SHIFTS { bytes.push(U8{((count >> shift)) & 255}) }
 }
 
 // E1253 an inline `use pkg#version;` ref that cannot

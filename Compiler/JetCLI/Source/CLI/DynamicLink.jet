@@ -11,7 +11,6 @@ use {
     cli_sys: core.sys
     jet_backend.[x64_fault_report_object]
     jet_driver.[JetDriverForeignLinkFacts]
-    jet_foundation.[BUILD_REUSE_SAVED_WORK]
 }
 
 // The constructor compiled into every dynamically linked Jet executable: it
@@ -45,7 +44,8 @@ jet_cli_foreign_probe_shared: fn(tools: JetCLINativeCTools, name: String) -[Env,
 
 // Compile a local C source directory `directory` into a shared library
 // `lib<lib>.so` under `{cache}/shared/<key>` and return the directory holding
-// that shared library.
+// that shared library. Every link builds it again; the executable's rpath
+// names the directory, so the key keeps it stable across links.
 jet_cli_foreign_compile_shared: fn(closure: ^JetCLIClosureCTools, lib: String, directory: String, cache: String) -[FS, Env, Exec, Time.Wait]> String JetCLIForeignLinkError! {
     jet_cli_native_c_tool_digest(^closure) !! return Err(err)
     tools: closure.tools
@@ -90,7 +90,6 @@ jet_cli_foreign_compile_shared: fn(closure: ^JetCLIClosureCTools, lib: String, d
     key: identity.digest()
     store: "{cache}/shared/{key}"
     shared_path: "{store}/lib{lib}.so"
-    if BUILD_REUSE_SAVED_WORK && cli_files.is_file(shared_path) { return Ok(store) }
     cli_files.create_dir_all(store) !! return Err(jet_cli_foreign_link_error("couldn't create shared C library cache `{store}`: {err}"))
     temporary: "{store}/build-{cli_sys.pid()}"
     cli_files.remove_all(temporary).drop("an absent previous shared build directory is expected")
@@ -175,7 +174,7 @@ jet_cli_dynamic_link: fn(object: [U8], runtime_obj: [U8], core_obj: [U8]?, facts
             ^directory: ""
             if {
                 target.starts_with("nixpkgs:") -> {
-                    directory = jet_cli_foreign_nix_directory(lib, target.removeprefix("nixpkgs:"), declaration.root) !! return Err(err)
+                    directory = jet_cli_foreign_nix_directory(lib, target.removeprefix("nixpkgs:")) !! return Err(err)
                 }
                 else -> {
                     directory = cli_files.canonicalize(cli_files.join(declaration.root, target)) !! return Err(jet_cli_foreign_link_error("couldn't resolve C dependency `{lib}` at `{target}`: {err}"))
@@ -233,7 +232,7 @@ jet_cli_dynamic_link: fn(object: [U8], runtime_obj: [U8], core_obj: [U8]?, facts
                 skip
             }
             if declared_system {
-                directory: jet_cli_foreign_nix_directory(lib, jet_cli_foreign_canonical_nix_attr(lib), root) !! return Err(err)
+                directory: jet_cli_foreign_nix_directory(lib, jet_cli_foreign_canonical_nix_attr(lib)) !! return Err(err)
                 path: jet_cli_foreign_static_archive(^closure, lib, [String]{directory}, cache, false) !! return Err(err)
                 jet_cli_dynamic_push_unique(^static_archives, path)
                 skip
@@ -303,7 +302,7 @@ jet_cli_dynamic_link: fn(object: [U8], runtime_obj: [U8], core_obj: [U8]?, facts
             skip
         }
         if declared_system {
-            dir: jet_cli_foreign_nix_directory(lib, jet_cli_foreign_canonical_nix_attr(lib), root) !! return Err(err)
+            dir: jet_cli_foreign_nix_directory(lib, jet_cli_foreign_canonical_nix_attr(lib)) !! return Err(err)
             if !cli_files.is_file("{dir}/lib{lib}.so") {
                 return Err(jet_cli_foreign_link_error("C shared library `{lib}` was not found in `{dir}`"))
             }

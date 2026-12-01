@@ -2,13 +2,11 @@ use {
     jetpack_integrations.[
         CRecordDefinitions,
         ExternEntry,
-        FFI_BRIDGE_ARTIFACTS_SCHEMA,
         InlineEntry,
         InlineNativeToolchain,
         NativeTool,
         RustBridgeKeyInputs,
         pkg_ffi_asm_stack_inputs,
-        pkg_ffi_bridge_artifact_integrity_diagnostic,
         pkg_ffi_cargo_metadata_has_compile_time_code,
         pkg_ffi_emit_asm_wrapper,
         pkg_ffi_emit_c_wrapper_fn,
@@ -35,7 +33,6 @@ use {
     jet_pkg_model.[
         FFIHandleFact,
         FFILinkClosure,
-        pkg_sha256_hex,
     ]
     jet_testkit.[kit_require_tool]
     files: core.files
@@ -190,28 +187,6 @@ pkg_ffi_test_occurrences: fn(text: String, needle: String) -> Int {
     assert_eq(package.dependencies, [String]{"serde"})
     assert_eq(package.content_hash, Val("sha256-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
     assert_eq(package.source, LockSource.Foreign{language: "rust", reference: "base64@0.22.1", output: "sha256-artifact"})
-}
-
-#Test("tampered bridge artifact reports e2604") {
-    scratch: files.temp_dir("ffi-integrity") !! panic("scratch")
-    target: files.join(scratch.path, "target")
-    files.create_dir_all(target) !! panic("target dir")
-    artifact: files.join(target, "libbridge.rlib")
-    original: "bridge artifact"
-    files.write(artifact, original) !! panic("write artifact")
-    digest: pkg_sha256_hex(original.bytes())
-    files.write(files.join(target, "bridge.sha256"), "{FFI_BRIDGE_ARTIFACTS_SCHEMA}\n{digest} libbridge.rlib\n") !! panic("write manifest")
-    tampered: "tampered bridge artifact"
-    files.write(artifact, tampered) !! panic("tamper")
-    ^deps: [String:String]{}
-    deps["base64"] = "0.22"
-    diagnostic: pkg_ffi_bridge_artifact_integrity_diagnostic(target, "bridge", deps, [String]{artifact}) ?? panic("a tampered artifact must be reported")
-    assert_eq(diagnostic.code, "E2604")
-    assert_eq(diagnostic.what, "Integrity check failed for `base64` `0.22` — expected `sha256-{digest}`, got `sha256-{pkg_sha256_hex(tampered.bytes())}`.")
-    assert(diagnostic.why.contains("changed after it was locked"))
-    assert(diagnostic.fix.contains("`jet clean`"))
-    files.write(artifact, original) !! panic("restore")
-    assert(pkg_ffi_bridge_artifact_integrity_diagnostic(target, "bridge", deps, [String]{artifact}) == None)
 }
 
 #Test("generated rust bridge carries the canonical descriptor stamp") {

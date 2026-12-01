@@ -30,8 +30,6 @@ use {
     jetpack_foundation.[NATIVE_SANDBOX_FIX, foundation_linux_bwrap]
 }
 
-JET_CLI_RUST_ARTIFACT_SCHEMA: "jet-ffi-artifacts-v2"
-
 JET_CLI_RUST_PROVENANCE_SCHEMA: "jet-ffi-bridge-provenance-v1"
 
 JET_CLI_RUST_SANDBOX_POLICY: "filesystem=source-readonly,output-private-copy;process=private-pid,parent-death;network=declared-shared;environment=clear;devices=private-dev;privilege=no-new-privs+cap-drop-all;resources=tmpfs-64MiB"
@@ -68,16 +66,6 @@ jet_cli_rust_foreign_digest: fn(bytes: [U8]) -> String {
     sha256_hex_bytes(sha256_bytes(bytes))
 }
 
-jet_cli_rust_foreign_hex: fn(value: String) -> Bool {
-    if value.len() != 64 { return false }
-    loop byte in value.bytes() {
-        if !((byte >= (U8{48}) && byte <= (U8{57})) || (byte >= (U8{97}) && byte <= (U8{102}))) {
-            return false
-        }
-    }
-    true
-}
-
 // Held, no-follow reads prevent a cache or child from substituting a symlink.
 jet_cli_rust_foreign_read: fn(directory: cli_files.Directory, name: String) -[FS]> [U8] JetDriverRustForeignError! {
     ^reader: directory.open(name) !! return Err(jet_cli_rust_foreign_io("couldn't read FFI input `{directory.path}/{name}`: {err}"))
@@ -90,37 +78,23 @@ jet_cli_rust_foreign_read: fn(directory: cli_files.Directory, name: String) -[FS
     Ok(bytes)
 }
 
-jet_cli_rust_foreign_text: fn(directory: cli_files.Directory, name: String) -[FS]> String JetDriverRustForeignError! {
-    bytes: jet_cli_rust_foreign_read(directory, name)!
-    String.from_bytes(bytes) !! return Err(jet_cli_rust_foreign_io("FFI input `{directory.path}/{name}` is not UTF-8"))
-}
-
-// A `durable` file's bytes are flushed before it is used. Private workspace
-// files are deleted with the workspace, so they are never flushed: an fsync
-// waits for every dirty page on the filesystem.
-jet_cli_rust_foreign_write: fn(directory: cli_files.Directory, name: String, bytes: [U8], durable: Bool, mode: Int{384}) -[FS]> JetDriverRustForeignError! {
+// Private workspace files are deleted with the workspace, and a shared file
+// is rebuilt by the next build, so no write is flushed: an fsync waits for
+// every dirty page on the filesystem.
+jet_cli_rust_foreign_write: fn(directory: cli_files.Directory, name: String, bytes: [U8], mode: Int{384}) -[FS]> JetDriverRustForeignError! {
     ^writer: directory.create(name, .Replace, Val(384)) !! return Err(jet_cli_rust_foreign_io("couldn't stage FFI input `{name}`: {err}"))
     writer.write_bytes(bytes) !! return Err(jet_cli_rust_foreign_io("couldn't write FFI input `{name}`: {err}"))
     writer.set_mode(mode) !! return Err(jet_cli_rust_foreign_io("couldn't preserve FFI output permissions: {err}"))
-    if durable {
-        writer.fsync() !! return Err(jet_cli_rust_foreign_io("couldn't flush FFI input `{name}`: {err}"))
-    }
     Ok()
 }
 
-// Publish one shared file by renaming a staged copy over `name`. Only a
-// `durable` file (the digest manifest, the marker that admits the helper) is
-// flushed, with its directory: an fsync waits for every dirty page on the
-// file system. A lost unflushed file only fails verification and rebuilds.
-jet_cli_rust_foreign_publish: fn(directory: cli_files.Directory, name: String, bytes: [U8], durable: Bool, mode: Int{384}) -[FS, Env]> JetDriverRustForeignError! {
+// Publish one shared file by renaming a staged copy over `name`.
+jet_cli_rust_foreign_publish: fn(directory: cli_files.Directory, name: String, bytes: [U8], mode: Int{384}) -[FS, Env]> JetDriverRustForeignError! {
     staged: ".{name}.tmp.{cli_sys.pid()}"
     // A prior crashed writer cannot make us follow its temporary symlink.
     directory.remove(staged).drop("an absent previous temporary is expected")
-    jet_cli_rust_foreign_write(directory, staged, bytes, durable, mode)!
+    jet_cli_rust_foreign_write(directory, staged, bytes, mode)!
     directory.rename(staged, name) !! return Err(jet_cli_rust_foreign_io("couldn't publish FFI artifact `{name}`: {err}"))
-    if durable {
-        directory.fsync() !! return Err(jet_cli_rust_foreign_io("couldn't flush FFI artifact directory: {err}"))
-    }
     Ok()
 }
 
@@ -504,9 +478,9 @@ jet_cli_rust_foreign_validate_output: fn(directory: cli_files.Directory) -[FS]> 
     Ok()
 }
 
-// Each key's digest/provenance sidecars are not Cargo output: only that key's
-// builder publishes them (jet_cli_rust_foreign_publish_sidecars), so a copy
-// of the shared tree never carries another key's sidecars back over newer ones.
+// Each key's provenance sidecar is not Cargo output: only that key's builder
+// publishes it (jet_cli_rust_foreign_publish_provenance), so a copy of the
+// shared tree never carries another key's sidecar back over a newer one.
 // No helper crate's products are copied either: the build only reuses the
 // dependencies the helpers share, and its own crate's products are the ones
 // it is rebuilding. The private workspace's copy is never flushed: the
@@ -535,7 +509,7 @@ jet_cli_rust_foreign_copy_tree: fn(source: cli_files.Directory, destination: cli
             }
             else -> {
                 bytes: jet_cli_rust_foreign_read(source, entry.name)!
-                jet_cli_rust_foreign_write(destination, entry.name, bytes, false, info.mode)!
+                jet_cli_rust_foreign_write(destination, entry.name, bytes, info.mode)!
             }
         }
     }
@@ -547,7 +521,7 @@ jet_cli_rust_foreign_unpublished: fn(name: String) -> Bool {
     if name == ".jet-publication-lock" || name == "metadata-source" || name == "cargo-home" || name == "home" {
         return true
     }
-    name.starts_with("jet_ffi_") && (name.ends_with(".sha256") || name.ends_with(".provenance"))
+    name.starts_with("jet_ffi_") && name.ends_with(".provenance")
 }
 
 // A helper crate's own Cargo products (`jet_ffi_<key>-<hash>`,
@@ -558,8 +532,7 @@ jet_cli_rust_foreign_helper_product: fn(name: String) -> Bool {
 
 // Publish validated private Cargo output into the shared target by rename.
 // The workspace lies on the cache's file system, so no byte is copied and
-// nothing is flushed here: a lost entry is rebuilt by Cargo, and only the
-// digest manifest (jet_cli_rust_foreign_publish_sidecars) admits a helper.
+// nothing is flushed here: a lost entry is rebuilt by Cargo.
 jet_cli_rust_foreign_move_tree: fn(source: cli_files.Directory, destination: cli_files.Directory) -[FS, Env]> JetDriverRustForeignError! {
     entries: source.list() !! return Err(jet_cli_rust_foreign_io("couldn't list private Cargo output: {err}"))
     loop entry in entries {
@@ -624,41 +597,6 @@ jet_cli_rust_foreign_provenance: fn(plan: JetDriverRustForeignPlan, source: Stri
         text = "{text}{field}\n"
     }
     Ok(text)
-}
-
-// A complete, valid digest manifest with changed artifact bytes is E2604.
-// Missing/obsolete sidecars fall through to regeneration.
-jet_cli_rust_foreign_verified: fn(plan: JetDriverRustForeignPlan, source: String, release: String, toolchain: String, link_closure: String) -[FS]> Bool JetDriverRustForeignError! {
-    directory: cli_files.open_directory(release) !! return Ok(false)
-    manifest: jet_cli_rust_foreign_text(directory, "{plan.crate_name}.sha256") !! return Ok(false)
-    lines: manifest.lines()
-    if lines.len() != 2 || lines[0] != JET_CLI_RUST_ARTIFACT_SCHEMA { return Ok(false) }
-    parts: lines[1].split(" ").to_list()
-    name: "lib{plan.crate_name}.a"
-    if parts.len() != 2 || !jet_cli_rust_foreign_hex(parts[0]) || parts[1] != name {
-        return Ok(false)
-    }
-    bytes: jet_cli_rust_foreign_read(directory, name) !! return Ok(false)
-    digest: jet_cli_rust_foreign_digest(bytes)
-    if digest != parts[0] {
-        package: if plan.dependencies.len() > 0 { plan.dependencies[0].name } else { "foreign crate" }
-        version: if plan.dependencies.len() > 0 { plan.dependencies[0].version } else { "bridge" }
-        return Err(JetDriverRustForeignError{code: "E2604", what: "Integrity check failed for `{package}` `{version}` — expected `sha256-{parts[0]}`, got `sha256-{digest}`.", why: "A fetched artifact's content hash differs from what the lockfile recorded. This means the artifact changed after it was locked — accidental or deliberate tampering. A `jet fetch` run reports this integrity failure.", fix: "Re-run `jet fetch` after cleaning stale Jetpack hangar entries (`jet clean`). If the problem persists, the upstream source may have been altered; audit the change before proceeding."})
-    }
-    inputs: cli_files.open_directory(source) !! return Ok(false)
-    if (jet_cli_rust_foreign_text(inputs, "Cargo.toml") !! return Ok(false)) != plan.manifest {
-        return Ok(false)
-    }
-    if (jet_cli_rust_foreign_text(inputs, "src/lib.rs") !! return Ok(false)) != plan.source {
-        return Ok(false)
-    }
-    provenance: jet_cli_rust_foreign_text(directory, "{plan.crate_name}.provenance") !! return Ok(false)
-    // Exact reconstruction checks duplicate/unknown/injected rows as well as
-    // all canonical fields and the descriptor. Both metadata receipts are legal.
-    expected_none: jet_cli_rust_foreign_provenance(plan, source, toolchain, link_closure, digest, false)!
-    if provenance == expected_none { return Ok(true) }
-    expected_present: jet_cli_rust_foreign_provenance(plan, source, toolchain, link_closure, digest, true)!
-    Ok(provenance == expected_present)
 }
 
 // The private workspace of one Cargo run. It lies under the key folder, on
@@ -736,7 +674,7 @@ jet_cli_rust_foreign_resolve: fn(plan: JetDriverRustForeignPlan, cache: String, 
     }
     compile_time: jet_cli_rust_foreign_metadata(metadata.output, plan.crate_name) !! return Err(jet_cli_rust_foreign_cargo_error(plan, err.what, cache, false))
     lock_bytes: jet_cli_rust_foreign_read(metadata_source, "Cargo.lock") !! return Err(jet_cli_rust_foreign_cargo_error(plan, err.what, cache, false))
-    jet_cli_rust_foreign_write(private_source, "Cargo.lock", lock_bytes, false)!
+    jet_cli_rust_foreign_write(private_source, "Cargo.lock", lock_bytes)!
     Ok(JetCLIRustForeignResolved{compile_time: compile_time, lock: lock_bytes})
 }
 
@@ -749,8 +687,8 @@ jet_cli_rust_foreign_build: fn(plan: JetDriverRustForeignPlan, cache: String, so
     private_source: root.create_directory("source", Val(448)) !! return Err(jet_cli_rust_foreign_io("couldn't create private FFI sources: {err}"))
     private_src: private_source.create_directory("src", Val(448)) !! return Err(jet_cli_rust_foreign_io("couldn't create private FFI src folder: {err}"))
     private_output: root.create_directory("output", Val(448)) !! return Err(jet_cli_rust_foreign_io("couldn't create private FFI output: {err}"))
-    jet_cli_rust_foreign_write(private_source, "Cargo.toml", plan.manifest.bytes(), false)!
-    jet_cli_rust_foreign_write(private_src, "lib.rs", plan.source.bytes(), false)!
+    jet_cli_rust_foreign_write(private_source, "Cargo.toml", plan.manifest.bytes())!
+    jet_cli_rust_foreign_write(private_src, "lib.rs", plan.source.bytes())!
     shared: cli_files.open_directory(target_dir) !! return Err(jet_cli_rust_foreign_io("couldn't hold shared Cargo output: {err}"))
     jet_cli_rust_foreign_snapshot(shared, private_output, target_dir)!
     resolved: jet_cli_rust_foreign_resolve(plan, cache, bwrap, cargo, registry, private_source, private_output)!
@@ -763,7 +701,7 @@ jet_cli_rust_foreign_build: fn(plan: JetDriverRustForeignPlan, cache: String, so
     bytes: jet_cli_rust_foreign_read(private_release, archive) !! return Err(jet_cli_rust_foreign_io("FFI build finished but `{archive}` is missing: {err.what}"))
     digest: jet_cli_rust_foreign_digest(bytes)
     // Publish only validated regular outputs after the child and its private
-    // PID namespace have ended. The sidecars are published last under the key.
+    // PID namespace have ended. The provenance is published last.
     jet_cli_rust_foreign_validate_output(private_output)!
     jet_cli_rust_foreign_publish_output(private_output, shared, target_dir)!
     inputs: cli_files.open_directory(source) !! return Err(jet_cli_rust_foreign_io("couldn't hold FFI source folder: {err}"))
@@ -771,14 +709,11 @@ jet_cli_rust_foreign_build: fn(plan: JetDriverRustForeignPlan, cache: String, so
         created: inputs.create_directory("src", Val(448)) !! return Err(jet_cli_rust_foreign_io("couldn't create FFI src folder: {err}"))
     }
     src: inputs.open_directory("src") !! return Err(jet_cli_rust_foreign_io("couldn't hold FFI src folder: {err}"))
-    jet_cli_rust_foreign_publish(inputs, "Cargo.toml", plan.manifest.bytes(), false)!
-    jet_cli_rust_foreign_publish(inputs, "Cargo.lock", resolved.lock, false)!
-    jet_cli_rust_foreign_publish(src, "lib.rs", plan.source.bytes(), false)!
+    jet_cli_rust_foreign_publish(inputs, "Cargo.toml", plan.manifest.bytes())!
+    jet_cli_rust_foreign_publish(inputs, "Cargo.lock", resolved.lock)!
+    jet_cli_rust_foreign_publish(src, "lib.rs", plan.source.bytes())!
     provenance: jet_cli_rust_foreign_provenance(plan, source, toolchain, link_closure, digest, resolved.compile_time)!
-    jet_cli_rust_foreign_publish_sidecars(target_dir, release, plan.crate_name, archive, "{JET_CLI_RUST_ARTIFACT_SCHEMA}\n{digest} {archive}\n", provenance)!
-    if !jet_cli_rust_foreign_verified(plan, source, release, toolchain, link_closure)! {
-        return Err(jet_cli_rust_foreign_io("published FFI artifact failed digest/provenance verification"))
-    }
+    jet_cli_rust_foreign_publish_provenance(target_dir, release, plan.crate_name, provenance)!
     Ok()
 }
 
@@ -799,18 +734,13 @@ jet_cli_rust_foreign_publish_output: fn(private_output: cli_files.Directory, sha
     Ok()
 }
 
-// The sidecars land in the shared release directory, so they are published
-// under the same lock: another key's snapshot never lists their staging
-// temporaries, which this writer renames away. The digest manifest is the
-// marker that admits the helper, so it is published last and flushed, after
-// the archive whose digest it records: a crash can then lose the helper, never
-// leave a manifest naming bytes that did not reach the disk (a false E2604).
-jet_cli_rust_foreign_publish_sidecars: fn(target_dir: String, release: String, crate_name: String, archive: String, manifest: String, provenance: String) -[FS, Env]> JetDriverRustForeignError! {
+// The provenance sidecar lands in the shared release directory, so it is
+// published under the same lock: another key's snapshot never lists its
+// staging temporary, which this writer renames away.
+jet_cli_rust_foreign_publish_provenance: fn(target_dir: String, release: String, crate_name: String, provenance: String) -[FS, Env]> JetDriverRustForeignError! {
     publication: cli_files.lock("{target_dir}/.jet-publication-lock") !! return Err(jet_cli_rust_foreign_io("couldn't lock shared Cargo output: {err}"))
     released: cli_files.open_directory(release) !! return Err(jet_cli_rust_foreign_io("couldn't hold published FFI artifacts: {err}"))
-    cli_files.fsync("{release}/{archive}") !! return Err(jet_cli_rust_foreign_io("couldn't flush FFI artifact `{archive}`: {err}"))
-    jet_cli_rust_foreign_publish(released, "{crate_name}.provenance", provenance.bytes(), false)!
-    jet_cli_rust_foreign_publish(released, "{crate_name}.sha256", manifest.bytes(), true)!
+    jet_cli_rust_foreign_publish(released, "{crate_name}.provenance", provenance.bytes())!
     Ok()
 }
 
@@ -836,36 +766,28 @@ jet_cli_rust_foreign_key: fn(facts: JetDriverRustForeignFacts, link: JetDriverFo
     Ok(JetCLIRustForeignKey{plan: plan, toolchain: toolchain, link_closure: link_closure, cache: cache, source: source, target_dir: target_dir, release: release})
 }
 
+// Build the helper. Every realization runs Cargo; only the Cargo target
+// directory its dependencies compile into is shared between keys.
 jet_cli_rust_foreign_realize: fn(facts: JetDriverRustForeignFacts, link: JetDriverForeignLinkFacts) -[FS, Env, Exec, Time.Wait]> JetCLIRustForeignArtifact? JetDriverRustForeignError! {
     if facts.entries.len() == 0 { return Ok(None) }
     key: jet_cli_rust_foreign_key(facts, link)!
-    if jet_cli_rust_foreign_verified(key.plan, key.source, key.release, key.toolchain, key.link_closure)! {
-        return Ok(Val(JetCLIRustForeignArtifact{plan: key.plan, release: key.release}))
-    }
     cargo: jet_cli_rust_foreign_cargo()!
     jet_cli_rust_foreign_require_std()!
-    cli_files.create_dir_all(key.source) !! return Err(jet_cli_rust_foreign_io("couldn't create the FFI cache folder: {err}"))
+    cli_files.create_dir_all(key.source) !! return Err(jet_cli_rust_foreign_io("couldn't create the FFI build folder: {err}"))
     // Native FileLock ownership releases on every error/return and process
     // death. No age-based stealing can admit two live writers to one key.
-    key_lock: cli_files.lock(cli_files.join(key.cache, "{key.plan.key}.build-lock")) !! return Err(jet_cli_rust_foreign_io("couldn't lock the FFI cache folder: {err}"))
-    if jet_cli_rust_foreign_verified(key.plan, key.source, key.release, key.toolchain, key.link_closure)! {
-        return Ok(Val(JetCLIRustForeignArtifact{plan: key.plan, release: key.release}))
-    }
+    key_lock: cli_files.lock(cli_files.join(key.cache, "{key.plan.key}.build-lock")) !! return Err(jet_cli_rust_foreign_io("couldn't lock the FFI build folder: {err}"))
     cli_files.create_dir_all(key.target_dir) !! return Err(jet_cli_rust_foreign_io("couldn't create the FFI target folder: {err}"))
     jet_cli_rust_foreign_build(key.plan, key.cache, key.source, key.target_dir, key.release, key.toolchain, key.link_closure, cargo)!
     Ok(Val(JetCLIRustForeignArtifact{plan: key.plan, release: key.release}))
 }
 
 // `jet check` reports what Rust says about the helper without building or
-// publishing it: a verified cached helper needs no Cargo at all; otherwise
-// `cargo check` type-checks a private copy of the helper, whose workspace is
-// removed afterwards. The shared cache gains nothing.
+// publishing it: `cargo check` type-checks a private copy of the helper,
+// whose workspace is removed afterwards.
 jet_cli_rust_foreign_check: fn(facts: JetDriverRustForeignFacts, link: JetDriverForeignLinkFacts) -[FS, Env, Exec, Time.Wait]> JetDriverRustForeignError! {
     if facts.entries.len() == 0 { return Ok() }
     key: jet_cli_rust_foreign_key(facts, link)!
-    if jet_cli_rust_foreign_verified(key.plan, key.source, key.release, key.toolchain, key.link_closure)! {
-        return Ok()
-    }
     cargo: jet_cli_rust_foreign_cargo()!
     jet_cli_rust_foreign_require_std()!
     registry: jet_cli_rust_foreign_registry(key.plan)!
@@ -878,8 +800,8 @@ jet_cli_rust_foreign_check: fn(facts: JetDriverRustForeignFacts, link: JetDriver
     private_source: root.create_directory("source", Val(448)) !! return Err(jet_cli_rust_foreign_io("couldn't create private FFI sources: {err}"))
     private_src: private_source.create_directory("src", Val(448)) !! return Err(jet_cli_rust_foreign_io("couldn't create private FFI src folder: {err}"))
     private_output: root.create_directory("output", Val(448)) !! return Err(jet_cli_rust_foreign_io("couldn't create private FFI output: {err}"))
-    jet_cli_rust_foreign_write(private_source, "Cargo.toml", key.plan.manifest.bytes(), false)!
-    jet_cli_rust_foreign_write(private_src, "lib.rs", key.plan.source.bytes(), false)!
+    jet_cli_rust_foreign_write(private_source, "Cargo.toml", key.plan.manifest.bytes())!
+    jet_cli_rust_foreign_write(private_src, "lib.rs", key.plan.source.bytes())!
     _: jet_cli_rust_foreign_resolve(key.plan, key.cache, bwrap, cargo, registry, private_source, private_output)!
     checked: jet_cli_rust_foreign_run(bwrap, cargo, private_source.path, private_output.path, registry, [String]{"check", "--release", "--target", key.plan.target, "--manifest-path", "/work/source/Cargo.toml"})!
     if !checked.success {

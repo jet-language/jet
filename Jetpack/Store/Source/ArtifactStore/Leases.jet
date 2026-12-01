@@ -1,7 +1,8 @@
 // Ownership and liveness of the artifact store: the process identity written
-// into lock and lease files, the store lock and build leases that release
-// themselves only while their ownership record is unchanged, lease and owner
-// line parsing, and the checksummed access journal that orders pruning.
+// into lock files, the store lock that releases itself only while its
+// ownership record is unchanged, the lease records an earlier toolchain left
+// (a live one still pins its entries from pruning), owner line parsing, and
+// the checksummed access journal that orders pruning.
 use {
     jet_pkg_model.[pkg_bytes_starts_with, pkg_bytes_text, pkg_sha256_hex]
     sys: core.sys
@@ -89,33 +90,6 @@ store_artifact_rfind: fn(haystack: [U8], needle: [U8]) -> Int {
         at -= 1
     }
     -1
-}
-
-// A live lease. Closing it releases the file only if its ownership record is
-// unchanged; a later process can therefore never remove a live lease by PID
-// coincidence.
-ArtifactLease: struct {
-    priv path_value: String,
-    priv owner_value: ArtifactProcessIdentity,
-
-    path: fn(self) -> String { self.path_value }
-
-    owner: fn(self) -> ArtifactProcessIdentity { self.owner_value }
-
-    is_live: fn(self) -[FS, Env]> Bool {
-        store_artifact_owner_liveness(self.owner_value, self.owner_value) ?? true
-    }
-
-    impl Close {
-        close: fn(^^self) -[FS]> {
-            expected: self.owner_value.owner_line("lease").bytes()
-            bytes: files.read_bytes(self.path_value) !! return
-            if !pkg_bytes_starts_with(bytes, 0, expected) {
-                return
-            }
-            files.remove(self.path_value).drop("lease release is best-effort; a lease of a dead owner is reclaimed")
-        }
-    }
 }
 
 // The held machine-wide store lock. Closing it removes the lock file only

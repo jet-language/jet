@@ -1,14 +1,12 @@
-// Build or reuse the hidden cargo FFI bridge, ported from jet_pkg_model::FFI.
+// Build the hidden cargo FFI bridge, ported from jet_pkg_model::FFI.
 //
-// A verified cache hit returns the blessed artifacts while saved work is
-// reused (BUILD_REUSE_SAVED_WORK, off). A miss takes the
-// per-key cross-process lock, rewrites the generated crate, runs Cargo in
-// the native build sandboxs (Cargo may execute build scripts and procedural
-// macros, so an unsandboxed build is refused), then publishes the artifact
-// manifest and provenance and records the resolved crates in the project
-// lock.
+// Every build takes the per-key cross-process lock, rewrites the generated
+// crate, runs Cargo in the native build sandbox (Cargo may execute build
+// scripts and procedural macros, so an unsandboxed build is refused), then
+// publishes the artifact manifest and provenance and records the resolved
+// crates in the project lock.
 use {
-    jet_foundation.[BUILD_REUSE_SAVED_WORK, Diagnostic, diagnostic_from_registry, diagnostic_with_detail]
+    jet_foundation.[Diagnostic, diagnostic_from_registry, diagnostic_with_detail]
     jetpack_foundation.[
         NATIVE_SANDBOX_FIX,
         NativeSandboxMount,
@@ -106,23 +104,6 @@ pkg_ffi_link_for: fn(request: RustBridgeBuild, key: String, paths: BridgePaths, 
     }
 }
 
-// A verified cache hit for this key, or `None` for a miss. Tampered bytes
-// under a present manifest are an integrity error, not a miss. Every lookup
-// misses while saved work isn't reused (BUILD_REUSE_SAVED_WORK, off): each
-// build runs Cargo again.
-pkg_ffi_verified_cache_hit: fn(request: RustBridgeBuild, key: String, deps: [String:String], paths: BridgePaths) -[FS, Env, Exec, Time, Time.Wait]> FFILink? RustBridgeError! {
-    if !BUILD_REUSE_SAVED_WORK { return Ok(None) }
-    artifacts: pkg_ffi_bridge_artifact_paths(paths.rlib, paths.target, paths.crate_name) ?? return Ok(None)
-    if pkg_ffi_bridge_artifact_integrity_diagnostic(paths.target, paths.crate_name, deps, artifacts) == .Val(diagnostic) {
-        return Err(pkg_ffi_single_error(diagnostic))
-    }
-    if !pkg_ffi_bridge_cache_verified(paths.target, paths.crate_name, key, request.selected_target, request.entries, artifacts) {
-        return Ok(None)
-    }
-    pkg_ffi_sync_bridge_lock(request.project_root, paths.cache_root, key, paths.rlib)!
-    Ok(Val(pkg_ffi_link_for(request, key, paths, artifacts[1])))
-}
-
 pkg_ffi_first_dependency: fn(deps: [String:String]) -> String {
     names: pkg_ffi_sorted_keys(deps)
     if names.len() == 0 { return "a foreign crate" }
@@ -143,19 +124,13 @@ pkg_ffi_build_bridge_full: fn(request: RustBridgeBuild) -[FS, Env, Exec, Time, T
     // #2075: `cache_root` owns this key's build inputs; its outputs land in a
     // Cargo target dir shared by every key with the same build identity.
     paths: pkg_ffi_bridge_paths(key, selected_target, request.native_link_args, rust_toolchain)
-    // Fast path: existence is not proof, the manifest must bless the bytes.
-    fast_hit: pkg_ffi_verified_cache_hit(request, key, deps, paths)!
-    if fast_hit == .Val(link) { return Ok(link) }
     cargo_path: pkg_ffi_command_path("cargo") ?? return Err(pkg_ffi_single_error(diagnostic_from_registry("E0703", None, "can't call foreign Rust crates without `cargo`", "Jet builds a small helper crate for each `extern rust` dependency set", "install Rust from https://rustup.rs (this includes `cargo`), then try again")))
-    files.create_dir_all(paths.cache_root) !! return Err(pkg_ffi_tool_error("couldn't create the FFI cache folder: {err}"))
-    // Slow path: another process may be building this key right now. Cargo's
+    files.create_dir_all(paths.cache_root) !! return Err(pkg_ffi_tool_error("couldn't create the FFI build folder: {err}"))
+    // Another process may be building this key right now. Cargo's
     // target-dir lock protects the shared `target/`, not the sources this
     // build is about to rewrite.
     lock: FFIBuildLock.acquire(paths.cache_root)!
     defer close(lock)
-    // Re-check under the lock: the holder may have just finished this key.
-    locked_hit: pkg_ffi_verified_cache_hit(request, key, deps, paths)!
-    if locked_hit == .Val(link) { return Ok(link) }
     pkg_ffi_invalidate_bridge_artifacts(paths.rlib, paths.target, paths.crate_name)
     manifest: pkg_ffi_write_bridge_sources(request, deps, paths, native_toolchain)!
     sandbox_status: foundation_native_sandbox_status()
@@ -174,7 +149,6 @@ pkg_ffi_build_bridge_full: fn(request: RustBridgeBuild) -[FS, Env, Exec, Time, T
         return Err(pkg_ffi_tool_error("FFI build finished but `{paths.rlib}` is missing"))
     }
     artifacts: pkg_ffi_bridge_artifact_paths(paths.rlib, paths.target, paths.crate_name) ?? return Err(pkg_ffi_tool_error("FFI build finished without its complete artifact set"))
-    pkg_ffi_publish_bridge_manifest(paths.target, paths.crate_name, artifacts)!
     pkg_ffi_publish_bridge_provenance(paths.provenance, key, selected_target, paths.crate_name, paths.target, manifest, receipt, entries, request.handle_facts, request.link_closure, artifacts, rust_toolchain)!
     pkg_ffi_sync_bridge_lock(request.project_root, paths.cache_root, key, paths.rlib)!
     Ok(pkg_ffi_link_for(request, key, paths, artifacts[1]))

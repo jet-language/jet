@@ -32,24 +32,12 @@ use {
         SourceFile,
         NameLedger,
         StructureFact,
-        PackageKeyDependency,
-        PackageKeySourceFile,
-        PackageKeyTargetFact,
         Program,
-        Record,
-        RecordSection,
         Span,
         FnBody,
         diagnostic_from_registry,
         diagnostic_registry_row_of,
         diagnostic_with_source_path,
-        sha256_hex,
-        package_key_check_key,
-        package_key_source_digest,
-        package_key_target_facts_digest,
-        record_blob_key,
-        record_decode,
-        record_encode,
     ]
     jet_foundation.[ModuleLayer, NameTable, TComptimeValue, SymbolTable, name_column, name_column_get, name_column_set, name_column_table, name_pair_slot, name_table_sized, symbol_is_local, symbol_table_key]
     jet_sema.[
@@ -341,7 +329,6 @@ JetDriverCompileRequest: struct {
     core_sources: [JetDriverCoreSource],
     host_facts: JetDriverHostFacts,
     eval_config: JetEvalConfig,
-    record_store: JetDriverRecordStore?,
     // Where a load reads the interface of built-in Core units that the
     // program reaches by use (CoreInterface.jet); `None` parses every Core
     // unit whole.
@@ -620,21 +607,6 @@ JetDriverGatePolicy: struct {
     declarations: [PolicyDeclaration]{[PolicyDeclaration]{}},
     unsafe_paths: [String]?{None},
     expert: Bool?{None},
-}
-
-// The compiler's record store, reached only through the host, which owns
-// where records live. `schema` names the record kind (`jet.pkg-check/v1`,
-// `jet.iface/v1`, ...). Action kinds are addressed by a computed key; blob
-// kinds by the lowercase hex SHA-256 of their bytes. The host verifies the
-// bytes and schema on both calls; a missing or unreadable record is `None`.
-// `stamp` reports a file's (size, mtime, ctime, inode) stamp so an unchanged
-// file can skip rehashing; a stamp never decides freshness. The host reads and
-// writes the store's files, so each call declares that row (an undeclared
-// dynamic dispatch is the maximal row).
-JetDriverRecordStore: trait {
-    record: fn(self, schema: String, key: String) -[FS]> [U8]?,
-    put_record: fn(self, schema: String, key: String, bytes: [U8]) -[FS]> Bool,
-    stamp: fn(self, path: String) -[FS]> String?,
 }
 
 // The raw build-input transport a host supplies for comptime inputs (`find`,
@@ -1420,145 +1392,4 @@ jet_driver_build_source_index: fn(source_units: [JetDriverSourceUnit]) -> JetDri
     }
     complete: diagnostics.len() == 0
     JetDriverSourceIndexResult{index: index, diagnostics: diagnostics, complete: complete}
-}
-
-// The Receipt closure for one driver request. The host
-// store keys a recorded outcome (typed diagnostics, artifact digest) by this
-// digest. It frames the verb, the host's compiler identity and target, every
-// option that changes what the verb checks, and each authorized source's
-// root identity, root-relative path, and SHA-256 of its exact bytes. Equal
-// digests mean the recorded diagnostics are this request's diagnostics.
-JetDriverReceipt: struct {
-    closure: String,
-    diagnostics: [Diagnostic],
-}
-
-jet_driver_receipt_field: fn(label: String, value: String) -> String {
-    "{label.len()}:{label}{value.len()}:{value}"
-}
-
-jet_driver_receipt_closure: fn(verb: String, request: JetDriverCompileRequest, options: [String]) -> String {
-    compiler: request.host_facts.compiler_identity ?? ""
-    target: request.host_facts.target_triple ?? ""
-    ^closure: jet_driver_receipt_field("schema", "jet.receipt-closure/v1")
-    verb_field: jet_driver_receipt_field("verb", verb)
-    compiler_field: jet_driver_receipt_field("compiler", compiler)
-    target_field: jet_driver_receipt_field("target", target)
-    entry_field: jet_driver_receipt_field("entry", request.authorized_sources.entry_path)
-    closure = "{closure}{verb_field}{compiler_field}{target_field}{entry_field}"
-    loop option in options {
-        option_field: jet_driver_receipt_field("option", option)
-        closure = "{closure}{option_field}"
-    }
-    loop root in request.authorized_sources.roots {
-        root_field: jet_driver_receipt_field("root", root.identity)
-        closure = "{closure}{root_field}"
-        loop file in root.files {
-            path_field: jet_driver_receipt_field("module", file.relative_path)
-            digest_field: jet_driver_receipt_field("sha256", sha256_hex(file.source))
-            closure = "{closure}{path_field}{digest_field}"
-        }
-    }
-    loop dependency in request.authorized_sources.script_dependencies {
-        closure = "{closure}{jet_driver_script_dependency_identity(dependency)}"
-    }
-    sha256_hex(closure)
-}
-
-// A recorded Receipt answers the request only when its closure is the
-// request's closure; anything else checks fresh.
-jet_driver_receipt_answers: fn(receipt: JetDriverReceipt, verb: String, request: JetDriverCompileRequest, options: [String]) -> Bool {
-    receipt.closure == jet_driver_receipt_closure(verb, request, options)
-}
-
-jet_driver_script_dependency_identity: fn(dependency: JetDriverScriptDependency) -> String {
-    "{jet_driver_receipt_field("inline_name", dependency.name)}{jet_driver_receipt_field("inline_selector", dependency.selector)}{jet_driver_receipt_field("inline_version", dependency.resolved_version)}{jet_driver_receipt_field("inline_hash", dependency.content_hash)}"
-}
-
-// #2517 package keys for the self-hosted driver, framed by
-// `package_key_*` in JetFoundation.
-// The facts self-hosted sema reads from the request for one package: the
-// host's OS and architecture (`#build.host.*`, which prep code may read), the
-// target triple and the package edition. The build clock and root policy
-// never enter.
-jet_driver_package_target_facts: fn(request: JetDriverCompileRequest, package: JetDriverPackageInfo) -> [PackageKeyTargetFact] {
-    ^facts: [PackageKeyTargetFact]{
-        {name: "active_os", value: request.host_facts.active_os ?? ""},
-        {name: "edition", value: package.edition},
-        {name: "host_arch", value: request.host_facts.host_arch ?? ""},
-        {name: "target_triple", value: request.host_facts.target_triple ?? ""},
-    }
-    loop dependency in request.authorized_sources.script_dependencies {
-        root: request.authorized_sources.roots[package.root_index]
-        if root.identity == request.authorized_sources.entry_root_identity || root.identity == dependency.root_identity {
-            facts.push(PackageKeyTargetFact{name: "inline:{dependency.name}", value: jet_driver_script_dependency_identity(dependency)})
-        }
-    }
-    facts
-}
-
-// The package.jet source of a package that has a manifest.
-jet_driver_package_manifest_source: fn(package: JetDriverPackageInfo, snapshot: JetDriverAuthorizedSourceSnapshot) -> String? {
-    if package.manifest_path == .None { return None }
-    loop file in snapshot.roots[package.root_index].files {
-        if file.relative_path == "package.jet" { return Val(file.source) }
-    }
-    None
-}
-
-// The package's exact loaded source bytes, including selected generated
-// modules, and its authorized package.jet manifest.
-jet_driver_package_source_digest: fn(package: JetDriverPackageInfo, request: JetDriverCompileRequest, source_units: [JetDriverSourceUnit]) -> String? {
-    ^files: [PackageKeySourceFile]{}
-    loop unit in source_units {
-        if unit.package_identity != package.identity { skip }
-        source: jet_driver_source_unit_text(request, unit) ?? return None
-        files.push(PackageKeySourceFile{relative_path: unit.relative_path, source: source})
-    }
-    Val(package_key_source_digest(files, jet_driver_package_manifest_source(package, request.authorized_sources)))
-}
-
-// The package check key: `None` when the host names no compiler identity or
-// a direct dependency has no interface digest yet (it must be checked
-// first). `interface_digests[k]` is the interface digest of `packages[k]`.
-jet_driver_package_check_key: fn(package: JetDriverPackageInfo, packages: [JetDriverPackageInfo], interface_digests: [String?], request: JetDriverCompileRequest, source_units: [JetDriverSourceUnit]) -> String? {
-    compiler: request.host_facts.compiler_identity ?? return None
-    ^dependencies: [PackageKeyDependency]{}
-    loop dependency in package.dependencies {
-        loop (row, candidate) in packages {
-            if candidate.root_index != dependency.target_root_index { skip }
-            digest: interface_digests[row] ?? return None
-            dependencies.push(PackageKeyDependency{identity: candidate.identity, interface_digest: digest})
-        }
-    }
-    target: package_key_target_facts_digest(jet_driver_package_target_facts(request, package))
-    source: jet_driver_package_source_digest(package, request, source_units) ?? return None
-    Val(package_key_check_key(compiler, target, package.identity, source, dependencies))
-}
-
-// Read one record through the host store. A missing store, a missing record,
-// or bytes that do not open under `schema` are all a miss.
-jet_driver_load_record: fn(request: JetDriverCompileRequest, schema: String, key: String) -> Record? {
-    if request.record_store == .Val(store) {
-        bytes: store.record(schema, key) ?? return None
-        record: record_decode(bytes).record ?? return None
-        if record.schema != schema { return None }
-        return Val(record)
-    }
-    None
-}
-
-// Encode and publish one record. Action kinds use `key`; blob kinds pass
-// `None` and are addressed by their content. Returns the key published
-// under, or `None` when there is no store or the record cannot be encoded
-// or written.
-jet_driver_publish_record: fn(request: JetDriverCompileRequest, schema: String, key: String?, sections: [RecordSection]) -> String? {
-    if request.record_store == .Val(store) {
-        encoded: record_encode(schema, sections)
-        bytes: encoded.bytes ?? return None
-        address: key ?? record_blob_key(bytes)
-        if !store.put_record(schema, address, bytes) { return None }
-        return Val(address)
-    }
-    None
 }

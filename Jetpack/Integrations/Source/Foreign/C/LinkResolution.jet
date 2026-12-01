@@ -187,7 +187,7 @@ pkg_cffi_resolve_link_for_target_with_entry: fn(lib: String, project_root: Strin
         return Ok(flags)
     }
     if pkg_cffi_declared_c_dep_for_entry(lib, project_root, entry) == .Val(declared) {
-        return pkg_cffi_clib_link(lib, declared, project_root)!
+        return pkg_cffi_clib_link(lib, declared)!
     }
     if pkg_cffi_pkg_config_link(lib) == .Found(flags) { return Ok(flags) }
     Err(pkg_cffi_error(pkg_cffi_e3201(lib)))
@@ -368,9 +368,9 @@ pkg_cffi_project_facts: fn(project_root: String) -[FS, Env]> PackageFacts? {
 // A declared `c@<target>` dependency: `nixpkgs:<attr>` provisions that
 // attribute; `system` tries pkg-config, the always-linked libc set, then
 // nixpkgs; any other target is a local directory.
-pkg_cffi_clib_link: fn(lib: String, target: String, project_root: String) -[FS, Env, Exec, Time.Wait]> LinkFlags CFFIError! {
+pkg_cffi_clib_link: fn(lib: String, target: String) -[FS, Env, Exec, Time.Wait]> LinkFlags CFFIError! {
     if target.starts_with(CFFI_NIXPKGS_TARGET_PREFIX) {
-        return pkg_cffi_provision_from_nixpkgs(lib, target.removeprefix(CFFI_NIXPKGS_TARGET_PREFIX), project_root)!
+        return pkg_cffi_provision_from_nixpkgs(lib, target.removeprefix(CFFI_NIXPKGS_TARGET_PREFIX))!
     }
     if target == SYSTEM_LIB_TARGET {
         if pkg_cffi_pkg_config_link(lib) == .Found(flags) { return Ok(flags) }
@@ -379,7 +379,7 @@ pkg_cffi_clib_link: fn(lib: String, target: String, project_root: String) -[FS, 
             flags.link_names = [String]{lib}
             return Ok(flags)
         }
-        return pkg_cffi_provision_from_nixpkgs(lib, lib, project_root)!
+        return pkg_cffi_provision_from_nixpkgs(lib, lib)!
     }
     ^flags: LinkFlags.empty()
     flags.include_dirs = [String]{target}
@@ -388,14 +388,9 @@ pkg_cffi_clib_link: fn(lib: String, target: String, project_root: String) -[FS, 
     Ok(flags)
 }
 
-// Realize `nixpkgs#<attr>` and link from its store path. The store path is
-// cached at `<root>/.jet/clinks/<lib>`; a stale or missing cache re-realizes.
-pkg_cffi_provision_from_nixpkgs: fn(lib: String, attr: String, project_root: String) -[FS, Env, Exec, Time.Wait]> LinkFlags CFFIError! {
-    ^store: pkg_cffi_cached_store_path(lib, project_root) ?? ""
-    if store == "" {
-        store = pkg_cffi_realize_nixpkgs(attr) !! return Err(pkg_cffi_error(pkg_cffi_e3210(lib, attr, err.message)))
-        pkg_cffi_write_cached_store_path(lib, store, project_root)
-    }
+// Realize `nixpkgs#<attr>` and link from its store path.
+pkg_cffi_provision_from_nixpkgs: fn(lib: String, attr: String) -[Exec, Time.Wait]> LinkFlags CFFIError! {
+    store: pkg_cffi_realize_nixpkgs(attr) !! return Err(pkg_cffi_error(pkg_cffi_e3210(lib, attr, err.message)))
     lib_dir: "{store}/lib"
     ^flags: LinkFlags.empty()
     flags.include_dirs = [String]{"{store}/include"}
@@ -403,26 +398,6 @@ pkg_cffi_provision_from_nixpkgs: fn(lib: String, attr: String, project_root: Str
     flags.link_names = [String]{lib}
     flags.rpath_dirs = [String]{lib_dir}
     Ok(flags)
-}
-
-pkg_cffi_clink_cache_file: fn(lib: String, project_root: String) -> String {
-    files.join(files.join(files.join(project_root, SOURCE_ROOT_DIR), "clinks"), lib)
-}
-
-// A cached store path that is still a directory.
-pkg_cffi_cached_store_path: fn(lib: String, project_root: String) -[FS]> String? {
-    recorded: files.read(pkg_cffi_clink_cache_file(lib, project_root)) !! return None
-    path: recorded.trim()
-    if path == "" || !files.is_dir(path) { return None }
-    Val(path)
-}
-
-// Persist a resolved store path for next time; a failed write only costs a
-// later re-realization.
-pkg_cffi_write_cached_store_path: fn(lib: String, store: String, project_root: String) -[FS]> {
-    path: pkg_cffi_clink_cache_file(lib, project_root)
-    files.create_dir_all(files.dirname(path)).drop("the store path cache is an optimization")
-    files.write(path, store).drop("the store path cache is an optimization")
 }
 
 // `nix build --no-link --print-out-paths nixpkgs#<attr>`: the first stdout

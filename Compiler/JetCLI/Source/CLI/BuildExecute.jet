@@ -1,10 +1,9 @@
 // `jet build` runs the graph its `build: fn` declared (spec "Programmable
 // builds") as one graph of steps and targets. The session's steps lower onto
 // the one hermetic executor (Jetpack/Store/Source/Build), which runs the ready
-// ones together in the native sandbox against the local action cache
-// (`JET_STORE_DIR`); every grant is checked and every probe run before
-// anything runs. Each run records the graph it built and how long each part
-// took under `.jet/build`.
+// ones together in the native sandbox, every one on every build; every grant
+// is checked and every probe run before anything runs. Each run records the
+// graph it built and how long each part took under `.jet/build`.
 use {
     cli_files: core.files
     build_crypto: core.crypto
@@ -13,12 +12,11 @@ use {
     core.build.[BuildGraph, BuildGraphAction]
     jet_driver.[BUILD_SESSION_HOST_DIR, BUILD_SESSION_IMAGE_DIR, BuildPlanExecution, BuildPlanSelection, BuildSessionAction, BuildSessionFile, BuildSessionGeneratedModule, BuildSessionTarget, BuildSessionToolchain]
     jet_driver.[JetDriverAuthorityPolicy, JetDriverAuthorizedSourceFile, JetDriverBuildKept, JetDriverBuildPackageSettings, JetDriverBuildTime, JetDriverFailure, JetDriverGeneratedModule, JetDriverSourceDocument, JetDriverVerbOutput, JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USER_ERROR, jet_driver_build_graph_json, jet_driver_build_options_json, jet_driver_build_times_json]
-    jet_foundation.[AuthorityVerdict, BUILD_REUSE_SAVED_WORK, BuildOptions, Diagnostic, build_option_duration_ms, build_options_value, compiler_threads_failure_text, compiler_threads_join, compiler_threads_leave, diagnostic_from_registry, diagnostic_registry_row, diagnostic_render_all, jet_target_triple_os, target_os_key]
+    jet_foundation.[AuthorityVerdict, BuildOptions, Diagnostic, build_option_duration_ms, build_options_value, compiler_threads_failure_text, compiler_threads_join, compiler_threads_leave, diagnostic_from_registry, diagnostic_registry_row, diagnostic_render_all, jet_target_triple_os, target_os_key]
     jet_pkg_model.[OverlayPolicy, WorkspaceDeclarationCache, pkg_build_entry_source, pkg_parse_workspace_policy, pkg_resolve_workspace_source]
     jetpack_build.[
         ActionOutcome,
         ActionSpec,
-        BuildArtifactStoreHandle,
         BuildExecutionError,
         BuildProbeFact,
         BuildProvenance,
@@ -135,7 +133,7 @@ jet_cli_build_run_graph: fn(graph: BuildPlanExecution, receipt: BuildGraph, made
         loop index in 0..<selected.libraries.len() {
             nodes.push(JetCLIBuildNode{kind: .Library, id: index, name: selected.libraries[index].name.copy(), needs: [Int]{}})
         }
-        return jet_cli_build_run_nodes(nodes, None, None, [BuildEffect]{}, [BuildProbeFact]{}, graph, receipt, made, settings, selected, JetCLIBuildNeeds{steps: [Int]{}, host: [Int]{}, images: [Int]{}}, root, member, options, threads, invocation, generated, [String:String]{}, trace_sink, color)!
+        return jet_cli_build_run_nodes(nodes, None, [BuildEffect]{}, [BuildProbeFact]{}, graph, receipt, made, settings, selected, JetCLIBuildNeeds{steps: [Int]{}, host: [Int]{}, images: [Int]{}}, root, member, options, threads, invocation, generated, [String:String]{}, trace_sink, color)!
     }
     ^workspace: OverlayPolicy.empty()
     policy_refusal: jet_cli_build_workspace_policy(^workspace, root)
@@ -173,14 +171,7 @@ jet_cli_build_run_graph: fn(graph: BuildPlanExecution, receipt: BuildGraph, made
     if granted.move() == {
         .Refused(output) -> output
         .Granted(grants, probes) -> {
-            // Steps reuse saved work only while it is reused
-            // (BUILD_REUSE_SAVED_WORK, off): a default build opens no store,
-            // and every step runs.
-            ^store: BuildArtifactStoreHandle?{None}
-            if BUILD_REUSE_SAVED_WORK && needs.steps.len() > 0 {
-                store = Val(BuildArtifactStoreHandle.open() !! return jet_cli_build_execution_failed("E3505", "couldn't open the build store: {err.message()}", None, "point `JET_STORE_DIR` at a writable store directory", color))
-            }
-            jet_cli_build_run_nodes(nodes, Val(plan), store, grants, probes, graph, receipt, made, settings, selected, needs, root, member, options, threads, invocation, generated, last.kept, trace_sink, color)!
+            jet_cli_build_run_nodes(nodes, Val(plan), grants, probes, graph, receipt, made, settings, selected, needs, root, member, options, threads, invocation, generated, last.kept, trace_sink, color)!
         }
     }
 }
@@ -263,15 +254,15 @@ jet_cli_build_steps_granted: fn(plan: HermeticBuildPlan, graph: BuildPlanExecuti
 // steps that would write what a compiling target reads start once it
 // finishes. A node waiting on a failed one never starts. Every failure is
 // reported, in node order whatever order the nodes finished in. Then the
-// run records `receipt`, `made` and `settings`, with each step's reuse,
+// run records `receipt`, `made` and `settings`, with each step that ran,
 // the digest of each kept output (`last_kept` the last build's), and the
-// time of every node that ran, in node order (jet_cli_build_record).
-// Without `store` no step is reused and nothing is stored. A file trace also
+// time of every node that ran, in node order (jet_cli_build_record). Every
+// ready step runs; nothing is kept for a later build. A file trace also
 // takes the trace of every jet process a step starts
 // (jet_cli_build_splice_traces). The steps run with the build's thread cap,
 // `threads` or the one this jet was handed (jet_cli_build_threads), which
 // each jet they start keeps to.
-jet_cli_build_run_nodes: fn(nodes: [JetCLIBuildNode], plan: HermeticBuildPlan?, store: BuildArtifactStoreHandle?, grants: [BuildEffect], probes: [BuildProbeFact], graph: BuildPlanExecution, receipt: BuildGraph, made: [BuildSessionGeneratedModule], settings: [JetDriverBuildPackageSettings], selected: BuildPlanSelection, needs: JetCLIBuildNeeds, root: String, member: String?, options: BuildOptions, threads: Int?, invocation: JetCLIInvocationAuthority?, generated: [JetDriverGeneratedModule], last_kept: [String:String], trace_sink: JetCLITraceSink?, color: Bool) -> JetDriverVerbOutput Err! {
+jet_cli_build_run_nodes: fn(nodes: [JetCLIBuildNode], plan: HermeticBuildPlan?, grants: [BuildEffect], probes: [BuildProbeFact], graph: BuildPlanExecution, receipt: BuildGraph, made: [BuildSessionGeneratedModule], settings: [JetDriverBuildPackageSettings], selected: BuildPlanSelection, needs: JetCLIBuildNeeds, root: String, member: String?, options: BuildOptions, threads: Int?, invocation: JetCLIInvocationAuthority?, generated: [JetDriverGeneratedModule], last_kept: [String:String], trace_sink: JetCLITraceSink?, color: Bool) -> JetDriverVerbOutput Err! {
     ^step_threads: threads
     if step_threads == None { step_threads = jet_cli_build_threads() }
     jobs: step_threads ?? cli_sys.cpu_count()
@@ -286,8 +277,8 @@ jet_cli_build_run_nodes: fn(nodes: [JetCLIBuildNode], plan: HermeticBuildPlan?, 
         failed.push(None)
         timed.push(None)
     }
-    // Per step that ran: whether the store gave back its outputs.
-    ^reused: [Int:Bool]{}
+    // The steps that finished this run.
+    ^finished_steps: [Int]{}
     ^stepping: false
     ^compiling: 0
     { sender: done, receiver: finished }: channel<JetCLIBuildDone>()
@@ -321,7 +312,7 @@ jet_cli_build_run_nodes: fn(nodes: [JetCLIBuildNode], plan: HermeticBuildPlan?, 
                     states[jet_cli_build_step_node(nodes, step)] = JET_CLI_BUILD_RUNNING
                 }
                 stepping = true
-                task jet_cli_build_steps_task(plan, ready_steps.move(), store, grants, probes, jobs, traces, step_threads, graph, root, trace_sink, done)!
+                task jet_cli_build_steps_task(plan, ready_steps.move(), grants, probes, jobs, traces, step_threads, graph, root, trace_sink, done)!
             }
             running_steps: jet_cli_build_running_steps(nodes, states)
             loop index in ready_targets {
@@ -343,25 +334,23 @@ jet_cli_build_run_nodes: fn(nodes: [JetCLIBuildNode], plan: HermeticBuildPlan?, 
                         results: ran.results[at]
                         loop index in 0..<batch.len() {
                             node: jet_cli_build_step_node(nodes, batch[index])
-                            ^restored: false
                             if results[index] == {
-                                .Ok(outcome) -> {
+                                .Ok(_) -> {
                                     states[node] = JET_CLI_BUILD_DONE
-                                    restored = outcome == .RestoredFromCache
-                                    reused[batch[index]] = restored
+                                    finished_steps.push(batch[index])
                                 }
                                 .Err(error) -> {
                                     states[node] = JET_CLI_BUILD_FAILED
                                     failed[node] = Val(jet_cli_build_execution_error(error, member, color))
                                 }
                             }
-                            timed[node] = Val(JetDriverBuildTime{name: nodes[node].name.copy(), kind: "step", wall_ms: ran.walls[at], reused: restored})
+                            timed[node] = Val(JetDriverBuildTime{name: nodes[node].name.copy(), kind: "step", wall_ms: ran.walls[at], reused: false})
                         }
                     }
                 }
                 .Target(index, output, wall_ms) -> {
                     compiling -= 1
-                    timed[index] = Val(JetDriverBuildTime{name: nodes[index].name.copy(), kind: jet_cli_build_node_kind(nodes[index].kind), wall_ms: wall_ms, reused: output.reused})
+                    timed[index] = Val(JetDriverBuildTime{name: nodes[index].name.copy(), kind: jet_cli_build_node_kind(nodes[index].kind), wall_ms: wall_ms, reused: false})
                     if output.exit_code == JET_DRIVER_EXIT_OK { states[index] = JET_CLI_BUILD_DONE } else {
                         states[index] = JET_CLI_BUILD_FAILED
                         failed[index] = Val(output)
@@ -373,8 +362,8 @@ jet_cli_build_run_nodes: fn(nodes: [JetCLIBuildNode], plan: HermeticBuildPlan?, 
     }
     ^failures: jet_cli_build_in_node_order(failed.move())
     times: jet_cli_build_in_node_order(timed.move())
-    kept: jet_cli_build_kept(root, graph, reused, last_kept)
-    if jet_cli_build_record(root, receipt, made, settings, reused, kept, times, options, color) == .Val(unrecorded) {
+    kept: jet_cli_build_kept(root, graph, finished_steps, last_kept)
+    if jet_cli_build_record(root, receipt, made, settings, finished_steps, kept, times, options, color) == .Val(unrecorded) {
         failures.push(unrecorded)
     }
     jet_cli_build_failures(failures)
@@ -468,13 +457,13 @@ JetCLIBuildStepsRan: struct {
 // Run the ready steps `ready`, batch by batch, each batch one `build.step`
 // span named by its steps, in the lane of the task that runs them, with the
 // build's thread cap `threads` (Jetpack Executor.jet build_execute_actions).
-jet_cli_build_run_steps: fn(executor: HermeticBuildPlan, ready: [Int], store: BuildArtifactStoreHandle?, grants: [BuildEffect], probes: [BuildProbeFact], jobs: Int, traces: String?, threads: Int?, graph: BuildPlanExecution, root: String, trace_sink: JetCLITraceSink?) -> JetCLIBuildStepsRan {
+jet_cli_build_run_steps: fn(executor: HermeticBuildPlan, ready: [Int], grants: [BuildEffect], probes: [BuildProbeFact], jobs: Int, traces: String?, threads: Int?, graph: BuildPlanExecution, root: String, trace_sink: JetCLITraceSink?) -> JetCLIBuildStepsRan {
     ^ran: JetCLIBuildStepsRan{batches: build_execution_batches(executor, ready), results: [[ActionOutcome BuildExecutionError!]]{}, walls: [Int]{}}
     loop batch in ran.batches {
         names: [loop id in batch { graph.actions[id].name.copy() }]
         if trace_sink == .Val(sink) { sink.begin("build.step", names.join(" "), -1, -1) }
         watch: cli_time.start()
-        ran.results.push(build_execute_actions(executor, batch, root, store, grants, probes, jobs, traces, threads))
+        ran.results.push(build_execute_actions(executor, batch, root, grants, probes, jobs, traces, threads))
         ran.walls.push(watch.elapsed_millis())
         if trace_sink == .Val(sink) {
             sink.end("build.step", batch.len())
@@ -487,20 +476,20 @@ jet_cli_build_run_steps: fn(executor: HermeticBuildPlan, ready: [Int], store: Bu
 // One task of jet_cli_build_run_nodes: run the ready steps `ready`
 // (jet_cli_build_run_steps) on a task of its own and hand what they did, or
 // why that task stopped, to `done`.
-jet_cli_build_steps_task: fn(plan: HermeticBuildPlan?, ready: ^^[Int], store: BuildArtifactStoreHandle?, grants: [BuildEffect], probes: [BuildProbeFact], jobs: Int, traces: String?, threads: Int?, graph: BuildPlanExecution, root: String, trace_sink: JetCLITraceSink?, done: Sender<JetCLIBuildDone>) {
+jet_cli_build_steps_task: fn(plan: HermeticBuildPlan?, ready: ^^[Int], grants: [BuildEffect], probes: [BuildProbeFact], jobs: Int, traces: String?, threads: Int?, graph: BuildPlanExecution, root: String, trace_sink: JetCLITraceSink?, done: Sender<JetCLIBuildDone>) {
     executor: plan ?? panic("a build with steps lowered them to the executor")
     steps: ready.move()
     ^joined: [JetCLIBuildDone]{}
     task.group build_steps {
-        running: task jet_cli_build_steps_done(executor, steps, store, grants, probes, jobs, traces, threads, graph, root, trace_sink)
+        running: task jet_cli_build_steps_done(executor, steps, grants, probes, jobs, traces, threads, graph, root, trace_sink)
         joined.push(running.join() !! JetCLIBuildDone.Stopped{reason: compiler_threads_failure_text(err)})
     }
     sent: joined.pop() ?? panic("the build's steps lost their report")
     jet_cli_build_done_send(done, sent).drop("the run loop collects every task it starts")
 }
 
-jet_cli_build_steps_done: fn(executor: HermeticBuildPlan, ready: [Int], store: BuildArtifactStoreHandle?, grants: [BuildEffect], probes: [BuildProbeFact], jobs: Int, traces: String?, threads: Int?, graph: BuildPlanExecution, root: String, trace_sink: JetCLITraceSink?) -> JetCLIBuildDone {
-    JetCLIBuildDone.Steps{ran: jet_cli_build_run_steps(executor, ready, store, grants, probes, jobs, traces, threads, graph, root, trace_sink)}
+jet_cli_build_steps_done: fn(executor: HermeticBuildPlan, ready: [Int], grants: [BuildEffect], probes: [BuildProbeFact], jobs: Int, traces: String?, threads: Int?, graph: BuildPlanExecution, root: String, trace_sink: JetCLITraceSink?) -> JetCLIBuildDone {
+    JetCLIBuildDone.Steps{ran: jet_cli_build_run_steps(executor, ready, grants, probes, jobs, traces, threads, graph, root, trace_sink)}
 }
 
 // One task of jet_cli_build_run_nodes: compile target node `node`, the
@@ -598,22 +587,18 @@ jet_cli_build_node_kind: fn(kind: JetCLIBuildNodeKind) -> String {
 }
 
 // Write the run's records under `<root>/.jet/build`: `receipt.json`, the
-// core.build graph it built, each step that ran marked a cache hit when
-// `reused` says the store gave back its outputs and a miss when it ran, then
+// core.build graph it built, each step that ran (`finished_steps`) marked a
+// cache miss, since every step runs and none is given back from a store, then
 // `kept`, then `generated`, each module `build: fn` made (`made`) with its
 // identity and the producer chain that made it, which the editor shows on
 // the module (`jet self lsp`), then `settings`, each package's resolved
 // settings and their writers; and `times.json`, its BuildTimes. A record
 // that can't be written is the failure returned.
-jet_cli_build_record: fn(root: String, receipt: BuildGraph, made: [BuildSessionGeneratedModule], settings: [JetDriverBuildPackageSettings], reused: [Int:Bool], kept: [JetDriverBuildKept], times: [JetDriverBuildTime], options: BuildOptions, color: Bool) -[FS]> JetDriverVerbOutput? {
+jet_cli_build_record: fn(root: String, receipt: BuildGraph, made: [BuildSessionGeneratedModule], settings: [JetDriverBuildPackageSettings], finished_steps: [Int], kept: [JetDriverBuildKept], times: [JetDriverBuildTime], options: BuildOptions, color: Bool) -[FS]> JetDriverVerbOutput? {
     ^graph: receipt
-    ^hits: [BuildGraphAction]{}
     loop index in 0..<graph.actions.len() {
-        hit: reused.get(graph.actions[index].id) ?? skip
-        graph.actions[index].cache_hit = Val(hit)
-        if hit { hits.push(graph.actions[index].copy()) }
+        if finished_steps.contains(graph.actions[index].id) { graph.actions[index].cache_hit = Val(false) }
     }
-    graph.cache_hits = hits
     directory: jet_cli_entry_join(root, ".jet/build")
     fix: "make `{directory}` writable"
     cli_files.create_dir_all(directory) !! return Val(jet_cli_build_failed("couldn't create `{directory}` for the build's records: {err}", jet_cli_why("E2105"), fix, color))
@@ -627,14 +612,14 @@ jet_cli_build_record: fn(root: String, receipt: BuildGraph, made: [BuildSessionG
 }
 
 // The digest of each output the graph keeps in git, for the receipt: the
-// bytes on disk for a step that finished this run (`reused` names those), the
+// bytes on disk for a step that finished this run (`finished_steps`), the
 // last build's (`last_kept`) for one that didn't run.
-jet_cli_build_kept: fn(root: String, graph: BuildPlanExecution, reused: [Int:Bool], last_kept: [String:String]) -[FS]> [JetDriverBuildKept] {
+jet_cli_build_kept: fn(root: String, graph: BuildPlanExecution, finished_steps: [Int], last_kept: [String:String]) -[FS]> [JetDriverBuildKept] {
     ^kept: [JetDriverBuildKept]{}
     loop (id, action) in graph.actions {
         loop path in action.kept {
             ^digest: last_kept.get(path)
-            if reused.get(id) != None && cli_files.read_bytes(jet_cli_entry_join(root, path)) == .Ok(bytes) {
+            if finished_steps.contains(id) && cli_files.read_bytes(jet_cli_entry_join(root, path)) == .Ok(bytes) {
                 digest = Val(ContentDigest.from_bytes(bytes).as_str())
             }
             if digest.move() == .Val(held) {

@@ -1,131 +1,20 @@
-// Byte envelopes and filesystem primitives of the artifact store. A durable
-// store write goes through a temporary file, an fsync, a rename, and a
-// directory sync. Lock and lease files, recency touches, cache entries and the
-// layout directories skip the syncs: a crash loses only what a later run
-// recreates or recomputes, and on a busy disk one sync can wait for every dirty
-// page of the filesystem. Every read verifies that the file it opened is still
-// the file at the path.
+// Filesystem primitives of the artifact store. A durable store write goes
+// through a temporary file, an fsync, a rename, and a directory sync. Lock
+// files, recency touches and the layout directories skip the syncs: a crash
+// loses only what a later run recreates, and on a busy disk one sync can wait
+// for every dirty page of the filesystem. Every read verifies that the file it
+// opened is still the file at the path.
 use {
-    jet_pkg_model.[pkg_bytes_starts_with, pkg_bytes_text]
+    jet_pkg_model.[pkg_bytes_text]
     files: core.files
     sys: core.sys
     random: core.crypto.random
     process: core.process
 }
 
-// Why an action or artifact envelope was refused.
-#Error
-ArtifactEnvelopeError: struct {
-    reason: String,
-}
-
-// `jet.store.v1\0action\0`
-store_artifact_action_magic: fn() -> [U8] { store_artifact_magic("action") }
-
-// `jet.store.v1\0artifact\0`
-store_artifact_record_magic: fn() -> [U8] { store_artifact_magic("artifact") }
-
-store_artifact_magic: fn(label: String) -> [U8] {
-    ^out: [U8]{}
-    out.extend(STORE_ARTIFACT_VERSION.bytes())
-    out.push(U8{0})
-    out.extend(label.bytes())
-    out.push(U8{0})
-    out
-}
-
-// `value` as eight little-endian bytes (`u64::to_le_bytes`).
-store_artifact_push_le64: fn(out: ^[U8], value: Int) {
-    ^shift: 0
-    loop shift < 64 {
-        out.push(U8{((value >> shift)) & 255})
-        shift += 8
-    }
-}
-
-// The little-endian u64 at `bytes[start..<start + 8]`.
-store_artifact_read_le64: fn(bytes: [U8], start: Int) -> Int {
-    ^value: 0
-    loop offset in 0..<8 { value = (value) | (Int{bytes[start + offset]} << (offset * 8)) }
-    value
-}
-
 store_artifact_slice: fn(bytes: [U8], start: Int, end: Int) -> [U8] {
     if end <= start { return [U8]{} }
     bytes[start..<end]
-}
-
-// The action envelope: magic, action key digest, record length, record
-// digest, record.
-store_artifact_encode_action: fn(action: ActionHandle, record: [U8]) -> [U8] {
-    ^out: store_artifact_action_magic()
-    out.extend(action.digest().as_bytes())
-    store_artifact_push_le64(^out, record.len())
-    out.extend(store_artifact_sha256(record))
-    out.extend(record.copy())
-    out
-}
-
-store_artifact_decode_action: fn(action: ActionHandle, bytes: [U8]) -> [U8] ArtifactEnvelopeError! {
-    magic: store_artifact_action_magic()
-    header_len: magic.len() + 32 + 8 + 32
-    if bytes.len() < header_len || !pkg_bytes_starts_with(bytes, 0, magic) {
-        return Err(ArtifactEnvelopeError{reason: "action record has an unknown version or short header"})
-    }
-    key_start: magic.len()
-    key_end: key_start + 32
-    if store_artifact_slice(bytes, key_start, key_end) != action.digest().as_bytes() {
-        return Err(ArtifactEnvelopeError{reason: "action key does not match its path"})
-    }
-    length: store_artifact_read_le64(bytes, key_end)
-    digest_start: key_end + 8
-    digest_end: digest_start + 32
-    payload: store_artifact_slice(bytes, digest_end, bytes.len())
-    if length != payload.len() {
-        return Err(ArtifactEnvelopeError{reason: "action record length does not match its payload"})
-    }
-    if store_artifact_sha256(payload) != store_artifact_slice(bytes, digest_start, digest_end) {
-        return Err(ArtifactEnvelopeError{reason: "action record payload digest mismatch"})
-    }
-    Ok(payload)
-}
-
-// A record written by another store version (`jet.store.v<digit>\0`, digit
-// not 1): a miss, never corruption.
-store_artifact_is_unsupported_version: fn(bytes: [U8]) -> Bool {
-    prefix: "jet.store.v".bytes()
-    if !pkg_bytes_starts_with(bytes, 0, prefix) || bytes.len() <= prefix.len() { return false }
-    version: Int{bytes[prefix.len()]}
-    if version < 48 || version > 57 || version == 49 { return false }
-    bytes.len() > prefix.len() + 1 && Int{bytes[prefix.len() + 1]} == 0
-}
-
-store_artifact_action_for_key: fn(key: String) -> ActionHandle ArtifactStoreError! {
-    Ok(ActionHandle.new(ArtifactDigest.from_hex(key)!))
-}
-
-// The artifact record: magic, object digest, object length, executable flag.
-store_artifact_encode_record: fn(object: ObjectHandle, executable: Bool) -> [U8] {
-    ^out: store_artifact_record_magic()
-    out.extend(object.digest().as_bytes())
-    store_artifact_push_le64(^out, object.length())
-    out.push(if executable { U8{1} } else { U8{0} })
-    out
-}
-
-// The object and executable flag of an artifact record, or None.
-store_artifact_decode_record: fn(bytes: [U8]) -> {object: ObjectHandle, executable: Bool}? {
-    magic: store_artifact_record_magic()
-    expected: magic.len() + 32 + 8 + 1
-    if bytes.len() != expected || !pkg_bytes_starts_with(bytes, 0, magic) { return None }
-    digest_start: magic.len()
-    digest_end: digest_start + 32
-    length: store_artifact_read_le64(bytes, digest_end)
-    flag: Int{bytes[digest_end + 8]}
-    if flag != 0 && flag != 1 { return None }
-    executable: flag == 1
-    object: ObjectHandle.new(ArtifactDigest{bytes: store_artifact_slice(bytes, digest_start, digest_end)}, length)
-    Val({executable: executable, object: object})
 }
 
 // Whether a filesystem failure means the path does not exist.
@@ -143,8 +32,6 @@ store_artifact_io_invalid: fn(error: IOError) -> Bool {
         .NotFound(_) | .PermissionDenied(_) | .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .Other(_) | .ResourceLimit(_) | .AlreadyExists(_) | .Unsupported(_) -> false
     }
 }
-
-store_artifact_is_executable: fn(info: files.Stat) -> Bool { ((info.mode) & 0o111) != 0 }
 
 // The outcome of reading one store entry.
 ArtifactRawRead: enum {
@@ -204,12 +91,6 @@ store_artifact_atomic_write: fn(path: String, bytes: [U8]) -[FS, Env, Rand]> Art
     store_artifact_replace_file(path, bytes, true)!
 }
 
-// `store_artifact_atomic_write` without the disk syncs: readers still see the
-// old file or the whole new one, but a crash may lose the new one.
-store_artifact_replace_unsynced: fn(path: String, bytes: [U8]) -[FS, Env, Rand]> ArtifactStoreError! {
-    store_artifact_replace_file(path, bytes, false)!
-}
-
 store_artifact_replace_file: fn(path: String, bytes: [U8], durable: Bool) -[FS, Env, Rand]> ArtifactStoreError! {
     parent: files.dirname(path)
     file_name: files.basename(path)
@@ -236,21 +117,6 @@ store_artifact_replace_with: fn(temporary: String, path: String, parent: String,
     close(writer)
     files.rename(temporary, path)!
     if durable { store_artifact_sync_dir(parent)! }
-}
-
-store_artifact_set_executable: fn(path: String, executable: Bool) -[FS]> ArtifactStoreError! {
-    info: files.stat(path)!
-    mode: info.mode
-    updated_mode: if executable { (mode) | 0o111 } else { mode - ((mode) & 0o111) }
-    files.set_mode(path, updated_mode)!
-}
-
-// Create `path`, refusing an existing one. Lock and lease files mean
-// something only while their owner runs, so their bytes are not synced.
-store_artifact_create_new: fn(path: String, bytes: [U8]) -[FS]> ArtifactStoreError! {
-    ^writer: files.create(path, if_exists: .Refuse)!
-    writer.write_bytes(bytes)!
-    close(writer)
 }
 
 // Append records to a regular file (the journal), synced with its directory

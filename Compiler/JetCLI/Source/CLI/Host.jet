@@ -2,7 +2,7 @@
 // door, carry out its plan, and write the bytes. The process entry passes
 // argv without the program name and exits with the returned status.
 use {
-    jet_foundation.[BUILD_REUSE_SAVED_WORK, EXIT_ICE, JET_BUILD_DEFAULT_PROFILE, TEST_SETTINGS_ENV]
+    jet_foundation.[EXIT_ICE, JET_BUILD_DEFAULT_PROFILE, TEST_SETTINGS_ENV]
     cli_files: core.files
     cli_process: core.process
     cli_sys: core.sys
@@ -96,7 +96,6 @@ use {
         jet_driver_entry_root_path,
         jet_driver_release_aside,
         jet_driver_package_name,
-        JetDriverRunReceiptInput,
         jet_driver_build_options_json,
         jet_driver_c_symbol,
     ]
@@ -303,14 +302,13 @@ jet_cli_errors: fn(diagnostics: [Diagnostic]) -> [Diagnostic] {
 // no `run: fn` is E0101. `verbose` on an explicit-file check adds the check's
 // scope and proof rows on stdout (first-hour.md lesson 3). `finish` ends the
 // process with the outcome once the compile ran, skipping the teardown of its
-// result. `recording` publishes the outcome as the invocation's receipt
-// before the process ends (CheckReceipt.jet). `profile` is the `--profile` the
-// compile selects ("" for the default); the machine and verbose outcomes name
-// it. `style` (`jet check --style`) adds the opt-in style checks' findings
+// result. `profile` is the `--profile` the compile selects ("" for the
+// default); the machine and verbose outcomes name it. `style` (`jet check
+// --style`) adds the opt-in style checks' findings
 // (StyleCheck.jet) to the compile's own. In the Jet repository the path case
 // rule's findings (PathCase.jet) follow. `target_machine` is the machine
 // without an OS the program is checked for ("" for the host).
-jet_cli_compile_check: fn(file: String, source: String, color: Bool, quiet: Bool, threads: Int?, project: Bool, json: Bool, verbose: Bool, settings: [BuildSettingOverride], profile: String, style: Bool, trace_sink: JetCLITraceSink?, finish: Bool, recording: JetCLICheckRecording?{None}, target_machine: String{""}, severity: String{""}) -> JetDriverVerbOutput Err! {
+jet_cli_compile_check: fn(file: String, source: String, color: Bool, quiet: Bool, threads: Int?, project: Bool, json: Bool, verbose: Bool, settings: [BuildSettingOverride], profile: String, style: Bool, trace_sink: JetCLITraceSink?, finish: Bool, target_machine: String{""}, severity: String{""}) -> JetDriverVerbOutput Err! {
     watch: cli_time.start()
     // `profile` still selects the compile below.
     selected: if profile == "" { JET_BUILD_DEFAULT_PROFILE } else { profile }
@@ -335,9 +333,6 @@ jet_cli_compile_check: fn(file: String, source: String, color: Bool, quiet: Bool
         .Compiled(result, snapshot) -> {
             output = jet_cli_check_root_outcome(file, source, result.diagnostics, result, snapshot, result.run_member_paths, true, color, quiet, project, json, verbose, style, watch.elapsed_millis(), selected, severity)
             if finish {
-                if recording == .Val(claimed) && jet_cli_check_snapshot_inputs(snapshot) == .Val(sources) {
-                    jet_cli_check_receipt_publish(claimed, output, sources)
-                }
                 jet_cli_finish(output, trace_sink)
             }
         }
@@ -2641,16 +2636,15 @@ jet_cli_present_shown: fn(result: JetDriverCompileResult, snapshot: JetDriverAut
 // `jet build <file>`: compile through the Jet compiler, report its problems
 // (under `json`, one failed `diagnostics` status on stdout), refuse the image
 // of a declared machine (jet_cli_build_machine_refusal), check the
-// application authority, then write the executable (restored from the
-// machine-wide store when unchanged, jet_cli_build_stored), or under `os: web`
-// the web build (jet_cli_build_web). The problems are the errors, or with
-// none the tidy errors (jet_driver_check_failures) unless `dev` (a `jet dev`
-// rebuild never stops for one).
+// application authority, then write the executable (jet_cli_build_binary),
+// or under `os: web` the web build (jet_cli_build_web). The problems are the
+// errors, or with none the tidy errors (jet_driver_check_failures) unless
+// `dev` (a `jet dev` rebuild never stops for one).
 // `sbom` (`--sbom`) also writes the SPDX document next to the executable
 // (jet_cli_build_sbom). A human build ends with the one-line effect summary
 // on stderr, which `quiet` leaves out; under `json` the same projection is
-// the one `build.effects` status on stdout. `verbose` adds the store's
-// `[build]` lines.
+// the one `build.effects` status on stdout. `verbose` adds the `[build]`
+// line naming the runtime pack the executable links.
 // Under keep-going, a build whose front end reported errors still runs the
 // native lowering pipeline in memory over the clean and trapped items, appends
 // every backend fault row plus one lowering census row to the keep-going
@@ -2778,10 +2772,12 @@ jet_cli_build_result: fn(file: String, name: String, source: String, color: Bool
             built = jet_cli_build_web(file, color, options, result, inputs, snapshot)
         }
         else -> {
-            if jet_cli_build_stored(file, effective_name, color, options, result, inputs, snapshot, verbose, invocation) == {
+            if verbose {
+                log = "[build] runtime   -> packaged {jet_cli_runtime_key(jet_cli_runtime_dir()) ?? "missing"}\n"
+            }
+            if jet_cli_build_binary(file, effective_name, "build", color, options, result, inputs, snapshot, invocation, jet_cli_build_digests(snapshot, options)) == {
                 .Failed(failure) -> return failure
-                .Written(path, lines, reused) -> {
-                    log = lines
+                .Image(_, path) -> {
                     if use_json {
                         emitted = Val(compiler_event_record(COMPILER_EVENT_EMITTED, [TComptimeValue]{TComptimeValue.String{value: effective_name}, TComptimeValue.String{value: path}, TComptimeValue.String{value: ""}}))
                     }
@@ -2796,7 +2792,6 @@ jet_cli_build_result: fn(file: String, name: String, source: String, color: Bool
                         }
                     }
                     if sbom { built = jet_cli_build_sbom(file, effective_name, source, path, color, quiet) }
-                    built.reused = reused
                 }
             }
         }
@@ -3394,12 +3389,6 @@ jet_cli_compile_run: fn(file: String, entry: String?, source: String, color: Boo
     if jet_cli_script_dependency_fetch(file, source, color, json) == .Val(refused) {
         return JetCLIRunStep.Output{output: refused}
     }
-    // Only a plain run may reuse a kept program, and only while saved work is
-    // reused (BUILD_REUSE_SAVED_WORK, off): a traced or verbose run reports
-    // its compile, and one starting at a command function is never kept.
-    if BUILD_REUSE_SAVED_WORK && !verbose && trace_sink == .None && entry == .None {
-        return jet_cli_compile_kept(file, source, color, json, options, threads, program_args, invocation)!
-    }
     ^step: JetCLIRunStep.Output{output: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}}
     compiled: jet_cli_compile_executable_file(file, entry, color, threads, options, trace_sink)!
     if compiled.move() == {
@@ -3414,62 +3403,11 @@ jet_cli_compile_run: fn(file: String, entry: String?, source: String, color: Boo
 // A compiled run's step. A build that stopped ends the process here, inside
 // the scope that owns the compile (jet_cli_finish); a linked program goes on
 // to the main thread.
-jet_cli_run_settled: fn(step: ^^JetCLIRunStep, finish: Bool{true}) -> JetCLIRunStep {
+jet_cli_run_settled: fn(step: ^^JetCLIRunStep, finish: Bool) -> JetCLIRunStep {
     if finish {
         if step == .Output(output) { jet_cli_finish(output) }
     }
     step
-}
-
-// A plain `jet run`: run the program kept for exactly these inputs, or
-// compile it, keep it, and run it (ScriptCache.jet).
-jet_cli_compile_kept: fn(file: String, source: String, color: Bool, json: Bool, options: BuildOptions, threads: Int?, program_args: [String], invocation: JetCLIInvocationAuthority?) -> JetCLIRunStep Err! {
-    ^step: JetCLIRunStep.Output{output: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}}
-    held: jet_cli_prepare_snapshot(file, file, [JetDriverSourceDocument]{}, color)
-    keeper: if held == .Held(snapshot) { jet_cli_script_keeper(file, options, snapshot) } else { None }
-    if keeper == .Val(kept) {
-        if held == .Held(snapshot) {
-            binary: "{jet_cli_build_dir_path(snapshot)}/{jet_cli_stem(file)}"
-            if jet_cli_script_kept_run(kept, file, source, binary, color, json, options, program_args, invocation) == .Val(ran) {
-                return ran
-            }
-        }
-    }
-    prepared: if held.move() == {
-        .Held(snapshot) -> jet_cli_prepare_request(snapshot, color, threads, JetDriverCompileMode.Program)
-        .Refused(refusal) -> JetCLIPrepared.Refused{output: refusal}
-    }
-    kept_core: jet_cli_script_with_core(keeper, prepared)
-    compiled: jet_cli_compile_executable(prepared, None, options, None, color)!
-    if compiled.move() == {
-        .Refused(refusal) -> { step = JetCLIRunStep.Output{output: refusal} }
-        .Checked(result, inputs, snapshot) -> {
-            // A compile that read a comptime input or walked a `find` keeps
-            // nothing: its program is built again on the next run.
-            kept: if result.comptime_inputs.len() > 0 { None } else { kept_core.move() }
-            step = jet_cli_run_settled(jet_cli_script_build_and_run(file, source, color, json, options, program_args, invocation, result, inputs, snapshot, kept))
-        }
-    }
-    step
-}
-
-// Build a compiled `jet run` file, keep the program under `keep`
-// (ScriptCache.jet), then hand it to the main thread.
-jet_cli_script_build_and_run: fn(file: String, source: String, color: Bool, json: Bool, options: BuildOptions, program_args: [String], invocation: JetCLIInvocationAuthority?, result: JetDriverCompileResult, inputs: ^^JetDriverLoweringInputs?, snapshot: JetDriverAuthorizedSourceSnapshot, keep keeper: JetCLIScriptKeep?) -> JetCLIRunStep {
-    // The kept program's authority is the compile's own.
-    authority: jet_cli_application_authority(result, None)
-    built: jet_cli_run_build(file, source, color, options, false, json, invocation, result, inputs, snapshot)
-    if built.move() == {
-        .Failed(failure) -> JetCLIRunStep.Output{output: failure}
-        .Image(executable, path) -> jet_cli_script_launch(keeper, authority, executable, file, path, program_args, options, invocation, color, json)
-    }
-}
-
-jet_cli_script_launch: fn(keep keeper: JetCLIScriptKeep?, authority: JetCLIAuthority, executable: ^^X64Executable, file: String, binary: String, program_args: [String], options: BuildOptions, invocation: JetCLIInvocationAuthority?, color: Bool, json: Bool) -> JetCLIRunStep {
-    if keeper == .Val(kept) {
-        _: jet_cli_script_keep(kept, executable, authority, build_options_value(options, "optimize"))
-    }
-    JetCLIRunStep.Launch{executable: executable.move(), file: file, binary: binary, program_args: program_args, options: options, invocation: invocation, read_scope: jet_cli_run_read_scope(authority, invocation), verbose: false, color: color, json: json}
 }
 
 jet_cli_native_test_unrun_check_report: fn() -> String {
@@ -3711,19 +3649,8 @@ jet_cli_test_result: fn(file: String, source: String, doctests: [JetCLIDoctestFi
     }
     // The children's outcome records stay in memory: no test writes the disk.
     records_path: "{jet_cli_native_test_records_dir(build_dir)}/{stem}.records"
-    // A plain run goes through the test-result store (TestReuse.jet) only
-    // while saved work is reused (BUILD_REUSE_SAVED_WORK, off): a snapshot
-    // update, a measured, coverage or code-suite run, a recorded one, or one
-    // `jet prove` captures always runs.
-    ^reuse: JetCLITestReuse?{None}
-    if BUILD_REUSE_SAVED_WORK && !options.update_snapshots && measure == .None && !coverage && !code_suite && replay_record == .None && cli_sys.get(JET_CLI_REPLAY_CAPTURE_ENV) == .None {
-        names: ([loop test in native_tests { test.key }]).join(",")
-        settings: "{options.filter ?? "-"}\n{options.shuffle_seed ?? "-"}\n{options.serial}\n{options.trace_tiers}\n{options.capture}\n{options.project_root ?? "-"}\n{options.docs}\n{limit_setting ?? -1}\n{iterations ?? "-"}\n{generated_seed ?? "-"}\n{names}\n{check_names.join(",")}"
-        reuse = jet_cli_test_reuse_at(root, binary, settings, records_path)
-    }
-    ^how: JetCLITestReuseHow.Plain
     ^records_fault: JetNativeTestRecordsFault?{None}
-    run: jet_cli_test_reuse_run(reuse, ^how, spec.copy(), native_tests, check_names, jet_cli_native_test_unrun_check_report, options.serial, records_path, time_limit, ^records_fault) !! {
+    run: jet_cli_native_test_run(spec.copy(), native_tests, check_names, jet_cli_native_test_unrun_check_report, options.serial, records_path, time_limit, ^records_fault) !! {
         cli_files.remove(binary).drop("the native run already failed")
         if coverage { cli_files.remove(coverage_path).drop("the native run already failed") }
         if records_fault == .Val(fault) { return jet_cli_test_records_failed(fault, color) }
@@ -3775,7 +3702,6 @@ jet_cli_test_result: fn(file: String, source: String, doctests: [JetCLIDoctestFi
     }
     cli_files.remove(binary).drop("the harness is one-shot; a leftover binary is harmless")
     passed: ran.receipt.success
-    if how == .Logged && reuse == .Val(store) { jet_cli_test_reuse_keep(store, run, passed) }
     exit_code: if passed { JET_DRIVER_EXIT_OK } else { JET_DRIVER_EXIT_USER_ERROR }
     ^recorded: ""
     if replay_record == .Val(recording) {
@@ -3801,8 +3727,7 @@ jet_cli_test_result: fn(file: String, source: String, doctests: [JetCLIDoctestFi
                 return jet_cli_build_failed(problem, jet_cli_why("E2105"), "name a writable `results` file", color)
             }
         }
-        plural: if wires.len() == 1 { "" } else { "s" }
-        notice: if how == .Reused && !options.json { "jet test: reused {wires.len()} stored result{plural} (every read they recorded is unchanged)\n{persisted}" } else { "{persisted}{recorded}" }
+        notice: "{persisted}{recorded}"
         ^below: ""
         if outcome.below == .Val(diagnostic) {
             below = diagnostic_render_all("", "", [Diagnostic]{diagnostic}, color)
@@ -5310,21 +5235,12 @@ jet_cli_main: fn(args: [String]) Err! {
     ^discovery: WorkspaceDeclarationCache.new()
     plan: jet_cli_front(args, ^discovery)
     if jet_cli_plan_allows_attach(plan) { jet_cli_allow_same_user_attach() }
-    ^recording: JetCLICheckRecording?{None}
-    if jet_cli_check_receipt_begin(args, plan) == {
-        .Replay(replayed) -> { jet_cli_finish(replayed) }
-        .Run(claimed) -> recording = claimed
-    }
     compiles: jet_cli_plan_compiles(plan)
     // A compile's load window opens here, so measuring it waits for nothing
     // (Request.jet jet_cli_default_threads).
     if compiles { jet_cli_load_start() }
-    done: if compiles { jet_cli_compile_on_worker(plan, ^discovery, recording)! } else { jet_cli_execute(plan)! }
+    done: if compiles { jet_cli_compile_on_worker(plan, ^discovery)! } else { jet_cli_execute(plan)! }
     output: jet_cli_json_outcome(done.failure != None && jet_cli_settled_json(args), done)
-    // A check that ends here (refused before its compile) is still recorded.
-    if recording == .Val(claimed) {
-        jet_cli_check_receipt_publish(claimed, output, [JetDriverRunReceiptInput]{})
-    }
     jet_cli_finish(output)
 }
 
@@ -5343,11 +5259,11 @@ jet_cli_main: fn(args: [String]) Err! {
 // jet_cli_finish instead. The worker's task traces as the trace's first lane.
 JET_CLI_COMPILE_STACK_BYTES: 201326592
 
-jet_cli_compile_on_worker: fn(plan: ^^JetCLIPlan, discovery: ^WorkspaceDeclarationCache, recording: JetCLICheckRecording?{None}, finish: Bool{true}) -> JetDriverVerbOutput Err! {
+jet_cli_compile_on_worker: fn(plan: ^^JetCLIPlan, discovery: ^WorkspaceDeclarationCache, finish: Bool{true}) -> JetDriverVerbOutput Err! {
     trace_sink: jet_cli_trace_sink()
     ^steps: [JetCLIRunStep]{}
     task.group compile_stack(stack: JET_CLI_COMPILE_STACK_BYTES) {
-        compiling: task jet_cli_execute_compiling(plan, recording, trace_sink, finish)!
+        compiling: task jet_cli_execute_compiling(plan, trace_sink, finish)!
         step: compiling.join() !! {
             if trace_sink == .Val(sink) { jet_cli_trace_finish(sink) }
             compiler_threads_failed(err)
@@ -5361,7 +5277,7 @@ jet_cli_compile_on_worker: fn(plan: ^^JetCLIPlan, discovery: ^WorkspaceDeclarati
 
 // A compiling plan, on its worker (jet_cli_compile_on_worker): `jet run`
 // stops at the step the main thread finishes; every other verb at its output.
-jet_cli_execute_compiling: fn(plan: ^^JetCLIPlan, recording: JetCLICheckRecording?, trace_sink: JetCLITraceSink?, finish: Bool{true}) -> JetCLIRunStep Err! {
+jet_cli_execute_compiling: fn(plan: ^^JetCLIPlan, trace_sink: JetCLITraceSink?, finish: Bool{true}) -> JetCLIRunStep Err! {
     jet_cli_trace_adopt(trace_sink)
     if plan == .Run(file, source, color, options, verbose, json, threads, program_args, invocation, notice, watch, entry) {
         if !watch {
@@ -5369,7 +5285,7 @@ jet_cli_execute_compiling: fn(plan: ^^JetCLIPlan, recording: JetCLICheckRecordin
             return jet_cli_compile_run(file, entry, source, color, options, verbose, json, threads, program_args, invocation, trace_sink, finish)!
         }
     }
-    JetCLIRunStep.Output{output: jet_cli_execute(plan, trace_sink, recording, finish)!}
+    JetCLIRunStep.Output{output: jet_cli_execute(plan, trace_sink, finish)!}
 }
 
 // A verb's output, written to the process's stdout and stderr.
@@ -5420,7 +5336,7 @@ jet_cli_locked_plan: fn(plan: ^^JetCLIPlan) -> JetCLIPlan {
 
 // Carry out one plan; a host step that finishes as a plan runs that plan.
 // `trace_sink` traces a compiling verb's compile (`jet_cli_main`).
-jet_cli_execute: fn(plan: ^^JetCLIPlan, trace_sink: JetCLITraceSink?{None}, recording: JetCLICheckRecording?{None}, finish: Bool{true}) -> JetDriverVerbOutput Err! {
+jet_cli_execute: fn(plan: ^^JetCLIPlan, trace_sink: JetCLITraceSink?{None}, finish: Bool{true}) -> JetDriverVerbOutput Err! {
     ^output: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: 0}
     if plan == {
         .Done(done) -> { output = done.move() }
@@ -5432,7 +5348,7 @@ jet_cli_execute: fn(plan: ^^JetCLIPlan, trace_sink: JetCLITraceSink?{None}, reco
         }
         .Check(file, source, color, quiet, threads, project, notice, json, verbose, settings, profile, style, target, severity) -> {
             if finish { jet_cli_write_notice(notice) }
-            ^checked: jet_cli_compile_check(file, source, color, quiet, threads, project, json, verbose, settings, profile, style, trace_sink, finish, recording, target, severity: severity)!
+            ^checked: jet_cli_compile_check(file, source, color, quiet, threads, project, json, verbose, settings, profile, style, trace_sink, finish, target, severity: severity)!
             if !finish && notice.len() > 0 { checked.stderr = "{notice}{checked.stderr}" }
             output = checked
         }

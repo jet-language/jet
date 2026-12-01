@@ -1,0 +1,584 @@
+// Build file handling: input snapshots, output publishing, and the no-follow
+// file primitives under them (the remote transport belongs to the unported
+// remote builder; see Model.jet). Directory access goes through the ratified
+// Core directory handle, whose relative opens refuse links. Nothing here is
+// kept for a later build: every action runs, and its inputs are hashed again.
+use {
+    jet_foundation.[DiagnosticBuildError, diagnostic_from_registry, diagnostic_registry_row, diagnostic_render]
+    files: core.files
+    cli_paths: core.files.path
+    crypto: core.crypto
+    random: core.crypto.random
+    sys: core.sys
+}
+
+BUILD_READ_CHUNK_BYTES: 1048576
+
+// The kind publishing branches on, and the message `io_action` reports.
+BuildIOKind: enum {
+    NotFound,
+    InvalidInput,
+    InvalidData,
+    PermissionDenied,
+    NotADirectory,
+    AlreadyExists,
+    Unsupported,
+    Other,
+}
+
+#Error
+BuildIOError: struct {
+    kind: BuildIOKind,
+    message: String,
+
+    new: fn(kind: BuildIOKind, message: String) -> BuildIOError {
+        BuildIOError{kind: kind, message: message}
+    }
+
+    // An operating-system error from Core, keeping its kind and text.
+    from: fn(error: IOError) -> BuildIOError {
+        kind: if error == {
+            .NotFound(_) -> BuildIOKind.NotFound
+            .AlreadyExists(_) -> BuildIOKind.AlreadyExists
+            .PermissionDenied(_) -> BuildIOKind.PermissionDenied
+            .InvalidInput(_) -> BuildIOKind.InvalidInput
+            .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .Other(_) | .ResourceLimit(_) | .Unsupported(_) -> BuildIOKind.Other
+        }
+        BuildIOError{kind: kind, message: "{error}"}
+    }
+}
+
+// `executable`: a declared input whose owner may run it, which the work tree
+// receives runnable too.
+ActionInputSnapshot: struct {
+    path: String,
+    digest: ContentDigest,
+    byte_len: Int,
+    executable: Bool{false},
+}
+
+// One declared input as it was hashed: the snapshot the action key uses and
+// the resolved host path staged into the work tree without holding the file
+// bytes in memory.
+ActionInputCapture: struct {
+    snapshot: ActionInputSnapshot,
+    source: String,
+}
+
+ActionOutcome: enum {
+    Succeeded(exit_code: Int),
+    Failed(exit_code: Int),
+}
+
+// Every declared input hashed by streaming without following links. Inputs
+// are hashed on parallel tasks (one per core) and checked in declared order
+// so errors stay deterministic.
+build_snapshot_declared_inputs: fn(base: String, action: HermeticBuildAction) -[FS, Env]> [ActionInputCapture] BuildIOError! {
+    ^inputs: [ActionInputCapture]{}
+    ^failure: BuildIOError?{None}
+    task.group snapshots(limit: sys.cpu_count()) {
+        reads: [loop input in action.inputs { task build_snapshot_input(base, input) }]
+        loop (index, handle) in reads {
+            read: handle.join() !! {capture: None, error: Val(BuildIOError.new(.Other, "reading `{action.inputs[index]}` stopped"))}
+            if failure != None { skip }
+            if read.capture == {
+                .Val(capture) -> inputs.push(capture)
+                .None -> {
+                    failure = Val(read.error ?? BuildIOError.new(.Other, "reading `{action.inputs[index]}` stopped"))
+                }
+            }
+        }
+    }
+    if failure == .Val(error) { return Err(error) }
+    Ok(inputs)
+}
+
+// One declared input under `base`, streamed and hashed; else why it can't be.
+build_snapshot_input: fn(base: String, input: String) -[FS]> {capture: ActionInputCapture?, error: BuildIOError?} {
+    if build_capture_input(base, input) == {
+        .Ok(capture) -> {capture: Val(capture), error: None}
+        .Err(error) -> {capture: None, error: Val(error)}
+    }
+}
+
+build_capture_input: fn(base: String, input: String) -[FS]> ActionInputCapture BuildIOError! {
+    path: build_resolve_under(base, input)!
+    streamed: build_stream_file_digest(base, path, shown: input) !! return Err(err)
+    Ok(ActionInputCapture{snapshot: ActionInputSnapshot{path: input, digest: streamed.digest, byte_len: streamed.byte_len, executable: streamed.executable}, source: path})
+}
+
+// Every file of each folder `action` reads whole, as the input snapshots its
+// key hashes: `<folder>/<relative path>` and the file's digest. A link inside
+// the folder is hashed as its target text (what it leads to is hashed where
+// it lies); one that leads out of the folder is refused. The `.jet` and
+// `.git` folders and what a `.gitignore` excludes are skipped. The folder is
+// bound into the work tree, so no byte is copied.
+build_snapshot_folders: fn(base: String, action: HermeticBuildAction) -[FS, Env]> [ActionInputSnapshot] BuildIOError! {
+    ^snapshots: [ActionInputSnapshot]{}
+    loop folder in action.folders {
+        root: build_folder_source(base, folder) !! return Err(err)
+        if !files.is_dir(root) {
+            return Err(BuildIOError.new(.NotFound, "step `{action.name}` reads the folder `{folder.path}`, and `{root}` is not a folder"))
+        }
+        real: files.realpath(root) !! return Err(BuildIOError.from(err))
+        loop walked in files.walk(real, Val(".gitignore")) {
+            entry: walked !! return Err(BuildIOError.from(err))
+            if entry.is_dir || build_folder_skipped(entry.relative) { skip }
+            path: if folder.path == "." { entry.relative.copy() } else { "{folder.path}/{entry.relative}" }
+            info: files.stat(entry.path) !! return Err(BuildIOError.from(err))
+            if info.is_symlink {
+                resolved: files.realpath(entry.path) !! return Err(BuildIOError.new(.NotFound, "`{path}` in the folder step `{action.name}` reads is a link that leads nowhere"))
+                if resolved == real || !cli_paths.is_relative_to(cli_paths.of(resolved), cli_paths.of(real)) {
+                    return Err(BuildIOError.new(.PermissionDenied, "`{path}` in the folder step `{action.name}` reads is a link that leads out of it, to `{resolved}`"))
+                }
+                target: files.read_link(entry.path) !! return Err(BuildIOError.from(err))
+                snapshots.push(ActionInputSnapshot{path: path, digest: ContentDigest.from_bytes("link:{target}".bytes()), byte_len: 0})
+                skip
+            }
+            if !info.is_file {
+                return Err(BuildIOError.new(.InvalidInput, "`{path}` in the folder step `{action.name}` reads is neither a file, a folder nor a link"))
+            }
+            digest: build_stream_host_digest(entry.path) !! return Err(BuildIOError.new(err.kind, "couldn't read `{path}` in the folder step `{action.name}` reads: {err.message}"))
+            snapshots.push(ActionInputSnapshot{path: path, digest: digest, byte_len: info.size})
+        }
+    }
+    Ok(snapshots)
+}
+
+// The host folder bound at `folder.path`: its source, else that path under
+// the project root `base`.
+build_folder_source: fn(base: String, folder: ActionFolder) -> String BuildIOError! {
+    if folder.source == .Val(source) { return Ok(source.copy()) }
+    build_resolve_under(base, folder.path)!
+}
+
+// Whether a folder's file at `relative` is outside what its readers see:
+// anything under a `.jet` or `.git` folder.
+build_folder_skipped: fn(relative: String) -> Bool {
+    loop part in relative.split("/") {
+        if part == ".jet" || part == ".git" { return true }
+    }
+    false
+}
+
+// What publishing a declared output does to the file under the project root.
+BuildOutputWrite: enum {
+    Write,
+    Unchanged,
+    HandEdited,
+}
+
+// Write the made bytes.
+// A kept output already holds them: it is left as it is.
+// A kept output holds bytes no build wrote: it was edited by hand.
+
+// The KeptOutput row of `action`'s declared output `output`, if it is kept.
+build_kept_output: fn(action: HermeticBuildAction, output: String) -> KeptOutput? {
+    loop kept in action.kept {
+        if kept.path == output { return Val(kept.copy()) }
+    }
+    None
+}
+
+// What publishing the bytes `made` names at kept output `kept` under `base`
+// does: a missing file is written; one already holding those bytes is left
+// as it is; one holding bytes that are neither those nor the ones the last
+// build wrote there (`kept.written`) was edited by hand. With no build
+// before (a fresh checkout), the file is written whenever its bytes differ.
+build_output_write: fn(base: String, kept: KeptOutput, made: ContentDigest) -[FS]> BuildOutputWrite BuildIOError! {
+    path: build_resolve_under(base, kept.path)!
+    streamed: if build_stream_file_digest(base, path, shown: kept.path) == {
+        .Ok(found) -> found
+        .Err(error) -> {
+            if error.kind == BuildIOKind.NotFound { return Ok(BuildOutputWrite.Write) }
+            return Err(error)
+        }
+    }
+    held: streamed.digest.as_str()
+    if held == made.as_str() { return Ok(BuildOutputWrite.Unchanged) }
+    if kept.written == .Val(written) && written != held { return Ok(BuildOutputWrite.HandEdited) }
+    Ok(BuildOutputWrite.Write)
+}
+
+// `path` relative to `base` as its normal components.
+build_relative_components: fn(base: String, path: String, escape: String) -> [String] BuildIOError! {
+    if !cli_paths.is_relative_to(cli_paths.of(path), cli_paths.of(base)) {
+        return Err(BuildIOError.new(.InvalidInput, escape))
+    }
+    relative: files.relative(path, base)
+    ^parts: [String]{}
+    loop part in relative.split("/") {
+        if part == "" || part == "." || part == ".." { skip }
+        parts.push(part)
+    }
+    Ok(parts)
+}
+
+// Stream-hash `path` under `base` without following links and without
+// holding the file bytes in memory. The final name is inspected through the
+// held parent without following a link and must be a regular file before it
+// is opened; the open itself never waits on a FIFO or device peer (Core's
+// non-blocking reader, the `jet self completions --for` pattern), and the
+// opened file must be that same inode.
+build_stream_file_digest: fn(base: String, path: String, *, shown: String{""}) -[FS]> {digest: ContentDigest, byte_len: Int, executable: Bool} BuildIOError! {
+    parts: build_relative_components(base, path, "build path escapes root")!
+    if parts.len() == 0 {
+        return Err(BuildIOError.new(.InvalidInput, "build path has no file name"))
+    }
+    directory: build_held_parent(base, parts) !! return Err(err)
+    name: parts[parts.len() - 1]
+    entry: build_regular_entry(directory, name) !! return Err(err)
+    ^reader: files.open_nonblocking(files.join(directory.path, name)) !! return Err(BuildIOError.from(err))
+    info: reader.stat() !! return Err(BuildIOError.from(err))
+    if !info.is_file {
+        return Err(BuildIOError.new(.PermissionDenied, "build file `{if shown != "" { shown } else { path }}` is not a regular file"))
+    }
+    if info.id != entry.id {
+        return Err(BuildIOError.new(.PermissionDenied, "build file `{if shown != "" { shown } else { path }}` changed while it was opened"))
+    }
+    ^hasher: crypto.Hasher.new()
+    ^total: 0
+    loop {
+        chunk: reader.read_bytes(BUILD_READ_CHUNK_BYTES) !! return Err(BuildIOError.from(err))
+        if chunk.len() == 0 { break }
+        total += chunk.len()
+        hasher.update(chunk)
+    }
+    digest: ContentDigest.parse("sha256:{hasher.digest()}") !! return Err(BuildIOError.new(.InvalidData, err.message))
+    Ok({digest: digest, byte_len: total, executable: (info.mode /% 64) % 2 == 1})
+}
+
+// Stream-hash a host file `path` without holding its bytes in memory.
+build_stream_host_digest: fn(path: String) -[FS]> ContentDigest BuildIOError! {
+    ^reader: files.open(path) !! return Err(BuildIOError.from(err))
+    ^hasher: crypto.Hasher.new()
+    loop {
+        chunk: reader.read_bytes(BUILD_READ_CHUNK_BYTES) !! return Err(BuildIOError.from(err))
+        if chunk.len() == 0 { break }
+        hasher.update(chunk)
+    }
+    ContentDigest.parse("sha256:{hasher.digest()}") !! return Err(BuildIOError.new(.InvalidData, err.message))
+}
+
+// The held real directory holding the last of `parts` below `base`: `base`
+// and every parent component opened without following a link.
+build_held_parent: fn(base: String, parts: [String]) -[FS]> files.Directory BuildIOError! {
+    ^directory: files.open_directory(base) !! return Err(BuildIOError.from(err))
+    loop index in 0..<parts.len() - 1 {
+        directory = directory.open_directory(parts[index]) !! return Err(BuildIOError.from(err))
+    }
+    Ok(directory)
+}
+
+// The entry `name` of `directory`, inspected without following a link: a
+// regular file.
+build_regular_entry: fn(directory: files.Directory, name: String) -[FS]> files.Stat BuildIOError! {
+    entry: directory.entry_stat(name) !! return Err(BuildIOError.from(err))
+    if entry.is_symlink || !entry.is_file {
+        return Err(BuildIOError.new(.PermissionDenied, "build file `{name}` is not a regular file"))
+    }
+    Ok(entry)
+}
+
+// The work-tree output at `path` under `base`, checked as publishing needs
+// it without reading a byte: no link on the way and a regular file
+// (build_move_output then renames it into place).
+build_check_work_output: fn(base: String, path: String) -[FS]> BuildIOError! {
+    parts: build_relative_components(base, path, "build path escapes root")!
+    if parts.len() == 0 {
+        return Err(BuildIOError.new(.InvalidInput, "build path has no file name"))
+    }
+    directory: build_held_parent(base, parts) !! return Err(err)
+    if build_regular_entry(directory, parts[parts.len() - 1]) == .Err(error) {
+        return Err(error)
+    }
+}
+
+// Publish the work-tree output `from` (under `work`, which the build owns
+// and removes after) at `path` under `base` without copying it: its mode is
+// 0755 when its owner may run it, else 0600, its bytes are made durable,
+// then it is renamed from its held directory into the held destination
+// directory over the final name. A file another name also links, or one the
+// rename can't move (another file system), is streamed into a temporary file
+// and renamed instead without buffering the whole file in memory.
+build_move_output: fn(work: String, from: String, base: String, path: String) -[FS, Rand]> BuildIOError! {
+    source_parts: build_relative_components(work, from, "build path escapes root")!
+    if source_parts.len() == 0 {
+        return Err(BuildIOError.new(.InvalidInput, "build path has no file name"))
+    }
+    source: build_held_parent(work, source_parts) !! return Err(err)
+    name: source_parts[source_parts.len() - 1]
+    entry: build_regular_entry(source, name) !! return Err(err)
+    executable: (entry.mode /% 64) % 2 == 1
+    if entry.links == 1 {
+        files.set_mode(from, if executable { 0o755 } else { 0o600 }) !! return Err(BuildIOError.from(err))
+        files.fsync(from) !! return Err(BuildIOError.from(err))
+        parts: build_relative_components(base, path, "build output escapes root")!
+        if parts.len() == 0 {
+            return Err(BuildIOError.new(.InvalidInput, "build output has no file name"))
+        }
+        directory: build_output_parent(base, parts) !! return Err(err)
+        if source.rename(name, parts[parts.len() - 1], into: Val(directory)) == .Ok(_) {
+            return
+        }
+    }
+    build_atomic_stream_copy(work, from, base, path, executable: executable) !! return Err(err)
+}
+
+// Atomically copy regular file `from` under `work` to `path` under `base`
+// by streaming chunks into `.jet-publish-<nonce>`, fsyncing, and renaming.
+build_atomic_stream_copy: fn(work: String, from: String, base: String, path: String, *, executable: Bool) -[FS, Rand]> BuildIOError! {
+    source_parts: build_relative_components(work, from, "build path escapes root")!
+    if source_parts.len() == 0 {
+        return Err(BuildIOError.new(.InvalidInput, "build path has no file name"))
+    }
+    source_dir: build_held_parent(work, source_parts) !! return Err(err)
+    source_name: source_parts[source_parts.len() - 1]
+    entry: build_regular_entry(source_dir, source_name) !! return Err(err)
+    ^reader: files.open_nonblocking(files.join(source_dir.path, source_name)) !! return Err(BuildIOError.from(err))
+    info: reader.stat() !! return Err(BuildIOError.from(err))
+    if !info.is_file {
+        return Err(BuildIOError.new(.PermissionDenied, "build file `{source_name}` is not a regular file"))
+    }
+    if info.id != entry.id {
+        return Err(BuildIOError.new(.PermissionDenied, "build file `{source_name}` changed while it was opened"))
+    }
+    parts: build_relative_components(base, path, "build output escapes root")!
+    if parts.len() == 0 {
+        return Err(BuildIOError.new(.InvalidInput, "build output has no file name"))
+    }
+    directory: build_output_parent(base, parts) !! return Err(err)
+    final_name: parts[parts.len() - 1]
+    loop {
+        random_bytes: random.bytes(16) !! return Err(BuildIOError.new(.Other, "{err}"))
+        temp_name: ".jet-publish-{build_hex_encode(random_bytes)}"
+        if directory.create(temp_name, if_exists: .Refuse, mode: Val(if executable { 0o755 } else { 0o600 })) == {
+            .Ok(created) -> {
+                ^writer: created
+                loop {
+                    chunk: reader.read_bytes(BUILD_READ_CHUNK_BYTES) !! {
+                        close(writer)
+                        directory.remove(temp_name).drop("cleanup partial stream copy")
+                        return Err(BuildIOError.from(err))
+                    }
+                    if chunk.len() == 0 { break }
+                    writer.write_bytes(chunk) !! {
+                        close(writer)
+                        directory.remove(temp_name).drop("cleanup failed stream copy")
+                        return Err(BuildIOError.from(err))
+                    }
+                }
+                writer.fsync() !! {
+                    close(writer)
+                    directory.remove(temp_name).drop("cleanup failed fsync copy")
+                    return Err(BuildIOError.from(err))
+                }
+                close(writer)
+                if directory.rename(temp_name, final_name) == {
+                    .Ok(_) -> return
+                    .Err(error) -> {
+                        directory.remove(temp_name).drop("the copy stage is removed best-effort; the rename error is reported")
+                        return Err(BuildIOError.from(error))
+                    }
+                }
+            }
+            .Err(error) -> {
+                if !(error == .AlreadyExists(_)) { return Err(BuildIOError.from(error)) }
+            }
+        }
+    }
+}
+
+// The held real directory holding the last of `parts` below `base`, every
+// parent walked without following a link and created (0755) when missing.
+build_output_parent: fn(base: String, parts: [String]) -[FS]> files.Directory BuildIOError! {
+    ^directory: files.open_directory(base) !! return Err(BuildIOError.from(err))
+    loop index in 0..<parts.len() - 1 {
+        part: parts[index]
+        if directory.open_directory(part) == {
+            .Ok(child) -> { directory = child }
+            .Err(error) -> {
+                if !(error == .NotFound(_)) { return Err(BuildIOError.from(error)) }
+                if directory.create_directory(part, mode: Val(0o755)) == {
+                    .Ok(_) -> {}
+                    .Err(created) -> {
+                        if !(created == .AlreadyExists(_)) { return Err(BuildIOError.from(created)) }
+                    }
+                }
+                directory = directory.open_directory(part) !! return Err(BuildIOError.from(err))
+            }
+        }
+    }
+    Ok(directory)
+}
+
+// Create a directory tree without ever following an existing link; `..` is
+// refused.
+build_ensure_real_directory: fn(path: String) -[FS]> BuildIOError! {
+    ^current: if path.starts_with("/") { "/" } else { "" }
+    loop part in path.split("/") {
+        if part == "" || part == "." { skip }
+        if part == ".." {
+            return Err(BuildIOError.new(.InvalidInput, "directory path contains `..`"))
+        }
+        current = if current == "" { part } else { files.join(current, part) }
+        build_ensure_real_directory_step(current, "directory path `{current}` is a symlink", "directory path `{current}` is not a directory", "directory path `{current}` is not a real directory")!
+    }
+}
+
+// One component of a no-follow directory walk: an existing link or
+// non-directory is refused; a missing name is created, and a concurrent
+// creator must have made a real directory.
+build_ensure_real_directory_step: fn(current: String, symlink: String, not_directory: String, not_real: String) -[FS]> BuildIOError! {
+    if files.stat(current) == {
+        .Ok(info) -> {
+            if info.is_symlink { return Err(BuildIOError.new(.PermissionDenied, symlink)) }
+            if !info.is_dir { return Err(BuildIOError.new(.NotADirectory, not_directory)) }
+        }
+        .Err(error) -> {
+            if !(error == .NotFound(_)) { return Err(BuildIOError.from(error)) }
+            if files.create_dir_all(current) == {
+                .Ok(_) -> {}
+                .Err(created) -> {
+                    if !(created == .AlreadyExists(_)) { return Err(BuildIOError.from(created)) }
+                    again: files.stat(current) !! return Err(BuildIOError.from(err))
+                    if again.is_symlink || !again.is_dir {
+                        return Err(BuildIOError.new(.PermissionDenied, not_real))
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Every parent of `output` below `root` is a real directory (created when
+// missing); a final link is removed so publishing never writes through it.
+build_prepare_output_destination: fn(root: String, output: String) -[FS]> BuildIOError! {
+    parent: files.dirname(output)
+    parts: build_relative_components(root, if parent == "" { root } else { parent }, "build output parent escapes project root")!
+    ^current: root
+    loop part in parts {
+        current = files.join(current, part)
+        build_ensure_real_directory_step(current, "build output parent `{current}` is a symlink", "build output parent `{current}` is not a directory", "build output parent `{current}` is not a real directory")!
+    }
+    if files.stat(output) == {
+        .Ok(info) -> {
+            if info.is_symlink { files.remove(output) !! return Err(BuildIOError.from(err)) }
+        }
+        .Err(_) -> {}
+    }
+}
+
+build_hex_encode: fn(bytes: [U8]) -> String {
+    digits: "0123456789abcdef".bytes()
+    ^out: [U8]{}
+    loop byte in bytes {
+        value: Int{byte}
+        out.push(digits[value >> 4])
+        out.push(digits[value & 15])
+    }
+    String.from_bytes(out) !! panic("hex digits are ASCII")
+}
+
+// The error report on the stderr edge (no `--json` wire in this process): the
+// E3015 entry report through its registry row, with the structured rows as
+// its detail. The executor's reports carry no journey, so no journey block is
+// written.
+build_report_render: fn(report: DiagnosticBuildError) -> String {
+    row: diagnostic_registry_row("E3015") ?? panic("registered entry error row is missing")
+    message: build_terminal_text(report.message)
+    ^diagnostic: diagnostic_from_registry("E3015", None, row.what.replace("{{msg}}", message), row.why.replace("{{msg}}", message), row.fix.replace("{{msg}}", message))
+    rows: build_report_render_rows(report, 0)
+    if rows != "" { diagnostic.detail = Val(rows) }
+    diagnostic_render(diagnostic, "", "", false)
+}
+
+build_report_render_rows: fn(report: DiagnosticBuildError, depth: Int) -> String {
+    ^out: ""
+    if depth == 0 {
+        if report.code == .Val(code) { out = "{out}error code: {build_terminal_text(code)}\n" }
+        if report.typed_identity == .Val(identity) {
+            out = "{out}type: {build_terminal_text(identity)}\n"
+        }
+    } else {
+        out = "{out}{build_indent(depth)}cause: {build_terminal_text(report.message)}"
+        suffix: if report.typed_identity == {
+            .Val(identity) -> if report.code == {
+                .Val(code) -> " (type: {build_terminal_text(identity)}; error code: {build_terminal_text(code)})"
+                .None -> " (type: {build_terminal_text(identity)})"
+            }
+            .None -> if report.code == {
+                .Val(code) -> " (error code: {build_terminal_text(code)})"
+                .None -> ""
+            }
+        }
+        out = "{out}{suffix}\n"
+    }
+    loop cause in report.causes { out = "{out}{build_report_render_rows(cause, depth + 1)}" }
+    inner: build_indent(depth + 1)
+    loop frame in report.context_frames {
+        out = "{out}{inner}context ({build_terminal_text(frame.file)}:{frame.line}): {build_terminal_text(frame.text)}\n"
+    }
+    loop conversion in report.conversion_history {
+        out = "{out}{inner}conversion: {build_terminal_text(conversion.source)} -> {build_terminal_text(conversion.target)}\n"
+    }
+    if report.details == .Val(details) {
+        out = "{out}{inner}variant: {build_terminal_text(details.variant)}\n"
+        loop field in details.fields {
+            out = "{out}{inner}{build_terminal_text(field.name)}: {build_terminal_text(field.value)}\n"
+        }
+        if details.source_span == .Val(span) {
+            out = "{out}{inner}source span: {span.start}..{span.end}\n"
+        }
+    }
+    out
+}
+
+build_indent: fn(depth: Int) -> String {
+    ^out: ""
+    loop _ in 0..<depth { out = "{out}  " }
+    out
+}
+
+// `\n`, `\r`, `\t` short escapes; every other control scalar and U+2028/U+2029
+// as `\u{xxxx}`.
+build_terminal_text: fn(value: String) -> String {
+    ^out: ""
+    loop scalar in value.chars() {
+        text: "{scalar}"
+        code: build_scalar_code(text)
+        out = if {
+            code == 10 -> "{out}\\n"
+            code == 13 -> "{out}\\r"
+            code == 9 -> "{out}\\t"
+            code < 32 || (code >= 127 && code < 160) || code == 8232 || code == 8233 -> "{out}\\u{{{build_hex4(code)}}}"
+            else -> "{out}{text}"
+        }
+    }
+    out
+}
+
+// The Unicode scalar value of one UTF-8 encoded scalar.
+build_scalar_code: fn(text: String) -> Int {
+    raw: text.bytes()
+    first: Int{raw[0]}
+    if raw.len() == 1 { return first }
+    if raw.len() == 2 { return ((first & 31) << 6) + ((Int{raw[1]}) & 63) }
+    if raw.len() == 3 {
+        return ((first & 15) << 12) + ((Int{raw[1]} & 63) << 6) + ((Int{raw[2]}) & 63)
+    }
+    ((first & 7) << 18) + ((Int{raw[1]} & 63) << 12) + ((Int{raw[2]} & 63) << 6) + (Int{raw[3]} & 63)
+}
+
+// Lowercase hex, at least four digits.
+build_hex4: fn(value: Int) -> String {
+    digits: "0123456789abcdef"
+    ^out: ""
+    ^rest: value
+    loop rest > 0 {
+        out = "{digits.slice(rest % 16, rest % 16 + 1)}{out}"
+        rest = rest /% 16
+    }
+    loop out.len() < 4 { out = "0{out}" }
+    out
+}

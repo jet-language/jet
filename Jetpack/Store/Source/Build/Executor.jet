@@ -22,7 +22,6 @@ use {
         foundation_run_native_sandboxed_with_timeout_and_mounts,
         foundation_sandbox_program_argument,
     ]
-    jetpack_artifact_store.[StampTable]
     files: core.files
     process: core.process
     random: core.crypto.random
@@ -67,8 +66,7 @@ BuildExecutionError: enum {
     // the CPU time it had used.
     // The find_folder probe `probe` found no folder holding a `file` that
     // fits; `searched` is each folder it looked in, with why it passed it.
-    // The one structured action-failure route, retained whether the action
-    // ran now or its failure was restored from the cache.
+    // The one structured action-failure route.
     // The action's kept output `path` holds bytes no build wrote, so the
     // action published none of its outputs.
 
@@ -114,12 +112,9 @@ build_action_failure_stderr: fn(report: DiagnosticBuildError) -> String? {
 
 // Execute the canonical action graph through the platform-native child
 // boundary. Every selected action's declared abilities must be granted
-// before anything runs; probes need the Exec grant. With `artifact_store`,
-// an action with no ambient effect is restored from its stored record and a
-// run one is stored; without it every action runs and nothing is stored.
-// Callers give a store only while saved work is reused
-// (BUILD_REUSE_SAVED_WORK, off), so a default build opens none.
-build_execute_build_plan: fn(plan: HermeticBuildPlan, project_root: String, artifact_store: BuildArtifactStoreHandle?, grants: [BuildEffect]) -[FS, Env, Exec, Time, Time.Wait, Rand]> BuildExecutionResult BuildExecutionError! {
+// before anything runs; probes need the Exec grant. Every selected action
+// runs; nothing is kept for a later build.
+build_execute_build_plan: fn(plan: HermeticBuildPlan, project_root: String, grants: [BuildEffect]) -[FS, Env, Exec, Time, Time.Wait, Rand]> BuildExecutionResult BuildExecutionError! {
     selected_actions: plan.selected_action_ids() !! return Err(BuildExecutionError.InvalidGraph(err))
     loop action in plan.actions {
         if !selected_actions.contains(action.id) { skip }
@@ -139,7 +134,7 @@ build_execute_build_plan: fn(plan: HermeticBuildPlan, project_root: String, arti
     ^outcomes: [BuildActionOutcomeRow]{}
     loop stage in model.stages {
         loop batch in build_execution_batches(plan, stage.actions) {
-            results: build_execute_actions(plan, batch, project_root, artifact_store, grants, probes, batch.len(), None, None)
+            results: build_execute_actions(plan, batch, project_root, grants, probes, batch.len(), None, None)
             ^completed: [BuildActionOutcomeRow]{}
             loop index in 0..<batch.len() {
                 if results[index] == {
@@ -207,13 +202,6 @@ build_native_sandbox_error: fn(action: HermeticBuildAction, error: NativeSandbox
     }
 }
 
-build_rebuild_status_reason: fn(status: ActionCacheStatus) -> CacheMissReason {
-    if status == {
-        .Miss(reason) -> reason
-        .Hit(_) -> CacheMissReason.NoLocalActionRecord
-    }
-}
-
 // The environment an action child receives: only its declared variables,
 // filtered to the allowlist when one is declared. Nothing ambient enters.
 build_action_environment: fn(action: HermeticBuildAction) -> [String:String] {
@@ -231,16 +219,12 @@ build_action_shares_network: fn(grants: [BuildEffect], caps: [BuildEffect]) -> B
     grants.contains(BuildEffect.Net) && caps.contains(BuildEffect.Net)
 }
 
-// One action keyed, looked up and staged in its fresh private work tree,
-// ready to run under the native sandbox.
+// One action keyed and staged in its fresh private work tree, ready to run
+// under the native sandbox.
 BuildActionRun: struct {
     action: HermeticBuildAction,
-    key: String,
     sandbox: String,
-    rebuild_status: ActionCacheStatus,
     command: NativeSandboxCommand,
-    // The store the run is published to: set only for a reused action.
-    reuse: BuildArtifactStoreHandle?,
     // The CPU time, in ms on each of the host's cores, the action's process
     // tree may use; 0 where the host cannot read a tree's CPU time, and the
     // command's wall-clock timeout is the step's limit.
@@ -268,13 +252,6 @@ BuildActionWatch: struct {
     live: Bool,
 }
 
-BuildActionStart: enum {
-    Restored,
-    Ready(run: BuildActionRun),
-}
-
-// A cached record restored the action's outputs.
-
 // Where a step's made tool runs from: the read-only mount of its folder in
 // the work tree, which itself is mounted only at the child's working folder.
 BUILD_MADE_TOOL_MOUNT: "/jet/tool"
@@ -295,39 +272,31 @@ build_folder_mount: fn(path: String) -> String {
 BUILD_STEP_TRACE_FOLDER: ".jet-trace"
 
 // Execute actions on the local path, many at once: each of `ids` (their
-// prerequisites already done) is keyed and, with `artifact_store`, restored
-// from a cached record, else staged in a fresh private work tree; the staged
-// ones run together under the native sandbox, at most `jobs` at a time, and
-// each publishes only its declared outputs. One slot per action, in `ids`
-// order: one action's failure never stops the others. With `traces`, a host
-// folder, each staged child also runs with `JET_TRACE_FILE` in its work tree's
-// BUILD_STEP_TRACE_FOLDER (outside its key: a trace changes no output), and
-// every trace file a process of it wrote there is moved to `traces` as
-// `<action id>-<file>` once it exits, whether it succeeded or not. With
-// `threads`, the build's compiler thread cap, each staged child also runs with
-// `JET_BUILD_THREADS` (outside its key too: a cap changes no output), which
-// each jet it starts takes as its own.
-build_execute_actions: fn(plan: HermeticBuildPlan, ids: [Int], project_root: String, artifact_store: BuildArtifactStoreHandle?, grants: [BuildEffect], probe_facts: [BuildProbeFact], jobs: Int, traces: String?, threads: Int?) -[FS, Env, Exec, Time, Time.Wait, Rand]> [ActionOutcome BuildExecutionError!] {
+// prerequisites already done) is keyed and staged in a fresh private work
+// tree; the staged ones run together under the native sandbox, at most `jobs`
+// at a time, and each publishes only its declared outputs. One slot per
+// action, in `ids` order: one action's failure never stops the others. With
+// `traces`, a host folder, each staged child also runs with `JET_TRACE_FILE`
+// in its work tree's BUILD_STEP_TRACE_FOLDER (outside its key: a trace
+// changes no output), and every trace file a process of it wrote there is
+// moved to `traces` as `<action id>-<file>` once it exits, whether it
+// succeeded or not. With `threads`, the build's compiler thread cap, each
+// staged child also runs with `JET_BUILD_THREADS` (outside its key too: a cap
+// changes no output), which each jet it starts takes as its own.
+build_execute_actions: fn(plan: HermeticBuildPlan, ids: [Int], project_root: String, grants: [BuildEffect], probe_facts: [BuildProbeFact], jobs: Int, traces: String?, threads: Int?) -[FS, Env, Exec, Time, Time.Wait, Rand]> [ActionOutcome BuildExecutionError!] {
     ^results: [ActionOutcome BuildExecutionError!]{}
     ^runs: [BuildActionRun]{}
     ^slots: [Int]{}
-    ^stamps: StampTable.load(project_root)
     loop action_id in ids {
-        if build_start_action(plan, plan.actions[action_id], project_root, artifact_store, grants, probe_facts, ^stamps, traces, threads) == {
-            .Ok(start) -> {
-                if start == {
-                    .Restored -> { results.push(Ok(ActionOutcome.RestoredFromCache)) }
-                    .Ready(run) -> {
-                        slots.push(results.len())
-                        results.push(Ok(ActionOutcome.RestoredFromCache))
-                        runs.push(run)
-                    }
-                }
+        if build_start_action(plan, plan.actions[action_id], project_root, grants, probe_facts, traces, threads) == {
+            .Ok(run) -> {
+                slots.push(results.len())
+                results.push(Err(BuildExecutionError.IO{action: run.action.name.copy(), detail: "the action never ran"}))
+                runs.push(run)
             }
             .Err(error) -> results.push(Err(error))
         }
     }
-    stamps.save(project_root).drop("the stamp table only saves rehashing; a lost one costs speed, never a wrong key")
     if runs.len() == 0 { return results }
     outcomes: build_run_actions(runs, if jobs < 1 { 1 } else { jobs })
     loop index in 0..<runs.len() {
@@ -458,14 +427,13 @@ build_wait_action: fn(run_value: BuildActionRun, child: ProcessChild, watch: Bui
 }
 
 // Snapshot the action's inputs and the files of the folders it reads whole
-// (`stamps` their last digests; a found folder is the one its probe chose),
-// key it and, with `artifact_store`, restore a cached record, else stage it
-// in a fresh private work tree that receives exactly the input bytes the key
+// (a found folder is the one its probe chose), key it and stage it in a
+// fresh private work tree that receives exactly the input bytes the key
 // hashed, runnable where the input is, with each folder bound read-only at
 // its path and each found program it is passed named by the path it runs at
 // there; with `traces` (build_execute_actions) it also gets its trace folder
 // and `JET_TRACE_FILE`, and with `threads` `JET_BUILD_THREADS`.
-build_start_action: fn(plan: HermeticBuildPlan, declared: HermeticBuildAction, project_root: String, artifact_store: BuildArtifactStoreHandle?, grants: [BuildEffect], probe_facts: [BuildProbeFact], stamps: ^StampTable, traces: String?, threads: Int?) -[FS, Env, Exec, Time, Time.Wait, Rand]> BuildActionStart BuildExecutionError! {
+build_start_action: fn(plan: HermeticBuildPlan, declared: HermeticBuildAction, project_root: String, grants: [BuildEffect], probe_facts: [BuildProbeFact], traces: String?, threads: Int?) -[FS, Env, Exec, Time, Time.Wait, Rand]> BuildActionRun BuildExecutionError! {
     loop cap in declared.caps {
         if !grants.contains(cap) {
             return Err(BuildExecutionError.MissingGrant{action: declared.name, capability: cap})
@@ -476,14 +444,9 @@ build_start_action: fn(plan: HermeticBuildPlan, declared: HermeticBuildAction, p
     if plan.action(handle) == None {
         return Err(BuildExecutionError.InvalidGraph(HermeticBuildError.UnknownAction(handle.id)))
     }
-    // Only an action with no ambient effect is reused (build_effects_reusable),
-    // and only from a given store. Store byte limits apply only when the store
-    // is on.
-    reuse: if action.reusable() { artifact_store } else { None }
-    bounded: reuse != None
-    inputs: build_snapshot_declared_inputs(project_root, action, bounded: bounded) !! return Err(build_io_action(action, err))
+    inputs: build_snapshot_declared_inputs(project_root, action) !! return Err(build_io_action(action, err))
     ^snapshots: [loop input in inputs { input.snapshot }]
-    snapshots.extend(build_snapshot_folders(^stamps, project_root, action) !! return Err(build_io_action(action, err)))
+    snapshots.extend(build_snapshot_folders(project_root, action) !! return Err(build_io_action(action, err)))
     // A tool another step makes is a declared input, run from the work
     // tree; any other tool is looked up through the action's toolchain.
     made_tool: action.inputs.contains(action.argv[0])
@@ -502,34 +465,6 @@ build_start_action: fn(plan: HermeticBuildPlan, declared: HermeticBuildAction, p
         program_digests.push(digest)
     }
     key: build_canonical_effective_action_key(plan, action, snapshots, grants, executable_digest, program_digests, effective_probe_facts)
-    ^restore_failure: CacheMissReason?{None}
-    if reuse == .Val(store) {
-        if build_read_action_record(store, key) == {
-            .Val(record) -> {
-                if record.failure_report == .Val(report) {
-                    build_record_cache_event(action.name, key, ActionCacheStatus.Hit(.LocalActionRecordMatched), "terminal", Val(record.outcome))
-                    return Err(BuildExecutionError.Reported{report: report})
-                }
-                if build_restore_action_outputs(store, project_root, action, record) == {
-                    .Ok(edited) -> {
-                        if edited == .Val(path) {
-                            return Err(BuildExecutionError.HandEdited{action: action.name, path: path})
-                        }
-                        build_record_cache_event(action.name, key, ActionCacheStatus.Hit(.LocalActionRecordMatched), "restore", Val(ActionOutcome.RestoredFromCache))
-                        return Ok(BuildActionStart.Restored)
-                    }
-                    .Err(error) -> restore_failure = Val(build_cache_restore_miss_reason(error))
-                }
-            }
-            .None -> {}
-            .Err(error) -> restore_failure = Val(build_cache_restore_miss_reason(error))
-        }
-    }
-    ^rebuild_status: ActionCacheStatus.Miss(restore_failure ?? .NoLocalActionRecord)
-    if reuse == None { rebuild_status = ActionCacheStatus.Miss(.ReuseOff) }
-    if !action.reusable() { rebuild_status = ActionCacheStatus.Miss(.AmbientEffect) }
-    build_record_cache_event(action.name, key, rebuild_status, "lookup", None)
-
     sandbox: files.join(files.join(project_root, ".jet/build-sandbox"), "{sys.pid()}-{action.id}-{key.removeprefix("act-sha256:")}")
     build_ensure_real_directory(files.dirname(sandbox)) !! return Err(build_io_action(action, err))
     if files.stat(sandbox) == {
@@ -623,7 +558,7 @@ build_start_action: fn(plan: HermeticBuildPlan, declared: HermeticBuildAction, p
         files.remove_all(sandbox).drop("the action sandbox is removed best-effort; the sandbox error is reported")
         return Err(build_native_sandbox_error(action, err))
     }
-    Ok(BuildActionStart.Ready{run: BuildActionRun{action: action, key: key, sandbox: sandbox, rebuild_status: rebuild_status, command: command, reuse: reuse, cpu_limit_ms: cpu_limit_ms}})
+    Ok(BuildActionRun{action: action, sandbox: sandbox, command: command, cpu_limit_ms: cpu_limit_ms})
 }
 
 // Writes each captured input into the work tree `sandbox` at its path,
@@ -743,26 +678,19 @@ build_abandon_action: fn(run_value: BuildActionRun, error: NativeSandboxError) -
     build_native_sandbox_error(run_value.action, error)
 }
 
-// Read the receipt of a staged action's child: record a failure as the
-// action's cached terminal report, else publish its declared outputs (both
-// to the run's store, when it has one).
+// Read the receipt of a staged action's child: report a failure, else
+// publish its declared outputs.
 build_finish_action: fn(run_value: BuildActionRun, receipt: ProcessReceipt, project_root: String) -[FS, Env, Exec, Time, Rand]> ActionOutcome BuildExecutionError! {
     action: run_value.action
-    key: run_value.key
     sandbox: run_value.sandbox
     ran: foundation_native_sandbox_finish(run_value.command, receipt) !! return Err(build_abandon_action(run_value, err))
     code: if ran.receipt.signal != None { 1 } else { ran.receipt.code }
     if !ran.receipt.success {
         files.remove_all(sandbox).drop("the action sandbox is removed best-effort; the action failure is reported")
         report: build_action_failure_report(action.name, code, ran.receipt.errors.trim())
-        if run_value.reuse == .Val(store) {
-            record: ActionResultRecord{key: key, outcome: ActionOutcome.Failed{exit_code: code}, outputs: [ActionOutputRecord]{}, failure_report: Val(report), status: ActionCacheStatus.Miss(build_rebuild_status_reason(run_value.rebuild_status))}
-            build_write_action_record(store, key, record) !! return Err(build_io_action(action, err))
-            build_record_cache_event(action.name, key, run_value.rebuild_status, "terminal", Val(ActionOutcome.Failed{exit_code: code}))
-        }
         return Err(BuildExecutionError.Reported{report: report})
     }
-    edited: if build_publish_sandbox_outputs(sandbox, project_root, action, bounded: run_value.reuse != None) == {
+    edited: if build_publish_sandbox_outputs(sandbox, project_root, action) == {
         .Ok(value) -> value
         .Err(error) -> {
             return Err(build_io_action(action, error))
@@ -773,51 +701,41 @@ build_finish_action: fn(run_value: BuildActionRun, receipt: ProcessReceipt, proj
         return Err(BuildExecutionError.HandEdited{action: action.name, path: path})
     }
     outcome: ActionOutcome.Succeeded{exit_code: code}
-    if run_value.reuse == .Val(store) {
-        record: build_capture_declared_outputs(store, project_root, action, key, outcome, ActionCacheStatus.Miss(.NoLocalActionRecord)) !! return Err(build_io_action(action, err))
-        build_write_action_record(store, key, record) !! return Err(build_io_action(action, err))
-        build_record_cache_event(action.name, key, ActionCacheStatus.Miss(.NoLocalActionRecord), "publish", Val(outcome))
-    }
     files.remove_all(sandbox) !! return Err(build_io_action(action, BuildIOError.from(err)))
     Ok(outcome)
 }
 
 // Every declared output is checked in the work tree through no-follow opens (a
-// FIFO or other special file is refused before any blocking open; when
-// `bounded` is true — store on — the per-file and per-action store limits
-// are checked against its size). Only when all of them pass are they published
-// under the project root, so a refused output publishes nothing: each output is
-// renamed into place (build_move_output, with streaming cross-device fallback),
-// and a kept output is stream-hashed first so one that already holds its bytes
-// is left as it is and one holding bytes no build wrote (build_output_write)
-// refuses publication and returns its path.
-build_publish_sandbox_outputs: fn(sandbox: String, project_root: String, action: HermeticBuildAction, *, bounded: Bool{true}) -[FS, Rand]> String? BuildIOError! {
+// FIFO or other special file is refused before any blocking open). Only when
+// all of them pass are they published under the project root, so a refused
+// output publishes nothing: each output is renamed into place
+// (build_move_output, with streaming cross-device fallback), and a kept output
+// is stream-hashed first so one that already holds its bytes is left as it is
+// and one holding bytes no build wrote (build_output_write) refuses
+// publication and returns its path.
+build_publish_sandbox_outputs: fn(sandbox: String, project_root: String, action: HermeticBuildAction) -[FS, Rand]> String? BuildIOError! {
     ^writes: [BuildOutputWrite]{}
-    ^total: 0
     loop declared in action.outputs {
         from: build_resolve_under(sandbox, declared)!
-        limit: if bounded { build_read_budget(total) } else { BUILD_NO_BYTE_LIMIT }
         if build_kept_output(action, declared) == {
             .Val(kept) -> {
-                streamed: build_stream_file_digest(sandbox, from, limit, shown: declared) !! return Err(err)
-                total += streamed.byte_len
-                write: build_output_write(project_root, kept, streamed.digest, bounded: bounded) !! return Err(err)
+                streamed: build_stream_file_digest(sandbox, from, shown: declared) !! return Err(err)
+                write: build_output_write(project_root, kept, streamed.digest) !! return Err(err)
                 if write == .HandEdited { return Ok(Val(declared.copy())) }
                 writes.push(write)
             }
             .None -> {
-                total += build_work_output_size(sandbox, from, limit, shown: declared) !! return Err(err)
+                build_check_work_output(sandbox, from)!
                 writes.push(BuildOutputWrite.Write)
             }
         }
     }
-    move_limit: if bounded { BUILD_MAX_ACTION_FILE_BYTES } else { BUILD_NO_BYTE_LIMIT }
     loop index in 0..<action.outputs.len() {
         if writes[index] == .Unchanged { skip }
         declared: action.outputs[index]
         to: build_resolve_under(project_root, declared)!
         build_prepare_output_destination(project_root, to)!
-        build_move_output(sandbox, build_resolve_under(sandbox, declared)!, project_root, to, limit: move_limit, shown: declared)!
+        build_move_output(sandbox, build_resolve_under(sandbox, declared)!, project_root, to)!
     }
     Ok(None)
 }
@@ -1136,7 +1054,7 @@ build_debug_provenance: fn(provenance: BuildProvenance) -> String {
     "BuildProvenance {{ source: {source}, lock: {lock} }}"
 }
 
-#Test("store off stages and publishes a sparse file over 1 GiB while store on refuses naming action, file and size") {
+#Test("a sparse file over 1 GiB is staged and published without buffering it in memory") {
     root: files.tmpdir("jet-build-sparse-") !! panic("create tmpdir: {err}")
     sandbox: files.join(root, "sandbox")
     files.create_dir_all(sandbox) !! panic("create sandbox: {err}")
@@ -1169,35 +1087,17 @@ build_debug_provenance: fn(provenance: BuildProvenance) -> String {
         variant_identity: None,
         timeout_ms: None,
     }
-    // Store off: staging and publishing a > 1 GiB sparse file succeeds without buffering it in memory.
-    inputs: build_snapshot_declared_inputs(root, action, bounded: false) !! panic("unbounded snapshot failed: {err.message}")
+    inputs: build_snapshot_declared_inputs(root, action) !! panic("snapshot failed: {err.message}")
     assert_eq(inputs.len(), 1)
     assert_eq(inputs[0].snapshot.byte_len, big_size)
     build_stage_inputs(sandbox, inputs) !! panic("stage sparse input failed: {err.message}")
     staged: files.stat(files.join(sandbox, "big.in")) !! panic("stat staged big.in: {err}")
     assert_eq(staged.size, big_size)
-    if build_publish_sandbox_outputs(sandbox, root, action, bounded: false) == {
+    if build_publish_sandbox_outputs(sandbox, root, action) == {
         .Ok(edited) -> { assert(edited == None) }
-        .Err(error) -> panic("unbounded publish failed: {error.message}")
+        .Err(error) -> panic("publish failed: {error.message}")
     }
     published: files.stat(files.join(root, "big.out")) !! panic("stat published big.out: {err}")
     assert_eq(published.size, big_size)
-    // Store on: refusal names the action, the file and its size.
-    if build_snapshot_declared_inputs(root, action, bounded: true) == {
-        .Ok(_) -> { panic("store-bounded snapshot must refuse > 512 MiB file") }
-        .Err(error) -> {
-            wrapped: build_io_action(action, error)
-            if wrapped == {
-                .IO(name, detail) -> {
-                    assert_eq(name, "big-step")
-                    assert(detail.contains("big.in"), detail)
-                    assert(detail.contains("1100000000"), detail)
-                }
-                .MissingGrant(_, _) | .SandboxUnavailable(_) | .TimedOut(_, _) | .OverCPU(_, _, _, _) | .ProbeFailed(_, _) | .FolderNotFound(_, _, _) | .Reported(_) | .InvalidGraph(_) | .HandEdited(_, _) -> {
-                    panic("expected BuildExecutionError.IO")
-                }
-            }
-        }
-    }
     files.remove_all(root).drop("cleanup sparse test dir")
 }

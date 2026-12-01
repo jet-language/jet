@@ -1,22 +1,19 @@
-// The content-addressed cache of the hidden cargo FFI bridge, ported from
-// jet_pkg_model::FFI: the cache key over every bridge input, the on-disk
-// layout of one key, the artifact digest manifest and provenance sidecar
-// that bless a build, their verification, and the project lock projection
-// of the crates Cargo resolved.
+// The hidden cargo FFI bridge's build identity, ported from
+// jet_pkg_model::FFI: the key over every bridge input, the on-disk layout of
+// one key, the provenance sidecar a build publishes, and the project lock
+// projection of the crates Cargo resolved.
 use {
     jet_foundation.[Diagnostic, InlineAsmOutput, diagnostic_from_registry, diagnostic_registry_row]
     jetpack_foundation.[KW_RUST, PACKAGE_FILE]
     json: core.encoding.json
     files: core.files
     pkg_paths: core.files.path
-    sys: core.sys
     jet_pkg_model.[
         DependencyProvenance,
         FFIHandleFact,
         FFILinkClosure,
         FOREIGN_BOUNDARY_SCHEMA,
         FOREIGN_BRIDGE_IDENTITY_SCHEMA,
-        FOREIGN_BRIDGE_PROVENANCE_SCHEMA,
         ForeignArtifactCoverage,
         ForeignBoundaryContract,
         ForeignBoundaryIdentity,
@@ -30,7 +27,6 @@ use {
         pkg_bridge_error,
         pkg_bridge_flag,
         pkg_bridge_is_lower_hex64,
-        pkg_bridge_read_provenance,
         pkg_bridge_sha_file,
         pkg_bridge_text_lines,
         pkg_bridge_write_provenance,
@@ -43,10 +39,6 @@ use {
 }
 
 FFI_INLINE_BRIDGE_SCHEMA: "jet-inline-ffi-v11-asm-stack-inputs"
-
-// v2: artifact digests are recorded relative to the SHARED Cargo target dir
-// (#2075); a v1 sidecar fails verification and the bridge rebuilds.
-FFI_BRIDGE_ARTIFACTS_SCHEMA: "jet-ffi-artifacts-v2"
 
 FFI_SHARED_DEPS_SCHEMA: "jet-ffi-shared-deps-v1"
 
@@ -268,11 +260,11 @@ pkg_ffi_bridge_artifact_paths: fn(rlib: String, target: String, crate_name: Stri
     Val(paths)
 }
 
-// A missing or invalid manifest must not let Cargo bless an old or corrupt
-// output in place: remove only this exact key's link products.
+// Before every build, remove only this exact key's link products and their
+// provenance, so a failed Cargo run never leaves an earlier output in place.
 pkg_ffi_invalidate_bridge_artifacts: fn(rlib: String, target: String, crate_name: String) -[FS]> {
     stem: "lib{crate_name}"
-    paths: [String]{rlib, files.join(target, "{stem}.so"), files.join(target, "{stem}.dylib"), files.join(target, "{crate_name}.dll"), files.join(target, "{crate_name}.wasm"), pkg_ffi_bridge_manifest_path(target, crate_name), pkg_ffi_bridge_provenance_path(target, crate_name)}
+    paths: [String]{rlib, files.join(target, "{stem}.so"), files.join(target, "{stem}.dylib"), files.join(target, "{crate_name}.dll"), files.join(target, "{crate_name}.wasm"), pkg_ffi_bridge_provenance_path(target, crate_name)}
     loop path in paths { files.remove(path).drop("an absent artifact is already invalidated") }
 }
 
@@ -292,124 +284,8 @@ pkg_ffi_has_parent_component: fn(relative: String) -> Bool {
     parts.contains("..")
 }
 
-// The per-key digest sidecar, beside the artifacts it blesses.
-pkg_ffi_bridge_manifest_path: fn(target: String, crate_name: String) -> String {
-    files.join(target, "{crate_name}.sha256")
-}
-
 pkg_ffi_bridge_provenance_path: fn(target: String, crate_name: String) -> String {
     files.join(target, "{crate_name}.provenance")
-}
-
-// The digest rows of a well-formed manifest: `relative -> digest`, or `None`
-// for a wrong schema, malformed row, unsafe path, or repeated artifact.
-pkg_ffi_parse_bridge_manifest: fn(target: String, crate_name: String) -[FS]> [String:String]? {
-    manifest: files.read(pkg_ffi_bridge_manifest_path(target, crate_name)) !! return None
-    lines: pkg_bridge_text_lines(manifest)
-    if lines.len() == 0 || lines[0] != FFI_BRIDGE_ARTIFACTS_SCHEMA { return None }
-    ^expected: [String:String]{}
-    loop index in 1..<lines.len() {
-        row: lines[index].split_once(" ") ?? return None
-        digest: row.before
-        relative: row.after
-        if !pkg_bridge_is_lower_hex64(digest) || relative == "" { return None }
-        if relative.starts_with("/") || pkg_ffi_has_parent_component(relative) || expected.has_key(relative) {
-            return None
-        }
-        expected[relative] = digest
-    }
-    Val(expected)
-}
-
-pkg_ffi_sha_file_matches: fn(path: String, expected: String) -[FS]> Bool {
-    bytes: files.read_bytes(path) !! return false
-    pkg_sha256_hex(bytes) == expected
-}
-
-// Existence is not proof: the manifest must name the exact bytes of every
-// artifact, and the provenance sidecar must bind them to this key, target,
-// crate, sandbox receipt, and the entries' foreign descriptors.
-pkg_ffi_bridge_cache_verified: fn(target: String, crate_name: String, cache_identity: String, selected_target: String, entries: [ExternEntry], artifacts: [String]) -[FS]> Bool {
-    expected: pkg_ffi_parse_bridge_manifest(target, crate_name) ?? return false
-    if expected.len() != artifacts.len() { return false }
-    loop path in artifacts {
-        relative: pkg_ffi_artifact_relative_path(target, path) ?? return false
-        digest: expected.get(relative) ?? return false
-        if !pkg_ffi_sha_file_matches(path, digest) { return false }
-    }
-    provenance: pkg_bridge_read_provenance(pkg_ffi_bridge_provenance_path(target, crate_name)) !! return false
-    if provenance.schema != FOREIGN_BRIDGE_PROVENANCE_SCHEMA || provenance.identity != cache_identity {
-        return false
-    }
-    if provenance.value("target") != Val(selected_target) || provenance.value("crate") != Val(crate_name) || provenance.value("source") == None {
-        return false
-    }
-    if provenance.value("source-digest") != Val(cache_identity) || provenance.value("capabilities") != Val("exec:cargo") {
-        return false
-    }
-    if provenance.value("sandbox") == None || provenance.value("sandbox-policy") == None || provenance.value("compile-time-code") == None {
-        return false
-    }
-    expected_descriptors: pkg_ffi_foreign_descriptor_stamps(entries)
-    if pkg_ffi_sorted_unique(provenance.fields.get("descriptor") ?? [String]{}) != expected_descriptors {
-        return false
-    }
-    ^expected_languages: [String]{}
-    loop language in pkg_ffi_entry_languages(entries) { expected_languages.push(language) }
-    expected_languages.sort()
-    actual_languages: provenance.fields.get("boundary-language") ?? [String]{}
-    if pkg_ffi_sorted_unique(actual_languages) != expected_languages || actual_languages.len() != expected_languages.len() {
-        return false
-    }
-    actual_boundary_descriptors: provenance.fields.get("boundary-descriptor") ?? [String]{}
-    if pkg_ffi_sorted_unique(actual_boundary_descriptors) != expected_descriptors || actual_boundary_descriptors.len() != expected_descriptors.len() {
-        return false
-    }
-    actual_targets: provenance.fields.get("boundary-coverage-target") ?? [String]{}
-    if actual_targets.len() != expected_languages.len() { return false }
-    loop coverage_target in actual_targets {
-        if coverage_target != selected_target { return false }
-    }
-    actual_generators: provenance.fields.get("boundary-coverage-generator") ?? [String]{}
-    if pkg_ffi_sorted_unique(actual_generators) != expected_descriptors || actual_generators.len() != expected_descriptors.len() {
-        return false
-    }
-    actual_loaded: provenance.fields.get("boundary-loaded-artifact") ?? [String]{}
-    if expected_languages.len() == 0 {
-        if actual_loaded.len() > 0 { return false }
-    } else {
-        if artifacts.len() == 0 { return false }
-        first_relative: pkg_ffi_artifact_relative_path(target, artifacts[0]) ?? return false
-        first_digest: expected.get(first_relative) ?? return false
-        expected_loaded: "{first_relative}:sha256-{first_digest}"
-        if actual_loaded.len() != expected_languages.len() { return false }
-        loop loaded in actual_loaded {
-            if loaded != expected_loaded { return false }
-        }
-    }
-    loop path in artifacts {
-        relative: pkg_ffi_artifact_relative_path(target, path) ?? return false
-        recorded: provenance.value("artifact.{relative}") ?? return false
-        if expected.get(relative) != Val(recorded) { return false }
-    }
-    true
-}
-
-// Publish the artifact digest manifest: stage beside the target, rename.
-pkg_ffi_publish_bridge_manifest: fn(target: String, crate_name: String, artifacts: [String]) -[FS, Env]> ForeignBridgeError! {
-    ^manifest: "{FFI_BRIDGE_ARTIFACTS_SCHEMA}\n"
-    loop path in artifacts {
-        relative: pkg_ffi_artifact_relative_path(target, path) ?? return Err(pkg_bridge_error("FFI artifact escapes the shared target dir: {path}"))
-        bytes: files.read_bytes(path) !! return Err(pkg_bridge_error("could not read FFI artifact {path}: {err}"))
-        manifest = "{manifest}{pkg_sha256_hex(bytes)} {relative}\n"
-    }
-    manifest_path: pkg_ffi_bridge_manifest_path(target, crate_name)
-    temporary: files.join(target, ".{crate_name}.sha256.tmp.{sys.pid()}")
-    files.write_bytes(temporary, manifest.bytes()) !! return Err(pkg_bridge_error("could not stage {manifest_path}: {err}"))
-    files.rename(temporary, manifest_path) !! {
-        files.remove(temporary).drop("the staged manifest may already be gone")
-        return Err(pkg_bridge_error("could not publish {manifest_path}: {err}"))
-    }
 }
 
 // One canonical boundary row for each foreign language the shared inline
@@ -518,25 +394,6 @@ pkg_ffi_publish_bridge_provenance: fn(path: String, cache_identity: String, sele
     loop key in pkg_ffi_sorted_unique(handle_keys) { fields.push({name: "handle-fact", value: key}) }
     fields.push({name: "link-closure", value: link_closure.stable_key()})
     pkg_bridge_write_provenance(path, cache_identity, fields, artifact_digests)!
-}
-
-// E2604 when an artifact's bytes differ from its blessed digest; `None` when
-// the manifest is absent or malformed (the cache then simply misses).
-pkg_ffi_bridge_artifact_integrity_diagnostic: fn(target: String, crate_name: String, deps: [String:String], artifacts: [String]) -[FS]> Diagnostic? {
-    expected: pkg_ffi_parse_bridge_manifest(target, crate_name) ?? return None
-    if expected.len() != artifacts.len() { return None }
-    loop artifact in artifacts {
-        relative: pkg_ffi_artifact_relative_path(target, artifact) ?? return None
-        expected_digest: expected.get(relative) ?? return None
-        bytes: files.read_bytes(artifact) !! return None
-        actual_digest: pkg_sha256_hex(bytes)
-        if actual_digest == expected_digest { skip }
-        names: pkg_ffi_sorted_keys(deps)
-        package: if names.len() > 0 { names[0] } else { "foreign crate" }
-        version: if names.len() > 0 { deps[names[0]] } else { "bridge" }
-        return Val(pkg_ffi_diagnostic_from_row("E2604", [{name: String, value: String}]{{name: "package", value: package}, {name: "version", value: version}, {name: "expected", value: "sha256-{expected_digest}"}, {name: "actual", value: "sha256-{actual_digest}"}}))
-    }
-    None
 }
 
 // A registry row with its `{field}` placeholders filled (Rust `Diagnostic::from_row`).

@@ -46,7 +46,9 @@ KitEnv: struct {
     // The rows' scratch is memory-backed (kit_exec_memory_backed): their files
     // count as memory they hold.
     scratch_memory: Bool{false},
-    // The FFI cache children share across runs; "" keeps one per run under `scratch`.
+    // The FFI directory children share across runs, whose Cargo target
+    // directories build each Rust helper incrementally; "" keeps one per run
+    // under `scratch`.
     ffi_cache: String{""},
     // The unpacked C toolchain pack children compile C with
     // (JET_CC_PACK_ROOT); "" leaves each child to its jetpack.
@@ -993,19 +995,18 @@ kit_execute_suites: fn(options: KitOptions, root: String, selected_suites: [Stri
         else -> kit_scratch_root() ?? return kit_execution_refused("ERROR\tselection\t\tscratch: set HOME or pass --scratch")
     }
     canonical: kit_execute_scratch_dir(base, root) !! return kit_execution_refused("ERROR\tselection\t\tscratch: {err}")
-    // What outlives a run: each suite's measurements, and the FFI cache when
-    // the rows stage on disk.
+    // What outlives a run: each suite's measurements, and the FFI directory
+    // (Cargo's own incremental build) when the rows stage on disk.
     state: kit_state_dir(root) !! return kit_execution_refused("ERROR\tselection\t\tstate: {err}")
     run_scratch: files.join(canonical, "testkit-{process.current_pid()}-{selected_suites.join("-")}")
     if files.exists(run_scratch) {
         return kit_execution_refused("ERROR\tselection\t\tscratch already exists: {run_scratch}")
     }
     files.create_dir_all(run_scratch) !! return kit_execution_refused("ERROR\tselection\t\tscratch: {err}")
-    // A run staged in memory keeps its FFI cache there too, for that run only:
-    // a cold foreign Rust helper realizes in about a second in memory, but takes over
-    // a minute in a shared on-disk cache under host I/O load (#6648), and a
-    // helper that fails its signature check is never cached, so warming the
-    // disk cache ahead of the rows could not spare those rows.
+    // A run staged in memory keeps its FFI directory there too, for that run
+    // only: a cold foreign Rust helper builds in about a second in memory, but
+    // takes over a minute in a shared on-disk directory under host I/O load
+    // (#6648).
     scratch_memory: kit_exec_memory_backed(canonical)
     ffi_cache: if scratch_memory { "" } else { files.join(state, "ffi") }
     ^env: KitEnv{root: root, scratch: run_scratch, jet: jet, jetpack: jetpack, timeout: limits.wall, cpu_limit: Val(limits.cpu), memory_limit: 0, resident_limit: kit_resident_guard(), ffi_cache: ffi_cache, scratch_memory: scratch_memory}
