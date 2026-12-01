@@ -85,17 +85,18 @@ stream_clone: fn(handle: I64) -> I64 {
     found: rt_text_find_bytes(rt_text_data(handle), length, rt_text_data(delimiter), rt_text_len(delimiter), position, false)
     if (found < I64{0}) {
         quoted: rt_require_debug_string(delimiter)
-        message: jet_rt_string_builder_new()
+        message: error
+        rt_text_sink_open(error)
         rt_text_push_word(message, I64{8371754580332148035}, I64{8})  // Cursor.t
         rt_text_push_word(message, I64{7598819921671580513}, I64{8})  // ake_unti
         rt_text_push_word(message, I64{2112108}, I64{3})  // l:
-        rt_text_append(message, rt_text_data(quoted), rt_text_len(quoted))
+        rt_sink_append(message, rt_text_data(quoted), rt_text_len(quoted))
         rt_text_push_word(message, I64{8462094514430897696}, I64{8})  //  not fou
         rt_text_push_word(message, I64{7526676535825163374}, I64{8})  // nd in th
         rt_text_push_word(message, I64{7955997339207999589}, I64{8})  // e remain
         rt_text_push_word(message, I64{8392569455039180393}, I64{8})  // ing text
         jet_rt_string_drop(quoted)
-        rt_text_settle(error, message)
+        jet_rt_string_builder_finish_into(error, error)
         return I64{0}
     }
     rt_text_copy_into(ok, wrapping(rt_text_data(handle) + position), found - position)
@@ -118,8 +119,11 @@ stream_method: fn(message: I64, method: I64, width: I64, little: Bool) {
     }
 }
 
-stream_bounds_error: fn(handle: I64, need: I64, method: I64, width: I64, little: Bool) -> I64 {
-    message: jet_rt_string_builder_new()
+// The error texts below are rendered straight into the value at `out`
+// (Text.jet rt_text_sink_open).
+stream_bounds_error: fn(out: I64, handle: I64, need: I64, method: I64, width: I64, little: Bool) {
+    message: out
+    rt_text_sink_open(out)
     rt_text_push_word(message, I64{13073628730058066}, I64{7})  // Reader.
     stream_method(message, method, width, little)
     rt_text_push_word(message, I64{7234298763096760378}, I64{8})  // : needed
@@ -134,7 +138,7 @@ stream_bounds_error: fn(handle: I64, need: I64, method: I64, width: I64, little:
     rt_text_push_word(message, I64{9140705870946348}, I64{7})  // , only
     rt_text_push_number(message, rt_text_len(handle) - position)
     rt_text_push_word(message, I64{31078114606281248}, I64{7})  //  remain
-    message
+    jet_rt_string_builder_finish_into(out, out)
 }
 
 stream_read: fn(handle: I64, width: I64, little: Bool, signed: Bool, floating: Bool, ok: I64, error: I64) -> I64 {
@@ -145,7 +149,7 @@ stream_read: fn(handle: I64, width: I64, little: Bool, signed: Bool, floating: B
     left: wrapping(rt_text_len(handle) - position)
     if (need > left) {
         method: if floating { I64{6} } else if signed { I64{5} } else { I64{4} }
-        rt_text_settle(error, stream_bounds_error(handle, need, method, width, little))
+        stream_bounds_error(error, handle, need, method, width, little)
         return I64{0}
     }
     data_value: wrapping(rt_text_data(handle) + position)
@@ -257,15 +261,16 @@ stream_read: fn(handle: I64, width: I64, little: Bool, signed: Bool, floating: B
 #Export(c) jet_reader_peek: fn(handle: I64, ok: I64, error: I64) -> I64 {
     position: rt_text_word(wrapping(handle + I64{24}))
     if (position == rt_text_len(handle)) {
-        rt_text_settle(error, stream_bounds_error(handle, I64{1}, I64{1}, I64{8}, false))
+        stream_bounds_error(error, handle, I64{1}, I64{1}, I64{8}, false)
         return I64{0}
     }
     rt_text_store(ok, rt_text_byte(wrapping(rt_text_data(handle) + position)))
     I64{1}
 }
 
-stream_negative_error: fn(method: I64, value: I64) -> I64 {
-    message: jet_rt_string_builder_new()
+stream_negative_error: fn(out: I64, method: I64, value: I64) {
+    message: out
+    rt_text_sink_open(out)
     rt_text_push_word(message, I64{13073628730058066}, I64{7})
     if (method == I64{0}) {
         rt_text_push_word(message, I64{1801807219}, I64{4})  // seek
@@ -281,17 +286,18 @@ stream_negative_error: fn(method: I64, value: I64) -> I64 {
     rt_text_push_word(message, I64{8027420235864107380}, I64{8})  // tive, go
     rt_text_push_word(message, I64{8308}, I64{2})  // t
     rt_text_push_number(message, value)
-    message
+    jet_rt_string_builder_finish_into(out, out)
 }
 
 #Export(c) jet_reader_seek: fn(handle: I64, position_int: I64, error: I64) -> I64 {
     position: int_saturated(position_int)
     if (position < I64{0}) {
-        rt_text_settle(error, stream_negative_error(I64{0}, position))
+        stream_negative_error(error, I64{0}, position)
         return I64{0}
     }
     if (position > rt_text_len(handle)) {
-        message: jet_rt_string_builder_new()
+        message: error
+        rt_text_sink_open(error)
         rt_text_push_word(message, I64{13073628730058066}, I64{7})
         rt_text_push_word(message, I64{1801807219}, I64{4})
         rt_text_push_word(message, I64{8250}, I64{2})
@@ -301,7 +307,7 @@ stream_negative_error: fn(method: I64, value: I64) -> I64 {
         rt_text_push_word(message, I64{8032562882517625120}, I64{8})
         rt_text_push_word(message, I64{9117624560542830}, I64{7})
         rt_text_push_number(message, rt_text_len(handle))
-        rt_text_settle(error, message)
+        jet_rt_string_builder_finish_into(error, error)
         return I64{0}
     }
     rt_text_store(wrapping(handle + I64{24}), position)
@@ -311,12 +317,12 @@ stream_negative_error: fn(method: I64, value: I64) -> I64 {
 #Export(c) jet_reader_skip: fn(handle: I64, count_int: I64, error: I64) -> I64 {
     count: int_saturated(count_int)
     if (count < I64{0}) {
-        rt_text_settle(error, stream_negative_error(I64{3}, count))
+        stream_negative_error(error, I64{3}, count)
         return I64{0}
     }
     position: rt_text_word(wrapping(handle + I64{24}))
     if (count > rt_text_len(handle) - position) {
-        rt_text_settle(error, stream_bounds_error(handle, count, I64{3}, I64{0}, false))
+        stream_bounds_error(error, handle, count, I64{3}, I64{0}, false)
         return I64{0}
     }
     rt_text_store(wrapping(handle + I64{24}), position + count)
@@ -327,12 +333,12 @@ stream_negative_error: fn(method: I64, value: I64) -> I64 {
     count: int_saturated(count_int)
     stride: int_saturated(stride_int)
     if (count < I64{0}) {
-        rt_text_settle(error, stream_negative_error(I64{2}, count))
+        stream_negative_error(error, I64{2}, count)
         return I64{0}
     }
     position: rt_text_word(wrapping(handle + I64{24}))
     if (count > rt_text_len(handle) - position) {
-        rt_text_settle(error, stream_bounds_error(handle, count, I64{2}, I64{0}, false))
+        stream_bounds_error(error, handle, count, I64{2}, I64{0}, false)
         return I64{0}
     }
     output: if (count == I64{0}) { I64{0} } else { jet_rt_alloc(count * stride, I64{8}) }

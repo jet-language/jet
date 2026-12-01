@@ -962,6 +962,8 @@ rt_text_append_raw_word: fn(target: I64, word: I64, count: I64) {
     rt_text_store(wrapping(target + I64{8}), used + count)
 }
 
+// The UTF-8 of `scalar` (U+FFFD for a non-scalar) into sink `target`
+// (rt_sink_reserve): reserved once, initialized whole, then published.
 rt_text_push_scalar: fn(target: I64, scalar: I64) {
     value: if (scalar < I64{0} || scalar > I64{1114111} || (scalar >= I64{55296} && scalar <= I64{57343})) { I64{65533} } else { scalar }
     width: if {
@@ -970,14 +972,10 @@ rt_text_push_scalar: fn(target: I64, scalar: I64) {
         (value < I64{65536}) -> I64{3}
         else -> I64{4}
     }
-    // Reserve once, then initialize the complete scalar before publishing len.
-    // No transient scalar buffer allocation is necessary.
-    used: rt_text_len(target)
-    buffer: rt_text_reserve_extra(target, rt_text_data(target), used, width)
-    if (buffer == I64{0}) {
+    data_value: rt_sink_reserve(target, width)
+    if (data_value == I64{0}) {
         return
     }
-    data_value: wrapping(buffer + used)
     if {
         (width == I64{1}) -> rt_text_put(data_value, value)
         else -> {
@@ -998,7 +996,7 @@ rt_text_push_scalar: fn(target: I64, scalar: I64) {
             }
         }
     }
-    rt_text_store(wrapping(target + I64{8}), used + width)
+    rt_sink_commit(target, width)
 }
 
 // The length of the valid UTF-8 run at the start of ptr[0..len): ASCII goes
@@ -2122,8 +2120,6 @@ rt_sink_promote: fn(sink: I64, top: I64, count: I64) -> I64 {
     rt_text_store(wrapping(sink + I64{16}), rt_text_owner_tag(RT_TEXT_VALUE_OWNED, owner))
     owner
 }
-
-rt_text_finish: fn(target: I64) -> I64 { target }
 
 // Where `value.after(needle)` starts: just past the first `needle`, or 0.
 rt_text_after_start: fn(value: I64, needle: I64) -> I64 {

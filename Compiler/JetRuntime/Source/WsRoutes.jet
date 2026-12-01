@@ -499,7 +499,7 @@ ws_receive: fn(conn: I64, assembly: I64, output: I64, error: I64) -> I64 {
                 message: ws_message_new(I64{2})
                 dyn_store(wrapping(message + WS_MESSAGE_PAYLOAD), status)
                 reason: wrapping(message + WS_MESSAGE_REASON)
-                if (length >= I64{2}) { rt_text_settle(reason, rt_text_lossy(wrapping(payload + I64{2}), length - I64{2})) } else { rt_text_put_inline(reason, I64{0}, I64{0}) }
+                if (length >= I64{2}) { rt_text_lossy_into(reason, wrapping(payload + I64{2}), length - I64{2}) } else { rt_text_put_inline(reason, I64{0}, I64{0}) }
                 echo: jet_rt_alloc(I64{8}, I64{8})
                 net_put(echo, I64{0}, I64{0})
                 ^_: ws_send(conn, I64{8}, payload, length, echo)
@@ -618,7 +618,7 @@ ws_accept_key: fn(key: I64) -> I64 {
     jet_rt_string_builder_push(response, accept)
     jet_rt_string_drop(accept)
     jet_rt_string_builder_push(response, rt_static_text("\r\n\r\n"))
-    if (ws_write_text(conn, rt_text_finish(response), rt_static_text("write upgrade response"), error) == I64{0}) {
+    if (ws_write_text(conn, response, rt_static_text("write upgrade response"), error) == I64{0}) {
         jet_rt_handle_drop_jet_ws_conn(conn)
         return I64{0}
     }
@@ -846,7 +846,7 @@ ws_hub_leave: fn(conn: I64) {
     text: jet_rt_string_builder_new()
     root: ws_hub_root
     if (root == I64{0}) {
-        rt_text_settle(out, rt_text_finish(text))
+        jet_rt_string_builder_finish_into(out, text)
         return
     }
     sync_mutex_lock(root)
@@ -862,7 +862,7 @@ ws_hub_leave: fn(conn: I64) {
     }
     net_put(root, WS_HUB_LEFT_COUNT, I64{0})
     sync_mutex_unlock(root)
-    rt_text_settle(out, rt_text_finish(text))
+    jet_rt_string_builder_finish_into(out, text)
 }
 
 // Drops topic pair `at` of `count`, moving the later ones down.
@@ -1126,7 +1126,7 @@ ws_host_port: fn(data_value: I64, start: I64, end: I64, port: I64, always: Bool)
         jet_rt_string_builder_push(text, rt_static_text(":"))
         rt_text_push_number(text, port)
     }
-    rt_text_finish(text)
+    text
 }
 
 // Read the upgrade response; the bytes after its head stay buffered.
@@ -1196,7 +1196,7 @@ ws_client_handshake: fn(conn: I64, key: I64, error: I64) -> I64 {
     jet_rt_string_builder_push(request, rt_static_text("\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: "))
     jet_rt_string_builder_push(request, key)
     jet_rt_string_builder_push(request, rt_static_text("\r\nSec-WebSocket-Version: 13\r\n\r\n"))
-    ^result: ws_write_text(conn, rt_text_finish(request), rt_static_text("write handshake"), error)
+    ^result: ws_write_text(conn, request, rt_static_text("write handshake"), error)
     if (result != I64{0}) { result = ws_client_handshake(conn, key, error) }
     jet_rt_string_drop(key)
     if (result == I64{0}) {

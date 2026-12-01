@@ -162,23 +162,19 @@ fraction_parts: fn(numerator: I64, denominator: I64) -> I64 {
 }
 
 // CtFraction.to_string_rep: the finite Decimal spelling when one exists,
-// else "numerator/denominator".
-fraction_render: fn(value: I64) -> I64 {
+// else "numerator/denominator", as the value at `out`.
+fraction_render: fn(out: I64, value: I64) {
     decimal: decimal_from_fraction(value)
     if (decimal != I64{0}) {
-        text: decimal_render(decimal)
+        decimal_render(out, decimal)
         jet_rt_handle_drop_jet_decimal(decimal)
-        return text
+        return
     }
-    result: jet_rt_string_builder_new()
-    top: rt_int_to_string(precise_top(value))
-    jet_rt_string_builder_push(result, top)
-    jet_rt_string_drop(top)
-    rt_text_push_scalar(result, I64{47})
-    bottom: rt_int_to_string(precise_bottom(value))
-    jet_rt_string_builder_push(result, bottom)
-    jet_rt_string_drop(bottom)
-    result
+    rt_text_sink_open(out)
+    display_sink_int(out, precise_top(value))
+    rt_text_push_scalar(out, I64{47})
+    display_sink_int(out, precise_bottom(value))
+    jet_rt_string_builder_finish_into(out, out)
 }
 
 #Export(c) jet_fraction_new: fn(numerator: I64, denominator: I64, some: I64) -> I64 {
@@ -279,7 +275,7 @@ fraction_render: fn(value: I64) -> I64 {
     result
 }
 
-#Export(c) jet_fraction_to_string_into: fn(out: I64, value: I64) { rt_text_settle(out, fraction_render(value)) }
+#Export(c) jet_fraction_to_string_into: fn(out: I64, value: I64) { fraction_render(out, value) }
 
 #Export(c) jet_rt_handle_clone_jet_fraction: fn(value: I64) -> I64 {
     precise_pair(jet_rt_int_clone(precise_top(value)), jet_rt_int_clone(precise_bottom(value)))
@@ -298,9 +294,9 @@ fraction_render: fn(value: I64) -> I64 {
     jet_fraction_equal(left, right)
 }
 
-#Export(c) jet_rt_handle_show_jet_fraction_into: fn(out: I64, value: I64) { rt_text_settle(out, fraction_render(value)) }
+#Export(c) jet_rt_handle_show_jet_fraction_into: fn(out: I64, value: I64) { fraction_render(out, value) }
 
-#Export(c) jet_rt_handle_display_jet_fraction_into: fn(out: I64, value: I64) { rt_text_settle(out, fraction_render(value)) }
+#Export(c) jet_rt_handle_display_jet_fraction_into: fn(out: I64, value: I64) { fraction_render(out, value) }
 
 // ---- Decimal ---------------------------------------------------------------
 
@@ -352,33 +348,39 @@ decimal_from_fraction: fn(value: I64) -> I64 {
 }
 
 // CtDecimal.to_string_rep: the coefficient's digits with the point `scale`
-// places from the right, zero-padded to one leading integer digit.
-decimal_render: fn(value: I64) -> I64 {
-    digits: rt_int_to_string(precise_top(value))
+// places from the right, zero-padded to one leading integer digit, as the
+// value at `out`.
+decimal_render: fn(out: I64, value: I64) {
     scale: precise_bottom(value)
-    if (scale == I64{0}) { return digits }
+    if (scale == I64{0}) {
+        jet_rt_int_to_string_into(out, precise_top(value))
+        return
+    }
+    digits: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
+    jet_rt_int_to_string_into(digits, precise_top(value))
     data_value: rt_text_data(digits)
     sign: if (rt_text_byte(data_value) == I64{45}) { I64{1} } else { I64{0} }
     count: rt_text_len(digits) - sign
-    result: jet_rt_string_builder_new()
-    if (sign == I64{1}) { rt_text_push_scalar(result, I64{45}) }
+    rt_text_sink_open(out)
+    if (sign == I64{1}) { rt_text_push_scalar(out, I64{45}) }
     if (count <= scale) {
-        rt_text_push_scalar(result, I64{48})
-        rt_text_push_scalar(result, I64{46})
+        rt_text_push_scalar(out, I64{48})
+        rt_text_push_scalar(out, I64{46})
         ^pad: scale - count
         loop pad > (I64{0}) {
-            rt_text_push_scalar(result, I64{48})
+            rt_text_push_scalar(out, I64{48})
             pad -= I64{1}
         }
-        rt_text_append(result, data_value + sign, count)
+        rt_sink_append(out, data_value + sign, count)
     } else {
         whole: count - scale
-        rt_text_append(result, data_value + sign, whole)
-        rt_text_push_scalar(result, I64{46})
-        rt_text_append(result, data_value + sign + whole, scale)
+        rt_sink_append(out, data_value + sign, whole)
+        rt_text_push_scalar(out, I64{46})
+        rt_sink_append(out, data_value + sign + whole, scale)
     }
     jet_rt_string_drop(digits)
-    result
+    jet_rt_free(digits, RT_TEXT_VALUE_BYTES, I64{8})
+    jet_rt_string_builder_finish_into(out, out)
 }
 
 decimal_digits_valid: fn(data_value: I64, from: I64, to: I64) -> Bool {
@@ -620,17 +622,19 @@ decimal_integral: fn(value: I64, mode: I64) -> I64 {
 // CtDecimal.to_f64 is the correctly rounded binary64 of the exact value,
 // which is what the float parser returns for the canonical spelling.
 #Export(c) jet_decimal_to_float: fn(value: I64) -> Float {
-    text: decimal_render(value)
+    text: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
+    decimal_render(text, value)
     slots: jet_rt_alloc(I64{16}, I64{8})
     parsed: numeric_float_parse(text, slots, wrapping(slots + I64{8}))
     bits: rt_text_word(slots)
     if (parsed == I64{0}) { jet_rt_string_drop(rt_text_word(wrapping(slots + I64{8}))) }
     jet_rt_free(slots, I64{16}, I64{8})
     jet_rt_string_drop(text)
+    jet_rt_free(text, RT_TEXT_VALUE_BYTES, I64{8})
     rt_f64_from_bits(bits)
 }
 
-#Export(c) jet_decimal_to_string_into: fn(out: I64, value: I64) { rt_text_settle(out, decimal_render(value)) }
+#Export(c) jet_decimal_to_string_into: fn(out: I64, value: I64) { decimal_render(out, value) }
 
 // The coefficient is an owned exact Int; the scale is a plain word.
 #Export(c) jet_rt_handle_clone_jet_decimal: fn(value: I64) -> I64 {
@@ -649,8 +653,8 @@ decimal_integral: fn(value: I64, mode: I64) -> I64 {
     jet_decimal_equal(left, right)
 }
 
-#Export(c) jet_rt_handle_show_jet_decimal_into: fn(out: I64, value: I64) { rt_text_settle(out, decimal_render(value)) }
+#Export(c) jet_rt_handle_show_jet_decimal_into: fn(out: I64, value: I64) { decimal_render(out, value) }
 
-#Export(c) jet_rt_handle_display_jet_decimal_into: fn(out: I64, value: I64) { rt_text_settle(out, decimal_render(value)) }
+#Export(c) jet_rt_handle_display_jet_decimal_into: fn(out: I64, value: I64) { decimal_render(out, value) }
 
-#Export(c) jet_rt_handle_debug_jet_decimal_into: fn(out: I64, value: I64) { rt_text_settle(out, decimal_render(value)) }
+#Export(c) jet_rt_handle_debug_jet_decimal_into: fn(out: I64, value: I64) { decimal_render(out, value) }

@@ -177,7 +177,7 @@ data_sequence_drop: fn(sequence: I64, kind: I64) {
     true
 }
 
-// Stream into one builder; avoid allocating one String for every delimiter.
+// Stream into one sink; avoid allocating one String for every delimiter.
 dyn_quote: fn(target: I64, text: I64) {
     rt_text_push_word(target, I64{34}, I64{1})
     data_value: rt_text_data(text)
@@ -198,7 +198,7 @@ dyn_quote: fn(target: I64, text: I64) {
             low: byte & I64{15}
             rt_text_push_word(target, if (high < I64{10}) { high + I64{48} } else { high + I64{87} }, I64{1})
             rt_text_push_word(target, if (low < I64{10}) { low + I64{48} } else { low + I64{87} }, I64{1})
-        } else { rt_text_append_raw_word(target, byte, I64{1}) }
+        } else { rt_sink_append(target, wrapping(data_value + at), I64{1}) }
         at += I64{1}
     }
     rt_text_push_word(target, I64{34}, I64{1})
@@ -221,9 +221,7 @@ dyn_render: fn(target: I64, tree: I64) {
         if (kind == DYN_FLOAT && ((value & I64{9223372036854775807}) >> I64{52}) == I64{2047}) {
             panic("JSON cannot encode a non-finite Float")
         }
-        text: if kind == DYN_INT { rt_int_to_string(value) } else { rt_float_debug(rt_f64_from_bits(value)) }
-        jet_rt_string_builder_push(target, text)
-        jet_rt_string_drop(text)
+        if kind == DYN_INT { display_sink_int(target, value) } else { display_sink_float(target, rt_f64_from_bits(value), true) }
         return
     }
     if kind == DYN_NUMBER {
@@ -263,31 +261,50 @@ dyn_render: fn(target: I64, tree: I64) {
     rt_text_push_word(target, if object { I64{125} } else { I64{93} }, I64{1})
 }
 
-rt_dyn_show: fn(tree: I64) -> I64 {
+// Show's text of `tree` as the value at `out`.
+rt_dyn_show: fn(out: I64, tree: I64) {
     kind: dyn_word(wrapping(tree + DYN_TAG))
     value: dyn_word(wrapping(tree + DYN_PAYLOAD))
-    if kind == DYN_TEXT || kind == DYN_NUMBER { return rt_text_clone(value) }
-    if kind == DYN_INT { return rt_int_to_string(value) }
-    if kind == DYN_FLOAT { return rt_float_debug(rt_f64_from_bits(value)) }
-    if kind == DYN_BOOL {
-        return if (value == I64{0}) { rt_static_text("false") } else { rt_static_text("true") }
+    if kind == DYN_TEXT || kind == DYN_NUMBER {
+        jet_rt_string_clone_into(out, value)
+        return
     }
-    if kind == DYN_BYTE_LIST { return data_dyn_bytes_text(value) }
-    if kind == DYN_DATETIME { return data_dyn_datetime_text(value) }
-    rt_dyn_debug(tree)
+    if kind == DYN_INT {
+        jet_rt_int_to_string_into(out, value)
+        return
+    }
+    if kind == DYN_FLOAT {
+        jet_rt_float_debug_into(out, rt_f64_from_bits(value))
+        return
+    }
+    if kind == DYN_BOOL {
+        jet_rt_string_clone_into(out, if (value == I64{0}) { rt_static_text("false") } else { rt_static_text("true") })
+        return
+    }
+    if kind == DYN_BYTE_LIST {
+        jet_rt_string_builder_finish_into(out, data_dyn_bytes_text(value))
+        return
+    }
+    if kind == DYN_DATETIME {
+        jet_rt_string_builder_finish_into(out, data_dyn_datetime_text(value))
+        return
+    }
+    rt_dyn_debug(out, tree)
 }
 
-rt_dyn_debug: fn(tree: I64) -> I64 {
-    target: jet_rt_string_builder_new()
-    dyn_render(target, tree)
-    rt_text_finish(target)
+// Debug's text (its JSON) of `tree` rendered straight into the value at
+// `out` (Text.jet rt_text_sink_open).
+rt_dyn_debug: fn(out: I64, tree: I64) {
+    rt_text_sink_open(out)
+    dyn_render(out, tree)
+    jet_rt_string_builder_finish_into(out, out)
 }
 
-#Export(c) jet_rt_handle_show_dyn_into: fn(out: I64, tree: I64) { rt_text_settle(out, rt_dyn_show(tree)) }
+#Export(c) jet_rt_handle_show_dyn_into: fn(out: I64, tree: I64) { rt_dyn_show(out, tree) }
 
-#Export(c) jet_rt_handle_display_dyn_into: fn(out: I64, tree: I64) { rt_text_settle(out, rt_dyn_show(tree)) }
+#Export(c) jet_rt_handle_display_dyn_into: fn(out: I64, tree: I64) { rt_dyn_show(out, tree) }
 
-#Export(c) jet_rt_handle_debug_dyn_into: fn(out: I64, tree: I64) { rt_text_settle(out, rt_dyn_debug(tree)) }
+#Export(c) jet_rt_handle_debug_dyn_into: fn(out: I64, tree: I64) { rt_dyn_debug(out, tree) }
 
 // JetDynAccess.field: the first entry with this key is cloned out; a missing
 // key or non-object tree is ONE FieldError at path `name`. The C adapter lends
@@ -320,7 +337,7 @@ rt_dyn_debug: fn(tree: I64) -> I64 {
     }
     error: jet_rt_alloc(TEXT_FIELD_BYTES, I64{8})
     text_glue_store(wrapping(error + TEXT_FIELD_PATH), rt_text_clone(name))
-    text_glue_store(wrapping(error + TEXT_FIELD_REASON), rt_text_finish(target))
+    text_glue_store(wrapping(error + TEXT_FIELD_REASON), target)
     slot: jet_rt_alloc(I64{8}, I64{8})
     dyn_store(slot, error)
     dyn_store(failure, slot)
@@ -333,7 +350,7 @@ rt_dyn_debug: fn(tree: I64) -> I64 {
 #Export(c) jet_dyn_to_text: fn(tree: I64, some: I64) -> I64 {
     kind: dyn_word(wrapping(tree + DYN_TAG))
     if kind == DYN_NULL || kind >= DYN_ARRAY { return I64{0} }
-    rt_text_settle(some, rt_dyn_show(tree))
+    rt_dyn_show(some, tree)
     I64{1}
 }
 
@@ -342,7 +359,7 @@ dyn_got: fn(prefix: I64, tree: I64) -> I64 {
     target: jet_rt_string_builder_new()
     jet_rt_string_builder_push(target, prefix)
     dyn_render(target, tree)
-    rt_text_finish(target)
+    target
 }
 
 // One FieldError at `path` (consumed) with `reason` (consumed) in the
@@ -367,7 +384,7 @@ dyn_field_error: fn(path: I64, reason: I64, failure: I64, err_len: I64) -> I64 {
     rt_text_push_word(path_text, I64{91}, I64{1})
     dyn_push_count(path_text, position)
     rt_text_push_word(path_text, I64{93}, I64{1})
-    path: rt_text_finish(path_text)
+    path: path_text
     if dyn_word(wrapping(tree + DYN_TAG)) != DYN_ARRAY {
         return dyn_field_error(path, dyn_got(rt_static_text("expected array, got "), tree), failure, err_len)
     }
@@ -380,7 +397,7 @@ dyn_field_error: fn(path: I64, reason: I64, failure: I64, err_len: I64) -> I64 {
         jet_rt_string_builder_push(reason, rt_static_text(" out of bounds (len "))
         dyn_push_count(reason, length)
         rt_text_push_word(reason, I64{41}, I64{1})
-        return dyn_field_error(path, rt_text_finish(reason), failure, err_len)
+        return dyn_field_error(path, reason, failure, err_len)
     }
     jet_rt_string_drop(path)
     dyn_store(ok, jet_rt_handle_clone_dyn(found))
@@ -720,7 +737,7 @@ dyn_push_position_out_of_range: fn(target: I64, position: I64, array: I64) {
         jet_rt_string_builder_push(target, rt_static_text("expected an object, found "))
         jet_rt_string_builder_push(target, dyn_kind_name(kind))
     }
-    rt_text_settle(failure, target)
+    jet_rt_string_builder_finish_into(failure, target)
     I64{0}
 }
 
@@ -740,7 +757,7 @@ dyn_push_position_out_of_range: fn(target: I64, position: I64, array: I64) {
         jet_rt_string_builder_push(target, rt_static_text("expected an array, found "))
         jet_rt_string_builder_push(target, dyn_kind_name(kind))
     }
-    rt_text_settle(failure, target)
+    jet_rt_string_builder_finish_into(failure, target)
     I64{0}
 }
 
@@ -748,7 +765,7 @@ dyn_push_position_out_of_range: fn(target: I64, position: I64, array: I64) {
 dyn_operator_stop: fn(site: I64, detail: I64, failure: I64) -> I64 {
     target: dyn_stop_begin(site)
     jet_rt_string_builder_push(target, detail)
-    rt_text_settle(failure, target)
+    jet_rt_string_builder_finish_into(failure, target)
     I64{0}
 }
 
@@ -759,7 +776,7 @@ dyn_kinds_stop: fn(site: I64, verb: I64, left: I64, joint: I64, right: I64, fail
     jet_rt_string_builder_push(target, dyn_kind_name(dyn_word(wrapping(left + DYN_TAG))))
     jet_rt_string_builder_push(target, joint)
     jet_rt_string_builder_push(target, dyn_kind_name(dyn_word(wrapping(right + DYN_TAG))))
-    rt_text_settle(failure, target)
+    jet_rt_string_builder_finish_into(failure, target)
     I64{0}
 }
 
@@ -768,7 +785,7 @@ dyn_unknown_operator: fn(site: I64, detail: I64, op: I64, failure: I64) -> I64 {
     target: dyn_stop_begin(site)
     jet_rt_string_builder_push(target, detail)
     jet_rt_string_builder_push(target, op)
-    rt_text_settle(failure, target)
+    jet_rt_string_builder_finish_into(failure, target)
     I64{0}
 }
 
@@ -985,7 +1002,7 @@ dyn_order: fn(left: I64, right: I64) -> I64 {
 // "{site}: ..." stop text; the builder already holds the step detail.
 dyn_set_refused: fn(target: I64, value: I64, failure: I64) -> I64 {
     jet_rt_handle_drop_dyn(value)
-    rt_text_settle(failure, target)
+    jet_rt_string_builder_finish_into(failure, target)
     I64{0}
 }
 
@@ -1058,11 +1075,11 @@ dyn_set_refused: fn(target: I64, value: I64, failure: I64) -> I64 {
 // Native Dyn lowering (Lower/Dyn.jet) lends the borrowed site text and a
 // static detail span.
 #Export(c) jet_rt_dyn_stop_message_into: fn(out: I64, site: I64, detail: I64, length: I64) {
-    target: jet_rt_string_builder_new()
-    jet_rt_string_builder_push(target, site)
-    jet_rt_string_builder_push(target, rt_static_text(": "))
-    rt_text_append(target, detail, length)
-    rt_text_settle(out, rt_text_finish(target))
+    rt_text_sink_open(out)
+    jet_rt_string_builder_push(out, site)
+    jet_rt_string_builder_push(out, rt_static_text(": "))
+    rt_sink_append(out, detail, length)
+    jet_rt_string_builder_finish_into(out, out)
 }
 
 #Export(c) jet_rt_record_tag_dyn: fn(tree: I64) -> I64 { dyn_word(wrapping(tree + DYN_TAG)) }
@@ -1190,7 +1207,7 @@ data_dyn_bytes_text: fn(sequence: I64) -> I64 {
         rt_text_push_scalar(target, if (at + I64{2} < length) { rt_text_byte(wrapping(rt_text_data(alphabet) + (c & I64{63}))) } else { I64{61} })
         at += I64{3}
     }
-    rt_text_finish(target)
+    target
 }
 
 data_dyn_datetime_clone: fn(value: I64) -> I64 { time_glue_clone(value, DYN_DATETIME_BYTES) }
@@ -1244,5 +1261,5 @@ data_dyn_datetime_text: fn(value: I64) -> I64 {
         rt_text_push_scalar(target, I64{58})
         time_glue_pad(target, magnitude /% I64{60} %% I64{60}, I64{2})
     }
-    rt_text_finish(target)
+    target
 }
