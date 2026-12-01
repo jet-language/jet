@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "JetStringValue.h"
+#include "JetCoreLayout.h"
 typedef struct { int64_t start,end,exclusive; } Range;
 typedef struct { int64_t seed,checked,failures; } Solver;
 typedef struct Field Field;
@@ -15,7 +16,7 @@ typedef struct { JetString name,path; List *fields; } Case;
 // The scalar slot holds a word, or a String value when kind is 5.
 typedef struct { JetString type_name,path,display; List *fields; int64_t kind; union { int64_t word; JetString text; } scalar; Case *held; } Value;
 struct Field { JetString name; Value *value; };
-_Static_assert(sizeof(Range)==24 && sizeof(Solver)==24,"scalar ABI");
+_Static_assert(sizeof(Range)==24 && sizeof(Solver)==JET_LAYOUT_SCALAR_SOLVER_BYTES && offsetof(Solver,failures)==JET_LAYOUT_SCALAR_SOLVER_FAILURES,"scalar ABI");
 _Static_assert(sizeof(Value)==120 && offsetof(Value,path)==24 && offsetof(Value,display)==48 && offsetof(Value,fields)==72 && offsetof(Value,kind)==80 && offsetof(Value,scalar)==88 && offsetof(Value,held)==112,"reflection Value ABI");
 _Static_assert(sizeof(Field)==32 && offsetof(Field,value)==24 && sizeof(List)==24 && sizeof(Case)==56 && offsetof(Case,fields)==48,"reflection Field/Case ABI");
 extern void jet_rt_alloc_init(void);

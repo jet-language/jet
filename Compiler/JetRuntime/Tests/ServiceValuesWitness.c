@@ -1,13 +1,15 @@
 // Real native runtime only.
 #include <assert.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include "JetStringValue.h"
+#include "JetCoreLayout.h"
 typedef struct { JetString path; } Store;
 typedef struct { JetString store; int64_t retention; } Runtime;
-_Static_assert(sizeof(Store) == 24 && sizeof(Runtime) == 32, "private service values");
+_Static_assert(sizeof(Store) == JET_LAYOUT_SERVICE_STORE_BYTES && sizeof(Runtime) == JET_LAYOUT_SERVICE_RUNTIME_BYTES && offsetof(Runtime, retention) == JET_LAYOUT_SERVICE_RUNTIME_RETENTION_MS, "private service values");
 extern void jet_rt_alloc_init(void);
 extern int64_t jet_rt_alloc_check_observe(int64_t, int64_t);
 extern int64_t jet_int_owned_from_i64(int64_t);

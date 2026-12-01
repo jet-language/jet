@@ -7,11 +7,12 @@
 #include <stdio.h>
 #include <string.h>
 #include "JetStringValue.h"
+#include "JetCoreLayout.h"
 typedef struct { unsigned char *data; int64_t length,capacity,cache; } Text;
 typedef struct { JetString operation; int64_t address_present; JetString address; int64_t name_present; JetString name; JetString message; int64_t present,code; } Detail;
 typedef struct { int64_t tag; JetString text; } DNS;
 typedef struct { int64_t tag; void *payload; } Error;
-_Static_assert(sizeof(Detail)==128 && offsetof(Detail,address)==32 && offsetof(Detail,name)==64 && offsetof(Detail,message)==88 && offsetof(Detail,code)==120, "Net Detail128");
+_Static_assert(sizeof(Detail)==JET_LAYOUT_NET_DETAIL_BYTES && offsetof(Detail,address)==JET_LAYOUT_NET_DETAIL_ADDRESS && offsetof(Detail,name)==JET_LAYOUT_NET_DETAIL_NAME && offsetof(Detail,message)==JET_LAYOUT_NET_DETAIL_MESSAGE && offsetof(Detail,code)==JET_LAYOUT_NET_DETAIL_OS_CODE, "Net Detail128");
 _Static_assert(sizeof(DNS)==32 && offsetof(DNS,text)==8, "CoreEnumABI NET_DNS");
 _Static_assert(sizeof(Error)==16 && offsetof(Error,payload)==8, "Net Error16");
 extern void jet_rt_alloc_init(void);

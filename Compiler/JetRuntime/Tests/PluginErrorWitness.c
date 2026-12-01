@@ -7,11 +7,12 @@
 #include <string.h>
 #include "PluginErrorGoldens.h"
 #include "JetStringValue.h"
+#include "JetCoreLayout.h"
 typedef struct { unsigned char *data; int64_t length,capacity; } Text;
 typedef struct { JetString function; JetString component; int64_t offset; } Frame;
 typedef struct { int64_t length,capacity; Frame *data; } Frames;
 typedef struct { JetString export_name; JetString message; Frames *frames; } Fault;
-_Static_assert(sizeof(Frame)==56 && sizeof(Fault)==56 && offsetof(Fault,frames)==48,"CoreLayoutABI PluginFrame/PluginFault");
+_Static_assert(sizeof(Frame)==JET_LAYOUT_PLUGIN_FRAME_BYTES && sizeof(Fault)==JET_LAYOUT_PLUGIN_FAULT_BYTES && offsetof(Fault,frames)==JET_LAYOUT_PLUGIN_FAULT_FRAMES,"CoreLayoutABI PluginFrame/PluginFault");
 typedef struct { int64_t tag; Fault *fault; int64_t limit; } Error;
 _Static_assert(sizeof(Error)==24 && offsetof(Error,fault)==8 && offsetof(Error,limit)==16,"PluginABI Error");
 extern void jet_rt_alloc_init(void);

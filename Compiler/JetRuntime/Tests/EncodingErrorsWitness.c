@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "JetStringValue.h"
+#include "JetCoreLayout.h"
 typedef struct { int64_t tag; } Enum;
 typedef struct { JetString kind; int64_t present, code; JetString message; } Cause;
 typedef struct {
@@ -14,8 +15,8 @@ typedef struct {
     JetString path, reason; Cause *cause;
 } Error;
 _Static_assert(sizeof(Enum)==8, "EncodingABI enum8");
-_Static_assert(sizeof(Cause)==64 && offsetof(Cause, code)==32 && offsetof(Cause,message)==40, "EncodingABI cause64");
-_Static_assert(sizeof(Error)==112 && offsetof(Error,path)==56 && offsetof(Error,cause)==104, "EncodingABI error112");
+_Static_assert(sizeof(Cause)==JET_LAYOUT_ENCODING_CAUSE_BYTES && offsetof(Cause, code)==JET_LAYOUT_ENCODING_CAUSE_OS_CODE && offsetof(Cause,message)==JET_LAYOUT_ENCODING_CAUSE_MESSAGE, "EncodingABI cause64");
+_Static_assert(sizeof(Error)==JET_LAYOUT_ENCODING_ERROR_BYTES && offsetof(Error,path)==JET_LAYOUT_ENCODING_ERROR_PATH && offsetof(Error,cause)==JET_LAYOUT_ENCODING_ERROR_CAUSE, "EncodingABI error112");
 extern void jet_rt_alloc_init(void);
 extern void *jet_rt_alloc(int64_t, int64_t);
 extern int64_t jet_rt_alloc_check_observe(int64_t, int64_t);

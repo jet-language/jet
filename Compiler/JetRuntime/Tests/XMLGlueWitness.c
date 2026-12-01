@@ -8,14 +8,15 @@
 #include <stdio.h>
 #include <string.h>
 #include "JetStringValue.h"
+#include "JetCoreLayout.h"
 typedef struct { int64_t tag; } Enum;
 typedef struct {
     int64_t kind, byte_present, byte_offset, line_present, line, column_present, column;
     JetString path, reason;
 } Error;
 typedef struct { int64_t encoding, lexical; } Render;
-_Static_assert(sizeof(Error)==104 && offsetof(Error,path)==56 && offsetof(Error,column)==48, "XML error ABI");
-_Static_assert(sizeof(Render)==16 && offsetof(Render,lexical)==8, "XML render ABI");
+_Static_assert(sizeof(Error)==JET_LAYOUT_XML_ERROR_BYTES && offsetof(Error,path)==JET_LAYOUT_XML_ERROR_PATH && offsetof(Error,column)==JET_LAYOUT_XML_ERROR_COLUMN, "XML error ABI");
+_Static_assert(sizeof(Render)==JET_LAYOUT_XML_RENDER_BYTES && offsetof(Render,lexical)==JET_LAYOUT_XML_RENDER_LEXICAL, "XML render ABI");
 _Static_assert(sizeof(Enum)==8, "XML enum ABI");
 extern void jet_rt_alloc_init(void);
 extern void *jet_rt_alloc(int64_t,int64_t);

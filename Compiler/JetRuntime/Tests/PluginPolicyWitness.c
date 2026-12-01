@@ -6,17 +6,18 @@
 #include <stdio.h>
 #include <string.h>
 #include "JetStringValue.h"
+#include "JetCoreLayout.h"
 typedef struct { unsigned char *data; int64_t length,capacity; } Text;
 typedef struct { JetString function; JetString component; int64_t offset; } Frame;
 typedef struct { int64_t length,capacity; Frame *data; } Frames;
 typedef struct { JetString export_name; JetString message; Frames *frames; } Fault;
 typedef struct { int64_t id; JetString name; } Span;
 typedef struct { int64_t capacity,overflow; } Policy;
-_Static_assert(sizeof(Frame)==56 && offsetof(Frame,offset)==48,"PluginABI Frame");
-_Static_assert(sizeof(Fault)==56 && offsetof(Fault,frames)==48,"PluginABI Fault");
+_Static_assert(sizeof(Frame)==JET_LAYOUT_PLUGIN_FRAME_BYTES && offsetof(Frame,offset)==JET_LAYOUT_PLUGIN_FRAME_OFFSET,"PluginABI Frame");
+_Static_assert(sizeof(Fault)==JET_LAYOUT_PLUGIN_FAULT_BYTES && offsetof(Fault,frames)==JET_LAYOUT_PLUGIN_FAULT_FRAMES,"PluginABI Fault");
 _Static_assert(sizeof(Frames)==24 && offsetof(Frames,data)==16,"List24");
-_Static_assert(sizeof(Span)==32 && offsetof(Span,name)==8,"CoreLayoutABI LogSpan");
-_Static_assert(sizeof(Policy)==16,"AsyncPolicyABI");
+_Static_assert(sizeof(Span)==JET_LAYOUT_LOG_SPAN_BYTES && offsetof(Span,name)==JET_LAYOUT_LOG_SPAN_NAME,"CoreLayoutABI LogSpan");
+_Static_assert(sizeof(Policy)==JET_LAYOUT_ASYNC_POLICY_BYTES && offsetof(Policy,overflow)==JET_LAYOUT_ASYNC_POLICY_OVERFLOW,"AsyncPolicyABI");
 extern void jet_rt_alloc_init(void);
 extern void *jet_rt_alloc(int64_t,int64_t);
 extern int64_t jet_rt_alloc_check_observe(int64_t, int64_t);

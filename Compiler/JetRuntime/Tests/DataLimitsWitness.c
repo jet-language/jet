@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "JetCoreLayout.h"
 typedef struct {
     int64_t buffer_bytes, max_depth, max_item_bytes;
     int64_t total_present, max_total_bytes, max_expansion_depth, max_expansion_bytes;
@@ -14,8 +15,8 @@ typedef struct {
     EncodingLimits *encoding;
     int64_t max_groups, max_sort_rows, max_join_rows, max_output_rows;
 } DataLimits;
-_Static_assert(sizeof(EncodingLimits) == 56 && offsetof(EncodingLimits, max_total_bytes) == 32 && offsetof(EncodingLimits, max_expansion_bytes) == 48, "EncodingLimits native ABI");
-_Static_assert(sizeof(DataLimits) == 40 && offsetof(DataLimits, max_output_rows) == 32, "DataLimits native ABI");
+_Static_assert(sizeof(EncodingLimits) == JET_LAYOUT_ENCODING_LIMITS_BYTES && offsetof(EncodingLimits, max_total_bytes) == JET_LAYOUT_ENCODING_LIMITS_MAX_TOTAL_BYTES && offsetof(EncodingLimits, max_expansion_bytes) == JET_LAYOUT_ENCODING_LIMITS_MAX_EXPANSION_BYTES, "EncodingLimits native ABI");
+_Static_assert(sizeof(DataLimits) == JET_LAYOUT_DATA_LIMITS_BYTES && offsetof(DataLimits, max_output_rows) == JET_LAYOUT_DATA_LIMITS_MAX_OUTPUT_ROWS, "DataLimits native ABI");
 extern void jet_rt_alloc_init(void);
 extern int64_t jet_rt_alloc_check_observe(int64_t, int64_t);
 extern int64_t jet_int_owned_from_i64(int64_t);

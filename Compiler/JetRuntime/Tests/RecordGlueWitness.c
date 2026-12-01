@@ -6,11 +6,12 @@
 #include <stdio.h>
 #include <string.h>
 #include "JetStringValue.h"
+#include "JetCoreLayout.h"
 typedef struct { unsigned char *data; int64_t length, capacity; } Text;
 typedef struct { int64_t hits, misses, size; JetString bound; } Memo;
 typedef struct { int64_t domain, kind; JetString path, detail; int64_t pid, port; } Event;
 _Static_assert(sizeof(Memo)==48 && offsetof(Memo,bound)==24,"MemoABI");
-_Static_assert(sizeof(Event)==80 && offsetof(Event,path)==16 && offsetof(Event,detail)==40 && offsetof(Event,pid)==64,"CoreLayoutABI WatchEvent");
+_Static_assert(sizeof(Event)==JET_LAYOUT_WATCH_EVENT_BYTES && offsetof(Event,path)==JET_LAYOUT_WATCH_EVENT_PATH && offsetof(Event,detail)==JET_LAYOUT_WATCH_EVENT_DETAIL && offsetof(Event,pid)==JET_LAYOUT_WATCH_EVENT_PID && offsetof(Event,port)==JET_LAYOUT_WATCH_EVENT_PORT,"CoreLayoutABI WatchEvent");
 extern void jet_rt_alloc_init(void);
 extern void *jet_rt_alloc(int64_t,int64_t);
 extern int64_t jet_rt_alloc_check_observe(int64_t, int64_t);

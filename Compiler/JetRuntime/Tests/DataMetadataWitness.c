@@ -8,6 +8,7 @@
 #include <string.h>
 #include "DataPublicGoldens.h"
 #include "JetStringValue.h"
+#include "JetCoreLayout.h"
 // A text list's elements are String values, as in a program's List[String].
 typedef struct { int64_t len, cap; JetString *data; } TextList;
 typedef struct { JetString scope, revision; } Authority;
@@ -16,8 +17,8 @@ typedef struct { Source *source; int64_t format; Authority *authority; } Provena
 typedef struct { JetString id, source, content, schema; int64_t format; } Snapshot;
 // The read-only view a lent field export writes.
 typedef struct { const unsigned char *data; int64_t len, cap; } View;
-_Static_assert(sizeof(Authority)==48 && sizeof(Source)==64 && sizeof(Provenance)==24 && sizeof(Snapshot)==104 && sizeof(TextList)==24,"DataABI private carriers");
-_Static_assert(offsetof(Authority,revision)==24 && offsetof(Source,locator)==8 && offsetof(Source,member)==32 && offsetof(Source,parameters)==56 && offsetof(Snapshot,source)==24 && offsetof(Snapshot,content)==48 && offsetof(Snapshot,schema)==72 && offsetof(Snapshot,format)==96,"DataABI String slots");
+_Static_assert(sizeof(Authority)==JET_LAYOUT_DATA_AUTHORITY_BYTES && sizeof(Source)==JET_LAYOUT_DATA_SOURCE_BYTES && sizeof(Provenance)==JET_LAYOUT_DATA_PROVENANCE_BYTES && sizeof(Snapshot)==JET_LAYOUT_DATA_SNAPSHOT_BYTES && sizeof(TextList)==24,"DataABI private carriers");
+_Static_assert(offsetof(Authority,revision)==JET_LAYOUT_DATA_AUTHORITY_REVISION && offsetof(Source,locator)==JET_LAYOUT_DATA_SOURCE_LOCATOR && offsetof(Source,member)==JET_LAYOUT_DATA_SOURCE_MEMBER && offsetof(Source,parameters)==JET_LAYOUT_DATA_SOURCE_PARAMETERS && offsetof(Snapshot,source)==JET_LAYOUT_DATA_SNAPSHOT_SOURCE && offsetof(Snapshot,content)==JET_LAYOUT_DATA_SNAPSHOT_CONTENT && offsetof(Snapshot,schema)==JET_LAYOUT_DATA_SNAPSHOT_SCHEMA && offsetof(Snapshot,format)==JET_LAYOUT_DATA_SNAPSHOT_FORMAT,"DataABI String slots");
 extern void jet_rt_alloc_init(void);
 extern void *jet_rt_alloc(int64_t,int64_t);
 extern void jet_rt_free(void *,int64_t,int64_t);
