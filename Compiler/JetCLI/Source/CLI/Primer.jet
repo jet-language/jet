@@ -1,7 +1,8 @@
 // `jet primer [--json] [--check] [--list-sections] [--section <name>]`:
 // single-source ~12,000-token agent primer generated live from the syntax
 // registry (Compiler/JetFoundation/Data/Syntax/ via SYNTAX_LEXICAL_LEDGER),
-// effect vocabulary, marker registry, and Core exports (CORE_MODULE_EXPORTS).
+// the syntax dictionary (JET_CLI_SYNTAX_ROWS), effect vocabulary, marker
+// registry, and Core exports (CORE_MODULE_EXPORTS).
 // `jet inspect digest` (InspectB.jet) reuses these same section builders so
 // there is one canonical source of agent primer text in the CLI.
 use {
@@ -17,6 +18,7 @@ use {
         EFFECT_VOCABULARY_ROWS,
         KEYWORD_NAMES,
         SYNTAX_LEXICAL_LEDGER,
+        SyntaxLexicalEntry,
         TYPE_NAMES,
         TAppliedRule,
         registration_marker_rules,
@@ -78,8 +80,9 @@ priv jet_cli_primer_ledger_is_retired: fn(meaning: String) -> Bool {
     meaning.starts_with("retired ") || meaning.starts_with("unclaimed ") || meaning.starts_with("compiler-only ")
 }
 
-// Concise core source rules projected directly from SYNTAX_LEXICAL_LEDGER
-// (shared with `jet inspect digest --topic core.source-rules`).
+// Concise core source rules: each key spelling's meaning, from
+// SYNTAX_LEXICAL_LEDGER for a written form and from the syntax dictionary for
+// a token (shared with `jet inspect digest --topic core.source-rules`).
 jet_cli_primer_core_rules: fn() -> String {
     copy_op: "copy"
     key_spellings: [String]{
@@ -100,23 +103,45 @@ jet_cli_primer_core_rules: fn() -> String {
     }
     ^lines: [String]{}
     loop wanted in key_spellings {
-        loop entry in SYNTAX_LEXICAL_LEDGER {
-            if entry.spelling == wanted {
-                lines.push("- `{entry.spelling}` — {entry.meaning}")
-                break
-            }
-        }
+        meaning: jet_cli_primer_meaning(wanted) ?? skip
+        lines.push("- `{wanted}` — {meaning}")
     }
     lines.join("\n")
 }
 
+// The meaning of the SYNTAX_LEXICAL_LEDGER form `spelling`: its row's
+// meaning, or for a row that writes none, its syntax dictionary token's.
+priv jet_cli_primer_meaning: fn(spelling: String) -> String? {
+    loop entry in SYNTAX_LEXICAL_LEDGER {
+        if entry.spelling == spelling { return jet_cli_primer_entry_meaning(entry) }
+    }
+    None
+}
+
+// A ledger row's meaning: the one it writes, else its syntax dictionary
+// token's meanings on one line, each as `position: text`.
+priv jet_cli_primer_entry_meaning: fn(entry: SyntaxLexicalEntry) -> String? {
+    if entry.meaning != "" { return Val(entry.meaning) }
+    loop row in JET_CLI_SYNTAX_ROWS {
+        if row.token != entry.spelling || row.meanings.len() == 0 { skip }
+        ^parts: [String]{}
+        loop meaning in row.meanings {
+            parts.push(if meaning.position == "" { meaning.text } else { "{meaning.position}: {meaning.text}" })
+        }
+        return Val(parts.join(" "))
+    }
+    None
+}
+
 // Full active syntax and semantics ledger projected from
-// Compiler/JetFoundation/Data/Syntax/Spellings.jet.
+// Compiler/JetFoundation/Data/Syntax/Spellings.jet, each token's meaning
+// from its syntax dictionary row.
 jet_cli_primer_syntax_ledger: fn() -> String {
     ^lines: [String]{}
     loop entry in SYNTAX_LEXICAL_LEDGER {
         if jet_cli_primer_ledger_is_retired(entry.meaning) { skip }
-        lines.push("- `{entry.spelling}`: {entry.meaning}")
+        meaning: jet_cli_primer_entry_meaning(entry) ?? skip
+        lines.push("- `{entry.spelling}`: {meaning}")
     }
     lines.join("\n")
 }
@@ -298,6 +323,18 @@ jet_cli_primer_drift_problems: fn() -> [String] {
         if section.body.trim() == "" { problems.push("primer section `{section.name}` is empty") }
     }
     loop entry in SYNTAX_LEXICAL_LEDGER {
+        // A token's meaning has one home: its syntax dictionary row when the
+        // dictionary explains the token, else its ledger row.
+        ^explained: false
+        loop row in JET_CLI_SYNTAX_ROWS {
+            if row.token == entry.spelling && row.meanings.len() > 0 { explained = true }
+        }
+        if explained && entry.meaning != "" {
+            problems.push("`{entry.spelling}` is explained by its syntax dictionary row, so its SYNTAX_LEXICAL_LEDGER row writes no meaning")
+        }
+        if !explained && entry.meaning == "" {
+            problems.push("`{entry.spelling}` writes no meaning in SYNTAX_LEXICAL_LEDGER, and no syntax dictionary row explains it")
+        }
         if jet_cli_primer_ledger_is_retired(entry.meaning) { skip }
         if !first.contains("`{entry.spelling}`") {
             problems.push("primer syntax section is missing SYNTAX_LEXICAL_LEDGER entry `{entry.spelling}`")

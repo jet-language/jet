@@ -7195,6 +7195,7 @@ contributors covering Jet's syntax and semantics ledger, reserved and contextual
 keywords, built-in types, effect vocabulary, registered markers, and a budgeted
 Core library index. Every section is projected directly from the compiler's own
 registries (`Compiler/JetFoundation/Data/Syntax/` via `SYNTAX_LEXICAL_LEDGER`,
+each token's meaning from the syntax dictionary `jet explain` reads,
 `EFFECT_VOCABULARY_ROWS`, `registration_marker_rules()`, and `CORE_MODULE_EXPORTS`
 from `Core/` sources) with no hand-written duplicate copy. `jet inspect digest`
 reuses the same single source in `Compiler/JetCLI/Source/CLI/Primer.jet` for its
