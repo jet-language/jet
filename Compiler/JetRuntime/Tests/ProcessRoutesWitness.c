@@ -13,8 +13,10 @@
 typedef struct { unsigned char *data; int64_t len,capacity; } Text;
 typedef struct { int64_t len,capacity; void *data; } List;
 typedef struct { void *owner; int64_t child,as_cwd; } Directory;
-typedef struct { List *cmd; Text *cwd; int64_t clear; List *set,*remove; int64_t *in,out,err,*timeout,*output,*cpu,*memory,*files,detached; void *terminal; Text *wire; List *directories; int64_t parent_death; List *cpu_affinity; int64_t io_class,io_level,memory_scope,memory_scope_bytes,keep_refusal; } Spec;
-_Static_assert(sizeof(Spec)==192 && sizeof(Directory)==24,"native carriers");
+// The cwd and the policy wire are String values in place at the record's
+// tail; their words hold that value's address when set and NULL when not.
+typedef struct { List *cmd; JetString *cwd; int64_t clear; List *set,*remove; int64_t *in,out,err,*timeout,*output,*cpu,*memory,*files,detached; void *terminal; JetString *wire; List *directories; int64_t parent_death; List *cpu_affinity; int64_t io_class,io_level,memory_scope,memory_scope_bytes,keep_refusal; JetString cwd_text,wire_text; } Spec;
+_Static_assert(sizeof(Spec)==240 && sizeof(Directory)==24,"native carriers");
 extern void jet_rt_alloc_init(void);
 extern void jet_rt_host_arguments(int64_t,char **,char **);
 extern Text *jet_rt_string_from_static(const void *,int64_t);
@@ -30,7 +32,6 @@ extern int64_t jet_std_env_try_set(Text *,Text *,void **);
 extern int64_t jet_std_env_unset(Text *,bool *,void **);
 extern void jet_rt_handle_drop_env_error(void *);
 static Text *text(const char *s){ return jet_rt_string_from_static(s,(int64_t)strlen(s)); }
-static void equal(Text *t,const char *s){assert(t&&t->len==(int64_t)strlen(s)&&!memcmp(t->data,s,strlen(s)));}
 static Spec *fields(JetString *cmd,JetString *names,JetString *values,Text *wire){return jet_process_spec_fields_raw(cmd,1,false,NULL,true,names,2,values,1,NULL,0,true,1,2,1,true,23,true,99,false,0,false,0,false,0,false,false,NULL,true,wire);}
 static void adapters(void){
  Text *wire=text("policy");
@@ -38,7 +39,7 @@ static void adapters(void){
  assert(s->clear==1&&s->cmd->len==1&&s->set->len==1&&s->remove->len==0&&!s->directories);
  const JetString *word=s->cmd->data;assert(jet_string_len(word)==4&&!memcmp(jet_string_data(word),"echo",4));
  assert(s->in&&*s->in==1&&s->out==2&&s->err==1&&*s->timeout==23&&*s->output==99&&!s->cpu&&!s->memory&&!s->files&&!s->terminal);
- assert(s->wire==wire);equal(s->wire,"policy");
+ assert(s->wire==&s->wire_text&&jet_string_is_inline(s->wire)&&jet_string_len(s->wire)==6&&!memcmp(jet_string_data(s->wire),"policy",6));
  int fd=open("/tmp",O_RDONLY|O_DIRECTORY|O_CLOEXEC);assert(fd>=0);
  struct { unsigned char before; bool value; unsigned char after; } supported={0x5a,false,0xa5};
  // The route consumes the spec it is given (a clone of s, as the compiler

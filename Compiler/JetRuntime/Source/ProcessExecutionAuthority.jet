@@ -303,10 +303,10 @@ process_authority_bwrap_argv: fn(bwrap: I64, source: I64, output: I64, env: I64,
     if (env != I64{0}) {
         ^at: I64{0}
         loop at < fd_word(env, I64{0}) {
-            row: wrapping(fd_word(env, I64{16}) + at * I64{16})
+            row: wrapping(fd_word(env, I64{16}) + at * PROCESS_ENV_ROW_BYTES)
             process_text_list_push(argv, rt_static_text("--setenv"))
-            process_text_list_push(argv, fd_word(row, I64{0}))
-            process_text_list_push(argv, fd_word(row, I64{8}))
+            process_text_list_push(argv, row)
+            process_text_list_push(argv, wrapping(row + PROCESS_ENV_ROW_TEXT))
             at += I64{1}
         }
     }
@@ -508,20 +508,21 @@ process_authority_environment: fn(spec: I64, failure: I64) -> I64 {
     env: process_execution_environment(spec, failure)
     if (env == I64{0}) { return I64{0} }
     data_value: fd_word(env, I64{16})
+    held: jet_rt_alloc(PROCESS_ENV_ROW_BYTES, I64{8})
     ^i: I64{1}
     loop i < fd_word(env, I64{0}) {
         ^j: i
-        loop j > (I64{0}) && jet_rt_string_compare(fd_word(data_value, (j - I64{1}) * I64{16}), fd_word(data_value, j * I64{16})) > (I64{0}) {
-            key: fd_word(data_value, j * I64{16})
-            value: fd_word(data_value, j * I64{16} + I64{8})
-            fd_put(data_value, j * I64{16}, fd_word(data_value, (j - I64{1}) * I64{16}))
-            fd_put(data_value, j * I64{16} + I64{8}, fd_word(data_value, (j - I64{1}) * I64{16} + I64{8}))
-            fd_put(data_value, (j - I64{1}) * I64{16}, key)
-            fd_put(data_value, (j - I64{1}) * I64{16} + I64{8}, value)
+        loop j > (I64{0}) && jet_rt_string_compare(wrapping(data_value + (j - I64{1}) * PROCESS_ENV_ROW_BYTES), wrapping(data_value + j * PROCESS_ENV_ROW_BYTES)) > (I64{0}) {
+            before: wrapping(data_value + (j - I64{1}) * PROCESS_ENV_ROW_BYTES)
+            row: wrapping(data_value + j * PROCESS_ENV_ROW_BYTES)
+            coll_copy(row, held, PROCESS_ENV_ROW_BYTES)
+            coll_copy(before, row, PROCESS_ENV_ROW_BYTES)
+            coll_copy(held, before, PROCESS_ENV_ROW_BYTES)
             j -= I64{1}
         }
         i += I64{1}
     }
+    jet_rt_free(held, PROCESS_ENV_ROW_BYTES, I64{8})
     env
 }
 
@@ -576,7 +577,7 @@ process_authority_sandbox: fn(spec: I64, failure: I64) -> I64 {
     jet_rt_string_drop(fd_word(sandboxed, PROCESS_SPEC_CWD))
     fd_put(sandboxed, PROCESS_SPEC_CWD, I64{0})
     process_text_list_drop(fd_word(sandboxed, PROCESS_SPEC_ENV_SET), true)
-    fd_put(sandboxed, PROCESS_SPEC_ENV_SET, data_sequence_new(I64{0}, I64{16}))
+    fd_put(sandboxed, PROCESS_SPEC_ENV_SET, data_sequence_new(I64{0}, PROCESS_ENV_ROW_BYTES))
     process_text_list_drop(fd_word(sandboxed, PROCESS_SPEC_ENV_REMOVE), false)
     fd_put(sandboxed, PROCESS_SPEC_ENV_REMOVE, process_text_list_new(I64{0}))
     fd_put(sandboxed, PROCESS_SPEC_ENV_CLEAR, I64{0})

@@ -1,4 +1,4 @@
-// Plain ProcessSpec192 -> borrowed HostSpawn Spec256.
+// Plain ProcessSpec240 -> borrowed HostSpawn Spec256.
 process_execution_first: fn(spec: I64) -> I64 {
     cmd: fd_word(spec, PROCESS_SPEC_CMD)
     if (fd_word(cmd, I64{0}) == I64{0}) {
@@ -39,13 +39,12 @@ process_execution_env_remove: fn(env: I64, key: I64) {
     ^read: I64{0}
     ^write: I64{0}
     loop read < length {
-        row: wrapping(data_value + read * I64{16})
-        if jet_rt_string_eq(fd_word(row, I64{0}), key) {
-            jet_rt_string_drop(fd_word(row, I64{0}))
-            jet_rt_string_drop(fd_word(row, I64{8}))
+        row: wrapping(data_value + read * PROCESS_ENV_ROW_BYTES)
+        if jet_rt_string_eq(row, key) {
+            jet_rt_string_drop(row)
+            jet_rt_string_drop(wrapping(row + PROCESS_ENV_ROW_TEXT))
         } else {
-            fd_put(wrapping(data_value + write * I64{16}), I64{0}, fd_word(row, I64{0}))
-            fd_put(wrapping(data_value + write * I64{16}), I64{8}, fd_word(row, I64{8}))
+            if (write != read) { coll_copy(row, wrapping(data_value + write * PROCESS_ENV_ROW_BYTES), PROCESS_ENV_ROW_BYTES) }
             write += I64{1}
         }
         read += I64{1}
@@ -55,14 +54,14 @@ process_execution_env_remove: fn(env: I64, key: I64) {
 
 process_execution_env_set: fn(env: I64, key: I64, value: I64) {
     process_execution_env_remove(env, key)
-    row: data_sequence_reserve(env, I64{16})
-    fd_put(row, I64{0}, rt_text_clone(key))
-    fd_put(row, I64{8}, rt_text_clone(value))
+    row: data_sequence_reserve(env, PROCESS_ENV_ROW_BYTES)
+    jet_rt_string_clone_into(row, key)
+    jet_rt_string_clone_into(wrapping(row + PROCESS_ENV_ROW_TEXT), value)
     fd_put(env, I64{0}, fd_word(env, I64{0}) + I64{1})
 }
 
 process_execution_environment: fn(spec: I64, failure: I64) -> I64 {
-    env: data_sequence_new(I64{0}, I64{16})
+    env: data_sequence_new(I64{0}, PROCESS_ENV_ROW_BYTES)
     if (fd_word(spec, PROCESS_SPEC_ENV_CLEAR) & I64{255} == I64{0}) {
         root: logical_environment_current()
         shared_acquire(root, false)
@@ -70,9 +69,9 @@ process_execution_environment: fn(spec: I64, failure: I64) -> I64 {
         // drops an earlier match), so its rows move in as they are: no lookup.
         ^entry: fd_word(root, I64{56})
         loop entry != (I64{0}) {
-            row: data_sequence_reserve(env, I64{16})
-            fd_put(row, I64{0}, rt_text_copy(fd_word(entry, I64{8}), fd_word(entry, I64{16})))
-            fd_put(row, I64{8}, rt_text_copy(fd_word(entry, I64{24}), fd_word(entry, I64{32})))
+            row: data_sequence_reserve(env, PROCESS_ENV_ROW_BYTES)
+            rt_text_copy_into(row, fd_word(entry, I64{8}), fd_word(entry, I64{16}))
+            rt_text_copy_into(wrapping(row + PROCESS_ENV_ROW_TEXT), fd_word(entry, I64{24}), fd_word(entry, I64{32}))
             fd_put(env, I64{0}, fd_word(env, I64{0}) + I64{1})
             entry = fd_word(entry, I64{0})
         }
@@ -109,9 +108,9 @@ process_execution_environment: fn(spec: I64, failure: I64) -> I64 {
     ^at: I64{0}
     loop at < fd_word(sets, I64{0}) + fd_word(removes, I64{0}) {
         setting: at < fd_word(sets, I64{0})
-        row: if setting { fd_word(sets, I64{16}) + at * I64{16} } else { I64{0} }
-        key: if setting { fd_word(row, I64{0}) } else { process_text_at(removes, at - fd_word(sets, I64{0})) }
-        value: if setting { fd_word(row, I64{8}) } else { I64{0} }
+        row: if setting { fd_word(sets, I64{16}) + at * PROCESS_ENV_ROW_BYTES } else { I64{0} }
+        key: if setting { row } else { process_text_at(removes, at - fd_word(sets, I64{0})) }
+        value: if setting { wrapping(row + PROCESS_ENV_ROW_TEXT) } else { I64{0} }
         invalid_name: rt_text_len(key) == I64{0} || process_execution_has(key, I64{0}) || process_execution_has(key, I64{61})
         if (invalid_name || (setting && process_execution_has(value, I64{0}))) {
             process_text_list_drop(env, true)
@@ -147,8 +146,8 @@ process_execution_inherited_path: fn() -> I64 {
 process_execution_env_get: fn(env: I64, key: I64) -> I64 {
     ^at: I64{0}
     loop at < fd_word(env, I64{0}) {
-        row: wrapping(fd_word(env, I64{16}) + at * I64{16})
-        if jet_rt_string_eq(fd_word(row, I64{0}), key) { return fd_word(row, I64{8}) }
+        row: wrapping(fd_word(env, I64{16}) + at * PROCESS_ENV_ROW_BYTES)
+        if jet_rt_string_eq(row, key) { return wrapping(row + PROCESS_ENV_ROW_TEXT) }
         at += I64{1}
     }
     I64{0}
@@ -490,11 +489,11 @@ process_execution_launch_native: fn(spec: I64, failure: I64) -> I64 {
     env_list: process_text_list_new(I64{0})
     at = I64{0}
     loop at < fd_word(env, I64{0}) {
-        row: wrapping(fd_word(env, I64{16}) + at * I64{16})
+        row: wrapping(fd_word(env, I64{16}) + at * PROCESS_ENV_ROW_BYTES)
         entry: jet_rt_string_builder_new()
-        jet_rt_string_builder_push(entry, fd_word(row, I64{0}))
+        jet_rt_string_builder_push(entry, row)
         jet_rt_string_builder_push(entry, rt_static_text("="))
-        jet_rt_string_builder_push(entry, fd_word(row, I64{8}))
+        jet_rt_string_builder_push(entry, wrapping(row + PROCESS_ENV_ROW_TEXT))
         process_text_list_push(env_list, entry)
         jet_rt_string_drop(entry)
         at += I64{1}
