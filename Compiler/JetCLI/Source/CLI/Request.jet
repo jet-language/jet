@@ -6,6 +6,19 @@
 // directory at or above the entry that holds `package.jet`, or the entry's own
 // directory for a loose file.
 use {
+    jet_environment_names.[
+        ENV_JET_BUILD_THREADS,
+        ENV_JET_COMPILER_IDENTITY,
+        ENV_JET_FRONT_CORE_OBJECT_OUTPUT,
+        ENV_JET_FRONT_LIBRARY_LIFECYCLE,
+        ENV_JET_FRONT_LIBRARY_OBJECT_OUTPUT,
+        ENV_JET_FRONT_RUNTIME_IMAGE_OUTPUT,
+        ENV_JET_FRONT_RUNTIME_PACK_OUTPUT,
+        ENV_JET_FRONT_RUNTIME_WEB_OUTPUT,
+        ENV_JET_PERF_CODE,
+        ENV_JET_RECHECK_VERIFY,
+        ENV_JET_TOOLCHAIN_ROOT,
+    ]
     textparse: core.text.parse
     cli_crypto: core.crypto
     cli_files: core.files
@@ -27,17 +40,6 @@ use {
         CoreSourceOwnedRow,
         core_decl_fail,
         core_decl_parts,
-        ENV_JET_BUILD_THREADS,
-        ENV_JET_COMPILER_IDENTITY,
-        ENV_JET_FRONT_CORE_OBJECT_OUTPUT,
-        ENV_JET_FRONT_LIBRARY_LIFECYCLE,
-        ENV_JET_FRONT_LIBRARY_OBJECT_OUTPUT,
-        ENV_JET_FRONT_RUNTIME_IMAGE_OUTPUT,
-        ENV_JET_FRONT_RUNTIME_PACK_OUTPUT,
-        ENV_JET_FRONT_RUNTIME_WEB_OUTPUT,
-        ENV_JET_PERF_CODE,
-        ENV_JET_RECHECK_VERIFY,
-        ENV_JET_TOOLCHAIN_ROOT,
         compiler_take_rows,
         compiler_threads_failure_text,
         compiler_threads_join,
@@ -57,6 +59,7 @@ use {
         JetDriverAuthorizedSourceFile,
         JetDriverAuthorizedSourceRoot,
         JetDriverAuthorizedSourceSnapshot,
+        JetDriverCoEntry,
         JetDriverSourceDocument,
         JetDriverCompileMode,
         JetDriverBuildEntry,
@@ -3248,6 +3251,22 @@ jet_cli_prepare_snapshot: fn(anchor: String, entry: String, overlays: [JetDriver
             workspace_manifest: workspace_manifest,
         },
     }
+}
+
+// `snapshot` with `other`'s entry joined as one more root of its compile (a
+// workspace check's member, JetDriverAuthorizedSourceSnapshot.co_entries):
+// each of `other`'s roots the snapshot doesn't hold yet (by canonical path)
+// joins after its own, and so do its script dependencies.
+jet_cli_join_snapshot: fn(snapshot: ^JetDriverAuthorizedSourceSnapshot, other: ^^JetDriverAuthorizedSourceSnapshot) {
+    loop root in other.roots.move() {
+        ^held: false
+        loop existing in snapshot.roots {
+            if existing.canonical_path == root.canonical_path { held = true }
+        }
+        if !held { snapshot.roots.push(root) }
+    }
+    loop dependency in other.script_dependencies.move() { snapshot.script_dependencies.push(dependency) }
+    snapshot.co_entries.push(JetDriverCoEntry{root_identity: other.entry_root_identity, entry_path: other.entry_path})
 }
 
 // If an ancestor `package.jet` declares `root` in its `members:` list, return

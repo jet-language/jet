@@ -1,10 +1,15 @@
 // `jet build Compiler/`: the toolchain. The `jet` executable is JetCLI's run
 // entry, compiled with every package it depends on (JetCLI/package.jet lists
-// them). The `prelude-sources`, `lexer-keywords` and `compiler-value-methods`
-// steps first regenerate the sources that copy or project other sources
-// (Toolchain/PreludeSources.jet, Toolchain/LexerKeywordRows.jet,
-// Toolchain/CompilerValueMethods.jet); git keeps them, so a stale one is
-// rewritten and a hand edit is refused. That compile is `jet-bare`. The
+// them). The `prelude-sources`, `lexer-keywords`, `compiler-value-methods`
+// and `environment-names` steps first regenerate the sources that copy or
+// project other sources (Toolchain/PreludeSources.jet,
+// Toolchain/LexerKeywordRows.jet, Toolchain/CompilerValueMethods.jet,
+// Toolchain/EnvironmentRows.jet); git keeps them, so a stale one is
+// rewritten and a hand edit is refused. That compile is `jet-bare`. (No
+// step may make a file inside a folder another step reads whole, and the
+// `runtime` step reads RUNTIME_TREES whole, so a generated source there, such
+// as JetRuntime/Source/EnvironmentNames.jet, is its tool's --write and
+// --check, not a step's output.) The
 // `runtime` step lowers jet's runtime pack with it into jet-runtime/, run by
 // `runtime-pack`, Toolchain/RuntimePack.jet built for this machine: a script
 // target reads only itself, so it compiles while the generators run, and the
@@ -111,12 +116,22 @@ build: fn(b: Build) -[Exec, FS]> Err! {
         compiler_values.arg("--write")
         compiler_values.reads("JetFoundation/Source/Registry/CoreRecordRows.jet")
         compiler_values.writes("JetEval/Source/CompilerValueMethods.jet", kept: true)
+        environment: b.run("environment-names", b.jet(), ["Exec", "FS"])!
+        environment.arg("run")
+        environment.arg("--allow")
+        environment.arg("FS")
+        environment.input("Toolchain/EnvironmentRows.jet")
+        environment.arg("--")
+        environment.arg("--write-package")
+        environment.reads("JetFoundation/Source/Registry/EnvironmentVariables.jet")
+        environment.reads("JetFoundation/Source/Registry/CLIControls.jet")
+        environment.writes("JetEnvironmentNames/Source/EnvironmentNames.jet", kept: true)
         stencils_bin: b.add_executable("x64-stencils-gen", ["Toolchain/X64Stencils/Main.jet"], [prelude])!
         stencils: b.run("x64-stencils", b.host(stencils_bin), ["FS"])!
         stencils.arg("--check")
         stencils.reads("JetIR/Source/X64StencilData.jet")
         stencils.output("JetCLI/.jet/build/x64-stencils.stamp", flag: "--stamp=")
-        bare: b.add_executable("jet-bare", ["JetCLI/run.jet"], [prelude, keywords, stencils, compiler_values])!
+        bare: b.add_executable("jet-bare", ["JetCLI/run.jet"], [prelude, keywords, stencils, compiler_values, environment])!
         pack: b.add_executable("runtime-pack", ["Toolchain/RuntimePack.jet"], [])!
         runtime: b.run("runtime", b.host(pack), ["Exec", "FS"])!
         runtime.arg("pack")

@@ -33,7 +33,7 @@ strategic guidance document.
 | [Standard library API laws](Spec/stdlib-api-laws.md) and [native contract](Spec/core-library-native-contract.md) | Rules every Core API follows |
 | [Release policy](Spec/release-policy.md) | Pre-1.0 compatibility and release rules |
 | [Reference](Spec/Reference/) | Focused references: CLI, Canvas, Jetpack, FFI hosts, web, and more |
-| [Environment variables](Spec/Reference/environment.md) | The canonical reference for `JET_*` environment variables |
+| [Environment variables](Spec/Reference/environment.md) | How Jet's `JET_*` environment variables are registered, named and set |
 | [Packaging](Spec/Packaging/) | Toolchain channels, the package index, and the trust root |
 
 ## Contributing

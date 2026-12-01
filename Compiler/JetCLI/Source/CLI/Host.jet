@@ -55,6 +55,7 @@ use {
         JetDriverDevConfig,
         jet_driver_dev_config_stock,
         jet_driver_query_dev_config,
+        JetDriverAuthorizedSourceRoot,
         JetDriverAuthorizedSourceSnapshot,
         JetDriverCompileMode,
         JetDriverCompileRequest,
@@ -93,6 +94,7 @@ use {
         jet_driver_report_problems,
         jet_driver_source_query,
         jet_driver_entry_root_path,
+        jet_driver_release_aside,
         jet_driver_package_name,
         JetDriverRunReceiptInput,
         jet_driver_build_options_json,
@@ -103,8 +105,7 @@ use {
         jet_eval_native_load,
         jet_eval_native_run,
     ]
-    jet_foundation.[
-        ELF_SECTION,
+    jet_environment_names.[
         ENV_JET_DEV,
         ENV_JET_DEVTOOLS_RELAY_BUILD_ID,
         ENV_JET_DEVTOOLS_RELAY_REVISION,
@@ -138,6 +139,9 @@ use {
         ENV_JET_UPDATE_SNAPSHOTS,
         ENV_JET_X64_EMIT_LOG,
         ENV_JET_X64_EMIT_LOG_REPORT,
+    ]
+    jet_foundation.[
+        ELF_SECTION,
         EVIDENCE_REPORT_ENV,
         EVIDENCE_REPORT_ID_ENV,
         BuildOptionChoice,
@@ -307,7 +311,7 @@ jet_cli_errors: fn(diagnostics: [Diagnostic]) -> [Diagnostic] {
 // (StyleCheck.jet) to the compile's own. In the Jet repository the path case
 // rule's findings (PathCase.jet) follow. `target_machine` is the machine
 // without an OS the program is checked for ("" for the host).
-jet_cli_compile_check: fn(file: String, source: String, color: Bool, quiet: Bool, threads: Int?, project: Bool, json: Bool, verbose: Bool, settings: [BuildSettingOverride], profile: String, style: Bool, trace_sink: JetCLITraceSink?, finish: Bool, recording: JetCLICheckRecording?{None}, target_machine: String{""}, prior_exit: Int{JET_DRIVER_EXIT_OK}, release_state_aside: Bool{false}, severity: String{""}) -> JetDriverVerbOutput Err! {
+jet_cli_compile_check: fn(file: String, source: String, color: Bool, quiet: Bool, threads: Int?, project: Bool, json: Bool, verbose: Bool, settings: [BuildSettingOverride], profile: String, style: Bool, trace_sink: JetCLITraceSink?, finish: Bool, recording: JetCLICheckRecording?{None}, target_machine: String{""}, severity: String{""}) -> JetDriverVerbOutput Err! {
     watch: cli_time.start()
     // `profile` still selects the compile below.
     selected: if profile == "" { JET_BUILD_DEFAULT_PROFILE } else { profile }
@@ -323,69 +327,79 @@ jet_cli_compile_check: fn(file: String, source: String, color: Bool, quiet: Bool
             return JetDriverVerbOutput{stdout: "", stderr: jet_driver_report_problems(file, source, [Diagnostic]{missing}, color, true), exit_code: JET_DRIVER_EXIT_USER_ERROR}
         }
     }
-    lacks_run: project && jet_cli_entry_lacks_callable(source, jet_cli_project_entry_callable(file))
     ^output: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
     // With `finish` the process ends below with `compiled` still held, so the
     // check's compile state need not drop first (jet_cli_compile_prepared).
-    compiled: jet_cli_compile_entry(file, color, threads, JetDriverCompileMode.Check, None, trace_sink, settings, profile, target_machine, hold_check_state: finish, release_state_aside: release_state_aside)!
+    compiled: jet_cli_compile_entry(file, color, threads, JetDriverCompileMode.Check, None, trace_sink, settings, profile, target_machine, hold_check_state: finish)!
     if compiled.move() == {
         .Refused(refusal) -> { output = refusal.move() }
         .Compiled(result, snapshot) -> {
-            ^diagnostics: jet_driver_present_diagnostics(result.diagnostics, snapshot, result.generated_source_files)
-            if lacks_run && !jet_cli_package_is_library_only(file, result) {
-                diagnostics.push(sema_no_run_diagnostic())
-            }
-            if style {
-                loop finding in jet_driver_present_diagnostics(jet_cli_style_diagnostics(snapshot), snapshot, result.generated_source_files) {
-                    diagnostics.push(finding)
-                }
-            }
-            loop finding in jet_driver_present_diagnostics(jet_cli_path_case_diagnostics(snapshot), snapshot, result.generated_source_files) {
-                diagnostics.push(finding)
-            }
-            if jet_cli_errors(diagnostics).len() == 0 && result.internal_problem == None && result.rust_foreign.entries.len() > 0 {
-                if jet_cli_rust_foreign_check(result.rust_foreign, result.foreign_link) == .Err(error) {
-                    diagnostics.push(jet_cli_rust_foreign_diagnostic(error))
-                }
-            }
-            output = if json { jet_cli_check_json_outcome(file, source, diagnostics, watch.elapsed_millis(), selected) } else { jet_driver_check_outcome(file, source, diagnostics, color, quiet, severity) }
-            if verbose && !project && !json && output.exit_code == JET_DRIVER_EXIT_OK {
-                output.stdout = jet_cli_inspect_check_text(file, watch.elapsed_millis(), diagnostics.len(), selected)
-            }
-            // `emit_check_outcome`: a human check also prints each `#Todo` goal card with its ranked in-scope candidates (`jet fill` checks those).
-            if result.typed_goals && !json && !quiet && jet_cli_errors(diagnostics).len() == 0 && result.internal_problem == None {
-                if jet_cli_check_goal_cards(file, color) == {
-                    .Ok(cards) -> { output.stdout = "{output.stdout}{cards}" }
-                    .Err(error) -> output = jet_cli_ice(error.message)
-                }
-            }
-            if jet_cli_errors(diagnostics).len() == 0 {
-                if result.internal_problem == .Val(problem) { output = jet_cli_ice(problem) }
-            }
+            output = jet_cli_check_root_outcome(file, source, result.diagnostics, result, snapshot, result.run_member_paths, true, color, quiet, project, json, verbose, style, watch.elapsed_millis(), selected, severity)
             if finish {
                 if recording == .Val(claimed) && jet_cli_check_snapshot_inputs(snapshot) == .Val(sources) {
                     jet_cli_check_receipt_publish(claimed, output, sources)
                 }
-                if prior_exit > output.exit_code { output.exit_code = prior_exit }
                 jet_cli_finish(output, trace_sink)
-            }
-            if release_state_aside {
-                held: JetCLICompileHeld{
-                    diagnostics: result.diagnostics.move(),
-                    _generated: result.generated_source_files.move(),
-                    _structure_facts: result.structure_facts.move(),
-                    _comptime_values: result.comptime_values.move(),
-                    _doc_modules: result.doc_modules.move(),
-                    _inputs: None,
-                    _rows: None,
-                    _snapshot: snapshot.move(),
-                }
-                released: task ^^held { held.diagnostics.len() }
-                released.detach()
             }
         }
     }
     output
+}
+
+// One root's `jet check` outcome from the compile that checked it:
+// `reported` is that root's own diagnostics (JetDriverCompileResult.
+// diagnostics for the compile's entry, a JetDriverRootReport's for another
+// root of a workspace check), placed on the files of `snapshot`, whose entry
+// is this root's; `run_member_paths` its members that define `run: fn`,
+// which answer jet_cli_package_is_library_only when no root of the compile
+// has an error (jet_cli_compile_clean). The compile-wide findings (its Rust
+// foreign check, its internal problem) are reported by its `entry` root
+// alone. `elapsed` is the milliseconds the machine and verbose outcomes
+// name; the rest as jet_cli_compile_check.
+priv jet_cli_check_root_outcome: fn(file: String, source: String, reported: [Diagnostic], result: JetDriverCompileResult, snapshot: JetDriverAuthorizedSourceSnapshot, run_member_paths: [String], entry: Bool, color: Bool, quiet: Bool, project: Bool, json: Bool, verbose: Bool, style: Bool, elapsed: Int, selected: String, severity: String) -> JetDriverVerbOutput {
+    ^diagnostics: jet_driver_present_diagnostics(reported, snapshot, result.generated_source_files)
+    if project && jet_cli_entry_lacks_callable(source, jet_cli_project_entry_callable(file)) {
+        run_members: if jet_cli_compile_clean(result) { Val(run_member_paths.copy()) } else { None }
+        if !jet_cli_package_is_library_only(file, run_members) { diagnostics.push(sema_no_run_diagnostic()) }
+    }
+    if style {
+        loop finding in jet_driver_present_diagnostics(jet_cli_style_diagnostics(snapshot), snapshot, result.generated_source_files) {
+            diagnostics.push(finding)
+        }
+    }
+    loop finding in jet_driver_present_diagnostics(jet_cli_path_case_diagnostics(snapshot), snapshot, result.generated_source_files) {
+        diagnostics.push(finding)
+    }
+    if entry && jet_cli_errors(diagnostics).len() == 0 && result.internal_problem == None && result.rust_foreign.entries.len() > 0 {
+        if jet_cli_rust_foreign_check(result.rust_foreign, result.foreign_link) == .Err(error) {
+            diagnostics.push(jet_cli_rust_foreign_diagnostic(error))
+        }
+    }
+    ^output: if json { jet_cli_check_json_outcome(file, source, diagnostics, elapsed, selected) } else { jet_driver_check_outcome(file, source, diagnostics, color, quiet, severity) }
+    if verbose && !project && !json && output.exit_code == JET_DRIVER_EXIT_OK {
+        output.stdout = jet_cli_inspect_check_text(file, elapsed, diagnostics.len(), selected)
+    }
+    // `emit_check_outcome`: a human check also prints each `#Todo` goal card with its ranked in-scope candidates (`jet fill` checks those).
+    if result.typed_goals && !json && !quiet && jet_cli_errors(diagnostics).len() == 0 && result.internal_problem == None {
+        if jet_cli_check_goal_cards(file, color) == {
+            .Ok(cards) -> { output.stdout = "{output.stdout}{cards}" }
+            .Err(error) -> output = jet_cli_ice(error.message)
+        }
+    }
+    if entry && jet_cli_errors(diagnostics).len() == 0 {
+        if result.internal_problem == .Val(problem) { output = jet_cli_ice(problem) }
+    }
+    output
+}
+
+// Whether no root of the compile that made `result` has an error, so its
+// load parsed every member of each root.
+jet_cli_compile_clean: fn(result: JetDriverCompileResult) -> Bool {
+    if jet_cli_errors(result.diagnostics).len() > 0 { return false }
+    loop report in result.co_root_reports {
+        if jet_cli_errors(report.diagnostics).len() > 0 { return false }
+    }
+    true
 }
 
 // `jet check --prelude <file>`: compile one Compiler/Prelude source as the
@@ -478,19 +492,121 @@ jet_cli_compile_core_file_check: fn(file: String, source: String, path: String, 
 }
 
 // `jet check` of a workspace root: each member no other member depends on
-// checks in project scope; its compile loads every other member, and a
-// failing member's errors are reported inline before its E0626. Each outcome
-// is written as it finishes; the exit status is the most severe one. `style`
-// adds the style checks to each member's check.
-jet_cli_check_workspace: fn(files: [String], sources: [String], color: Bool, quiet: Bool, threads: Int?, json: Bool, settings: [BuildSettingOverride], profile: String, style: Bool, trace_sink: JetCLITraceSink?, severity: String{""}) -> JetDriverVerbOutput Err! {
-    ^exit_code: JET_DRIVER_EXIT_OK
+// checks in project scope, all in one compile. The first member is its entry
+// and each other one joins it (jet_cli_join_snapshot), so the module graph,
+// Core among it, is loaded and checked once, and each member is reported as
+// its own check (JetDriverCompileResult.co_root_reports); a failing
+// dependency's errors are reported inline before each dependent member's
+// E0626. A member whose package can't share that graph (its
+// `authority.deny`, `purposes`, or header markers differ:
+// JetDriverCompileResult.deferred_entries) checks in a next compile, under
+// the same rule. The outcomes are written in member order once every
+// member is checked; the exit status is the most severe one. `finish` ends
+// the process with them, the last compile still held, as
+// jet_cli_compile_check does. `style` adds the style checks to each
+// member's check.
+jet_cli_check_workspace: fn(files: [String], sources: [String], color: Bool, quiet: Bool, threads: Int?, json: Bool, settings: [BuildSettingOverride], profile: String, style: Bool, trace_sink: JetCLITraceSink?, finish: Bool, severity: String{""}) -> JetDriverVerbOutput Err! {
+    watch: cli_time.start()
+    selected: if profile == "" { JET_BUILD_DEFAULT_PROFILE } else { profile }
+    ^outputs: [JetDriverVerbOutput?]{}
+    ^pending: [Int]{}
     loop index in 0..<files.len() {
-        last: index == files.len() - 1
-        output: jet_cli_compile_check(files[index], sources[index], color, quiet, threads, true, json, false, settings, profile, style, trace_sink, last, prior_exit: exit_code, release_state_aside: !last, severity: severity)!
-        jet_cli_write_output(output)
-        if output.exit_code > exit_code { exit_code = output.exit_code }
+        outputs.push(None)
+        pending.push(index)
     }
-    JetDriverVerbOutput{stdout: "", stderr: "", exit_code: exit_code}
+    loop pending.len() > 0 {
+        // The members this compile checks, its entry first, in the order of
+        // `entry_paths`, the snapshot's spelling of each one's entry.
+        ^members: [Int]{}
+        ^entry_paths: [String]{}
+        ^merged: JetDriverAuthorizedSourceSnapshot{roots: [JetDriverAuthorizedSourceRoot]{}, entry_root_identity: "", entry_path: ""}
+        if trace_sink == .Val(sink) { sink.begin("sources", "", -1, -1) }
+        loop index in pending {
+            if jet_cli_prepare_snapshot(files[index], files[index], [JetDriverSourceDocument]{}, color) == {
+                .Refused(refusal) -> { outputs[index] = Val(refusal) }
+                .Held(held) -> {
+                    entry_paths.push(held.entry_path)
+                    if members.len() == 0 { merged = held } else { jet_cli_join_snapshot(^merged, held) }
+                    members.push(index)
+                }
+            }
+        }
+        if trace_sink == .Val(sink) { sink.end("sources", jet_cli_snapshot_file_count(merged)) }
+        pending = [Int]{}
+        if members.len() == 0 { break }
+        prepared: jet_cli_prepare_request(merged, color, threads, JetDriverCompileMode.Check)
+        compiled: jet_cli_compile_prepared(prepared, None, trace_sink, settings, profile, hold_check_state: true)!
+        if compiled.move() == {
+            // The request every member shares was refused: it is said once.
+            .Refused(refusal) -> { outputs[members[0]] = Val(refusal.move()) }
+            .Compiled(result, snapshot) -> {
+                ^view: snapshot.move()
+                elapsed: watch.elapsed_millis()
+                outputs[members[0]] = Val(jet_cli_check_root_outcome(files[members[0]], sources[members[0]], result.diagnostics, result, view, result.run_member_paths, true, color, quiet, true, json, false, style, elapsed, selected, severity))
+                // Each other root is presented from its own root: the view
+                // names it the entry while its outcome is made.
+                entry_identity: view.entry_root_identity.move()
+                entry_path: view.entry_path.move()
+                loop report in result.co_root_reports {
+                    loop (at, path) in entry_paths {
+                        if at == 0 || path != report.entry_path { skip }
+                        member: members[at]
+                        view.entry_root_identity = view.co_entries[at - 1].root_identity
+                        view.entry_path = path
+                        outputs[member] = Val(jet_cli_check_root_outcome(files[member], sources[member], report.diagnostics, result, view, report.run_member_paths, false, color, quiet, true, json, false, style, elapsed, selected, severity))
+                    }
+                }
+                view.entry_root_identity = entry_identity
+                view.entry_path = entry_path
+                // A member neither reported nor deferred is one whose load
+                // stopped before it, on an error the entry's outcome holds.
+                loop (at, member) in members {
+                    if outputs[member] == None && result.deferred_entries.contains(entry_paths[at]) { pending.push(member) }
+                }
+                if pending.len() == 0 && finish {
+                    jet_cli_finish(jet_cli_workspace_outcome(outputs), trace_sink)
+                }
+                if pending.len() > 0 {
+                    // Another compile follows: this one's state drops on
+                    // detached tasks meanwhile.
+                    if result.held.move() == .Val(state) {
+                        checked: state.functions.len()
+                        jet_driver_release_aside(checked, state)
+                    }
+                    held: JetCLICompileHeld{
+                        diagnostics: result.diagnostics.move(),
+                        _generated: result.generated_source_files.move(),
+                        _structure_facts: result.structure_facts.move(),
+                        _comptime_values: result.comptime_values.move(),
+                        _doc_modules: result.doc_modules.move(),
+                        _inputs: None,
+                        _rows: None,
+                        _snapshot: view.move(),
+                    }
+                    released: task ^^held { held.diagnostics.len() }
+                    released.detach()
+                }
+            }
+        }
+    }
+    outcome: jet_cli_workspace_outcome(outputs)
+    if finish { jet_cli_finish(outcome, trace_sink) }
+    outcome
+}
+
+// The members' outcomes of a workspace check, in member order, as one: each
+// one's stdout and stderr in turn, and the most severe exit status.
+jet_cli_workspace_outcome: fn(outputs: [JetDriverVerbOutput?]) -> JetDriverVerbOutput {
+    ^stdout: [String]{}
+    ^stderr: [String]{}
+    ^exit_code: JET_DRIVER_EXIT_OK
+    loop output in outputs {
+        done: output ?? skip
+        stdout.push(done.stdout)
+        stderr.push(done.stderr)
+        if done.exit_code > exit_code { exit_code = done.exit_code }
+    }
+    JetDriverVerbOutput{stdout: stdout.join(""), stderr: stderr.join(""), exit_code: exit_code}
 }
 
 // One workspace member's `jet test`, as its child process ended.
@@ -5311,7 +5427,7 @@ jet_cli_execute: fn(plan: ^^JetCLIPlan, trace_sink: JetCLITraceSink?{None}, reco
         }
         .CheckWorkspace(files, sources, color, quiet, threads, notice, json, settings, profile, style, severity) -> {
             if finish { jet_cli_write_notice(notice) }
-            ^checked: jet_cli_check_workspace(files, sources, color, quiet, threads, json, settings, profile, style, trace_sink, severity)!
+            ^checked: jet_cli_check_workspace(files, sources, color, quiet, threads, json, settings, profile, style, trace_sink, finish, severity)!
             if !finish && notice.len() > 0 { checked.stderr = "{notice}{checked.stderr}" }
             output = checked
         }
