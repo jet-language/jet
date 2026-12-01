@@ -178,7 +178,7 @@ path_route_extension_dot: fn(data_value: I64, start: I64, length: I64) -> I64 {
 }
 
 // The Unix components of [0, len) after the root: Normal and ParentDir parts
-// pushed as owned texts in order, CurDir dropped. True when rooted.
+// pushed as owned String values in order, CurDir dropped. True when rooted.
 path_route_parts: fn(data_value: I64, len: I64, parts: I64) -> Bool {
     rooted: len > I64{0} && path_route_byte(data_value, I64{0}) == I64{47}
     ^at: I64{0}
@@ -189,34 +189,37 @@ path_route_parts: fn(data_value: I64, len: I64, parts: I64) -> Bool {
         loop at < len && path_route_byte(data_value, at) != (I64{47}) { at += I64{1} }
         length: at - first
         if path_route_is_dot(data_value, first, length) { skip }
-        path_route_push(parts, rt_text_copy(wrapping(data_value + first), length))
+        rt_text_copy_into(path_route_push(parts), wrapping(data_value + first), length)
     }
     rooted
 }
 
-// A word list (native List header, 8-byte stride) of owned texts.
-path_route_push: fn(words: I64, text: I64) {
-    slot: data_sequence_reserve(words, I64{8})
-    rt_text_store(slot, text)
+// A word list (native List header) of owned String values.
+path_route_words: fn() -> I64 { data_sequence_new(I64{0}, RT_TEXT_VALUE_BYTES) }
+
+// The cell of a new last word, which the caller fills.
+path_route_push: fn(words: I64) -> I64 {
+    slot: data_sequence_reserve(words, RT_TEXT_VALUE_BYTES)
     rt_text_store(wrapping(words + DATA_SEQUENCE_LENGTH), rt_text_word(wrapping(words + DATA_SEQUENCE_LENGTH)) + I64{1})
+    slot
 }
 
 path_route_words_drop: fn(words: I64) {
     count: rt_text_word(wrapping(words + DATA_SEQUENCE_LENGTH))
     ^at: I64{0}
     loop at < count {
-        jet_rt_string_drop(rt_text_word(wrapping(rt_text_word(wrapping(words + DATA_SEQUENCE_DATA)) + at * I64{8})))
+        jet_rt_string_drop(path_route_word(words, at))
         at += I64{1}
     }
     capacity: rt_text_word(wrapping(words + DATA_SEQUENCE_CAPACITY))
     if (capacity != I64{0}) {
-        jet_rt_free(rt_text_word(wrapping(words + DATA_SEQUENCE_DATA)), capacity * I64{8}, I64{8})
+        jet_rt_free(rt_text_word(wrapping(words + DATA_SEQUENCE_DATA)), capacity * RT_TEXT_VALUE_BYTES, I64{8})
     }
     jet_rt_free(words, DATA_SEQUENCE_BYTES, I64{8})
 }
 
 path_route_word: fn(words: I64, at: I64) -> I64 {
-    rt_text_word(wrapping(rt_text_word(wrapping(words + DATA_SEQUENCE_DATA)) + at * I64{8}))
+    wrapping(rt_text_word(wrapping(words + DATA_SEQUENCE_DATA)) + at * RT_TEXT_VALUE_BYTES)
 }
 
 path_route_count: fn(words: I64) -> I64 { rt_text_word(wrapping(words + DATA_SEQUENCE_LENGTH)) }
@@ -235,10 +238,10 @@ path_route_text_is_dot_dot: fn(text: I64) -> Bool {
 // ".." in a relative path with none, and vanishes at a root.
 #Export(c) jet_path_normalize: fn(path: I64) -> I64 {
     source: path_route_source(path)
-    raw: data_sequence_new(I64{0}, I64{8})
+    raw: path_route_words()
     rooted: path_route_parts(rt_text_data(source), rt_text_len(source), raw)
     jet_rt_string_drop(source)
-    kept: data_sequence_new(I64{0}, I64{8})
+    kept: path_route_words()
     ^depth: I64{0}
     ^at: I64{0}
     loop at < path_route_count(raw) {
@@ -248,10 +251,10 @@ path_route_text_is_dot_dot: fn(text: I64) -> Bool {
             if (depth > I64{0}) {
                 path_route_pop(kept)
                 depth -= I64{1}
-            } else if !rooted { path_route_push(kept, rt_text_clone(part)) }
+            } else if !rooted { jet_rt_string_clone_into(path_route_push(kept), part) }
             skip
         }
-        path_route_push(kept, rt_text_clone(part))
+        jet_rt_string_clone_into(path_route_push(kept), part)
         depth += I64{1}
     }
     path_route_words_drop(raw)
@@ -273,7 +276,7 @@ path_route_text_is_dot_dot: fn(text: I64) -> Bool {
 // path, and vanishes at a root.
 path_route_containment_parts: fn(path: I64, parts: I64) -> Bool {
     source: path_route_source(path)
-    raw: data_sequence_new(I64{0}, I64{8})
+    raw: path_route_words()
     rooted: path_route_parts(rt_text_data(source), rt_text_len(source), raw)
     jet_rt_string_drop(source)
     ^at: I64{0}
@@ -284,18 +287,18 @@ path_route_containment_parts: fn(path: I64, parts: I64) -> Bool {
             count: path_route_count(parts)
             if (count > I64{0} && !path_route_text_is_dot_dot(path_route_word(parts, count - I64{1}))) {
                 path_route_pop(parts)
-            } else if !rooted { path_route_push(parts, rt_text_clone(part)) }
+            } else if !rooted { jet_rt_string_clone_into(path_route_push(parts), part) }
             skip
         }
-        path_route_push(parts, rt_text_clone(part))
+        jet_rt_string_clone_into(path_route_push(parts), part)
     }
     path_route_words_drop(raw)
     rooted
 }
 
 #Export(c) jet_path_is_within: fn(path: I64, base: I64) -> Bool {
-    base_parts: data_sequence_new(I64{0}, I64{8})
-    path_parts: data_sequence_new(I64{0}, I64{8})
+    base_parts: path_route_words()
+    path_parts: path_route_words()
     base_rooted: path_route_containment_parts(base, base_parts)
     path_rooted: path_route_containment_parts(path, path_parts)
     base_count: path_route_count(base_parts)

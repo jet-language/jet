@@ -13,8 +13,8 @@ extern void jet_rt_alloc_init(void);
 extern Text *jet_rt_string_from_static(const unsigned char *,int64_t);
 extern void jet_rt_string_drop(Text *);
 // Both routes write their String value into the caller's cell.
-extern void jet_text_nfc_into(JetString *,const void *);
-extern void jet_text_normalize_nfc_into(JetString *,const void *);
+extern void jet_text_nfc_into(JetString *,const JetString *);
+extern void jet_text_normalize_nfc_into(JetString *,const JetString *);
 static FILE *seed;
 static int equal(const JetString *a,const Text *b) {
     return jet_string_len(a)==b->length && (!b->length || memcmp(jet_string_data(a),b->data,(size_t)b->length)==0);
@@ -51,7 +51,7 @@ static Text *scalars(const char *s) {
 }
 static void check(Text *input,Text *expected,size_t row,unsigned column) {
     assert(owners(input)==1);
-    JetString a,b; jet_text_nfc_into(&a,input); jet_text_normalize_nfc_into(&b,input);
+    JetString in=jet_string_of_handle(input),a,b; jet_text_nfc_into(&a,&in); jet_text_normalize_nfc_into(&b,&in);
     if(!equal(&a,expected) || !equal(&b,expected)) {
         fprintf(stderr,"NFC mismatch row %zu column %u\n",row,column); abort();
     }

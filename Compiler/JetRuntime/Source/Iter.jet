@@ -419,11 +419,11 @@ iter_list_release: fn(source: I64, meta: I64) {
         jet_rt_free(context, I64{16}, I64{8})
     }
     if (kind == I64{19}) {
-        jet_rt_string_drop(trap_word(context))
-        jet_rt_string_drop(trap_word(wrapping(context + I64{8})))
-        jet_rt_string_drop(trap_word(wrapping(context + I64{24})))
-        jet_rt_string_drop(trap_word(wrapping(context + I64{32})))
-        jet_rt_free(context, I64{56}, I64{8})
+        jet_rt_string_drop(context)
+        jet_rt_string_drop(wrapping(context + I64{24}))
+        jet_rt_string_drop(wrapping(context + I64{56}))
+        jet_rt_string_drop(wrapping(context + I64{80}))
+        jet_rt_free(context, I64{120}, I64{8})
     }
     // A hooked kind's state is released here, where its kernel ran before,
     // under Shield (a generator's producer is canceled and joined).
@@ -1103,14 +1103,16 @@ iter_pull_zip: fn(node: I64, output: I64) -> Bool {
 
 #Export(c) jet_rt_native_iter_zip_strict: fn(a: I64, b: I64, env: I64, invoke: I64, release: I64, meta: I64, policy: I64, file: I64, line: I64, function: I64, source_line: I64, col: I64, caret: I64) -> I64 {
     node: iter_zip(I64{19}, a, b, env, invoke, release, meta)
-    context: jet_rt_alloc(I64{56}, I64{8})
-    trap_store(context, rt_text_clone(policy))
-    trap_store(wrapping(context + I64{8}), rt_text_clone(file))
-    trap_store(wrapping(context + I64{16}), line)
-    trap_store(wrapping(context + I64{24}), rt_text_clone(function))
-    trap_store(wrapping(context + I64{32}), rt_text_clone(source_line))
-    trap_store(wrapping(context + I64{40}), col)
-    trap_store(wrapping(context + I64{48}), caret)
+    // The stop context: policy at 0, file at 24, function at 56 and the
+    // source line at 80 are String values; line, column and caret are words.
+    context: jet_rt_alloc(I64{120}, I64{8})
+    jet_rt_string_clone_into(context, policy)
+    jet_rt_string_clone_into(wrapping(context + I64{24}), file)
+    trap_store(wrapping(context + I64{48}), line)
+    jet_rt_string_clone_into(wrapping(context + I64{56}), function)
+    jet_rt_string_clone_into(wrapping(context + I64{80}), source_line)
+    trap_store(wrapping(context + I64{104}), col)
+    trap_store(wrapping(context + I64{112}), caret)
     trap_store(wrapping(node + I64{152}), context)
     node
 }
@@ -1361,18 +1363,18 @@ iter_zip_stop: fn(context: I64) {
     // The report's message, less its stop code, for served code.
     reason: jet_rt_string_builder_new()
     jet_rt_string_builder_push(reason, rt_static_text("Zip inputs have different lengths under `"))
-    jet_rt_string_builder_push(reason, trap_word(context))
+    jet_rt_string_builder_push(reason, context)
     rt_text_push_word(reason, I64{96}, I64{1})
     trap_stop(I64{1}, rt_text_data(reason), rt_text_len(reason), I64{0}, I64{0})
     jet_rt_string_drop(reason)
     trap_root_prepare()
     trap_msg_header_zip()
-    trap_write_handle(trap_word(context))
+    trap_write_handle(context)
     trap_msg_zip_end()
-    file: trap_word(wrapping(context + I64{8}))
-    function: trap_word(wrapping(context + I64{24}))
-    source: trap_word(wrapping(context + I64{32}))
-    trap_context(trap_word(file), trap_word(wrapping(file + I64{8})), trap_word(wrapping(context + I64{16})) & I64{4294967295}, trap_word(function), trap_word(wrapping(function + I64{8})), trap_word(source), trap_word(wrapping(source + I64{8})), trap_word(wrapping(context + I64{40})) & I64{4294967295}, trap_word(wrapping(context + I64{48})) & I64{4294967295})
+    file: wrapping(context + I64{24})
+    function: wrapping(context + I64{56})
+    source: wrapping(context + I64{80})
+    trap_context(rt_text_data(file), rt_text_len(file), trap_word(wrapping(context + I64{48})) & I64{4294967295}, rt_text_data(function), rt_text_len(function), rt_text_data(source), rt_text_len(source), trap_word(wrapping(context + I64{104})) & I64{4294967295}, trap_word(wrapping(context + I64{112})) & I64{4294967295})
     trap_footer_e0128()
     trap_exit(EXIT_RUNTIME_PANIC)
 }

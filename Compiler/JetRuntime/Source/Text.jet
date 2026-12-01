@@ -2257,14 +2257,14 @@ rt_text_slice_range: fn(value: I64, start: I64, end: I64, exclusive: U8, file: I
     I64{1}
 }
 
-// Split state: owned text, owned separator, then the split cursor
-// (text_split_bounds). Empty separators yield leading/trailing empty
-// strings and one piece per Unicode scalar, exactly.
+// Split state: the text value at 0, the separator value at 24, then the
+// split cursor (text_split_bounds) at 48. Empty separators yield
+// leading/trailing empty strings and one piece per Unicode scalar, exactly.
 text_iter_state: fn(text: I64, separator: I64) -> I64 {
-    state: jet_rt_alloc(I64{24}, I64{8})
-    rt_text_store(state, rt_text_clone(text))
-    rt_text_store(wrapping(state + I64{8}), rt_text_clone(separator))
-    rt_text_store(wrapping(state + I64{16}), I64{0})
+    state: jet_rt_alloc(I64{56}, I64{8})
+    jet_rt_string_clone_into(state, text)
+    jet_rt_string_clone_into(wrapping(state + I64{24}), separator)
+    rt_text_store(wrapping(state + I64{48}), I64{0})
     state
 }
 
@@ -2317,11 +2317,10 @@ text_split_bounds: fn(text: I64, sep: I64, cursor: I64) -> RtTextBounds {
 // returns false once the text is exhausted. The iterator's items are these
 // Strings, so output is a String value slot (iter_pull_kernel kind 25).
 text_iter_pull: fn(state: I64, output: I64) -> Bool {
-    cursor: wrapping(state + I64{16})
+    cursor: wrapping(state + I64{48})
     if (rt_text_word(cursor) < I64{0}) { return false }
-    text: rt_text_word(state)
-    bounds: text_split_bounds(text, rt_text_word(wrapping(state + I64{8})), cursor)
-    rt_text_slice_into(output, text, bounds.start, bounds.end)
+    bounds: text_split_bounds(state, wrapping(state + I64{24}), cursor)
+    rt_text_slice_into(output, state, bounds.start, bounds.end)
     true
 }
 
@@ -2369,9 +2368,9 @@ rt_text_line_end: fn(text: I64, cell: I64) -> I64 {
 }
 
 text_iter_drop: fn(state: I64) {
-    jet_rt_string_drop(rt_text_word(state))
-    jet_rt_string_drop(rt_text_word(wrapping(state + I64{8})))
-    jet_rt_free(state, I64{24}, I64{8})
+    jet_rt_string_drop(state)
+    jet_rt_string_drop(wrapping(state + I64{24}))
+    jet_rt_free(state, I64{56}, I64{8})
 }
 
 #Export(c) jet_rt_native_iter_string_split: fn(text: I64, separator: I64, meta: I64) -> I64 {
