@@ -10,12 +10,12 @@
 
 #Export(c) jet_rt_codec_encode_string: fn(value: I64) -> I64 { jet_rt_record_new_dyn_text(value) }
 
-// A moved-in String as a Text tree: the tree owns it, with no copy.
-#Export(c) jet_raw_typed_text: fn(value: I64) -> I64 { dyn_new(DYN_TEXT, value) }
+// A moved-in text handle as a Text tree: the tree takes it (rt_text_settle).
+#Export(c) jet_raw_typed_text: fn(value: I64) -> I64 { dyn_settle_text(DYN_TEXT, value) }
 
 #Export(c) jet_rt_codec_encode_char: fn(value: I64) -> I64 {
     // The existing scalar adapter replaces an invalid Unicode scalar with U+FFFD.
-    dyn_new(DYN_TEXT, rt_char_to_string(value))
+    dyn_settle_text(DYN_TEXT, rt_char_to_string(value))
 }
 
 codec_encode_word: fn(value: I64) -> I64 { dyn_new(DYN_INT, jet_int_owned_from_i64(value)) }
@@ -240,7 +240,7 @@ codec_trimmed_is: fn(text: I64, literal: I64) -> Bool {
 // Owned.
 codec_found: fn(prefix: I64, tree: I64, lexeme: Bool) -> I64 {
     kind: dyn_word(wrapping(tree + DYN_TAG))
-    payload: dyn_word(wrapping(tree + DYN_PAYLOAD))
+    payload: dyn_value(tree)
     target: jet_rt_string_builder_new()
     jet_rt_string_builder_push(target, prefix)
     if (kind == DYN_TEXT) {
@@ -453,7 +453,7 @@ codec_float_whole: fn(bits: I64) -> CodecWhole {
 // is the exact Int.
 codec_decode_integer: fn(tree: I64, kind: I64, range: I64, ok: I64, failure: I64, err_len: I64) -> I64 {
     kind_tag: dyn_word(wrapping(tree + DYN_TAG))
-    payload: dyn_word(wrapping(tree + DYN_PAYLOAD))
+    payload: dyn_value(tree)
     ^value: I64{0}
     if (kind_tag == DYN_INT) {
         if (kind >= I64{0} && !codec_i128(payload)) {
@@ -551,7 +551,7 @@ codec_finite: fn(bits: I64) -> Bool { ((bits >> I64{52}) & I64{2047}) != I64{204
 // whitespace, so jet_float_parse's trim changes nothing here.
 #Export(c) jet_rt_codec_decode_float: fn(tree: I64, ok: I64, failure: I64, err_len: I64) -> I64 {
     kind_tag: dyn_word(wrapping(tree + DYN_TAG))
-    payload: dyn_word(wrapping(tree + DYN_PAYLOAD))
+    payload: dyn_value(tree)
     if (kind_tag == DYN_FLOAT) {
         dyn_store(ok, payload)
         return I64{1}
@@ -591,7 +591,7 @@ codec_finite: fn(bits: I64) -> Bool { ((bits >> I64{52}) & I64{2047}) != I64{204
 // A text cell is exactly `true` or `false` once trimmed.
 #Export(c) jet_rt_codec_decode_bool: fn(tree: I64, ok: I64, failure: I64, err_len: I64) -> I64 {
     kind_tag: dyn_word(wrapping(tree + DYN_TAG))
-    payload: dyn_word(wrapping(tree + DYN_PAYLOAD))
+    payload: dyn_value(tree)
     if (kind_tag == DYN_BOOL) {
         rt_text_put(ok, if (payload != I64{0}) { I64{1} } else { I64{0} })
         return I64{1}
@@ -618,7 +618,7 @@ codec_finite: fn(bits: I64) -> Bool { ((bits >> I64{52}) & I64{2047}) != I64{204
         }
         return codec_fail(codec_found(rt_static_text("expected Text, found "), tree, true), failure, err_len)
     }
-    jet_rt_string_clone_into(ok, dyn_word(wrapping(tree + DYN_PAYLOAD)))
+    jet_rt_string_clone_into(ok, wrapping(tree + DYN_PAYLOAD))
     I64{1}
 }
 
@@ -627,7 +627,7 @@ codec_finite: fn(bits: I64) -> Bool { ((bits >> I64{52}) & I64{2047}) != I64{204
     if (dyn_word(wrapping(tree + DYN_TAG)) != DYN_TEXT) {
         return codec_fail(codec_found(rt_static_text("expected Text, found "), tree, true), failure, err_len)
     }
-    text: dyn_word(wrapping(tree + DYN_PAYLOAD))
+    text: wrapping(tree + DYN_PAYLOAD)
     data_value: rt_text_data(text)
     length: rt_text_len(text)
     if (length > I64{0} && rt_text_width(data_value) == length) {

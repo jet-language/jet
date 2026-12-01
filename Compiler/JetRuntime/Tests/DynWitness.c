@@ -13,12 +13,12 @@
 #endif
 _Static_assert(DYN_U8_STRIDE == 1 || DYN_U8_STRIDE == 8, "native U8 epoch");
 typedef struct { unsigned char *data; int64_t length, capacity; } Text;
-typedef struct { int64_t tag; uintptr_t payload; } Tree;
+typedef struct { int64_t tag; union { uintptr_t payload; JetString text; }; } Tree;
 typedef struct { int64_t length, capacity; void *data; } Sequence;
-typedef struct { Text *key; Tree *value; } Entry;
-_Static_assert(sizeof(Tree) == 16 && offsetof(Tree, payload) == 8, "DataABI Tree");
+typedef struct { JetString key; Tree *value; } Entry;
+_Static_assert(sizeof(Tree) == 32 && offsetof(Tree, payload) == 8 && offsetof(Tree, text) == 8, "DataABI Tree");
 _Static_assert(sizeof(Sequence) == 24 && offsetof(Sequence, data) == 16, "native List");
-_Static_assert(sizeof(Entry) == 16 && offsetof(Entry, value) == 8, "DataABI Entry");
+_Static_assert(sizeof(Entry) == 32 && offsetof(Entry, value) == 24, "DataABI Entry");
 extern void jet_rt_host_arguments(int64_t, char **, char **);
 extern void jet_rt_alloc_init(void);
 extern void *jet_rt_alloc(int64_t, int64_t);
@@ -89,18 +89,17 @@ static void watch(void *pointer, int64_t size, int64_t align) {
 }
 // Heap text is [count][data,len,cap,cache,hi,lo][buffer]; the owner count is the word before.
 static int64_t owners(Text *text) { return *(int64_t *)((char *)text - 8) & INT64_C(0x3fffffffffffffff); }
-static void watch_text(Text *text) { jet_text_watch_blocks(text, watch); }
 static void watch_tree(Tree *tree) {
-    watch(tree, 16, 8);
-    if (tree->tag == 4 || tree->tag == 5) watch_text((Text *)tree->payload);
+    watch(tree, 32, 8);
+    if (tree->tag == 4 || tree->tag == 5) jet_string_watch_blocks(&tree->text, watch);
     if (tree->tag == 7) watch((void *)tree->payload, 32, 8);
     if (tree->tag == 6 || tree->tag >= 8) {
         Sequence *sequence = (Sequence *)tree->payload;
-        int64_t stride = tree->tag == 9 ? 16 : tree->tag == 6 ? DYN_U8_STRIDE : 8;
+        int64_t stride = tree->tag == 9 ? 32 : tree->tag == 6 ? DYN_U8_STRIDE : 8;
         watch(sequence, 24, 8);
         if (sequence->capacity) watch(sequence->data, sequence->capacity * stride, 8);
         for (int64_t i = 0; tree->tag != 6 && i < sequence->length; ++i) {
-            if (tree->tag == 9) { Entry *e = sequence->data; watch_text(e[i].key); watch_tree(e[i].value); }
+            if (tree->tag == 9) { Entry *e = sequence->data; jet_string_watch_blocks(&e[i].key, watch); watch_tree(e[i].value); }
             else { Tree **children = sequence->data; watch_tree(children[i]); }
         }
     }
@@ -164,17 +163,26 @@ static void scalar_cases(void) {
 static void text_cases(void) {
     Text *input = text("\"\\\b\t\n\f\r\001\037 snow \xc3\xa9");
     Tree *a = jet_rt_record_new_dyn_text(input), *b = jet_rt_handle_clone_dyn(a);
-    // Trees are reallocated; the text payload is shared by owner count.
-    assert(a != b && a->payload == (uintptr_t)input && b->payload == a->payload && owners(input) == 3);
+    // Trees are reallocated; a short text is held inline in each tree, so the
+    // caller's handle keeps its sole owner.
+    assert(a != b && jet_string_is_inline(&a->text) && jet_string_is_inline(&b->text) && owners(input) == 1);
     jet_rt_string_drop(input);
     expect(jet_rt_handle_show_dyn(a), "\"\\\b\t\n\f\r\001\037 snow \xc3\xa9");
-    Text *got = jet_rt_record_get_dyn_text(b); assert((uintptr_t)got == b->payload && owners(got) == 3);
-    jet_rt_string_drop(got); assert(owners(input) == 2);
+    expect_text(jet_rt_record_get_dyn_text(b), "\"\\\b\t\n\f\r\001\037 snow \xc3\xa9");
     Text *changed = text("x\\\b\t\n\f\r\001\037 snow \xc3\xa9");
     Tree *c = jet_rt_record_new_dyn_text(changed), *d = jet_rt_handle_clone_dyn(c);
     jet_rt_string_drop(changed);
     assert(jet_rt_handle_eq_dyn(a,b) && !jet_rt_handle_eq_dyn(a,c) && jet_rt_handle_eq_dyn(c,d));
     drop_pair(a,b); drop_pair(c,d);
+    // A long text's buffer is shared by owner count: both trees' values name
+    // the caller's handle as their owner, and a getter's handle is released.
+    Text *wide = text("0123456789abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ");
+    a = jet_rt_record_new_dyn_text(wide); b = jet_rt_handle_clone_dyn(a);
+    assert(jet_string_owner(&a->text) == (uintptr_t)wide && jet_string_owner(&b->text) == (uintptr_t)wide && owners(wide) == 3);
+    jet_rt_string_drop(wide); assert(owners(wide) == 2);
+    expect_text(jet_rt_record_get_dyn_text(b), "0123456789abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ");
+    assert(owners(wide) == 2 && jet_rt_handle_eq_dyn(a,b));
+    drop_pair(a,b);
     input = text("1.2300e+09"); a = jet_rt_record_new_dyn_number(input); b = jet_rt_record_new_dyn_text(input);
     jet_rt_string_drop(input);
     expect_text(jet_rt_record_get_dyn_number(a), "1.2300e+09");
@@ -194,10 +202,11 @@ static void sequence_cases(void) {
     assert(jet_rt_handle_eq_dyn(a,b)); expect(jet_rt_handle_show_dyn(a), "{\"z\":1,\"a\":2}");
     Sequence *seq = jet_rt_record_get_dyn_object(b); assert(jet_rt_record_seq_entries_rec_dyn_len(seq) == 2);
     Text *key = NULL; Tree *child = jet_rt_record_seq_entries_rec_dyn_get(seq,0,&key);
-    assert(child == ((Entry *)seq->data)[0].value && key == ((Entry *)seq->data)[0].key);
-    // The clone's entry, the source's entry and the getter's owner share one key.
-    assert(((Entry *)((Sequence *)a->payload)->data)[0].key == key && owners(key) == 3);
-    expect_text(key,"z"); assert(owners(((Entry *)seq->data)[0].key) == 2);
+    assert(child == ((Entry *)seq->data)[0].value);
+    // A short key is held inline in each entry, the clone's and the source's;
+    // the getter's key is a handle of the caller's own.
+    assert(jet_string_is_inline(&((Entry *)seq->data)[0].key) && jet_string_is_inline(&((Entry *)((Sequence *)a->payload)->data)[0].key));
+    expect_text(key,"z");
     assert(jet_rt_handle_eq_dyn(a,b)); drop_pair(a,b);
     a = object("x", "x"); b = object("x", "y");
     expect(jet_rt_handle_show_dyn(a), "{\"x\":1,\"x\":2}"); assert(!jet_rt_handle_eq_dyn(a,b)); drop_pair(a,b);
@@ -235,7 +244,7 @@ int main(int argc, char **argv, char **envp) {
         assert(!"std Vec capacity overflow must stop");
     }
     if (argc > 1 && (strcmp(argv[1], "entries-capacity-negative") == 0 || strcmp(argv[1], "entries-capacity-overflow") == 0)) {
-        int64_t capacity = strcmp(argv[1], "entries-capacity-negative") == 0 ? -1 : INT64_MAX / 16 + 1;
+        int64_t capacity = strcmp(argv[1], "entries-capacity-negative") == 0 ? -1 : INT64_MAX / 32 + 1;
         (void)jet_rt_record_seq_entries_rec_dyn_new(capacity);
         assert(!"std Vec capacity overflow must stop");
     }

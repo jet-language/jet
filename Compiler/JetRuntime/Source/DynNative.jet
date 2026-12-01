@@ -17,10 +17,22 @@ compiler_dyn_text_values: fn(schema: I64) -> Bool {
     dyn_word(wrapping(compiler_dyn_row(schema, DYN_TEXT) + I64{24})) == I64{24}
 }
 
-// A fresh handle of the native text at `address`.
-compiler_dyn_text_read: fn(schema: I64, address: I64) -> I64 {
-    if compiler_dyn_text_values(schema) { return rt_text_clone(address) }
-    rt_text_clone(dyn_word(address))
+// The native text at `address` cloned into the String value at `out`.
+compiler_dyn_text_into: fn(schema: I64, out: I64, address: I64) {
+    if compiler_dyn_text_values(schema) {
+        jet_rt_string_clone_into(out, address)
+        return
+    }
+    jet_rt_string_clone_into(out, dyn_word(address))
+}
+
+// A clone of the String `text` stored as the native text at `address`.
+compiler_dyn_text_copy: fn(schema: I64, address: I64, text: I64) {
+    if compiler_dyn_text_values(schema) {
+        jet_rt_string_clone_into(address, text)
+        return
+    }
+    dyn_store(address, rt_text_clone(text))
 }
 
 // The owned handle `text` stored as the native text at `address`.
@@ -198,7 +210,7 @@ compiler_dyn_sequence_from_native: fn(schema: I64, row: I64, native: I64, kind: 
         if (kind == DYN_BYTE_LIST) { host_u8_put(data_value, at, rt_text_byte(slot)) } else if (kind == DYN_OBJECT) {
             key: wrapping(slot + dyn_word(wrapping(row + I64{40})))
             child: dyn_word(wrapping(slot + dyn_word(wrapping(row + I64{48}))))
-            dyn_store(wrapping(target + DYN_ENTRY_KEY), compiler_dyn_text_read(schema, key))
+            compiler_dyn_text_into(schema, wrapping(target + DYN_ENTRY_KEY), key)
             dyn_store(wrapping(target + DYN_ENTRY_VALUE), jet_rt_dyn_from_native(schema, child))
         } else { dyn_store(target, jet_rt_dyn_from_native(schema, dyn_word(slot))) }
         at += I64{1}
@@ -233,7 +245,9 @@ compiler_dyn_sequence_from_native: fn(schema: I64, row: I64, native: I64, kind: 
     }
     if (kind == DYN_INT) { return dyn_new(kind, jet_rt_int_clone(dyn_word(address))) }
     if (kind == DYN_FLOAT) { return dyn_new(kind, dyn_word(address)) }
-    dyn_new(kind, compiler_dyn_text_read(schema, address))
+    tree: dyn_new(kind, I64{0})
+    compiler_dyn_text_into(schema, wrapping(tree + DYN_PAYLOAD), address)
+    tree
 }
 
 compiler_dyn_sequence_to_native: fn(schema: I64, row: I64, sequence: I64, kind: I64) -> I64 {
@@ -248,9 +262,9 @@ compiler_dyn_sequence_to_native: fn(schema: I64, row: I64, sequence: I64, kind: 
         slot: wrapping(source + at * source_stride)
         target: wrapping(data_value + at * stride)
         if (kind == DYN_BYTE_LIST) { rt_text_put(target, host_u8_get(source, at)) } else if (kind == DYN_OBJECT) {
-            key: dyn_word(wrapping(slot + DYN_ENTRY_KEY))
+            key: wrapping(slot + DYN_ENTRY_KEY)
             child: dyn_word(wrapping(slot + DYN_ENTRY_VALUE))
-            compiler_dyn_text_write(schema, wrapping(target + dyn_word(wrapping(row + I64{40}))), rt_text_clone(key))
+            compiler_dyn_text_copy(schema, wrapping(target + dyn_word(wrapping(row + I64{40}))), key)
             dyn_store(wrapping(target + dyn_word(wrapping(row + I64{48}))), jet_rt_dyn_to_native(schema, child))
         } else { dyn_store(target, jet_rt_dyn_to_native(schema, dyn_word(slot))) }
         at += I64{1}
@@ -280,11 +294,11 @@ compiler_dyn_sequence_to_native: fn(schema: I64, row: I64, sequence: I64, kind: 
         dyn_store(address, wrapper)
         address = wrapper
     }
-    payload: dyn_word(wrapping(tree + DYN_PAYLOAD))
+    payload: dyn_value(tree)
     if (kind == DYN_BOOL) { rt_text_put(address, payload) } else if (kind == DYN_INT) {
         dyn_store(address, jet_rt_int_clone(payload))
     } else if (kind == DYN_FLOAT) { dyn_store(address, payload) } else if (kind == DYN_NUMBER || kind == DYN_TEXT) {
-        compiler_dyn_text_write(schema, address, rt_text_clone(payload))
+        compiler_dyn_text_copy(schema, address, payload)
     } else if (kind == DYN_DATETIME) {
         if !compiler_dyn_datetime_bridged(schema) {
             if (dyn_word(wrapping(row + I64{16})) != I64{0}) {
