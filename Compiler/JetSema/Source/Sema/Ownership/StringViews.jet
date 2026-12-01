@@ -1,6 +1,6 @@
 // This rule stage S5 string views. `x: s.trim()`,
 // `x: s.after(sep)` and `x: s.before(sep)` on a local or parameter
-// `String` bind a zero-copy `^str` window into `s`. `String` stays one type,
+// `String` bind a zero-copy window into `s`. `String` stays one type,
 // so the view-ness lives on the binding (SemaScopeBinding.string_view) and on
 // its read view fact over `s`; the let lowers through TLetTy.StrView and the
 // borrowed TrimView/AfterView/BeforeView operations. An owning destination
@@ -24,6 +24,7 @@ use jet_foundation.[
     diagnostic_with_edit_grade,
     type_identity_equal,
     type_name,
+    type_string_view,
     ModuleID,
 ]
 
@@ -107,10 +108,11 @@ sema_string_view_is_slice_call: fn(init: Expr) -> Bool {
 }
 
 // The borrowed sibling of the owned String operation, typed with the internal
-// string-view type (never spelled in source) so the place keeps the `^str`
-// shape. A `slice` keeps its operation: only its type becomes the view.
+// string-view type (type_string_view, which no source spells) so the place
+// keeps its borrowed text shape. A `slice` keeps its operation: only its type
+// becomes the view.
 sema_string_view_lower_init: fn(init: TExpr) -> TExpr? {
-    view_type: Type.Apply{name: "View", args: [Type]{Type.Named{name: "str"}}}
+    view_type: type_string_view()
     if init.kind == {
         .BuiltinMethod(receiver, operation, args) -> {
             view_operation: if operation == {
@@ -148,8 +150,8 @@ sema_string_view_binding: fn(scopes: SemaScopeTable, name: String) -> Bool {
 }
 
 // `.trim()`/`.trim_start()`/`.trim_end()`/`.after()`/`.before()` take the view
-// as the `^str` it is, and a scalar read (sema_string_view_read_method) reads
-// it in place.
+// as the borrowed text it is, and a scalar read (sema_string_view_read_method)
+// reads it in place.
 sema_string_view_exempt_receiver: fn(receiver: Expr, method: String, argument_count: Int, scopes: SemaScopeTable) -> Bool {
     if method != "trim" && method != "trim_start" && method != "trim_end" && method != "after" && method != "before" && !sema_string_view_read_method(method, argument_count) {
         return false

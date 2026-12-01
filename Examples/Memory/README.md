@@ -80,7 +80,7 @@ Specialized state holders kept outside everyday first fixes (prefer a plain valu
 - [PlaceWindows](Views/PlaceWindows.jet) — A particle/grid update using bare reads, `^` edits, and `.copy()` copies.
 - [ProjectedWriteWindows](Views/ProjectedWriteWindows.jet) — `^place` is the exclusive write window for any place, a name followed by field or index projections.
 - [ReturnedViews](Views/ReturnedViews.jet) — Named View boundaries carry inferred owner provenance; `.copy()` materializes a view at an output boundary that requires Display.
-- [StringView](Views/StringView.jet) — Views: `.trim()`/`.after(sep)`/`.before(sep)` bound to a local return a zero-copy view — a genuine `^str` borrow into the receiver's own buffer, not a fresh…
+- [StringView](Views/StringView.jet) — Views: `.trim()`/`.after(sep)`/`.before(sep)` bound to a local return a zero-copy view — a genuine borrow into the receiver's own buffer, not a fresh…
 - [ViewFromParam](Views/ViewFromParam.jet)
 - [ViewMoveCopy](Views/ViewMoveCopy.jet) — The compiler chooses when a name is unmarked, and a mark gives exact control.
 - [ViewReturnLifetimes](Views/ViewReturnLifetimes.jet) — A returned view borrows the owners sema proved for it, and every tier keeps that relation.
