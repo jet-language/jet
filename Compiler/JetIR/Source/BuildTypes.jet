@@ -1086,20 +1086,16 @@ ir_host_field: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, base: Int
     value
 }
 
-// A field of a Jet-owned process carrier behind its handle: ProcessReceipt
-// and ProcessPlan hold one word per field at fixed offsets, the Test snapshot
-// (JetTestSuite) its exact-Int iteration and result, and the game scene and
-// frame (JetRuntime Game.jet) their leading field words. A List field's word
-// points at its header, so it reads like a boxed member. None for any other
-// handle or field. A process carrier's `input_digest` and `policy_digest`
-// words hold the digests' material texts, so those reads go through the
-// handle's field export (ir_handle_field), which hashes on first read.
-ir_process_member: fn(m: ^IRModule, p: IRProgram, ty: Type, name: String) -> IRMember? {
+// A field of a Jet-owned carrier behind its handle that the IR reads in
+// place: the Test snapshot (JetTestSuite) its exact-Int iteration and result,
+// and the game scene and frame (JetRuntime Game.jet) their leading field
+// words. A List field's word points at its header, so it reads like a boxed
+// member. None for any other handle or field; a process receipt's or plan's
+// fields are read through their field exports (ir_handle_field).
+ir_native_carrier_member: fn(m: ^IRModule, p: IRProgram, ty: Type, name: String) -> IRMember? {
     nominal: ir_nominal_name(ir_untag(ty)) ?? return None
     handle: ir_handle_runtime(p, nominal) ?? return None
     fields: if handle.runtime == {
-        "ProcessReceipt" -> [String]{"code", "output", "errors", "success", "signal", "timed_out", "executable_identity", "argv", "input_digest", "policy_digest", "backend", "authority", "descendants", "limits", "outputs", "redacted", "pid", "limit_hit", "peak_memory_bytes", "user_cpu_ns", "system_cpu_ns"}
-        "ProcessPlan" -> [String]{"executable_identity", "argv", "input_digest", "policy_digest", "backend", "authority", "descendants", "limits", "outputs"}
         "JetTestSuite" -> [String]{"iteration", "result"}
         "JetGameScene" -> [String]{"assets", "input"}
         "JetGameFrame" -> [String]{"index", "input"}
@@ -1107,7 +1103,6 @@ ir_process_member: fn(m: ^IRModule, p: IRProgram, ty: Type, name: String) -> IRM
             return None
         }
     }
-    if name == "input_digest" || name == "policy_digest" { return None }
     declared: ir_declared_field_type(m, p, ty, name) ?? return None
     row: ir_value_type(^m, p, declared) ?? return None
     kind: m.types[row].kind
@@ -1132,8 +1127,9 @@ ir_process_member: fn(m: ^IRModule, p: IRProgram, ty: Type, name: String) -> IRM
 // Field `name` a runtime handle lends (RuntimeRoutes.jet IR_HANDLE_FIELDS),
 // read through the runtime's field export: a Float or Bool through the
 // address it returns, a String or converted carrier through the header it
-// writes into a frame slot, a nested handle as the word it returns, an
-// optional handle as a selector with a retained payload it writes, a derived
+// writes into a frame slot, a nested handle, an exact Int ("Handle.JetInt")
+// or an inline Option word ("Word") as the word it returns, an optional
+// handle or tag as a selector with a retained payload it writes, a derived
 // "Text.Owned" String as the fresh value it writes into a frame cell. A
 // "List.Text" List of String is a lent header like any other carrier. The
 // handle keeps a lent field, so the read is copied out before a fresh `base`
@@ -1152,6 +1148,7 @@ ir_handle_field: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, base: I
         "Float" -> kind == .Float
         "Flag" -> kind == .Bool
         "List.Byte" -> kind == .Aggregate && lent.header_bytes > 0
+        "Word" -> ir_option_inline(m, row)
         else -> lent.kind.starts_with("Handle.") || ((lent.kind.starts_with("Option.Handle.") || lent.kind.starts_with("Option.Tag.")) && ir_untag(field_ty) == .Option(_))
     }
     if !matches { return -2 }
