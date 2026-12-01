@@ -145,15 +145,15 @@ count: fn(flag: String, value: String?) -> Int {
 }
 
 // `spec` run with a 30-minute limit, timed.
-run_step: fn(spec: ProcessSpec) -> Step {
+run_step: fn(spec: ^^ProcessSpec) -> Step {
     started: time.instant()
-    done: spec.timeout(1800s).run() ?? return Step{code: None, output: "", errors: "{err}", wall_ns: started.elapsed().ns}
+    done: spec.timeout(1800s).run() !! return Step{code: None, output: "", errors: "{err}", wall_ns: started.elapsed().ns}
     Step{code: if done.timed_out || done.signal != None { None } else { Val(done.code) }, output: done.output, errors: done.errors, wall_ns: started.elapsed().ns}
 }
 
 // The step `spec` runs, which must exit 0; `what` and `argv` name it in the
 // failure, with the last three lines of its stderr.
-checked: fn(what: String, argv: [String], spec: ProcessSpec) -> Step Err! {
+checked: fn(what: String, argv: [String], spec: ^^ProcessSpec) -> Step Err! {
     done: run_step(spec)
     if done.code == Val(0) { return Ok(done) }
     ended: if done.code == .Val(code) { "exited {code}" } else { "did not exit" }
@@ -162,7 +162,7 @@ checked: fn(what: String, argv: [String], spec: ProcessSpec) -> Step Err! {
     Err("{what}: `{argv.join(" ")}` {ended}: {tail.join(" | ")}")
 }
 
-must: fn(what: String, argv: [String]) -> Step Err! { checked(what, argv, process.cmd(argv)) }
+must: fn(what: String, argv: [String]) -> Step Err! { checked(what, argv, process.cmd(argv))! }
 
 // The last line `step` printed, trimmed.
 last_line: fn(step: Step) -> String { step.output.trim().split("\n").to_list().last() ?? "" }
@@ -187,7 +187,7 @@ summary: fn(values: [Int]) -> Summary? {
 
 // Removes `path` and everything under it, when it exists.
 remove_if_exists: fn(path: String) Err! {
-    if files.exists(path) { files.remove_all(path) }
+    if files.exists(path) { files.remove_all(path)! }
 }
 
 verdict_of: fn(target: Dyn, ratio: Float) -> String {
@@ -223,27 +223,27 @@ Workspace: struct {
     }
 
     must_jet: fn(self, what: String, argv: [String]) -> Step Err! {
-        checked(what, argv, process.cmd(argv).cwd(self.jet_dir))
+        checked(what, argv, process.cmd(argv).cwd(self.jet_dir))!
     }
 
     // A fresh project and caches, the private Nix store seeded with the
     // pinned nixpkgs source (flake evaluation needs it; it is a toolchain
     // input), then one validated build by each peer.
     set_up: fn(^self) Err! {
-        remove_if_exists(self.work_dir)
-        write_project(self.project, self.repo)
-        lock: json.parse(files.read(files.join(self.nix_dir, "flake.lock")))
+        remove_if_exists(self.work_dir)!
+        write_project(self.project, self.repo)!
+        lock: json.parse(files.read(files.join(self.nix_dir, "flake.lock"))!)!
         locked: "nodes/nixpkgs/locked"
         pinned: "github:{text_or_empty(lock, "{locked}/owner")}/{text_or_empty(lock, "{locked}/repo")}/{text_or_empty(lock, "{locked}/rev")}"
-        nixpkgs: must("resolve the pinned nixpkgs", ["nix", "eval", "--raw", "--expr", "(builtins.getFlake \"{pinned}\").outPath"]).output.trim()
-        must("seed the private Nix store", ["nix", "copy", "--to", self.nix_store, nixpkgs])
-        self.must_jet("first jet build", [self.jet, "build"])
-        self.validate_jet()
-        self.validate_nix(must("first nix build", self.expand(["nix", "build", "--no-link", "--print-out-paths", "--option", "substitute", "false", "{{flake}}"])), "")
+        nixpkgs: must("resolve the pinned nixpkgs", ["nix", "eval", "--raw", "--expr", "(builtins.getFlake \"{pinned}\").outPath"])!.output.trim()
+        must("seed the private Nix store", ["nix", "copy", "--to", self.nix_store, nixpkgs])!
+        self.must_jet("first jet build", [self.jet, "build"])!
+        self.validate_jet()!
+        self.validate_nix(must("first nix build", self.expand(["nix", "build", "--no-link", "--print-out-paths", "--option", "substitute", "false", "{{flake}}"]))!, "")!
     }
 
     validate_jet: fn(self) Err! {
-        output: must("run the jet artifact", [files.join(self.jet_dir, ".jet/build/medium")]).output
+        output: must("run the jet artifact", [files.join(self.jet_dir, ".jet/build/medium")])!.output
         if output != self.expected {
             return Err("the jet artifact printed {json.stringify(Dyn.Text(output))}")
         }
@@ -256,7 +256,7 @@ Workspace: struct {
         if !out.starts_with("/nix/store/") {
             return Err("nix build printed no output path: {json.stringify(Dyn.Text(step.output.copy()))}")
         }
-        output: must("run the nix artifact", ["{prefix}{out}/bin/medium"]).output
+        output: must("run the nix artifact", ["{prefix}{out}/bin/medium"])!.output
         if output != self.expected {
             return Err("the nix artifact printed {json.stringify(Dyn.Text(output))}")
         }
@@ -268,10 +268,9 @@ Workspace: struct {
     edit: fn(^self, peer: String) Err! {
         self.edits += 1
         n: self.edits
-        if peer == "jet" {
-            files.append_all(files.join(self.project, "jet/units_4.jet"), "\nedit_probe_{n}: fn() -> Int {{\n    return {n}\n}}\n")
-        } else {
-            files.append_all(files.join(self.project, "nix/src/units_4.c"), "\nint64_t edit_probe_{n}(void) {{ return {n}; }}\n")
+        if {
+            peer == "jet" -> files.append_all(files.join(self.project, "jet/units_4.jet"), "\nedit_probe_{n}: fn() -> Int {{\n    return {n}\n}}\n")!
+            else -> files.append_all(files.join(self.project, "nix/src/units_4.c"), "\nint64_t edit_probe_{n}(void) {{ return {n}; }}\n")!
         }
     }
 
@@ -279,13 +278,13 @@ Workspace: struct {
     prepare: fn(^self, cell: String, peer: String) Err! {
         jet_cache: files.join(self.jet_dir, ".jet")
         if "{cell} {peer}" == {
-            "incremental jet" -> self.edit(peer)
-            "incremental nix" -> self.edit(peer)
-            "cold_cache jet" -> remove_if_exists(jet_cache)
-            "scratch jet" -> remove_if_exists(jet_cache)
+            "incremental jet" -> self.edit(peer)!
+            "incremental nix" -> self.edit(peer)!
+            "cold_cache jet" -> remove_if_exists(jet_cache)!
+            "scratch jet" -> remove_if_exists(jet_cache)!
             "cold_cache nix" -> {
                 // The substituter holds the current build; the private store does not.
-                must("populate the binary cache", ["nix", "copy", "--to", self.nix_cache, self.nix_out])
+                must("populate the binary cache", ["nix", "copy", "--to", self.nix_cache, self.nix_out])!
                 // An output the private store never held has nothing to delete.
                 deleted: run_step(process.cmd(["nix", "store", "delete", "--store", self.nix_store, self.nix_out]))
                 if files.exists("{self.nix_store_root}{self.nix_out}") {
@@ -300,27 +299,27 @@ Workspace: struct {
     measure: fn(^self, cell: Dyn, id: String, peer: String) -> Int Err! {
         argv: self.expand(texts_at(cell, peer))
         what: "{id} ({peer})"
-        done: if peer == "jet" { self.must_jet(what, argv) } else { checked(what, argv, process.cmd(argv).cwd(self.nix_dir)) }
+        done: if peer == "jet" { self.must_jet(what, argv)! } else { checked(what, argv, process.cmd(argv).cwd(self.nix_dir))! }
         // An eval cell builds nothing, so only Nix's printed derivation is checked.
         if {
             id == "eval" && peer == "nix" && !done.output.trim().ends_with(".drv") -> return Err("nix eval printed {json.stringify(Dyn.Text(done.output.copy()))}")
             id == "eval" -> {}
-            peer == "jet" -> self.validate_jet()
-            else -> self.validate_nix(done, if id == "cold_cache" { self.nix_store_root } else { "" })
+            peer == "jet" -> self.validate_jet()!
+            else -> self.validate_nix(done, if id == "cold_cache" { self.nix_store_root } else { "" })!
         }
         Ok(done.wall_ns)
     }
 
     // Every round over every cell, each peer in turn, the order alternating.
     rounds: fn(^self, cells: [Dyn], samples: Int, warmups: Int) Err! {
-        self.set_up()
+        self.set_up()!
         loop round in 0..<(warmups + samples) {
             order: if round % 2 == 0 { ["jet", "nix"] } else { ["nix", "jet"] }
             loop at in 0..<cells.len() {
                 id: self.rows[at].id.copy()
                 loop peer in order {
-                    self.prepare(id, peer)
-                    wall: self.measure(cells[at], id, peer)
+                    self.prepare(id, peer)!
+                    wall: self.measure(cells[at], id, peer)!
                     if round < warmups { skip }
                     if peer == "jet" { self.rows[at].jet.push(wall) } else {
                         self.rows[at].nix.push(wall)
@@ -332,7 +331,7 @@ Workspace: struct {
 }
 
 open_workspace: fn(work_dir: String, jet: String, repo: String, cells: [Dyn]) -> Workspace Err! {
-    root: files.absolute(work_dir)
+    root: files.absolute(work_dir)!
     project: files.join(root, "project")
     nix_dir: files.join(project, "nix")
     Ok(
@@ -342,8 +341,8 @@ open_workspace: fn(work_dir: String, jet: String, repo: String, cells: [Dyn]) ->
             nix_store: "local?root={root}/nix-root",
             nix_store_root: files.join(root, "nix-root"),
             nix_cache: "file://{root}/nix-cache",
-            jet: files.absolute(jet),
-            expected: files.read(files.join(repo, EXPECTED)),
+            jet: files.absolute(jet)!,
+            expected: files.read(files.join(repo, EXPECTED))!,
             work_dir: root,
             project: project,
             nix_dir: nix_dir,
@@ -367,7 +366,7 @@ measure_build_system: fn(axis: Dyn, options: Options, work_dir: String, repo: St
     found: machine()
     version: run_step(process.cmd([options.jet, "--version"])).output.trim()
     cells: items_at(axis, "cells")
-    ^space: open_workspace(work_dir, options.jet, repo, cells)
+    ^space: open_workspace(work_dir, options.jet, repo, cells)!
     ^failures: [String]{}
     if space.rounds(cells, samples, warmups) == .Err(error) { failures.push(error.message) }
     ^measured: [CellReceipt]{}
@@ -416,16 +415,16 @@ milliseconds: fn(found: Summary?) -> String {
 // `options` ask, and written to the file `options.receipt` names, if any.
 measure_from_manifest: fn(options: Options) -> Receipt Err! {
     // This program is Tools/Gauntlet/Harness/BuildSystem/run.jet.
-    repo: files.absolute(files.join(files.dirname(sys.executable()), "../../../.."))
-    manifest: json.parse(files.read(files.join(repo, "Tools/Gauntlet/measurement-manifest.json")))
+    repo: files.absolute(files.join(files.dirname(sys.executable()), "../../../.."))!
+    manifest: json.parse(files.read(files.join(repo, "Tools/Gauntlet/measurement-manifest.json"))!)!
     axis: dyn_at(manifest, "axes/build_system")
     issues: build_system_contract_issues(axis)
     if issues.len() > 0 { return Err(issues.join("; ")) }
-    receipt: measure_build_system(axis, options, options.work_dir ?? files.mkdtemp("jet-build-system-"), repo)
+    receipt: measure_build_system(axis, options, options.work_dir ?? files.mkdtemp("jet-build-system-")!, repo)!
     if options.receipt == .Val(path) {
-        target: files.absolute(path)
-        files.create_dir_all(files.dirname(target))
-        files.write(target, "{json.stringify(receipt, 2)}\n")
+        target: files.absolute(path)!
+        files.create_dir_all(files.dirname(target))!
+        files.write(target, "{json.stringify(receipt, 2)}\n")!
     }
     Ok(receipt)
 }
