@@ -1398,6 +1398,7 @@ sema_comptime_walk_start: fn(group: Group, inputs: SemaComptimeWalkInputs, walk:
 sema_comptime_walk_module: fn(inputs: ^^SemaComptimeWalkInputs, start: ^^SemaComptimeWalkStart, answers: ^^Sender<SemaComptimeWalkAnswer>) Err! {
     slot: start.slot
     task.group sema_comptime_walk_module_guard {
+        // copy: the guard keeps its end of the answer channel to report the run's failure.
         run: task sema_comptime_walk_module_run(inputs.move(), start.move(), answers.copy())!
         // A refused answer means the driver is gone, with no one left to tell.
         run.join() !! sema_comptime_walk_answer(answers, sema_comptime_walk_failed(slot, err)) !! ()
@@ -1416,21 +1417,23 @@ sema_comptime_walk_module_run: fn(inputs: ^^SemaComptimeWalkInputs, start: ^^Sem
     ^prep_env: inputs.environment.copy()
     prepared: sema_comptime_function_precheck_slot(^prep_env, sema_comptime_function_thread_program(inputs.program), start.module_identity, start.version)
     if prepared == .Val(scope) {
-        sema_comptime_walk_threads(inputs, scope, start.slot, start.claims, answers, 1, start.fanout)!
-        return
-    }
-    loop {
-        job: start.claims.receive() !! break
-        sema_comptime_walk_answer(answers, SemaComptimeWalkAnswer{slot: start.slot, job: job, check: None, entered: false, failure: None})!
+        taken: start.move()
+        slot: taken.slot
+        fanout: taken.fanout
+        sema_comptime_walk_threads(inputs, scope, slot, taken.claims.move(), answers, 1, fanout)!
+    } else {
+        loop {
+            job: start.claims.receive() !! break
+            sema_comptime_walk_answer(answers, SemaComptimeWalkAnswer{slot: start.slot, job: job, check: None, entered: false, failure: None})!
+        }
     }
 }
 
 // Runs a module's threads `from` through `workers`, the last on the calling
 // thread, each under watch (sema_comptime_walk_watched).
-sema_comptime_walk_threads: fn(inputs: SemaComptimeWalkInputs, scope: SemaComptimeModuleScope, slot: Int, claims: Receiver<SemaComptimeFunctionJob>, answers: Sender<SemaComptimeWalkAnswer>, from: Int, workers: Int) Err! {
+sema_comptime_walk_threads: fn(inputs: SemaComptimeWalkInputs, scope: SemaComptimeModuleScope, slot: Int, claims: ^^Receiver<SemaComptimeFunctionJob>, answers: ^^Sender<SemaComptimeWalkAnswer>, from: Int, workers: Int) Err! {
     if from >= workers {
-        // copy: each thread holds its own ends of the module's channels.
-        sema_comptime_walk_watched(inputs, scope, slot, claims.copy(), answers.copy())!
+        sema_comptime_walk_watched(inputs, scope, slot, claims, answers)!
         return
     }
     task.group sema_comptime_walk_module_threads {
@@ -1446,6 +1449,7 @@ sema_comptime_walk_threads: fn(inputs: SemaComptimeWalkInputs, scope: SemaCompti
 // as an answer, and the driver does not wait for their job forever.
 sema_comptime_walk_watched: fn(inputs: SemaComptimeWalkInputs, scope: SemaComptimeModuleScope, slot: Int, claims: ^^Receiver<SemaComptimeFunctionJob>, answers: ^^Sender<SemaComptimeWalkAnswer>) Err! {
     task.group sema_comptime_walk_watch {
+        // copy: the watch keeps its end of the answer channel to report the checks' failure.
         checks: task sema_comptime_walk_checks(inputs, scope, slot, claims.move(), answers.copy())!
         // A refused answer means the driver is gone, with no one left to tell.
         checks.join() !! sema_comptime_walk_answer(answers, sema_comptime_walk_failed(slot, err)) !! ()

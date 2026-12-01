@@ -6,6 +6,7 @@ use textparse: core.text.parse
 use jet_foundation.[
     ASTTables,
     BudgetDecl,
+    BudgetField,
     CompileWorkloadDecl,
     Diagnostic,
     EnumLitArg,
@@ -156,13 +157,6 @@ BudgetAttachmentCatalog: struct {
     targets: [String],
     scenes: [String],
     tests: [String],
-}
-
-// One written Budget field: its name, value and the span of its name.
-BudgetFieldEntry: struct {
-    name: String,
-    value: Expr,
-    span: Span,
 }
 
 // Collect budgets while retaining the module that owns each source span. Each
@@ -572,31 +566,29 @@ sema_budget_fail: fn(diagnostic: Diagnostic) -> BudgetSpecError {
 
 sema_budget_elaborate: fn(tables: ASTTables, role: String, entry: BudgetDecl, workloads: SemaBudgetWorkloads) -> BudgetSpec BudgetSpecError! {
     span: entry.span
-    ^fields: [BudgetFieldEntry]{}
     ^field_spans: [NamedSpan]{}
-    loop field in entry.fields {
+    loop (index, field) in entry.fields {
         if !BUDGET_SPEC_FIELDS.contains(field.name) {
             return Err(sema_budget_fail(sema_budget_invalid("entry", "`{field.name}` is not a Budget field", "use one of: {BUDGET_SPEC_FIELDS.join(", ")}", field.name_span)))
         }
-        if sema_budget_field(fields, field.name) != None {
+        if sema_budget_field_at(entry.fields, field.name) != index {
             return Err(sema_budget_fail(sema_budget_invalid("entry", "`{field.name}` is written more than once", "keep one value for this field", field.name_span)))
         }
-        fields.push(BudgetFieldEntry{name: field.name.copy(), value: field.value, span: field.name_span})
         field_spans.push(NamedSpan{name: field.name.copy(), span: field.name_span})
     }
-    name_entry: sema_budget_required(fields, "name", span)!
+    name_entry: sema_budget_required(entry.fields, "name", span)!
     name: sema_budget_string_value(tables, name_entry.value) ?? return Err(sema_budget_fail(sema_budget_invalid("entry", "`name` must be constant quoted text", "write `name: \"lowercase-kebab-name\"`", ast_expr_span(tables, name_entry.value))))
     if name == "" {
         return Err(sema_budget_fail(sema_budget_invalid("entry", "`name` cannot be empty", "give this budget a stable name", ast_expr_span(tables, name_entry.value))))
     }
-    metric_expr: sema_budget_required(fields, "metric", span)!.value
+    metric_expr: sema_budget_required(entry.fields, "metric", span)!.value
     metric_pair: sema_budget_closed_metric(tables, name, metric_expr)!
     metric: metric_pair.metric
     metric_variant: metric_pair.variant
-    limit_expr: sema_budget_required(fields, "limit", span)!.value
+    limit_expr: sema_budget_required(entry.fields, "limit", span)!.value
     limit: sema_budget_enum_variant(tables, limit_expr) ?? return Err(sema_budget_fail(sema_budget_invalid(name, "`limit` must be a typed comparison limit", "use `.AtMost(value)`, `.AtLeast(value)`, `.RegressionAtMost(percent)`, or `.ImprovementAtLeast(percent)`", ast_expr_span(tables, limit_expr))))
     deterministic: metric_variant == "BinarySize" || metric_variant == "ArtifactSize" || metric_variant == "GeneratedUnsafe" || metric_variant == "PublicApiItems" || metric_variant == "DependencyCount" || metric_variant == "EffectCount"
-    comparison_fact: if sema_budget_field(fields, "comparison") == {
+    comparison_fact: if sema_budget_field(entry.fields, "comparison") == {
         .Val(written) -> sema_budget_closed_comparison(tables, name, written.value)!
         .None -> if deterministic { BudgetComparisonFact{kind: "Absolute", baseline: None} } else { BudgetComparisonFact{kind: "", baseline: None} }
     }
@@ -621,11 +613,11 @@ sema_budget_elaborate: fn(tables: ASTTables, role: String, entry: BudgetDecl, wo
         return Err(sema_budget_fail(sema_budget_invalid(name, "statistical metrics cannot use `.Absolute`", "use `.AbsoluteFrom(baseline)` or `.RelativeTo(baseline)`", ast_expr_span(tables, metric_expr))))
     }
     limit_fact: sema_budget_normalize_limit(tables, name, metric_variant, limit, limit_expr)!
-    scope: if sema_budget_field(fields, "scope") == {
+    scope: if sema_budget_field(entry.fields, "scope") == {
         .Val(written) -> sema_budget_closed_scope(tables, name, written.value)!
         .None -> "Package"
     }
-    provider_written: sema_budget_field(fields, "provider")
+    provider_written: sema_budget_field(entry.fields, "provider")
     ^provider: ""
     if provider_written == .Val(written) {
         provider = sema_budget_closed_provider(tables, name, written.value)!
@@ -655,12 +647,12 @@ sema_budget_elaborate: fn(tables: ASTTables, role: String, entry: BudgetDecl, wo
             return Err(sema_budget_fail(sema_budget_invalid(name, "`CompilerProbe` has an unsupported workload value", "use `.Clean`, `.NoChange`, or `.Edit(\"declared_workload\")`", provider_span)))
         }
     }
-    applicability: if sema_budget_field(fields, "applies") == {
+    applicability: if sema_budget_field(entry.fields, "applies") == {
         .Val(written) -> sema_budget_parse_applicability(tables, name, written.value)!
         .None -> BudgetApplicability{targets: BudgetAxis.Current, profiles: BudgetAxis.Current}
     }
     ^enforcement: "Fail"
-    if sema_budget_field(fields, "enforcement") == .Val(written) {
+    if sema_budget_field(entry.fields, "enforcement") == .Val(written) {
         variant_name: sema_budget_enum_variant(tables, written.value) ?? ""
         if variant_name == "Fail" { enforcement = "Fail" } else if variant_name == "Warn" && !deterministic {
             enforcement = "Warn"
@@ -1042,11 +1034,17 @@ sema_budget_canonical_triple: fn(value: String) -> Bool {
     true
 }
 
-sema_budget_field: fn(fields: [BudgetFieldEntry], name: String) -> BudgetFieldEntry? {
-    loop field in fields {
-        if field.name == name { return Val(field) }
+// The row of the first field of `fields` named `name`; -1 when none is.
+sema_budget_field_at: fn(fields: [BudgetField], name: String) -> Int {
+    loop (index, field) in fields {
+        if field.name == name { return index }
     }
-    None
+    -1
+}
+
+sema_budget_field: fn(fields: [BudgetField], name: String) -> BudgetField? {
+    at: sema_budget_field_at(fields, name)
+    if at < 0 { None } else { Val(fields[at]) }
 }
 
 // A role's compile workloads: `rows` binds a workload name to its row of
@@ -1061,7 +1059,7 @@ sema_budget_workload: fn(workloads: SemaBudgetWorkloads, name: String) -> Compil
     Val(workloads.facts[name_column_get(workloads.names, workloads.rows, name) ?? return None])
 }
 
-sema_budget_required: fn(fields: [BudgetFieldEntry], field: String, span: Span) -> BudgetFieldEntry BudgetSpecError! {
+sema_budget_required: fn(fields: [BudgetField], field: String, span: Span) -> BudgetField BudgetSpecError! {
     entry: sema_budget_field(fields, field) ?? return Err(sema_budget_fail(sema_budget_invalid("entry", "every Budget requires `{field}`", "add `{field}: ...`", span)))
     Ok(entry)
 }

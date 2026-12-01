@@ -6,6 +6,7 @@ use jet_foundation.[
     ModuleID,
     NameTable,
     TypedLitBody,
+    compiler_take_rows,
     module_index,
     name_column,
     name_column_get,
@@ -69,19 +70,26 @@ sema_run_default_cache_get: fn(cache: SemaRunDefaultCache, key: String) -> SemaR
 }
 
 // Binds `key` to `primary`, replacing any earlier primary of that key.
-sema_run_default_cache_set: fn(cache: ^SemaRunDefaultCache, key: String, primary: SemaRunDefaultPrimary) {
+sema_run_default_cache_set: fn(cache: ^SemaRunDefaultCache, key: String, primary: ^^SemaRunDefaultPrimary) {
     if name_column_get(cache.keys, cache.rows, key) == .Val(row) {
-        cache.primaries[row] = primary.copy()
+        cache.primaries[row] = primary
         return
     }
     name_column_set(^cache.keys, ^cache.rows, key, cache.primaries.len())
-    cache.primaries.push(primary.copy())
+    cache.primaries.push(primary)
     cache.texts.push("{key}")
 }
 
-// Binds every key of `from` in `into`, in `from`'s insertion order.
-sema_run_default_cache_merge: fn(into: ^SemaRunDefaultCache, from: SemaRunDefaultCache) {
-    loop (row, key) in from.texts { sema_run_default_cache_set(^into, key, from.primaries[row]) }
+// Binds every key of `from` in `into`, in `from`'s insertion order; its
+// primaries move over.
+sema_run_default_cache_merge: fn(into: ^SemaRunDefaultCache, from: ^^SemaRunDefaultCache) {
+    ^taken: from.move()
+    ^primaries: compiler_take_rows<SemaRunDefaultPrimary>(^taken.primaries)
+    primaries.reverse()
+    loop key in taken.texts {
+        primary: primaries.pop() ?? break
+        sema_run_default_cache_set(^into, key, primary)
+    }
 }
 
 SemaRunDefaultAlias: struct {

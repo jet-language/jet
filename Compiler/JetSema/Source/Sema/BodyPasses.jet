@@ -1046,14 +1046,14 @@ SemaBodyPass: struct {
 // whatever was checked before it; the joined bodies are placed by job
 // position, last first, as the body loop pops them. The threads reach the
 // host services `host_hooks` reaches, lent to them (sema_host_services).
-sema_check_bodies_parallel: fn(environment: ^SemaScopeEnvironment, program: SemaProgramTables, host_hooks: SemaHostHookAccess?, memory_plan: SemaFunctionMemoryPlan, module_index_value: Int, scopes: ^^SemaScopeTable, jobs: [SemaBodyJob], weights: [Int], workers: Int, trace_sink: CompilerTraceSink?) -> SemaPreparedBodies Err! {
+sema_check_bodies_parallel: fn(environment: ^SemaScopeEnvironment, program: SemaProgramTables, host_hooks: SemaHostHookAccess?, memory_plan: SemaFunctionMemoryPlan, module_index_value: Int, scopes: ^^SemaScopeTable, jobs: ^^[SemaBodyJob], weights: [Int], workers: Int, trace_sink: CompilerTraceSink?) -> SemaPreparedBodies Err! {
     ^prepared: SemaPreparedBodies{scopes: [SemaScopeTable]{}, bodies: [SemaParallelBody]{}}
-    // copy: the claim plan's jobs; `jobs` is a read parameter here.
-    pass: SemaBodyPass{plan: SemaBodyPlan{jobs: jobs.copy(), order: compiler_threads_heaviest_first(weights)}, queue: SemaBodyQueue{next: 0}, module_index: module_index_value, light: sema_scope_light_copy(scopes), services: sema_host_services(host_hooks)}
+    job_count: jobs.len()
+    pass: SemaBodyPass{plan: SemaBodyPlan{jobs: jobs, order: compiler_threads_heaviest_first(weights)}, queue: SemaBodyQueue{next: 0}, module_index: module_index_value, light: sema_scope_light_copy(scopes), services: sema_host_services(host_hooks)}
     environment.module_scope = Val(scopes.move())
     ^placed: [SemaParallelBody?]{}
     ^placed_deltas: [InternerDelta?]{}
-    loop _ in 0..<jobs.len() {
+    loop _ in 0..<job_count {
         placed.push(None)
         placed_deltas.push(None)
     }
@@ -1381,6 +1381,7 @@ sema_check_body_stream_lead: fn(environment: ^SemaScopeEnvironment, prep_environ
         loop stream.lead < stream.rows.len() {
             loop {
                 work: sema_check_body_stream_admit(^stream, tokens) ?? break
+                // copy: each module task holds its own end of the note channel the lead reads.
                 task sema_check_stream_module(prep_environment, program, memory_plan, args, kind, tokens, notes.copy(), work.move())
             }
             if !stream.parallel_finish {
@@ -1575,7 +1576,7 @@ sema_check_registered_module_scope_rows: fn(environment: SemaScopeEnvironment, p
     sema_check_module_scope_rows(graph, module_index_value)
 }
 
-sema_check_prepare_module: fn(pass: ^SemaCheckPass, host_hooks: SemaHostHookAccess?, module_index_value: Int, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, jobs: [SemaBodyJob], weights: [Int], workers: Int, counter_phase: String, trace_sink: CompilerTraceSink?) -> SemaPreparedBodies Err! {
+sema_check_prepare_module: fn(pass: ^SemaCheckPass, host_hooks: SemaHostHookAccess?, module_index_value: Int, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, jobs: ^^[SemaBodyJob], weights: [Int], workers: Int, counter_phase: String, trace_sink: CompilerTraceSink?) -> SemaPreparedBodies Err! {
     if workers <= 1 { return sema_check_prepared_none() }
     ^summary_checked: 0
     scopes: sema_check_module_summary_scopes(^pass.environment, pass.program, host_hooks, pass.memory_plan, module_index_value, comptime_functions, comptime_rows, None, counter_phase, trace_sink, ^summary_checked)
