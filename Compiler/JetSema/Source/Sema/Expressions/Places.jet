@@ -1911,18 +1911,19 @@ sema_expression_optional_base: fn(base: Expr, member_span: Span, program: SemaPr
 // S71 optional chaining (`T?.member -> F?`, flattening nested `Option`) and
 // failure-propagating call chaining (`call()?.member -> F` when `call()` is
 // `T E!` with non-optional `T`). A `Shared.Weak<T>` link chains as the
-// optional Shared cell it upgrades to, whose present Shared is read through a binding
-// of it, as `?.method()` reads its receiver.
+// optional Shared cell it upgrades to. A present Shared cell (an upgraded
+// link or a `Shared<T>?`) is read through a binding of it, whose `.member`
+// takes the cell's lock as `cell.member` does; a present `Shared.Weak<T>`
+// (a `Shared.Weak<T>?`) is read through a binding of it as `link?.member`,
+// which upgrades it. `?.method()` reads its receiver the same way.
 sema_expression_optional_field: fn(base: Expr, member: String, member_span: Span, span: Span, node: Int, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     base_result: sema_expression_optional_base(base, member_span, program, environment, ^check) ?? return None
     if base_result.direct_failure_chain {
         return sema_expression_field_checked(base_result.value, member, span, expected, environment, program, ^check.scopes, ^check.context, ^check.diagnostics)
     }
     ^checked_base: base_result.value
-    ^upgraded: false
     if sema_expression_weak_target(checked_base.ty) == .Val(target) {
         checked_base = sema_expression_weak_upgrade(base, checked_base, target, member_span, program, environment, ^check) ?? return None
-        upgraded = true
     }
     inner_ty: if checked_base.ty == {
         .Option(value) -> value
@@ -1931,9 +1932,11 @@ sema_expression_optional_field: fn(base: Expr, member: String, member_span: Span
             return None
         }
     }
-    if upgraded {
-        name: "__jet_optional_link_{member_span.start}"
-        read: Expr.Field{base: Expr.Ident{name: name, span: expr_span(base), id: AST_NODE_GENERATED}, member: member, span: member_span, id: node}
+    through_link: sema_expression_weak_target(inner_ty) != None
+    if sema_expr_unwrap_tag(inner_ty) == .Shared(_) || through_link {
+        name: if through_link { "__jet_optional_handle_{member_span.start}" } else { "__jet_optional_link_{member_span.start}" }
+        held: Expr.Ident{name: name, span: expr_span(base), id: AST_NODE_GENERATED}
+        read: if through_link { Expr.OptField{base: held, member: member, member_span: member_span, flatten: false, span: span, id: node} } else { Expr.Field{base: held, member: member, span: member_span, id: node} }
         return sema_expression_optional_bound(checked_base, inner_ty, name, member_span.start, expr_span(base), read, span, expected, program, environment, ^check)
     }
     inner_base: TExpr{ty: inner_ty, kind: checked_base.kind, span: checked_base.span}

@@ -3017,6 +3017,12 @@ compiler does not know. A write runs on the target's write lock as a field
 write on the `Shared` does. See
 [`WeakFieldWrite.jet`](../../Examples/Memory/Shared/WeakFieldWrite.jet).
 
+`?.` reads through an optional handle too: `kid.guardian?.hp` on a
+`Shared<T>?` reads the field under the cell's lock, and `pet?.hp` on a
+`Shared.Weak<T>?` upgrades the link it holds; either is `None` when the
+handle or its target is missing. See
+[`SharedOptionalHandles.jet`](../../Examples/Memory/Shared/SharedOptionalHandles.jet).
+
 ```jet
 AppConfig: struct {
     name: String,
