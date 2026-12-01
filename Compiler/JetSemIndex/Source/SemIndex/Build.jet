@@ -667,70 +667,6 @@ semindex_type_name_byte: fn(byte: U8) -> Bool {
     (byte >= (U8{97}) && byte <= (U8{122})) || (byte >= (U8{65}) && byte <= (U8{90})) || (byte >= (U8{48}) && byte <= (U8{57})) || byte == (U8{95}) || byte >= (U8{128})
 }
 
-semindex_state_marker_path: fn(tables: ASTTables, expr: ExprNode) -> NamedSpan? {
-    if ast_expr(tables, expr) == {
-        .Ident(name, span, _) -> Val(NamedSpan{name: name, span: span})
-        .Field(base, member, span, _) -> {
-            inner: semindex_state_marker_path(tables, base) ?? return None
-            Val(NamedSpan{name: "{inner.name}.{member}", span: span})
-        }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
-    }
-}
-
-semindex_marker_expr: fn(marker: Marker, slot: Int) -> ExprNode? {
-    ^position: 0
-    loop argument in marker.args {
-        if argument == .Expr(value) {
-            if position == slot { return Val(value) }
-            position += 1
-        }
-    }
-    None
-}
-
-semindex_state_marker_refs_for_method: fn(method: Func, db: ^SemDB, ctx: SemWalk) {
-    loop marker in method.markers {
-        slots: if {
-            marker.name == "State" -> [Int]{0, 1}
-            else -> [Int]{}
-        }
-        loop slot in slots {
-            expr: semindex_marker_expr(marker, slot) ?? skip
-            path: semindex_state_marker_path(ctx.tables, expr) ?? skip
-            if path.name == "Entry" { skip }
-            parts: path.name.split(".").to_list()
-            semindex_push_scoped_ref(parts[parts.len() - 1], path.span, ^db, ctx)
-        }
-    }
-}
-
-semindex_state_marker_refs: fn(item: Item, db: ^SemDB, ctx: SemWalk) {
-    if item == {
-        .Struct(definition) -> {
-            loop method in definition.methods {
-                semindex_state_marker_refs_for_method(method, ^db, ctx)
-            }
-            loop block in definition.trait_impls {
-                loop method in block.methods {
-                    semindex_state_marker_refs_for_method(method, ^db, ctx)
-                }
-            }
-        }
-        .Impl(implementation) -> {
-            loop method in implementation.methods {
-                semindex_state_marker_refs_for_method(method, ^db, ctx)
-            }
-        }
-        .Enum(definition) -> {
-            loop method in definition.methods {
-                semindex_state_marker_refs_for_method(method, ^db, ctx)
-            }
-        }
-        .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Structural boundaries (`record_node`, `structural_slot`).
 
@@ -1085,7 +1021,6 @@ semindex_item: fn(item: Item, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriverDocM
     head: semindex_item_head(item)
     structural_id: semindex_record_node(^db, ctx, "item", head.name, head.span)
     semindex_push_parent(^ctx, structural_id)
-    semindex_state_marker_refs(item, ^db, ctx)
     if item == {
         .EffectDecl(_) -> {}
         .MarkerDecl(value) -> {

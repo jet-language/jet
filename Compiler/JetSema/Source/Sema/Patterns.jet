@@ -1763,24 +1763,8 @@ sema_pattern_facts_equal: fn(left: [TPatternBindingFact], right: [TPatternBindin
     true
 }
 
-// True when `pattern` names only optional states
-// (`.Val(…)`, `.None`, or an or-pattern of them) — the payload the retired
-// nested `.Ok(…)` spelling wrapped.
-sema_pattern_names_optional_state: fn(pattern: Pattern) -> Bool {
-    if pattern == {
-        .Present(_, _, _, _) | .Absent(_) -> true
-        .Variant(variant, _, _, _) -> variant == "Val" || variant == "None"
-        .Or(alternatives, _) -> loop alternative in alternatives {
-            if !sema_pattern_names_optional_state(alternative) {
-                break false
-            }
-        } ?? true
-        .Ok(_, _, _, _) | .Err(_, _, _, _) | .Range(_, _, _) | .Struct(_, _, _, _) | .List(_, _, _) | .Map(_, _, _) | .StrMatch(_, _) | .BinMatch(_, _) -> false
-    }
-}
-
-// The canonical source text of a raw leading-dot pattern tree, for the E0392
-// edit. None for pattern kinds a payload slot cannot hold.
+// The canonical source text of a raw leading-dot pattern tree. None for
+// pattern kinds a payload slot cannot hold.
 sema_pattern_source_text: fn(pattern: Pattern) -> String? {
     if pattern == {
         .Variant(variant, slots, leading_dot, _) -> {
@@ -1797,7 +1781,7 @@ sema_pattern_source_text: fn(pattern: Pattern) -> String? {
                         text: sema_pattern_source_text(inner) ?? return None
                         joined = "{joined}{sep}{text}"
                     }
-                    // The E0392 edit spells only the positional form.
+                    // The text spells only the positional form.
                     .Named(_, _, _) | .Rest(_) | .Value(_) -> return None
                 }
             }
@@ -1814,52 +1798,8 @@ sema_pattern_source_text: fn(pattern: Pattern) -> String? {
     }
 }
 
-sema_pattern_retired_outcome_diagnostic: fn(span: Span, state: Pattern, subject_ty: Type) -> Diagnostic {
-    why: "a `T? E!` value has three states, matched as `.Val(x)`, `.None` and `.Err(e)`"
-    if sema_pattern_source_text(state) == .Val(text) {
-        diagnostic: sema_error("E0392", span, "`.Ok({text})` wraps a state that `{type_name(subject_ty)}` names directly", why, "write `{text}`")
-        return diagnostic_with_edit(diagnostic, TextEdit{span: span, new_text: text})
-    }
-    sema_error("E0392", span, "`.Ok(…)` wraps a state that `{type_name(subject_ty)}` names directly", why, "write `.Val(…)` or `.None`")
-}
-
-// `T? E!` names its three states directly, so a source
-// `.Ok(.Val(x))` / `.Ok(.None)` on such a value is the retired nested
-// spelling (E0392). Walks the raw pattern before normalization.
-sema_pattern_report_retired_outcome: fn(pattern: Pattern, subject_ty: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
-    if pattern == {
-        .Or(alternatives, _) -> {
-            loop alternative in alternatives {
-                sema_pattern_report_retired_outcome(alternative, subject_ty, program, environment, ^check)
-            }
-        }
-        .Variant(variant, slots, leading_dot, span) -> {
-            if slots.len() != 1 {
-                return
-            }
-            normalized_ty: sema_pattern_unwrap_tags(subject_ty)
-            if normalized_ty == .Result(ok, _) && variant == "Ok" && leading_dot {
-                if sema_pattern_is_option(sema_pattern_unwrap_tags(ok)) {
-                    if slots[0] == .Nested(state) {
-                        if sema_pattern_names_optional_state(state) {
-                            check.diagnostics.push(sema_pattern_retired_outcome_diagnostic(span, state, subject_ty))
-                            return
-                        }
-                    }
-                }
-            }
-            if slots[0] == .Nested(inner) {
-                payload_ty: sema_coverage_payload_type(normalized_ty, variant, 0, program, environment, check) ?? return
-                sema_pattern_report_retired_outcome(inner, payload_ty, program, environment, ^check)
-            }
-        }
-        .Present(_, _, _, _) | .Absent(_) | .Ok(_, _, _, _) | .Err(_, _, _, _) | .Range(_, _, _) | .Struct(_, _, _, _) | .List(_, _, _) | .Map(_, _, _) | .StrMatch(_, _) | .BinMatch(_, _) -> {}
-    }
-}
-
 sema_check_pattern: fn(subject: TExpr, pattern: Pattern, position: TPatternPosition, mutable: Bool, boxed: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaPatternCheck {
     before: check.diagnostics.len()
-    sema_pattern_report_retired_outcome(pattern, subject.ty, program, environment, ^check)
     normalized: sema_pattern_normalize_contextual(pattern, subject.ty, check)
     validation: sema_pattern_validate_internal(subject.ty, normalized, program, environment, ^check, mutable)
     if position == TPatternPosition.Binding {

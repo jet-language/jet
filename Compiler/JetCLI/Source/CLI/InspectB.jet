@@ -27,7 +27,7 @@ use {
         diagnostic_render_all,
         registration_marker_rules,
     ]
-    jet_lexer.[LEXER_KEYWORD_SPELLINGS, LEXER_RETIRED_SPELLINGS]
+    jet_lexer.[LEXER_KEYWORD_SPELLINGS]
     jet_pkg_model.[JET_VERSION, WorkspaceDeclarationCache]
     jetpack_foundation.[CONFIG_FILE, ENV_FILE]
     jet_env_model.[envmodel_evaluate_env]
@@ -124,9 +124,8 @@ jet_cli_inspect_b_error: fn(code: String, what: String, color: Bool, json: Bool,
 // ---------------------------------------------------------------------------
 // `jet inspect reserved [--json]` (`reserved_report_text`,
 // `reserved_report_json`; #1659 criterion 5). Its keywords and reserved
-// words are the lexer's keyword table (LEXER_KEYWORD_SPELLINGS and
-// LEXER_RETIRED_SPELLINGS, generated from it), the words no identifier may
-// be; its contextual words are the rest of the keyword list, which name a
+// words are the lexer's keyword table (LEXER_KEYWORD_SPELLINGS, generated
+// from it), the words no identifier may be; its contextual words are the rest of the keyword list, which name a
 // form only where it starts and stay valid identifiers elsewhere.
 
 // One reserved word or sigil.
@@ -134,15 +133,6 @@ JetCLIReservedEntry: struct {
     spelling: String,
     kind: String,
     note: String,
-}
-
-// What to write instead of each retired keyword, in the lexer's table order.
-// Every lexer-retired word has exactly one row; a test holds the two together.
-JET_CLI_TEACHING_RESERVED: [JetCLIReservedEntry]{
-    {spelling: "mut", kind: "reserved word", note: "borrow for write with the sigil `^`"},
-    {spelling: "take", kind: "reserved word", note: "take ownership with the sigil `^^`"},
-    {spelling: "copy", kind: "reserved word", note: "a copy is the method `value.copy()`"},
-    {spelling: "const", kind: "reserved word", note: "a constant is `NAME: value`"},
 }
 
 // `RESERVED_SIGILS`: sigils with compiler meaning outside ordinary operators.
@@ -174,16 +164,12 @@ jet_cli_inspect_pad: fn(value: String, width: Int) -> String {
 
 // Whether a keyword list word is contextual: the lexer does not reserve it.
 jet_cli_contextual_keyword: fn(word: String) -> Bool {
-    !LEXER_KEYWORD_SPELLINGS.contains(word) && !LEXER_RETIRED_SPELLINGS.contains(word)
+    !LEXER_KEYWORD_SPELLINGS.contains(word)
 }
 
 jet_cli_reserved_text: fn() -> String {
     ^out: "Keywords (not valid identifiers):\n"
     loop word in LEXER_KEYWORD_SPELLINGS { out = "{out}  {word}\n" }
-    out = "{out}\nTeaching-reserved words (not valid identifiers):\n"
-    loop entry in JET_CLI_TEACHING_RESERVED {
-        out = "{out}  {jet_cli_inspect_pad(entry.spelling, 10)} {entry.note}\n"
-    }
     out = "{out}\nContextual keywords (valid identifiers outside their form):\n"
     loop word in KEYWORD_NAMES {
         if jet_cli_contextual_keyword(word) { out = "{out}  {word}\n" }
@@ -215,7 +201,6 @@ jet_cli_reserved: fn(json: Bool) -> JetCLIPlan {
     payload: jet_cli_status_object(
         [JetCLIStatusField]{
             jet_cli_status_field("keywords", jet_cli_status_texts(LEXER_KEYWORD_SPELLINGS)),
-            jet_cli_status_field("teaching_reserved", jet_cli_reserved_entries(JET_CLI_TEACHING_RESERVED)),
             jet_cli_status_field("contextual", jet_cli_status_array(contextual)),
             jet_cli_status_field("sigils", jet_cli_reserved_entries(JET_CLI_RESERVED_SIGILS)),
         },
@@ -223,17 +208,10 @@ jet_cli_reserved: fn(json: Bool) -> JetCLIPlan {
     jet_cli_done("{jet_cli_status_render("inspect.reserved", true, [JetCLIStatusField]{jet_cli_status_field("reserved", payload)})}\n", "", JET_DRIVER_EXIT_OK)
 }
 
-#Test("inspect reserved prints the lexer's keyword table and a teaching row for every retired word") {
-    assert_eq(JET_CLI_TEACHING_RESERVED.len(), LEXER_RETIRED_SPELLINGS.len())
-    loop index in 0..<LEXER_RETIRED_SPELLINGS.len() {
-        assert_eq(JET_CLI_TEACHING_RESERVED[index].spelling, LEXER_RETIRED_SPELLINGS[index])
-    }
+#Test("inspect reserved prints the lexer's keyword table") {
     text: jet_cli_reserved_text()
     loop word in LEXER_KEYWORD_SPELLINGS {
         assert(text.contains("\n  {word}\n"), "keyword `{word}` is missing")
-    }
-    loop entry in JET_CLI_TEACHING_RESERVED {
-        assert(text.contains("\n  {jet_cli_inspect_pad(entry.spelling, 10)} {entry.note}\n"))
     }
     loop word in KEYWORD_NAMES {
         if jet_cli_contextual_keyword(word) {

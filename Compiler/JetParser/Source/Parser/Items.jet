@@ -47,7 +47,6 @@ use {
         Span,
         StateDecl,
         Stmt,
-        STATE_ARROW_LABEL,
         StructDef,
         TestDef,
         TextEdit,
@@ -112,7 +111,6 @@ use {
         TOKEN_HASH,
         TOKEN_IDENT,
         TOKEN_INT,
-        TOKEN_KW_COPY,
         TOKEN_KW_ELSE,
         TOKEN_KW_ENUM,
         TOKEN_KW_EXTERN,
@@ -120,8 +118,6 @@ use {
         TOKEN_KW_IF,
         TOKEN_KW_IMPL,
         TOKEN_KW_MODULE,
-        TOKEN_KW_MOVE,
-        TOKEN_KW_MUTATE,
         TOKEN_KW_PRIV,
         TOKEN_KW_STRUCT,
         TOKEN_KW_TRAIT,
@@ -1105,11 +1101,6 @@ parser_parse_param: fn(state: ^JetParserState, zone: ParamZone) -> Param {
     }
     ^convention: AccessConvention.Read
     access_kind: parser_current_kind(^state)
-    if access_kind == TOKEN_KW_COPY || access_kind == TOKEN_KW_MUTATE || access_kind == TOKEN_KW_MOVE {
-        keyword_token: parser_bump(^state)
-        keyword_text: parser_text(state, keyword_token)
-        parser_add_error(^state, keyword_token.span, "expected a name for a parameter name, found the keyword `{keyword_text}`", "names start with a letter or `_`", "e.g. `main`, `count`, `_tmp`")
-    }
     // Only a receiver takes a mark before its name (`^self`, `^^self`); any
     // other parameter carries its mark on the type (`xs: ^[Int]`).
     ^leading_mark: ""
@@ -1302,10 +1293,8 @@ parser_params_take_group: fn(params: [Param]) -> Bool {
 
 parser_parse_function: fn(state: ^JetParserState, modifiers: ParsedItemModifiers, body_required: Bool) -> ParsedFunction {
     start: parser_bump(^state)
-    // Callable declarations share the contextual `.copy(...)` spelling; a
-    // bare `copy` starts no expression.
-    name: if parser_current_kind(^state) == TOKEN_KW_COPY { parser_bump(^state) } else { parser_expect_name(^state, "after `fn`") }
-    ^func_name: if name.kind == TOKEN_KW_COPY { parser_text(state, name) } else { parser_value(state, name) }
+    name: parser_expect_name(^state, "after `fn`")
+    ^func_name: parser_value(state, name)
     ^func_name_span: name.span
     ^external_type: NamedSpan?{None}
     // `Type.method: fn(` attaches an external method.
@@ -2314,15 +2303,6 @@ parser_apply_function_markers: fn(state: ^JetParserState, func: ^Func, markers: 
                     }
                 }
             }
-            // `#State(S)` and `#State(A -> B)` are retired: state types carry
-            // the facts, and the file's post-pass reports each marker with its
-            // migration. A marker of another shape is still malformed.
-            .State -> {
-                if parser_state_marker_paths(marker) == None {
-                    parser_state_marker_shape_fatal(^state, marker)
-                    return
-                }
-            }
             .Undo -> {
                 values: parser_marker_bindings(marker, [String]{"inverse"}) ?? [Expr?]{None}
                 if {
@@ -2380,29 +2360,6 @@ parser_apply_function_markers: fn(state: ^JetParserState, func: ^Func, markers: 
     ^_: parser_project_function_job_markers(^state, ^func, markers)
     loop index in 0..<policy.len() { policy[index].target = Val(func.span) }
     loop declaration in policy { state.block_policy_declarations.push(declaration) }
-}
-
-// A `#State` argument is exactly a state name, or a state
-// name or `_`, `->`, and a state name. The one path, or the from and to paths.
-parser_state_marker_paths: fn(marker: Marker) -> [String]? {
-    if marker.args.len() == 1 && parser_marker_label(marker, 0) == "" {
-        state_name: parser_marker_ident_path(parser_marker_expression(marker, 0) ?? return None) ?? return None
-        if state_name == "_" { return None }
-        return Val([String]{state_name})
-    }
-    if marker.args.len() != 2 || parser_marker_label(marker, 0) != "" || parser_marker_label(marker, 1) != STATE_ARROW_LABEL {
-        return None
-    }
-    from: parser_marker_ident_path(parser_marker_expression(marker, 0) ?? return None) ?? return None
-    to: parser_marker_ident_path(parser_marker_expression(marker, 1) ?? return None) ?? return None
-    if to == "_" { return None }
-    Val([String]{from, to})
-}
-
-// The `#State` shape error names the two written forms, not the registered
-// field list: `#State(A, to: B)` binds that list but is not the arrow form.
-parser_state_marker_shape_fatal: fn(state: ^JetParserState, marker: Marker) {
-    parser_add_fatal_code(^state, "E0930", Span{start: marker.name_span.start, end: marker.span.end}, "`#State` arguments do not match `State(S)` or `State(A -> B)`", "a typestate marker names the state a call requires, or one transition from a state (`_` at entry) to a state", "write `#State(S)`, `#State(A -> B)`, or `#State(_ -> B)`")
 }
 
 // `#Target(Wasm)` or `#Target(JS)` selects its web partition; any other target

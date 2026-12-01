@@ -3,8 +3,8 @@
 // step: the canonical keyword table (JetLexer/Data/Lexer/Keywords.jet)
 // projected onto the Syntax literals (the JetFoundation/Data/Syntax folder)
 // as borrowed byte checks, written whole to JetLexer/Source/Lexer/KeywordSpans.jet
-// with the table's spellings as two lists (LEXER_KEYWORD_SPELLINGS, the active
-// rows, and LEXER_RETIRED_SPELLINGS), which `jet inspect reserved` prints.
+// with the table's spellings as one list (LEXER_KEYWORD_SPELLINGS), which
+// `jet inspect reserved` prints.
 // Spellings remain Jet Syntax constants; Tokens.jet TOKEN_* kinds are the
 // single source of truth for every token kind number. The step keeps the file
 // in git (`kept: true`), so the build rewrites a stale one and refuses a hand
@@ -36,7 +36,7 @@ LINE_COMMENT: Regex{//[^\n]*}
 // newline marks every line start.
 KEYWORD_TABLE: Regex{\nLEXER_KEYWORDS: \[LexerKeyword\]\{([\s\S]*?)\n\}}
 
-KEYWORD_ARM: Regex{^(?:LexerKeyword)?\{constant: \x22(\w+)\x22, kind: \x22(Kw\w+)\x22, tag: \x22(TOKEN_\w+)\x22, retired: (true|false)\},$}
+KEYWORD_ARM: Regex{^(?:LexerKeyword)?\{constant: \x22(\w+)\x22, kind: \x22(Kw\w+)\x22, tag: \x22(TOKEN_\w+)\x22\},$}
 
 // The JET_KEYWORD_LIST body in the Syntax folder (LSP completion and rename
 // validation), matched the same way: constant names, comma separated.
@@ -66,7 +66,6 @@ KeywordRow: struct {
     tag: String,
     spelling: String,
     bytes: [Int],
-    retired: Bool,
 }
 
 rows_fail: fn(message: String) -> KeywordRowsError {
@@ -159,18 +158,14 @@ keyword_rows: fn(mapping: String, syntax: String, tokens: String) -> [KeywordRow
             return Err(rows_fail("duplicate keyword spelling/kind {constant}/{kind}"))
         }
         if !has_list { return Err(rows_fail("no JET_KEYWORD_LIST in the Syntax folder")) }
-        retired: arm_value.groups[3] == "true"
-        if !retired && !listed.contains(constant) {
-            return Err(rows_fail("active keyword {constant} is missing from JET_KEYWORD_LIST"))
-        }
-        if retired && listed.contains(constant) {
-            return Err(rows_fail("retired keyword {constant} is in JET_KEYWORD_LIST"))
+        if !listed.contains(constant) {
+            return Err(rows_fail("keyword {constant} is missing from JET_KEYWORD_LIST"))
         }
         spellings.push(spelling.copy())
         kinds.push(kind.copy())
         mapped.push(token_tag.copy())
         bytes: [loop byte in spelling.bytes() { (Int{byte}) }]
-        rows.push(KeywordRow{constant: constant, _kind: kind, tag: token_tag, spelling: spelling, bytes: bytes, retired: retired})
+        rows.push(KeywordRow{constant: constant, _kind: kind, tag: token_tag, spelling: spelling, bytes: bytes})
     }
     if rows.len() == 0 { return Err(rows_fail("incomplete keyword mapping/token coverage")) }
     loop token_tag in token_tags {
@@ -233,13 +228,10 @@ arm: fn(rows: [KeywordRow], key: String, offset: Int, indent: String) -> String 
     "{note}{indent}{key} -> {branches(rows, offset, indent)}\n"
 }
 
-// The table's spellings as one generated list: the active rows or the
-// retired ones, in table order, one per line.
-spelling_list: fn(name: String, rows: [KeywordRow], retired: Bool) -> String {
-    ^out: "{name}: [String]{{\n"
-    loop row in rows {
-        if row.retired == retired { out = "{out}    \"{row.spelling}\",\n" }
-    }
+// The table's spellings as one generated list, in table order, one per line.
+spelling_list: fn(rows: [KeywordRow]) -> String {
+    ^out: "LEXER_KEYWORD_SPELLINGS: [String]{{\n"
+    loop row in rows { out = "{out}    \"{row.spelling}\",\n" }
     "{out}}}\n"
 }
 
@@ -261,9 +253,7 @@ render_keyword_spans: fn(rows: [KeywordRow]) -> String {
         out = "{out}{arm(group, "{length}", 0, "        ")}"
     }
     words: "{out}        else -> TOKEN_IDENT\n    }}\n    // Only exact in becomes a member after a postfix dot.\n    if kind == TOKEN_KW_IN && (previous_kind == TOKEN_DOT || previous_kind == TOKEN_QUESTION_DOT) {{ return TOKEN_IDENT }}\n    kind\n}}\n"
-    active: spelling_list("LEXER_KEYWORD_SPELLINGS", rows, retired: false)
-    retired: spelling_list("LEXER_RETIRED_SPELLINGS", rows, retired: true)
-    "{words}\n// Every word `word_kind` reads as a keyword, so no identifier may be one:\n// the active keywords, then the retired ones no grammar rule accepts.\n{active}\n{retired}"
+    "{words}\n// Every word `word_kind` reads as a keyword, so no identifier may be one.\n{spelling_list(rows)}"
 }
 
 keyword_rows_main: fn(args: [String]) -[FS]> String KeywordRowsError! {
@@ -301,7 +291,7 @@ keyword_rows_error: fn(mapping: String, syntax: String, tokens: String) -> Strin
 }
 
 #Test("the keyword projection is byte checks and rejects incomplete authority") {
-    mapping: "LEXER_KEYWORDS: [LexerKeyword]{{\n    LexerKeyword{{constant: \"KW_FN\", kind: \"KwFn\", tag: \"TOKEN_KW_FN\", retired: false}},\n    LexerKeyword{{constant: \"KW_FOR\", kind: \"KwFor\", tag: \"TOKEN_KW_FOR\", retired: false}},\n}}"
+    mapping: "LEXER_KEYWORDS: [LexerKeyword]{{\n    LexerKeyword{{constant: \"KW_FN\", kind: \"KwFn\", tag: \"TOKEN_KW_FN\"}},\n    LexerKeyword{{constant: \"KW_FOR\", kind: \"KwFor\", tag: \"TOKEN_KW_FOR\"}},\n}}"
     syntax: "KW_FN: \"fn\"\nKW_FOR: \"for\"\nJET_KEYWORD_LIST: [String]{{\n    KW_FN,\n    KW_FOR, // loops\n}}"
     tokens: "TOKEN_KW_FN: 57\nTOKEN_KW_FOR: 58\n"
     rows: keyword_rows(mapping, syntax, tokens) !! panic("the minimal table did not parse: {err.message}")
@@ -314,9 +304,7 @@ keyword_rows_error: fn(mapping: String, syntax: String, tokens: String) -> Strin
         assert(generated.contains(row.tag))
     }
     assert(generated.contains("        // Syntax.KW_FN\n        2 -> if byte_at(source, start + 0) == 102 && byte_at(source, start + 1) == 110 {{ TOKEN_KW_FN }} else {{ TOKEN_IDENT }}\n"))
-    assert(generated.ends_with("\nLEXER_KEYWORD_SPELLINGS: [String]{{\n    \"fn\",\n    \"for\",\n}}\n\nLEXER_RETIRED_SPELLINGS: [String]{{\n}}\n"))
-    retired_spans: render_keyword_spans(keyword_rows(mapping.replace("\"TOKEN_KW_FOR\", retired: false", "\"TOKEN_KW_FOR\", retired: true"), syntax.replace("    KW_FOR, // loops\n", ""), tokens) !! panic("the retired table did not parse: {err.message}"))
-    assert(retired_spans.ends_with("\nLEXER_KEYWORD_SPELLINGS: [String]{{\n    \"fn\",\n}}\n\nLEXER_RETIRED_SPELLINGS: [String]{{\n    \"for\",\n}}\n"))
+    assert(generated.ends_with("\nLEXER_KEYWORD_SPELLINGS: [String]{{\n    \"fn\",\n    \"for\",\n}}\n"))
     assert(keyword_rows_error(mapping.replace("\n}}", "\n    invalid row,\n}}"), syntax, tokens).contains("unparsed keyword row"))
     assert(keyword_rows_error("LEXER_KEYWORDS: [LexerKeyword]{{\n}}", syntax, tokens).contains("incomplete"))
     assert(keyword_rows_error(mapping.replace("KwFn", "KwNew"), syntax, tokens).contains("unresolved token kind"))
@@ -326,14 +314,11 @@ keyword_rows_error: fn(mapping: String, syntax: String, tokens: String) -> Strin
     assert(keyword_rows_error(mapping, "KW_FN: OTHER\nKW_FOR: \"for\"", tokens).contains("unresolved"))
     assert(keyword_rows_error(mapping, "KW_FN: \"fñ\"\nKW_FOR: \"for\"", tokens).contains("unsupported keyword"))
     assert(keyword_rows_error(mapping, "KW_FN: \"fn\"\nKW_FOR: \"for\"", tokens).contains("no JET_KEYWORD_LIST"))
-    assert(keyword_rows_error(mapping, syntax.replace("    KW_FOR, // loops\n", ""), tokens).contains("active keyword KW_FOR is missing"))
-    retired: mapping.replace("\"TOKEN_KW_FOR\", retired: false", "\"TOKEN_KW_FOR\", retired: true")
-    assert(keyword_rows_error(retired, syntax, tokens).contains("retired keyword KW_FOR is in"))
-    assert_eq(keyword_rows_error(retired, syntax.replace("    KW_FOR, // loops\n", ""), tokens), "")
+    assert(keyword_rows_error(mapping, syntax.replace("    KW_FOR, // loops\n", ""), tokens).contains("keyword KW_FOR is missing"))
 }
 
 #Test("every keyword token kind has one canonical name in Tokens.jet") {
-    mapping: "LEXER_KEYWORDS: [LexerKeyword]{{\n    LexerKeyword{{constant: \"KW_FN\", kind: \"KwFn\", tag: \"TOKEN_KW_FN\", retired: false}},\n}}"
+    mapping: "LEXER_KEYWORDS: [LexerKeyword]{{\n    LexerKeyword{{constant: \"KW_FN\", kind: \"KwFn\", tag: \"TOKEN_KW_FN\"}},\n}}"
     syntax: "KW_FN: \"fn\"\nJET_KEYWORD_LIST: [String]{{\n    KW_FN,\n}}"
     tokens: "TOKEN_IDENT: 1\nTOKEN_STRING: 3\nTOKEN_KW_FN: 57\n"
     assert_eq(keyword_rows_error(mapping, syntax, tokens), "")

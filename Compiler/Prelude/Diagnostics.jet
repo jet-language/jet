@@ -1872,7 +1872,7 @@ TypestateUnknownState: struct {
         safety_class: .Soundness,
         safety_reason: "The named state is not one of the type's states, so no value can be in it.",
         expert_path: "none: no opt-in names a state the type lacks",
-        meaning: "Typestate: `#State(X)` or `#State(A -> B)` references a state not in the owning `state {{ … }}` section",
+        meaning: "Typestate: a state type or a state-list arrow names a state not in the owning `state {{ … }}` section",
         detail: true,
         structured_fix: .SuggestedSourceEdit,
         no_fix: None,
@@ -2255,32 +2255,6 @@ TypestateMoveWithoutArrow: struct {
 
         fix: fn(self) -> String {
             "Add `{self.from} -> {self.to}` to the state list of `{self.type}`, or start from a state that has that arrow"
-        }
-    }
-}
-
-TypestateMarkerRetired: struct {
-    type: String,
-
-    impl Diagnostic {
-        code: "E0175",
-        stage: [.Parse],
-        safety_class: .Opinion,
-        safety_reason: "A retired marker's facts are written as state types, which Jet checks; the marker alone could be ignored safely, and Jet refuses it so its facts are not lost.",
-        meaning: "Typestate: a retired `#State` marker",
-        detail: true,
-        structured_fix: .SourceEdit,
-        no_fix: None,
-        fix_safety: .BehaviorPreserving,
-
-        what: fn(self) -> String { "`#State` markers on `{self.type}` are retired" }
-
-        why: fn(self) -> String {
-            "State types carry these facts: a parameter typed `{self.type}.A` requires `A`, a result typed `{self.type}.B` moves the value to `B`, and the state list names each move as `A -> B`"
-        }
-
-        fix: fn(self) -> String {
-            "Run `jet fix` to write each marker's states into its signature and its moves into the state list of `{self.type}`"
         }
     }
 }
@@ -4989,33 +4963,6 @@ UnsupportedCompileTimeValue: struct {
     }
 }
 
-NestedFalliblePattern: struct {
-    pattern: String,
-    type: String,
-    state: String,
-
-    impl Diagnostic {
-        code: "E0392",
-        safety_class: .Opinion,
-        safety_reason: "The nested pattern names the state `.Val(x)` or `.None` names and would match safely, and Jet keeps the one flat spelling.",
-        meaning: "Nested `.Ok(.Val(…))` / `.Ok(.None)` pattern on a `T? E!` value",
-        detail: true,
-        structured_fix: .SourceEdit,
-        no_fix: None,
-        fix_safety: .BehaviorPreserving,
-
-        what: fn(self) -> String {
-            "`{self.pattern}` wraps a state that `{self.type}` names directly."
-        }
-
-        why: fn(self) -> String {
-            "A `T? E!` value has three states, matched as `.Val(x)`, `.None` and `.Err(e)`."
-        }
-
-        fix: fn(self) -> String { "Write `{self.state}`." }
-    }
-}
-
 TypeAliasCycle: struct {
     chain: String,
 
@@ -6556,32 +6503,6 @@ UnitScalarRewrap: struct {
         fix: fn(self) -> String {
             "Use `unit * scalar`, `scalar * unit`, or `unit / scalar` directly"
         }
-    }
-}
-
-DisplayMigration: struct {
-    type: String,
-    value: String,
-
-    impl Diagnostic {
-        code: "L0520",
-        severity: .Lint,
-        lint_name: "display_migration",
-        meaning: "Auto-printable struct used in bare `{{value}}` without `Display` (migration lint)",
-        detail: true,
-        structured_fix: .SourceEdit,
-        no_fix: None,
-        fix_safety: .NeedsReview,
-
-        what: fn(self) -> String {
-            "`{self.type}` has no `Display` impl; use the explicit debug selector for this interpolation."
-        }
-
-        why: fn(self) -> String {
-            "Bare interpolation is moving to the explicit `Display` hook; the canonical migration edit keeps the value user-owned."
-        }
-
-        fix: fn(self) -> String { "Replace `{self.value}` with `{{{{{self.value}:Debug}}}}`." }
     }
 }
 
@@ -15943,30 +15864,6 @@ PackageFileOperationFailed: struct {
     }
 }
 
-StaleManifestName: struct {
-    name: String,
-
-    impl Diagnostic {
-        code: "E1226",
-        safety_class: .Opinion,
-        safety_reason: "The manifest's contents would read the same under another name, and Jet keeps the one `package.jet` spelling so no tool has to guess.",
-        stage: [.Jetpack],
-        meaning: "A retired manifest filename (`pkg.jet`/`pack.jet`/`payload.jet`/`jet.toml`) found where `package.jet` belongs",
-        detail: true,
-        no_fix: .Design,
-
-        what: fn(self) -> String {
-            "`{self.name}` is not the package manifest name — Jet reads `package.jet`."
-        }
-
-        why: fn(self) -> String {
-            "The manifest filename is frozen to one spelling so tooling, docs, and every worked example never have to guess which file to read. `pkg.jet`, `pack.jet`, `payload.jet`, and `jet.toml` are retired names from earlier manifest reshapes."
-        }
-
-        fix: fn(self) -> String { "Rename `{self.name}` to `package.jet`." }
-    }
-}
-
 EngineProtocolMismatch: struct {
     jet_version: String,
     engine: String,
@@ -20223,26 +20120,6 @@ DSLHoleSlot: struct {
         }
 
         fix: fn(self) -> String { "Pass a value of a type this place accepts, or move the hole to a place that accepts its type." }
-    }
-}
-
-RetiredQuotedDSL: struct {
-    impl Diagnostic {
-        code: "E2726",
-        safety_class: .Soundness,
-        safety_reason: "Outer quotes around a DSL literal were retired in favor of unquoted `Type{{...}}` syntax.",
-        expert_path: "none: write the DSL body directly inside `Type{{...}}` or with a backtick raw fence",
-        stage: [.Compile],
-        meaning: "Retired outer-quoted `Type{{\"...\"}}` DSL literal syntax",
-        detail: true,
-
-        what: fn(self) -> String { "Outer quotes in `Type{{\"...\"}}` DSL literals were retired" }
-
-        why: fn(self) -> String {
-            "DSL types take unquoted `Type{{...}}` bodies directly (or backtick raw fences `Type{{ `...` }}` when bare `}}` is ambiguous)."
-        }
-
-        fix: fn(self) -> String { "Remove the outer quotes and write `Type{{...}}` (or `Type{{ `...` }}` for a raw fence)." }
     }
 }
 

@@ -181,54 +181,18 @@ jet_cli_flag_words: fn(jet_argv: [String]) -> [String] {
     flags
 }
 
-// A flag word typed in a spelling jet retired, with the words that replace
-// it, given the command it is typed for (`--version=` is the bundle's for
-// `package` and the migration's for `new`; `jet prove` captures a replay with
-// `--capture-replay`, as `--capture` is `jet test`'s value flag). Every `=`
-// spelling is one: a value is always the next word. None when `word` is
-// written as jet writes it, or when it joins an `=` value to a flag no row has
-// and `command` checks its flags against the registry (jet_cli_check_flags
-// names that flag).
-jet_cli_retired_flag: fn(word: String, command: String) -> String? {
-    if word == "--no-color" { return Val("--color never") }
-    if word == "--force-color" { return Val("--color always") }
-    if command == "prove" && word == "--capture" { return Val("--capture-replay") }
+// A flag word written `--flag=value`, with the words jet writes for it: a
+// value is always the next word, and a switch's off value is its off form.
+// None when `word` joins no `=` value, or when it joins one to a flag no row
+// has and `command` checks its flags against the registry
+// (jet_cli_check_flags names that flag).
+jet_cli_joined_flag: fn(word: String, command: String) -> String? {
     if !word.starts_with("-") || !word.contains("=") { return None }
     head: word.split("=").to_list()[0]
     written: word.slice(head.len() + 1..<word.len())
     value: if written == "" { "VALUE" } else { written }
     off: value == "off" || value == "false"
     on: value == "on" || value == "true"
-    if command == "prove" && head == "--capture" { return Val("--capture-to {value}") }
-    if command == "prove" && head == "--capture-sensitive" { return Val("--capture-sensitive --capture-to {value}") }
-    // dev's capture is a switch that is on by default; test's is a value flag.
-    if command == "dev" && head == "--capture" { return Val(if off { "--no-capture" } else { "--capture" }) }
-    if head == {
-        "--trace" -> {
-            if off { return Val("--no-trace") }
-            if on { return Val("--trace") }
-            return Val("--trace-file {value}")
-        }
-        "--watch" -> return Val(if off { "--no-watch" } else { "--watch" })
-        "--deep-checks" -> return Val("--deep-checks-in {value}")
-        "--browser" -> {
-            if off { return Val("--no-browser") }
-            if on { return Val("--browser") }
-            engines: [loop engine in value.split(",").to_list() { "--browser-engines {engine.trim()}" }]
-            return Val(engines.join(" "))
-        }
-        "--export" -> return Val("--export-preset {value}")
-        "--instructions" -> return Val("--instructions-in {value}")
-        "--version" -> return Val(if command == "new" { "--migration-version {value}" } else { "--bundle-version {value}" })
-        // fetch's lock is a switch and its script an operand; db's lock is a policy.
-        "--lock" -> {
-            if command != "fetch" { return Val("--lock-policy {value}") }
-            if off { return Val("--no-lock") }
-            if on { return Val("--lock") }
-            return Val("--lock {value}")
-        }
-        else -> {}
-    }
     if jet_cli_flag_spec(head) == .Val(spec) {
         if spec.value != .Switch { return Val("{head} {value}") }
         if off && jet_cli_flag_pairs(spec) { return Val(jet_cli_flag_off(head)) }

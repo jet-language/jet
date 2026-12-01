@@ -1602,42 +1602,6 @@ sema_expression_interpolation_derived: fn(ty: Type, environment: SemaScopeEnviro
     false
 }
 
-// A nominal type of the program that bare `{value}` shows only through its
-// auto-derived `Printable`: no `#Printable`/`#Display` marker and no authored
-// `Display` or `Printable` implementation. Display has no default, so the
-// interpolation is flagged for the explicit debug selector (L0520). Core
-// types are not flagged: their display is the library's, not the caller's.
-sema_expression_interpolation_auto_printable: fn(ty: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
-    graph: program.registration_graph
-    name: sema_type_graph_base_name(ty) ?? return false
-    resolved: sema_type_graph_lookup_symbol_at(graph, sema_scope_caller_row(environment, graph), name) ?? return false
-    if sema_resolved_kind(graph, resolved) != SymbolKind.Type || module_is_core(resolved.target_module_identity) {
-        return false
-    }
-    if sema_scope_checked_type_row(environment, program, resolved.target_module_identity, sema_resolved_name(graph, resolved)) == .Val(checked_row) {
-        if sema_serde_has_name(program.checked_types[checked_row].derives, "Printable") || sema_serde_has_name(program.checked_types[checked_row].derives, "Display") {
-            return false
-        }
-    }
-    if sema_call_reflection_bound(ty, "Display", environment, program) {
-        return false
-    }
-    module_index: sema_registration_module_index(graph, resolved.target_module_identity) ?? return false
-    row: sema_type_graph_resolved_nominal_row(graph, resolved) ?? return false
-    // Matched in place: a pattern on the indexed path copies the whole item.
-    nominal: graph.modules[row.module_index].nominals[row.row]
-    if nominal.source == .SourceAST(item) {
-        declared: graph.modules[module_index].declared_trait_impls
-        if !sema_type_metadata_auto_derives(item, declared).printable { return false }
-        if item == {
-            .Struct(value) -> return !sema_type_metadata_has_trait_block(value.trait_impls, "Display") && !sema_type_metadata_has_explicit_impl(declared, value.name, "Display")
-            .Enum(value) -> return !sema_type_metadata_has_trait_block(value.trait_impls, "Display") && !sema_type_metadata_has_explicit_impl(declared, value.name, "Display")
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> return false
-        }
-    }
-    false
-}
-
 // Bare `{value}` needs a value whose type can be shown through `Display`. The
 // shared reflection gate owns the structural rules; a nominal type also counts
 // when it derives its display or is a unit-family member. In a snapshot
@@ -1754,13 +1718,6 @@ sema_expression_one_pass_fix: fn(ty: Type) -> String {
 sema_expression_interpolation_display: fn(value: TExpr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     ty: value.ty
     if sema_expression_displayable(ty, environment, program) {
-        // The lint's one edit is `:Debug`, so a type that opted out of Debug
-        // (where that hole is E0112) isn't flagged.
-        if sema_expression_interpolation_auto_printable(ty, program, environment, check) && sema_call_debug_traceable(ty, program, environment, check) {
-            shown: sema_type_show(ty)
-            written: sema_expression_interpolation_text(value.span, program, environment, check)
-            check.diagnostics.push(sema_lint("L0520", value.span, "{shown} has no `Display` impl; use the explicit debug selector for this interpolation.", "Bare interpolation is moving to the explicit `Display` hook; the canonical migration edit keeps the value user-owned.", "Replace `{written}` with `{{{written}:Debug}}`."))
-        }
         return true
     }
     if sema_call_reflection_secret_bearing(ty) {

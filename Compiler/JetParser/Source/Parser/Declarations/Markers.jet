@@ -20,10 +20,8 @@ use {
         MarkerCallArg,
         MarkerDecl,
         MarkerDeclParam,
-        MarkerHook,
         NamedType,
         Param,
-        STATE_ARROW_LABEL,
         Span,
         Stmt,
         StructDef,
@@ -60,7 +58,6 @@ use {
         TOKEN_RBRACE,
         TOKEN_RBRACKET,
         TOKEN_RPAREN,
-        TOKEN_UNIFIED_ARROW,
         Token,
     ]
 }
@@ -648,10 +645,8 @@ parser_check_signed_marker: fn(state: ^JetParserState, bang_start: Int, name: To
 
 // A marker argument is an ordinary (optionally labeled) call argument or an
 // effect row `-[Effects]>`, which keeps its own carrier until sema checks the
-// rule's effect slot. `#State`'s `A -> B` is two arguments: B carries
-// STATE_ARROW_LABEL, which no written label can spell. `#run { value }` is the
-// argument `value` whose answer is required while building; its position joins
-// `required`.
+// rule's effect slot. `#run { value }` is the argument `value` whose answer is
+// required while building; its position joins `required`.
 parser_parse_marker_args: fn(state: ^JetParserState, marker_name: String) -> ParsedMarkerArgs {
     parser_expect(^state, TOKEN_LPAREN, "`(` before marker arguments")
     ^args: [MarkerCallArg]{}
@@ -678,7 +673,7 @@ parser_parse_marker_args: fn(state: ^JetParserState, marker_name: String) -> Par
                     args.push(MarkerCallArg.EffectRow{effects: effects, span: parser_cover(start.span, close.span)})
                 }
                 else -> {
-                    label = parser_parse_marker_value_arg(^state, marker_name, label, ^args, ^labels, ^required)
+                    parser_parse_marker_value_arg(^state, marker_name, label, ^args, ^required)
                 }
             }
             labels.push(label)
@@ -699,34 +694,17 @@ parser_parse_marker_args: fn(state: ^JetParserState, marker_name: String) -> Par
     ParsedMarkerArgs{args: args, labels: labels, required: required}
 }
 
-// One marker value argument: `#run { value }`, or an expression, which for
-// `#State` may continue as a chain `A -> B -> C`. Returns the label of the
-// last argument it pushed.
-parser_parse_marker_value_arg: fn(state: ^JetParserState, marker_name: String, label: CallLabel?, args: ^[MarkerCallArg], labels: ^[CallLabel?], required: ^[Int]) -> CallLabel? {
+// One marker value argument: `#run { value }`, or an expression.
+parser_parse_marker_value_arg: fn(state: ^JetParserState, marker_name: String, label: CallLabel?, args: ^[MarkerCallArg], required: ^[Int]) {
     if parser_prep_verb_ahead(^state, 0, TOKEN_LBRACE) && parser_token_text_is_id(parser_current(^state), state.words.id_run) {
         if parser_parse_marker_required_arg(^state, ^args, marker_name, label) {
             required.push(args.len() - 1)
         }
-        return label.copy()
+        return
     }
-    // A marker value is read, never written or taken. A name that reaches the
-    // `#State` hook is never a struct literal or a bare `name -> body` lambda.
-    at: parser_current(^state).span.start
-    arrow_value: parser_marker_name_is_hook(state, marker_name, at, MarkerHook.State)
-    argument: if arrow_value { parser_parse_expression_no_struct_lit(^state, 2) } else { parser_parse_expression(^state, 1, 2) }
+    // A marker value is read, never written or taken.
+    argument: parser_parse_expression(^state, 1, 2)
     args.push(MarkerCallArg.Expr{value: argument.expr})
-    // A chain `A -> B -> C` keeps every step; the `#State` applicator refuses
-    // any shape but one step (E0930).
-    if !arrow_value || label != None { return label.copy() }
-    ^last: label.copy()
-    loop parser_current_kind(^state) == TOKEN_UNIFIED_ARROW {
-        arrow_token: parser_bump(^state)
-        labels.push(last)
-        to: parser_parse_expression_no_struct_lit(^state, 2)
-        args.push(MarkerCallArg.Expr{value: to.expr})
-        last = Val(CallLabel{name: STATE_ARROW_LABEL, span: arrow_token.span})
-    }
-    last
 }
 
 // `#run { value }` as an argument of the marker written `marker`, with

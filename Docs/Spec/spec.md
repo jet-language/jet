@@ -112,9 +112,8 @@ vocabulary](vocabulary.md).
   never in quotes: the body is raw text for that type's grammar, so
   backslashes and quotes stay literal, `{expr}` is a hole, and `{{`/`}}` write
   a literal brace. Braces in the body must balance, or the type's
-  `scan_end(source, start)` finds the body's end. A quoted body
-  (`SQL{"…"}`) is retired and is E2726. Plain strings retain the four-entry
-  escape table (D-BOUND-RAW1=A, D-TEXTHEAD-TYPE1=A).
+  `scan_end(source, start)` finds the body's end. Plain strings retain the
+  four-entry escape table (D-BOUND-RAW1=A, D-TEXTHEAD-TYPE1=A).
 - `SQL{…}`, `HTML{…}`, and `Sh{…}` keep each hole a value. In `Sh`, literal
   words become argv items and each hole becomes one argv item; no word
   splitting, glob expansion, or shell parsing is applied to a hole. In `HTML`,
@@ -2248,8 +2247,7 @@ tests, they match the corresponding side, for example `result == .Ok(n)`. A valu
 optional-success type such as `User? DBError!` has exactly three states, and
 its patterns name them directly: `.Val(user)`, `.None`, and `.Err(e)`. An
 else-less table over it must cover all three (E0307 names the missing state).
-The nested `.Ok(.Val(user))` / `.Ok(.None)` spelling is retired and refused
-with E0392, whose edit writes the flat state. A table with an `.Err` arm
+A table with an `.Err` arm
 handles the failure itself; without one, the failure passes up and the
 `.Val`/`.None` arms test the optional. (D-OUTCOME-SHAPE1=A)
 

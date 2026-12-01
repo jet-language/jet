@@ -529,7 +529,6 @@ parser_parse_prepared: fn(input: ^^ParserFenceExpansion, lexer_diagnostics: [Dia
     program.items = parser_reexport_declarations(program.items.move(), ^program.imports)
     program.debug_sites = parser_debug_trace_sites(state.tokens, state.tables[0], source)
     program.tables.call_closes = parser_call_closes(state.tokens, state.tables[0])
-    parser_state_marker_migration(program, source, ^state.diagnostics)
     ParseResult{program: program, diagnostics: state.diagnostics}
 }
 
@@ -538,9 +537,8 @@ parser_parse_prepared: fn(input: ^^ParserFenceExpansion, lexer_diagnostics: [Dia
 // `TokenTables`, its own `source` slice (`source_offset`), and its own
 // `line_starts` slice (`line_base`), eliminating 16× whole-file copies.
 // `ColonDeclarations`, `parser_marker_scopes`, `parser_used_import_names`,
-// `parser_reexport_declarations`, `parser_debug_trace_sites`,
-// `parser_call_closes` and `parser_state_marker_migration` all map-reduce per
-// chunk, joining compact summaries in source order. Any chunk error or
+// `parser_reexport_declarations`, `parser_debug_trace_sites` and
+// `parser_call_closes` all map-reduce per chunk, joining compact summaries in source order. Any chunk error or
 // whole-file directive hands the untouched stream to the one-thread parse
 // for exact diagnostics, as does a chunk that binds a size name
 // (parser_bound_size_rows), which changes how the whole file reads that name.
@@ -589,7 +587,6 @@ ParserChunkOutput: struct {
     call_closes: [CallClose]{[CallClose]{}},
     import_scan: ParserChunkImportScan{ParserChunkImportScan{ident_seen: [Bool]{}, marker_qualifiers: [String]{}, low_level_tier: false}},
     has_reexport: Bool{false},
-    state_marker_sites: [StateMarkerSite]{[StateMarkerSite]{}},
     // Kept in the slot for O(1) `name_find` during `used_import_names` join
     // when the file has imports.
     tables: [TokenTables]{[TokenTables]{}},
@@ -1119,10 +1116,8 @@ parser_parse_slot_part: fn(marker_scopes: [ParserMarkerScope], source_end: Int, 
     call_closes: parser_call_closes(state.tokens, state.tables[0])
     import_scan: parser_chunk_scan_imports(state.tokens, state.tables[0], program.imports, program.items)
     has_reexport: parser_has_reexport_candidate(program.items)
-    ^state_sites: [StateMarkerSite]{}
-    parser_state_marker_sites(program.items, ^state_sites)
     kept_tables: state.tables.move()
-    ParserChunkOutput{program: program.move(), diagnostics: state.diagnostics.move(), block_spans: state.block_spans.move(), else_arms: state.else_arms.move(), block_policy_declarations: state.block_policy_declarations.move(), statement_rules: state.statement_rules.move(), has_scope_member: state.has_scope_member, debug_sites: debug_sites.move(), call_closes: call_closes.move(), import_scan: import_scan.move(), has_reexport: has_reexport, state_marker_sites: state_sites.move(), tables: kept_tables.move()}
+    ParserChunkOutput{program: program.move(), diagnostics: state.diagnostics.move(), block_spans: state.block_spans.move(), else_arms: state.else_arms.move(), block_policy_declarations: state.block_policy_declarations.move(), statement_rules: state.statement_rules.move(), has_scope_member: state.has_scope_member, debug_sites: debug_sites.move(), call_closes: call_closes.move(), import_scan: import_scan.move(), has_reexport: has_reexport, tables: kept_tables.move()}
 }
 
 // Parses the prepared chunks `ready` (held last first, chunk `chunk` on top),
@@ -1294,7 +1289,6 @@ parser_finish_prepared_slots: fn(ready_input: ^^[ParserChunkPrepared], source: [
     ^debug_sites: [DebugTraceSite]{}
     if total_debug > 0 { debug_sites.try_reserve(total_debug) !! () }
     ^call_closes: [CallClose]{}
-    ^state_marker_sites: [StateMarkerSite]{}
     loop index in 0..<outputs.len() {
         if outputs[index].has_scope_member { program.has_scope_member = true }
         compiler_transfer_rows<ImportDecl>(^program.imports, ^outputs[index].program.imports)
@@ -1310,7 +1304,6 @@ parser_finish_prepared_slots: fn(ready_input: ^^[ParserChunkPrepared], source: [
         compiler_transfer_rows<AppliedRuleApplication>(^statement_rules, ^outputs[index].statement_rules)
         compiler_transfer_rows<DebugTraceSite>(^debug_sites, ^outputs[index].debug_sites)
         compiler_transfer_rows<CallClose>(^call_closes, ^outputs[index].call_closes)
-        compiler_transfer_rows<StateMarkerSite>(^state_marker_sites, ^outputs[index].state_marker_sites)
     }
     program.block_spans = block_spans.move()
     program.else_arms = else_arms.move()
@@ -1326,9 +1319,6 @@ parser_finish_prepared_slots: fn(ready_input: ^^[ParserChunkPrepared], source: [
     }
     program.debug_sites = debug_sites.move()
     program.tables.call_closes = call_closes.move()
-    if state_marker_sites.len() > 0 {
-        parser_state_marker_migration_from_sites(program, state_marker_sites.move(), source, ^diagnostics)
-    }
     ParserChunksOutcome{ok: true, fences: false, result: ParseResult{program: program.move(), diagnostics: diagnostics.move()}}
 }
 

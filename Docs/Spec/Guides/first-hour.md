@@ -285,8 +285,6 @@ captured output plain. Only `jet repl` starts the REPL.
 | Bare `jet run` has no entry file | Read the diagnostic, create `run.jet` in the project, or use `jet run path/to/run.jet` for an explicit target. |
 | A workspace has more than one possible project | Read the listed candidates, select one with `jet run -p <member>`, or pass the intended `run.jet` path. |
 | The source is invalid | Run `jet check run.jet`, read the stable diagnostic code and fix, then use `jet explain <code>` to learn the rule. |
-| An old project uses `pkg.jet`, `pack.jet`, `payload.jet`, or `jet.toml` | Rename the manifest to `package.jet`; Jet reports E1226 with that fix. |
-| An old project uses `main.jet` | Run bare `jet run` in the project. Jet renames one retired entry to `run.jet` and prints a notice. If a canonical entry already exists, keep one and run again. |
 
 ## 10. Capstone: the first-hour shipping path
 
