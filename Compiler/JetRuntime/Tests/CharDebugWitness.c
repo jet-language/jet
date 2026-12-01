@@ -1,4 +1,4 @@
-/* The real jet_rt_char_debug (`{c:Debug}`) against the frozen char Debug
+/* The real jet_rt_char_debug_into (`{c:Debug}`) against the frozen char Debug
  * goldens, with checked-heap alloc/free observers.
  * argv[1]: char-debug-goldens.bin for all 1,112,064 scalars, rebuilt by
  * UIWitness.jet (char-debug) from the tracked CharDebugPlain.ranges.
@@ -9,14 +9,12 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
+#include "JetStringValue.h"
 typedef int64_t H;
-// A heap text is this 32-byte body behind its 8-byte owner word.
-typedef struct { unsigned char *data; int64_t len,cap,cache; } Text;
-_Static_assert(sizeof(Text)==32,"refcounted text body");
 extern void jet_rt_alloc_init(void);
 extern int64_t jet_rt_alloc_check_observe(int64_t, int64_t);
-extern void jet_rt_string_drop(Text *);
-extern Text *jet_rt_char_debug(H);
+extern void jet_rt_string_drop(JetString *);
+extern void jet_rt_char_debug_into(JetString *,H);
 static struct { H address,bytes,align; bool live; } ledger[256];
 static size_t allocations,frees;
 static bool tracking;
@@ -39,9 +37,9 @@ static void balanced(void) {
     allocations=frees=0;
 }
 static void renders(H scalar,const unsigned char *bytes,size_t length) {
-    Text *out=jet_rt_char_debug(scalar);
-    assert(out->len>=0&&(size_t)out->len==length&&!memcmp(out->data,bytes,length));
-    jet_rt_string_drop(out);balanced();
+    JetString out;jet_rt_char_debug_into(&out,scalar);
+    assert(jet_string_len(&out)==(int64_t)length&&!memcmp(jet_string_data(&out),bytes,length));
+    jet_rt_string_drop(&out);balanced();
 }
 static uint32_t u32le(const unsigned char *p) { return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24; }
 int main(int argc,char **argv) {

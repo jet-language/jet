@@ -2039,23 +2039,43 @@ ir_render: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, slot: Int, mo
         if styled != -2 { return styled }
     }
     row: m.types[b.f.slot_type[slot]]
-    symbol: if kind == {
-        .Int -> "jet_rt_int_to_string_into"
-        .Char -> if mode == .Debug { "jet_rt_char_debug" } else { "jet_rt_char_to_string_into" }
-        .Word -> if row.signed { "jet_rt_i64_to_string_into" } else { "jet_rt_u64_to_string_into" }
-        .Bool -> "jet_rt_bool_to_string_into"
-        .Float -> if mode == .Debug { "jet_rt_float_debug_into" } else { "jet_rt_float_to_string_into" }
-        // F32 renders like Float: Display keeps the `.0` (Debug form).
-        .Float32 -> "jet_rt_float32_debug_into"
-        .Unit | .Pointer | .Aggregate -> {
-            return ir_fail_slot(^b, span, "display of {ir_type_name(ty)}")
-        }
-    }
+    symbol: ir_render_scalar_export(kind, row.signed, mode) ?? return ir_fail_slot(^b, span, "display of {ir_type_name(ty)}")
     if kind == .Float32 {
         bits: ir_float32_bits(^m, ^b, slot)
         return ir_runtime(^m, ^b, symbol, [Int]{bits}, string_row)
     }
     ir_runtime(^m, ^b, symbol, [Int]{slot}, string_row)
+}
+
+// The `_into` export that writes the String of a scalar of kind `kind` (a
+// Word `signed` or not) under `mode`; None for a kind no export renders.
+priv ir_render_scalar_export: fn(kind: IRTypeKind, signed: Bool, mode: IRRender) -> String? {
+    if kind == {
+        .Int -> Val("jet_rt_int_to_string_into")
+        .Char -> Val(if mode == .Debug { "jet_rt_char_debug_into" } else { "jet_rt_char_to_string_into" })
+        .Word -> Val(if signed { "jet_rt_i64_to_string_into" } else { "jet_rt_u64_to_string_into" })
+        .Bool -> Val("jet_rt_bool_to_string_into")
+        .Float -> Val(if mode == .Debug { "jet_rt_float_debug_into" } else { "jet_rt_float_to_string_into" })
+        // F32 renders like Float: Display keeps the `.0` (Debug form).
+        .Float32 -> Val("jet_rt_float32_debug_into")
+        .Unit | .Pointer | .Aggregate -> None
+    }
+}
+
+// Build.jet ir_runtime_text calls only an `_into` export for a String.
+#Test("every scalar rendering names an `_into` export the runtime has") {
+    kinds: [IRTypeKind]{IRTypeKind.Unit, IRTypeKind.Bool, IRTypeKind.Int, IRTypeKind.Word, IRTypeKind.Float, IRTypeKind.Float32, IRTypeKind.Char, IRTypeKind.Pointer, IRTypeKind.Aggregate}
+    modes: [IRRender]{IRRender.Display, IRRender.Show, IRRender.Debug, IRRender.Print}
+    ^missing: [String]{}
+    loop kind in kinds {
+        loop mode in modes {
+            loop signed in [Bool]{false, true} {
+                symbol: ir_render_scalar_export(kind, signed, mode) ?? skip
+                if !symbol.ends_with("_into") || !ir_runtime_exports(symbol) { missing.push(symbol) }
+            }
+        }
+    }
+    assert_eq(missing, [String]{})
 }
 
 // The F32 display exports read the binary32 bits zero-extended in an integer
