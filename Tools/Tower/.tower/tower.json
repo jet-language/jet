@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7076,
-    "rev": 115961,
+    "rev": 115963,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -50,7 +50,7 @@
         "board-ideas"
       ]
     },
-    "completionCursor": "2026-12-01T15:21:47.640Z",
+    "completionCursor": "2026-12-01T16:04:22.968Z",
     "dayStart": {
       "date": "2026-12-01",
       "openCards": 306,
@@ -38530,7 +38530,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-15T02:29:41.937Z",
-      "updated": "2026-11-30T23:56:29.377Z",
+      "updated": "2026-12-01T16:17:01.201Z",
       "updatedBy": "Orchestrator",
       "criteriaLastN": 7
     },
@@ -118650,6 +118650,324 @@
       "supersededBy": "D-VERDICT-7061-1",
       "created": "2026-12-01T04:17:33.278Z",
       "ratifiedAt": "2026-12-01"
+    },
+    {
+      "id": "D-POSITIONAL-BOOL1",
+      "cardId": "c0gbe4aj",
+      "group": "diagnostics",
+      "title": "Positional Bool arguments: replace lint L2401 with a `jet fix` label edit at the call",
+      "situation": "Lint L2401 warns on every public function parameter of type `Bool` that has no default. It makes 1,107 of the 1,177 warnings in the compiler self-check log, about 94%. The warning sits on the declaration, but the confusion happens at a call such as `connect(\"db\", true, false)`. Card #6858 asks that compiling Jet's own runtime print no such style report.\n\nA card note from 2026-11-18 planned a `jet fmt` rewrite, but it is not an owner ruling. The later ratified D-LINT-TIERS1=A keeps `jet fmt` to layout and gives cleanup edits to `jet fix`. So the owner must choose the replacement. The recommendation deletes L2401 and adds one unprinted call-site finding. Its Safe `jet fix` edit adds argument labels, and the call still compiles.",
+      "gist": "L2401 warns at the declaration, but the confusion happens at the call. Delete the warning. Add one call-site row on the existing report tier that no build or run command prints. `jet lint` lists it, and `jet fix` applies its Safe edit. The edit labels a bare `true` or `false` passed to a named `Bool` parameter. It also labels every bare argument after it, so the call still compiles.",
+      "lesson": "Put the fix where the reader has the problem. A bare `true` at a call hides its meaning, and a label at that call removes the problem. A warning on the declaration only tells the author that a problem can occur. The edit must also leave a call that still compiles.",
+      "explainer": "A call such as `connect(\"db\", true, false)` does not tell the reader which flag is which. Jet already has argument labels (`secure: true`). It also has a positional-only zone (`/`) and a label-only zone (`*`, enforced by E0769). See `Docs/Spec/spec.md:771-795`.\n\nTwo binder rules limit any label edit. E0768 rejects a bare argument after a labeled one (`Compiler/JetSema/Source/Sema/Calls/Binder.jet:457-463`, text at 216-217). E0767 rejects a label on a positional-only parameter (`Binder.jet:212-213`).\n\nE0773 (`CrossedArgumentNames`, `Compiler/JetSema/Source/Sema/Calls/Checking.jet:2365`) is narrower. It rejects bare variables only when their names cross the names of same-typed parameters. It does not guard every variable-passed `color` or `json`.\n\nJet already has a path that prints nothing in check, build or run, yet carries a Safe edit. The report tier is defined at `Compiler/JetFoundation/Source/Registry/Diagnostics.jet:466-472`. The driver moves a report-tier lint from the printed stream to `advice` (`Compiler/JetDriver/Source/Driver/Pipeline.jet:880-901`).\n\n`Identity.jet:1108-1111` says advice 'never joins `diagnostics`, so no other command prints it or fails on it'. `jet lint <file>` lists it.\n\n`jet fix` reads advice fixes (`Compiler/JetCLI/Source/CLI/FixCommands.jet:108-111`). It keeps only Safe fixes that are Formatting or BehaviorPreserving (`LSPFixes.jet:88-96`). It applies each fix whole or not at all (`LSPFixes.jet:105-110`). It rolls back a fix that adds an error in any loaded file (`FixCommands.jet:81-91`).\n\nThe fix grade comes from the registry row, not from the emitter (`LSPFixes.jet:70-77`, `Registry/Diagnostics.jet:491-508`). The recommended change uses that path, with one new row in place of L2401.",
+      "story": "In `Compiler/JetCLI/Source/CLI/Front.jet:3457` the CLI calls `jet_cli_run(jet_argv, args, passthrough, false, true, color, quiet, verbose, threads)`. The signature at line 2116 has five Bools: `shorthand`, `watch`, `color`, `quiet`, `verbose`. To learn what `false, true` means, the reader must open the declaration.\n\nLabeling only the two literals gives `jet_cli_run(jet_argv, args, passthrough, shorthand: false, watch: true, color, quiet, verbose, threads)`. That fails E0768, because bare arguments follow a labeled one.\n\nThe recommended edit writes `jet_cli_run(jet_argv, args, passthrough, shorthand: false, watch: true, color: color, quiet: quiet, verbose: verbose, threads: threads)`.\n\nThe test `Compiler/JetCLI/Tests/HostStartupOutputFacts.jet:5` calls `jet_cli_make_host_startup_output_facts(false, true, None, true, false, None, true)`. The edit labels all seven arguments, from `stdout_tty: false` to `unicode: true` (signature at line 16).\n\nAt `Front.jet:1173`, `jet_cli_read_entry(path, command, color, quiet, threads, command == \"check\", \"{notice}{status}\", json, false)` ends in a bare `false`. So only that argument gets a label (`verbose: false`).\n\nL2401 flags the declarations of these functions. It also flags `jet_cli_inspect(argv, jet_argv, args, color, quiet, json, threads)` (`Front.jet:3616`). That call is clear, because each argument is a named variable. In a sample of 142 L2401 warnings, 87 (61%) were on the output-mode flags `color` or `json`. Many functions pass those along as variables.",
+      "inWild": "Ruff FBT001 flags a boolean positional parameter at the definition. Ruff FBT003 flags a positional boolean value at the call. FBT003 has a default allow list and an `extend-allowed-calls` setting. Both rules are in a pedantic group. Clippy `fn_params_excessive_bools` is pedantic and allowed by default. It fires only when a function has more Bools than `max-fn-params-bools`, which defaults to 3. Its advice is an enum, a split function or an options struct. These Ruff and Clippy pages were fetched in an earlier session of this ballot and were not fetched again for this revision. Swift requires argument labels by default, with `_` to opt out. Kotlin and C# have optional named arguments, and their IDEs offer an 'add argument name' action. The Swift, Kotlin and C# claims were not fetched. Fetching the Kotlin inspection page gave a 404.",
+      "detail": "EVIDENCE (text search and file reads only)\n\n- L2401 share: 1,107 of 1,177 self-check warnings (94%). Earlier audits give similar shares. `Docs/Audits/2026-11-30-structural-review.md:107` counts 1,415 warnings, 1,131 of them L2401. `Docs/Audits/2026-11-30-workspace-one-graph-review.md:18-19` counts JetDevServer 68 and JetCLI 1,063.\n\n- Sample: 3 log windows hold 142 L2401 warnings on 94 functions. 58 functions (62%) have one flagged Bool. 36 functions have two or more, and they give 84 warnings (59%). 87 of 142 warnings (61%) name `color` or `json`. `quiet`, `verbose` and `update` come next.\n\n- Real ambiguity is at calls with literals. `Front.jet` has about 19 lines with a positional literal Bool argument. Examples are 1125 `jet_cli_threads(jet_argv, command, false)` and 3102 `jet_cli_control_environment_conflict(false)`. Another is 2318 `jet_cli_new_plan(name, \"browser-test\", false, quiet, ...)`. Others are 3321, 3439 and 3457 (`jet_cli_run`). The repo-wide count was not measured.\n\n- Core: 92 Core files hold public `name: Bool` parameter declarations with no default (text search). Examples are `Core/DB/Engine/Btree.jet:1363` `btree_open` and `Core/DB/Engine/Build.jet:308` `start_table`, each with 4 Bools. Another is `Core/Args/Args.jet:357` `define(name, help, flag: Bool)`.\n\n- Registry drift (I4): the emitter (`FunctionHeaders.jet:239`) says 'Callers can write `{p}: true` to make the intent clear (S61 labels)'. The row at `Compiler/Prelude/Diagnostics.jet:19550-19576` says 'No action required — this is advisory.'\n\nRECOMMENDED RULE (option A)\n\nA new report-tier row fires once per call when all three of these are true.\n1. The call resolves to one declared function or method. Calls through a function value, unresolved calls and parse-only input get nothing.\n2. A written argument with no label is the literal `true` or `false`.\n3. That argument binds to a parameter whose declared type is exactly `Bool` and that is not positional-only.\n\nThe row has one Safe, BehaviorPreserving fix. The fix writes `label: ` before the first such literal and before every later bare argument, variables included. `label` is the parameter's public label (`SemaCallParam.label`, `Binder.jet:39-48`), not its body name. So `timeout seconds: Bool` gets `timeout:`. Bare arguments before that literal stay bare. Labeled arguments stay as written.\n\nThe row gives no finding when one of these is true.\na. A later bare argument binds a positional-only parameter (E0767). `/` closes a prefix zone (`spec.md:779`), so this cannot follow a parameter that takes a label. The producer checks it anyway.\nb. A later bare argument goes into a `...T` variadic tail. This draft did not check whether a tail value can take a label, so the rule skips such calls.\n\nc. The callee is an overload set, and the labeled call does not bind exactly the same one candidate (E0772). The binders are `Calls/Resolution.jet:505-546` and `Calls/Methods.jet:1024-1029`. The labels are the bound candidate's own public labels, so that candidate still binds. The risk is a second candidate that also binds. The producer re-runs binding on the labeled shape to rule that out.\n\nAs a second guard, `jet fix` rolls back a fix that adds an error, so a case this rule misses fails safe.\n\nWhy later arguments get labels: E0768 rejects a bare argument after a labeled one. The only other safe rule labels only literals that have no bare argument after them. That rule leaves `Front.jet:3457` unchanged, because `color, quiet, verbose, threads` follow the literals. So it misses the case this ballot is for.\n\nMECHANISM (one existing path, one new row)\n\n- Tier: `DiagnosticTier.Report`. The driver moves the finding to `advice` (`Pipeline.jet:880-901`). `jet check`, `jet build`, `jet run`, `jet dev` and `jet test` do not print it or fail on it. `jet lint <file>` lists it. Package policy can deny it by name, which makes it E1293 (`spec.md:5052-5053`).\n\n- Consumer: `jet fix`, with no change (`FixCommands.jet:81-169`, `LSPFixes.jet:66-110`). `jet fix` takes the fix grade from the registry row, not the emitter (`LSPFixes.jet:70-77`, `Registry/Diagnostics.jet:491-508`). So the row must carry `fix_safety: .BehaviorPreserving` (item 7).\n\n- Producer: the call binder records the finding with `diagnostic_with_edit` plus `fix_edits`, in the same way E0769 does at `Binder.jet:293-297`.\n\n- Compile cost: the producer runs in sema on every check, build and run, even though only `jet lint` shows the finding. That includes the re-bind for overload sets. This cost was not measured. The cutover records the sema phase time of the workspace self-check with `jet perf`, before and after (item 16).\n\n- New code: a new L code with a working name such as `Jet.PositionalBoolArgument`. It never reuses L2401, which meant the declaration check. I4 needs a registry row with what/why/fix text and a UI snapshot. Under I8 (one in, one out), the L2401 check and row are deleted in the same batch, so the row count does not change.\n\n- Not used: a new sema-to-fmt fact channel (a second mechanism, I8), and the `jet fmt` mark pass (D-LINT-TIERS1=A keeps fmt to layout).\n\nWHOLE-MECHANISM INVENTORY\n\n1. `Compiler/JetSema/Source/Sema/FunctionHeaders.jet:sema_function_header_lint_positional_bools`: delete. The check body is lines 223-241, and its comment is 219-222.\n2. `Compiler/JetSema/Source/Sema/FunctionCheck.jet:802`: the call. Delete.\n3. `FunctionHeaders.jet:243-247`: the comment names L2401. Reword it to name L2421 only.\n\n4. `FunctionHeaders.jet:sema_public_api_lint_exempt` (248-257): KEEP. Its other reader is `FailureLaw.jet:2296` (L2421). `sema_source_names_test_file` (262-267): KEEP. Its other readers are `FunctionHeaders.jet:256` and `Compiler/JetDriver/Source/Driver/PackageLayers.jet:258`.\n5. `Compiler/JetCLI/hot-text.list:3306`: the row that names the deleted check. Delete.\n\n6. `Compiler/Prelude/Diagnostics.jet:19550-19576` row `PositionalBoolParameter` (L2401): delete. Under the greenfield rule the code gets no retired row.\n\n7. New row in `Compiler/Prelude/Diagnostics.jet` with `severity: .Lint`, `tier: .Report` and `fix_safety: .BehaviorPreserving`. `jet fix` takes the grade from the row, so without that field it silently drops the edit. The row's what/why/fix text matches the emitter word for word. The new producer is in `Compiler/JetSema/Source/Sema/Calls/Binder.jet`.\n\n8. `Docs/Spec/spec.md:783-789`: keep '`jet fmt` preserves labels as written'. Replace the L2401 sentence with the call-site row and `jet fix`. Keep the entry-file and test-file exemption sentence for L2421 only. In `Docs/Spec/diagnostics.md:169-172`, drop L2401 from the public-API lint list. Add the new row where the report-tier rows are listed.\n\n9. Delete `Tests/UILint/l2401_method_bool.warn` and its source. Update `Tests/UILint/inferred_never_return.warn:19`. Update `Tests/UILint/public_api_lints_judge_a_library_holding_test_items.{jet,warn}`. Update `Tests/UILint/public_api_lints_skip_an_entry_file.jet` and `Tests/UILint/public_api_lints_skip_in_a_test.jet`.\n\nKeep `Tests/Cases/PublicAPILints/entry_and_test_files_skip_public_api_lints.case` for L2421 only. Update `Tests/UI/empty_start_names_next_use.stderr` and `Tests/UI/Typestate/paths_meeting_in_different_states_reject_a_state_call.stderr`.\n\n10. `Tests/Cases/ToolchainDefaults/check_core_reports_its_own_lints.case`: lines 2-4 and 19 rely on L2401 firing on `log.bool`. They prove that a program's check reaches a Core signature that holds a lint and does not print it. With L2401 gone, line 19 (`!~ \"Warning\"`) passes with nothing to drop, so it proves nothing.\n\nFix: in `CheckCoreLints.fixture/lint.txt`, add a Core function that holds a lint that is still printed. One example is a public function that always diverges without `-> Never` (L2421). Call it from `tree/app/probe.jet`, and reword lines 2-4. To show the witness is live, the case must fail when the drop of dependency lints is turned off. This draft did not check that L2421 fires at that point.\n\n11. New proof: a UI snapshot of the `jet lint` listing for the new row, and a case `fix_labels_positional_bool_literals`. The case shows that `jet check` prints nothing, that `jet fix` writes the labels, and that a second `jet fix` changes nothing.\n\nThe case covers the `Front.jet:3457` shape (E0768), a trailing literal and a `timeout seconds:` public label. It also covers an overload set, a variadic tail and a method call.\n\n12. Regenerate `Docs/Site/Dist/e/Jet.PositionalBoolParameter/` and `Docs/Site/Dist/e/L2401/`. Also regenerate the L2401 mention in `Docs/Site/Dist/e/Jet.DivergentStatePaths/`. Do not hand-edit them.\n13. `Tools/AgentEval/DomainFoundations/PrimUnits/facts.json`: drop the L2401 fact.\n\n14. One repo-wide `jet fix` batch over `Compiler/`, `Core/`, `Jetpack/`, `Tools/` and `Examples/`, then `jet fmt` for line layout, in one commit.\n15. Not edited: `Docs/Audits/2026-11-26-crossed-argument-names-review.md:15` and `Docs/Research/jet-authoring-friction-2026-11-27.md:316-319`. Audits and research keep dated findings.\n16. Compile cost record: the sema phase time of the workspace self-check, before and after the batch, taken with `jet perf` on the batch compiler.\n\nCRITERION TEXT THE OWNER MUST RULE ON (no agent may reword it)\n\n- #6858 c1 names a `jet fmt` rewrite and says 'not reports'. Under A, the positional-Bool point is a `jet fix` edit on a report-tier row. Proposed c1 text: 'The final-return style point is a `jet fmt` rewrite. The positional-Bool style point is a Safe `jet fix` edit on a report-tier row that only `jet lint` lists. Compiling Jet's own runtime prints neither.'\n\nProof filters for c1: `fmt_rewrites_former_style_lints` and `fix_labels_positional_bool_literals`. This ballot does not judge the final-return part.\n\n- #6858 c3 says no L code stays active. The new row is an active, L-coded, report-tier row. The 2026-11-18 plan already puts other L codes on the report tier, and `spec.md:5052-5058` lets lints warn. So c3 as written already conflicts with D-LINT-TIERS1=A. Option A needs c3 to accept a report-tier row.\n\n- D-API-COMPOSE1=A lists 'L2401 fires' in the `api` lint group. If this ballot is ratified, that line is superseded. The `api` group keeps its other rows.\n\nKEPT SEPARATE, WITH REASON\n\n- E0773 `CrossedArgumentNames`: it rejects bare variables whose names cross same-typed parameter names. That input class is different. It does not cover every variable-passed `color` or `json`, and this ballot does not claim it does.\n- E0769 `LabelOnlyPassedByPosition` (`Diagnostics.jet:9133`): it enforces the `*` zone that an author opts into. It is unchanged.\n- `sema_public_api_lint_exempt` and `sema_source_names_test_file`: they still have readers (item 4).\n\nEDGE CASES\n\n- E0768: every bare argument after the first labeled literal gets a label, so no bare argument follows a label.\n- E0767 and variadic tails: the call gets no finding (rules a and b).\n- E0772: the call gets no finding unless the same one candidate binds (rule c). `jet fix` rolls back a fix that adds an error.\n\n- Public labels: the label written is `SemaCallParam.label`, not the body name.\n- Idempotence: after the edit no unlabeled literal remains, so a second `jet fix` makes no change.\n- Label-only `*` parameters: the call is already labeled, or E0769 rejects it.\n- Defaulted Bool parameters passed by position: labeled, because the call is just as unclear.\n\n- Method calls: `self` never gets a label. The other arguments follow the rule.\n- `Bool?` and generic `T` parameters do not start the edit (`Ok(true)`, `list.push(false)`). If they come after a qualifying literal, they get labels like any later bare argument.\n- A file that does not check: `jet fix` applies error repairs first (`FixCommands.jet:29-45`). Label edits wait for a round where the call resolves.\n\n- Long lines: `jet fix` does not wrap. The next `jet fmt` wraps, which is a layout change and fits D-LINT-TIERS1=A.\n- Generated items and comptime-built code: no source span, so no edit.\n- Tiers: the edit does not change meaning, so I9 is not affected.\n\nBEGINNER PATH: write `connect(\"db\", true, false)`. `jet check`, `jet build` and `jet run` print nothing for it. `jet lint` lists it. `jet fix` writes `connect(\"db\", secure: true, retry: false)`. Whether editor code actions offer this fix was not checked.\n\nEXPERT PATH: put `*` before the Bool parameters, so every caller must label them, variables too (E0769). Or put `/` after a parameter. That makes it and every parameter before it positional-only, so the fix never labels them.\n\nMoving `/` changes the public API. A caller that already labels one of those parameters then fails E0767 (`Binder.jet:212-213`), so check the callers first. Replace a group of flags with an enum or a record parameter when the API needs that. To enforce labels in CI, deny the new row by name in `package.jet` policy (E1293).",
+      "options": [
+        {
+          "key": "A",
+          "name": "`jet fix` labels at the call, with no printed diagnostic; delete L2401",
+          "detail": "Delete the declaration check and its row. Add one call-site row on the existing report tier. No build or run command prints it, `jet lint` lists it, and `jet fix` applies its Safe edit.\n\nThe edit labels the first bare Bool literal and every later bare argument, using public labels. It gives no finding where a label is not allowed or would change the bound candidate.",
+          "technical": "Producer: `Calls/Binder.jet`, built like E0769's edit at `Binder.jet:293-297`. Tier: `DiagnosticTier.Report` (`Registry/Diagnostics.jet:466-472`). The driver moves the finding to `advice` (`Pipeline.jet:880-901`).\n\nConsumer: `jet fix`, unchanged (`FixCommands.jet:108-111`, `LSPFixes.jet:88-110`). The new L code has a registry row with `fix_safety: .BehaviorPreserving` and a UI snapshot (I4). The L2401 row is deleted (I8, one in and one out).\n\nThe producer runs in sema on every compile. Its cost was not measured, so the cutover records sema phase time before and after. #6858 c1 and c3 need the owner rewording listed in the detail.",
+          "code": "connect: fn(host: String, secure: Bool, retry: Bool) -> Int {\n    if secure { return 443 }\n    80\n}\n\nrun: fn() {\n    retry: false\n    // you write; jet check and jet run print nothing, jet lint lists it\n    a: connect(\"db\", true, retry)\n    // jet fix writes; a bare argument after a label is E0768, so retry is labeled too\n    b: connect(\"db\", secure: true, retry: retry)\n    print(\"{a} {b}\")\n}"
+        },
+        {
+          "key": "B",
+          "name": "`jet fmt` labels at the call; delete L2401",
+          "detail": "Delete the declaration check and its row. Use the same call-site rule as A, which labels the literal and every later bare argument. Apply it in the checked `jet fmt` pass instead of `jet fix`.",
+          "technical": "`jet fmt` reads only coded diagnostics (`FormatMarks.jet:203-219`). Its insert filter accepts only fixed texts (`^`, `!`, `?`, `(`, `!)`). That filter is `jet_cli_fmt_add_mark` in `Compiler/JetCLI/Source/CLI/Host.jet:4584-4589`.\n\nSo B needs one of two things. One is a new registered code, with a registry row and a UI snapshot (I4), kept on the report tier so that nothing prints it. The other is a new sema-to-fmt fact channel, which is a second mechanism (I8).\n\nThis option takes the new code, which is the same producer as A. It also needs the fmt filter to accept a `name: ` insert by kind. D-LINT-TIERS1=A says formatting changes layout only, so B needs the owner to amend that ruling.",
+          "code": "connect: fn(host: String, secure: Bool, retry: Bool) -> Int {\n    if secure { return 443 }\n    80\n}\n\nrun: fn() {\n    retry: false\n    // you write\n    a: connect(\"db\", true, retry)\n    // jet fmt writes; a bare argument after a label is E0768, so retry is labeled too\n    b: connect(\"db\", secure: true, retry: retry)\n    print(\"{a} {b}\")\n}"
+        },
+        {
+          "key": "C",
+          "name": "Delete L2401 with no replacement",
+          "detail": "Delete the check, the row, the snapshots and the spec sentence. Calls with bare `true` or `false` stay as they are.",
+          "technical": "This is the same deletion list as A, without the new row or the Binder producer. The `check_core_reports_its_own_lints.case` witness still needs a new lint. #6858 c1 needs owner rewording.",
+          "code": "connect: fn(host: String, secure: Bool, retry: Bool) -> Int {\n    if secure { return 443 }\n    80\n}\n\nrun: fn() {\n    a: connect(\"db\", true, false)   // stays as written, no finding\n    print(\"{a}\")\n}"
+        },
+        {
+          "key": "D",
+          "name": "Narrow to a `jet lint` report on declarations with 4 or more Bools",
+          "detail": "Keep a declaration finding, but only as a report-tier row in the `api` lint group. It fires only for a function with 4 or more Bool parameters that have no default (the Clippy shape). No warning. No call edit.",
+          "technical": "Change the check to count Bools and to use the report tier only when the count is 4 or more. `connect` (2 Bools) gets nothing. `jet_cli_make_host_startup_output_facts` (5) and `jet_cli_read_entry` (5) get a report. Calls with literals stay unclear.",
+          "code": "connect: fn(host: String, secure: Bool, retry: Bool) -> Int {\n    if secure { return 443 }\n    80\n}\n\nrun: fn() {\n    a: connect(\"db\", true, false)   // no finding: only 2 Bools\n    print(\"{a}\")\n}\n// jet lint --group api reports only declarations with 4 or more Bools"
+        },
+        {
+          "key": "E",
+          "name": "Tidy error at the call, fixed by `jet fix`",
+          "detail": "Same rule and producer as A, but the row is on the tidy tier. `jet check` and `jet build` fail, while `jet run`, `jet dev` and `jet test` do not. `jet fix` adds the labels.",
+          "technical": "This needs a new L-coded tidy row with what/why/fix text and a UI snapshot (I4). Tidy rows are `.Lint` L codes. One example is L0101 `UnusedLocalBinding` with `severity: .Lint, tier: .Tidy` (`Compiler/Prelude/Diagnostics.jet:2389-2396`).\n\nSo E meets the prose of #6858 c3 ('a registered tidy error') but fails its proof clause. That clause says no active row in `Compiler/Prelude/Diagnostics.jet` has an `L` code. Under D-LINT-TIERS1=A an unused import or an unused private function is only a warning. So a bare `true` would be graded above them.",
+          "code": "connect: fn(host: String, secure: Bool, retry: Bool) -> Int {\n    if secure { return 443 }\n    80\n}\n\nrun: fn() {\n    a: connect(\"db\", true, false)\n    // jet check: tidy error; jet fix writes secure: true, retry: false\n    print(\"{a}\")\n}"
+        },
+        {
+          "key": "F",
+          "name": "Keep L2401 as a warning",
+          "detail": "No change. D-LINT-TIERS1=A lets lints warn by default (`spec.md:5052-5058`), so this option is allowed. It fails #6858 c3 as written.",
+          "technical": "This keeps 1,107 warnings in the self-check log on declarations. It does not reach the call, and it keeps the I4 text drift between the emitter and the row.",
+          "code": "connect: fn(host: String, secure: Bool, retry: Bool) -> Int {   // L2401 x2\n    if secure { return 443 }\n    80\n}\n\nrun: fn() {\n    a: connect(\"db\", true, false)\n    print(\"{a}\")\n}"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Python (Ruff FBT001, FBT003)",
+          "note": "Two pedantic rules: one on the definition and one on the call value. FBT003 has an allow list for common single-flag calls. Python allows keyword arguments after positional ones only, the same order rule as Jet's E0768.",
+          "code": "def connect(host: str, secure: bool, retry: bool) -> int:  # FBT001 x2\n    return 443 if secure else 80\n\nconnect(\"db\", True, False)  # FBT003 x2\nconnect(\"db\", secure=True, retry=False)  # clean"
+        },
+        {
+          "lang": "Rust (Clippy fn_params_excessive_bools)",
+          "note": "Pedantic, allowed by default. Fires only above `max-fn-params-bools` (default 3). Rust has no named arguments, so the advice is an enum or an options struct.",
+          "code": "// fires: 4 bools > max-fn-params-bools = 3\nfn open(path: &str, psow: bool, nolock: bool, immutable: bool, readonly_shm: bool) {}\n\n// no lint: 2 bools\nfn connect(host: &str, secure: bool, retry: bool) -> u16 { if secure { 443 } else { 80 } }"
+        },
+        {
+          "lang": "Swift",
+          "note": "Labels are required at the call unless the declaration writes `_`. The fix lives in the language, not in a lint. Not fetched.",
+          "code": "func connect(host: String, secure: Bool, retry: Bool) -> Int { secure ? 443 : 80 }\nconnect(host: \"db\", secure: true, retry: false)"
+        },
+        {
+          "lang": "Kotlin / C#",
+          "note": "Named arguments are optional. The IDE offers an 'add argument name' action on a Boolean literal. Not fetched (the Kotlin inspection page gave a 404).",
+          "code": "fun connect(host: String, secure: Boolean, retry: Boolean): Int = if (secure) 443 else 80\nconnect(\"db\", secure = true, retry = false)"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "The confusion is at the call, and only when the argument is a literal. A fixes that case at that place, with labels Jet already has.\n\nEvery edit still compiles. It labels every later bare argument (E0768). It gives no finding where a label is not allowed (E0767, variadic tails). It re-checks that the same one candidate binds (E0772).\n\nIt follows the latest ratified ruling, D-LINT-TIERS1=A: fmt stays layout-only, and `jet fix` applies the edit. It uses paths that already exist. The report tier keeps the finding out of check, build and run output. `jet fix` already reads, filters, applies and rolls back Safe advice fixes.\n\nThe cost is one new registered code, offset by deleting L2401. The sema cost is not yet measured, and the cutover records it. It removes 1,107 of 1,177 self-check warnings (94%).",
+        "gains": [
+          "Removes 1,107 of 1,177 self-check warnings (94%) and the I4 text drift in the `PositionalBoolParameter` row.",
+          "After one `jet fix` run, every literal call such as `jet_cli_run(..., false, true, ...)` reads without opening the declaration.",
+          "Every edit compiles: the rule handles E0768, E0767 and E0772, and `jet fix` rolls back any fix that adds an error (`FixCommands.jet:81-91`).",
+          "Follows D-LINT-TIERS1=A: `jet fmt` stays layout-only, and `jet fix` applies the cleanup edit.",
+          "No CLI change and no new channel: it uses the report tier (`Pipeline.jet:880-901`) and the existing `jet fix` path (`LSPFixes.jet:66-110`).",
+          "One rule for every file: entry, test and library files, and public and private functions, behave the same."
+        ],
+        "losses": [
+          {
+            "loss": "A new diagnostic code: a registry row with what/why/fix text and a UI snapshot.",
+            "mitigation": "The L2401 check and row are deleted in the same batch, so the row count does not change (I8, one in and one out). The new row's text is written to match its emitter, which fixes the drift L2401 has."
+          },
+          {
+            "loss": "The producer runs in sema on every check, build and run, including the overload re-bind. Its cost is not measured.",
+            "mitigation": "The re-bind runs only for overload calls that pass a bare `true` or `false`. The cutover records sema phase time with `jet perf` before and after, against the cold-compile target."
+          },
+          {
+            "loss": "The edit is not automatic. A new bare literal stays until someone runs `jet fix`, because check, build and run print nothing.",
+            "mitigation": "`jet lint` lists every such call. A project that wants enforcement denies the row by name in `package.jet` policy, which makes it E1293 (`spec.md:5052-5053`). The repo itself gets one `jet fix` batch."
+          },
+          {
+            "loss": "Bare variables after a literal also get labels (`color: color`), so some calls get much longer, for example `Front.jet:3457`.",
+            "mitigation": "E0768 requires this, so no compiling edit is shorter. Authors can move flag parameters to the end, use `*` so callers write labels from the start, or replace a group of flags with an enum or a record."
+          },
+          {
+            "loss": "A one-time repo-wide diff. Its size was not measured. `Front.jet` alone has about 19 candidate lines.",
+            "mitigation": "One mechanical `jet fix` commit, then `jet fmt` for wrapping. The reviewer checks that the diff holds only inserted `name: ` text and line breaks."
+          },
+          {
+            "loss": "The author of a public API with many Bools gets no signal at the declaration. D-API-COMPOSE1=A listed L2401 in the `api` lint group.",
+            "mitigation": "`jet lint` lists every literal call to such an API, and `jet fix` labels it. An author who wants variables labeled too uses `*`. If real APIs still need a declaration signal, option D can be added later as a report, based on evidence."
+          },
+          {
+            "loss": "#6858 c1 names a `jet fmt` rewrite and 'not reports', and c3 forbids an active L code. A matches neither text as written.",
+            "mitigation": "The detail gives the proposed c1 text for the owner. c3 as written already conflicts with D-LINT-TIERS1=A and with the report-tier rows in the 2026-11-18 plan. So c3 needs an owner ruling whatever happens here."
+          },
+          {
+            "loss": "A file that does not check gets no labels.",
+            "mitigation": "`jet fix` applies error repairs first and handles the other fixes in a later round (`FixCommands.jet:29-45`)."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "D-LINT-TIERS1=A (ratified 2026-11-28) keeps formatting to layout. Today's fmt inserts (`^`, `!`, `?`) repair required syntax (E0228 is an error), not style. B also needs the same new code as A, plus a change to the fixed insert filter (`Host.jet:4584-4589`, `FormatMarks.jet:203-219`). So B is A plus a fmt change that the later ruling forbids."
+          },
+          {
+            "key": "C",
+            "reason": "It removes the noise but leaves the real problem (`jet_cli_run(..., false, true, ...)`). #6858 c1 needs rewording in any case."
+          },
+          {
+            "key": "D",
+            "reason": "It still judges the declaration, not the call, so `connect(\"db\", true, false)` stays unclear. A threshold of 4 is a tuning number with no Jet evidence. In the sample, 62% of flagged functions had one Bool."
+          },
+          {
+            "key": "E",
+            "reason": "It makes `jet check` fail on a style point. It adds an L-coded tidy row, so it fails c3's proof clause just as A does. D-LINT-TIERS1=A keeps unused imports and unused private functions as warnings, so a bare `true` would be graded above them."
+          },
+          {
+            "key": "F",
+            "reason": "D-LINT-TIERS1=A allows warnings, but L2401 warns on 1,107 declarations and never reaches the call. It also keeps the I4 drift and fails c3 as written."
+          }
+        ],
+        "tradeoff": "A moves the check from the declaration to the call, and from a printed warning to a Safe `jet fix` edit that always compiles. In return, Jet takes one new report-tier code (with L2401 deleted) and longer calls where variables follow a literal. It also needs an owner rewording of #6858 c1 and c3."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude. Adversarial model family: Claude (fresh Opus 5.5 reviewer). Fresh agent: Opus55-BallotReviewer-B2r3. The adversarial review attacked the recommendation. Its findings on option E's tidy L code, the row's fix grade, the unmeasured sema cost and the 223-241 check body are applied."
+      },
+      "checkInstructions": "1. Read `Compiler/JetSema/Source/Sema/FunctionHeaders.jet:219-267` and `FunctionCheck.jet:802`. Confirm that the check body at 223-241 fires only on public, non-generated, non-`self`, non-default `Bool` parameters. Confirm that the comment at 243-247 names L2401.\n\n2. Read `Compiler/JetSema/Source/Sema/Calls/Binder.jet:39-48` (public `label` and body `name`) and `212-217` (E0767, E0768 text). Also read `293-297` (E0769 edit) and `441-483` (bare after labeled is E0768).\n\n3. Read `Compiler/JetFoundation/Source/Registry/Diagnostics.jet:458-508`, `Compiler/JetDriver/Source/Driver/Pipeline.jet:874-911` and `Identity.jet:1101-1111`. Confirm that report-tier lints go to `advice`, are not printed, and take their fix grade from the row.\n\n4. Read `Compiler/JetCLI/Source/CLI/FixCommands.jet:29-169` and `LSPFixes.jet:59-113`. Confirm that `jet fix` reads advice, keeps Safe fixes, applies each fix whole and rolls back new errors.\n\n5. Read `FormatMarks.jet:163-255` and `Host.jet:4584-4604`. Confirm that fmt accepts only coded diagnostics and fixed insert texts (option B's cost).\n\n6. Read `Compiler/Prelude/Diagnostics.jet:2389-2396`. Confirm that tidy rows are `.Lint` L codes (option E).\n\n7. Read `Tests/Cases/ToolchainDefaults/check_core_reports_its_own_lints.case` and `CheckCoreLints.fixture/`. Confirm that the L2401 dependence is at lines 2-4 and 19.\n\n8. Confirm the readers of `sema_source_names_test_file` (`FunctionHeaders.jet:256`, `PackageLayers.jet:258`) and of `sema_public_api_lint_exempt` (`FailureLaw.jet:2296`).\n\n9. In Tower, read D-LINT-TIERS1 (ratified 2026-11-28) and the #6858 log entries of 2026-11-18 that name L2401. Confirm the quoted text.\n\n10. Re-count the self-check warnings with the batch compiler. Run `jet check --keep-going` over the workspace, then count L2401 lines. The 1,177 and 1,107 figures come from one log. The 142-warning sample comes from three windows of it.\n\n11. Check whether a `...T` tail value can take a label, and whether L2421 fires where the probe's check reaches Core. Also check whether editor code actions read advice fixes. This draft did not check them.\n\n12. Measure the sema phase time of the self-check with `jet perf`, before and after the new producer. This draft did not measure it.\n\nHonesty note: this revision was made from text searches, file reads and Tower store reads only. No build, test, `jet check`, `jet fix`, `jet fmt`, probe or speed run was made. The Swift, Kotlin and C# peer claims were not fetched. The repo-wide count of literal Bool call sites was not measured.",
+      "surface": {
+        "gist": "Should Jet replace the Bool-parameter warning with a `jet fix` edit that labels unclear `true` or `false` calls?",
+        "lesson": "Fix confusing calls at the call, with a safe edit that still compiles, not with a warning on the declaration.",
+        "trio": {
+          "current": {
+            "note": "L2401 warns on the declaration, not the unclear call. It makes 94% of self-check warnings.",
+            "code": "connect: fn(host: String, secure: Bool, retry: Bool) -> Int {   // L2401 x2\n    if secure { return 443 }\n    80\n}\n\nrun: fn() {\n    a: connect(\"db\", true, false)\n    print(\"{a}\")\n}"
+          },
+          "wild": {
+            "lang": "Python (Ruff FBT003)",
+            "note": "Ruff flags the boolean value at the call (pedantic, with an allow list).",
+            "code": "connect(\"db\", True, False)  # FBT003 x2\nconnect(\"db\", secure=True, retry=False)  # clean"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "`jet fix` labels at the call",
+            "gist": "Nothing prints. `jet fix` labels the call so it compiles.",
+            "gains": [
+              "Fixes the call, always compiles",
+              "Uses the existing report tier and `jet fix`"
+            ],
+            "losses": [
+              "One new code (L2401 deleted)",
+              "Variables after a literal get labels too",
+              "Unmeasured compile cost"
+            ],
+            "proposed": {
+              "code": "a: connect(\"db\", true, retry)\n// jet fix writes\na: connect(\"db\", secure: true, retry: retry)"
+            }
+          },
+          {
+            "key": "B",
+            "name": "fmt labels at the call",
+            "gist": "`jet fmt` writes the labels.",
+            "gains": [
+              "Automatic on save",
+              "Fixes the call"
+            ],
+            "losses": [
+              "Breaks the fmt-is-layout ruling",
+              "Still needs a new code, plus a fmt filter change"
+            ],
+            "proposed": {
+              "code": "a: connect(\"db\", true, retry)\n// jet fmt writes\na: connect(\"db\", secure: true, retry: retry)"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Delete only",
+            "gist": "Remove L2401. Calls stay as written.",
+            "gains": [
+              "Smallest change",
+              "Deletes 94% of self-check warnings"
+            ],
+            "losses": [
+              "Unclear literal calls stay"
+            ],
+            "proposed": {
+              "code": "a: connect(\"db\", true, false)   // no finding"
+            }
+          },
+          {
+            "key": "D",
+            "name": "Report at 4 or more Bools",
+            "gist": "A `jet lint` report on wide declarations.",
+            "gains": [
+              "Flags the worst APIs",
+              "No warning"
+            ],
+            "losses": [
+              "Calls stay unclear",
+              "Threshold has no Jet evidence"
+            ],
+            "proposed": {
+              "code": "a: connect(\"db\", true, false)   // no finding: 2 Bools"
+            }
+          },
+          {
+            "key": "E",
+            "name": "Tidy error plus `jet fix`",
+            "gist": "`jet check` fails on a literal call. `jet fix` labels it.",
+            "gains": [
+              "Forces readable calls"
+            ],
+            "losses": [
+              "Fails check for a style point",
+              "Still an L code, so it fails c3"
+            ],
+            "proposed": {
+              "code": "a: connect(\"db\", true, false)   // tidy error; jet fix labels it"
+            }
+          },
+          {
+            "key": "F",
+            "name": "Keep the warning",
+            "gist": "No change.",
+            "gains": [
+              "No work"
+            ],
+            "losses": [
+              "1,107 warnings stay",
+              "Misses the call"
+            ],
+            "proposed": {
+              "code": "connect: fn(host: String, secure: Bool, retry: Bool) -> Int   // L2401 x2"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "It fixes the unclear call where it happens, and every edit compiles. It keeps fmt to layout, as ratified. It removes 94% of self-check warnings.",
+          "gains": [
+            "Readable literal calls after one `jet fix`",
+            "No printed warning, and every edit compiles",
+            "No CLI change"
+          ],
+          "losses": [
+            {
+              "loss": "One new code; compile cost unmeasured.",
+              "mitigation": "L2401 is deleted. The cutover records phase time."
+            },
+            {
+              "loss": "Not automatic; some calls get longer.",
+              "mitigation": "`jet lint` lists them. E0768 needs the extra labels."
+            },
+            {
+              "loss": "#6858 c1 and c3 must change.",
+              "mitigation": "Proposed wording is in the ballot."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "Breaks the fmt-is-layout ruling, and still needs the new code."
+            },
+            {
+              "key": "C",
+              "reason": "Leaves unclear calls."
+            },
+            {
+              "key": "D",
+              "reason": "Still judges declarations."
+            },
+            {
+              "key": "E",
+              "reason": "Fails check on a style point."
+            },
+            {
+              "key": "F",
+              "reason": "Misses the call."
+            }
+          ],
+          "tradeoff": "Readable calls that always compile and no printed noise, for one new report-tier code and longer calls after a literal."
+        }
+      },
+      "draftedBy": "Orchestrator",
+      "reviewedBy": "Opus55-BallotReviewer-B2r2",
+      "draft": false,
+      "status": "open",
+      "created": "2026-12-01T16:17:01.201Z"
     }
   ],
   "questions": [
@@ -120875,6 +121193,20 @@
     }
   ],
   "events": [
+    {
+      "at": "2026-12-01T16:17:01.201Z",
+      "by": "Orchestrator",
+      "action": "decision.add",
+      "ref": "D-POSITIONAL-BOOL1",
+      "note": "Positional Bool arguments: replace lint L2401 with a `jet fix` label edit at the call"
+    },
+    {
+      "at": "2026-12-01T16:04:22.968Z",
+      "by": "owner",
+      "action": "done.clear",
+      "ref": null,
+      "note": "2026-12-01T16:04:22.968Z"
+    },
     {
       "at": "2026-12-01T15:36:33.200Z",
       "by": "Orchestrator",
