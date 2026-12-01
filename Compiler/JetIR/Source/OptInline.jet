@@ -840,8 +840,9 @@ ir_opt_inline_test_calls_left: fn(op: IROp) -> Int? {
 
 // keep(z) calls h, then drops its Zone z (a String) through the glue,
 // the Drop already the glue's call (OptGlue.jet ir_opt_glue_calls), and
-// then polls: h's stop point, past z's drop. The glue is quiet and is
-// inlined, and the poll that delivers h's stop stays.
+// then polls: h's stop point, past z's drop. The glue, bound to the key
+// Zone's drop names (as ir_drop_glue binds it), is quiet and is inlined,
+// and the poll that delivers h's stop stays.
 #Test("An inlined glue leaves the stop point after it to the call before the Drop") {
     ^m: ir_module_new()
     poll: ir_stop_poll(^m, IR_STOP_POLL_KEY)
@@ -849,13 +850,14 @@ ir_opt_inline_test_calls_left: fn(op: IROp) -> Int? {
     flag: ir_scalar_type_row(^m, Type.Bool)
     zone_tid: ir_module_intern_tid(^m, Type.Named{name: "Zone"})
     zone_drop: ir_name_of(^m, "#drop<Zone>")
-    zone: ir_intern_type(^m, "Zone", ir_layout(IRTypeKind.Aggregate, zone_tid, 8, 8, IRClass.Memory, false, 0, zone_drop))
+    zone: ir_intern_type(^m, "Zone", ir_layout(IRTypeKind.Aggregate, zone_tid, 24, 8, IRClass.Memory, false, 0, zone_drop))
     ^glue: ir_hashed_function(^m, "drop", "#drop<Zone>", "jet_ir_drop_", "", 0)
     held: ir_slot(^glue, zone, IRSlotKind.Param, ir_intern_name(^m, "value"), 0)
     name: ir_slot(^glue, text, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^glue, IROp.Load, name, held, 0, -1, 0)
+    ^_: ir_emit(^glue, IROp.Offset, name, held, 0, -1, 0)
     ^_: ir_emit(^glue, IROp.Drop, -1, name, -1, -1, 0)
     ^_: ir_emit(^glue, IROp.Return, -1, -1, -1, -1, 0)
+    ir_function_bind_name(^m, zone_drop, poll + 2)
     ^keep: ir_function_new(^m, "keep", "test:glue.jet.keep", "", "glue.jet", 1)
     z: ir_slot(^keep, zone, IRSlotKind.Param, ir_intern_name(^m, "z"), 1)
     stopped: ir_slot(^keep, flag, IRSlotKind.Temp, -1, 0)

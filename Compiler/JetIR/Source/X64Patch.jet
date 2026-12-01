@@ -43,6 +43,7 @@ use {
         x64_reloc_runtime_data,
         x64_reloc_runtime_data_id,
         x64_reloc_runtime_id,
+        x64_reloc_symbol,
     ]
 }
 
@@ -4061,7 +4062,10 @@ ir_x64_patch_function_in: fn(m: IRModule, fast: IRX64FastModule, row: Int, poll:
     assert(O0_STENCIL_COUNT >= 300)
 }
 
-#Test("copy-and-patch O0 DWARF records moved String free points in ranges and cold drop lines") {
+// O0 drops a String by a direct call of jet_rt_string_drop (no cold stub):
+// the early drop of `a` moved to its line 3 free point is that call, under
+// line 3, and ends `a`'s range.
+#Test("copy-and-patch O0 DWARF records moved String free points in ranges and drop call lines") {
     ^m: ir_module_new()
     m.fast_o0 = true
     m.single_thread = true
@@ -4096,15 +4100,12 @@ ir_x64_patch_function_in: fn(m: IRModule, fast: IRX64FastModule, row: Int, poll:
     assert(compiled.errors.is_empty())
     ^line4_at: -1
     ^line6_at: -1
-    ^cold_drop_line3: false
     loop row in compiled.debug.lines {
         if row.line == 4 && line4_at < 0 { line4_at = row.at }
         if row.line == 6 && line6_at < 0 { line6_at = row.at }
-        if line6_at >= 0 && row.at > line6_at && row.line == 3 { cold_drop_line3 = true }
     }
     assert(line4_at > compiled.debug.body)
     assert(line6_at > line4_at)
-    assert(cold_drop_line3, "cold jet_rt_string_drop stub should record the moved free-point line 3")
     ^a_end: -1
     ^a_start: -1
     ^b_end: -1
@@ -4122,4 +4123,17 @@ ir_x64_patch_function_in: fn(m: IRModule, fast: IRX64FastModule, row: Int, poll:
     }
     assert(a_start > compiled.debug.body && a_end > a_start && a_end <= line4_at, "early-dropped String `a` must end at its line 3 free point before line 4")
     assert(b_start > line4_at && b_end > b_start && b_end <= line6_at, "moved-out String `b` must end at its line 5 move point before line 6")
+    // `a`'s range ends right after the call that drops it.
+    fast: ir_x64_fast_module_new(m, false)
+    ^drop_call: false
+    loop reloc in compiled.function.relocs {
+        if reloc.at + 4 == a_end && x64_reloc_symbol(reloc, fast.runtime_symbols) == "jet_rt_string_drop" { drop_call = true }
+    }
+    assert(drop_call, "the moved free point of `a` must be its jet_rt_string_drop call")
+    // That call sits under the free point's line 3, not the Drop's line 6.
+    ^drop_line: -1
+    loop row in compiled.debug.lines {
+        if row.at < a_end { drop_line = row.line }
+    }
+    assert_eq(drop_line, 3)
 }

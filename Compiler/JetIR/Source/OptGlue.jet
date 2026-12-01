@@ -59,11 +59,13 @@ ir_opt_glue_light: fn(m: IRModule, functions: [IRFunction], glue: [Int]) -> [Boo
 // Whether glue `f` is a struct's straight member drops that selection
 // open-codes (X64Select ir_x64_drop): an Int's inline test, a String's form
 // test. No loop, branch or call: inlined, a Drop of the struct costs those
-// tests, never a call, at a function's end as in a Loop.
+// tests, never a call, at a function's end as in a Loop. A member is read
+// as BuildOwn.jet ir_drop_glue reads it (Build.jet ir_load_at): a word by a
+// Load, a String (24 bytes) in place by an Offset.
 ir_opt_glue_is_light: fn(m: IRModule, f: IRFunction) -> Bool {
     loop at in 0..<f.op.len() {
         op: f.op[at]
-        if op == .Load || op == .Return || op == .Nop { skip }
+        if op == .Load || op == .Offset || op == .Return || op == .Nop { skip }
         if op != .Drop { return false }
         type_row: f.slot_type[f.a[at]]
         if m.types[type_row].kind != .Int && ir_name(m, m.types[type_row].drop) != IR_TEXT_DROP {
@@ -97,11 +99,11 @@ ir_opt_glue_drops: fn(f: ^IRFunction, m: IRModule) {
     }
 }
 
-// keep(z, r) drops a Zone (a String and an Int) and then a Res, whose glue
-// frees a box, once each and outside any loop. The Zone's glue is light, so
-// its Drop becomes its call and is inlined: keep drops the String and the
-// Int itself and calls nothing. The Res's glue calls the runtime, so its
-// Drop outside a loop stays a Drop.
+// keep(z, r) drops a Zone (a String, read in place, and an Int) and then a
+// Res, whose glue frees a box, once each and outside any loop. The Zone's
+// glue is light, so its Drop becomes its call and is inlined: keep drops
+// the String and the Int itself and calls nothing. The Res's glue calls the
+// runtime, so its Drop outside a loop stays a Drop.
 #Test("A Drop through light glue is inlined outside a loop too") {
     ^m: ir_module_new()
     int: ir_scalar_type_row(^m, Type.Int)
@@ -110,17 +112,17 @@ ir_opt_glue_drops: fn(f: ^IRFunction, m: IRModule) {
     assert_eq(ir_name(m, m.types[text].drop), "jet_rt_string_drop")
     zone_tid: ir_module_intern_tid(^m, Type.Named{name: "Zone"})
     zone_drop: ir_name_of(^m, "#drop<Zone>")
-    zone: ir_intern_type(^m, "Zone", ir_layout(IRTypeKind.Aggregate, zone_tid, 16, 8, IRClass.Memory, false, 0, zone_drop))
+    zone: ir_intern_type(^m, "Zone", ir_layout(IRTypeKind.Aggregate, zone_tid, 32, 8, IRClass.Memory, false, 0, zone_drop))
     res_tid: ir_module_intern_tid(^m, Type.Named{name: "Res"})
     res_drop: ir_name_of(^m, "#drop<Res>")
     res: ir_intern_type(^m, "Res", ir_layout(IRTypeKind.Aggregate, res_tid, 8, 8, IRClass.Memory, false, 0, res_drop))
     ^light: ir_hashed_function(^m, "drop", "#drop<Zone>", "jet_ir_drop_", "", 0)
     held: ir_slot(^light, zone, IRSlotKind.Param, ir_intern_name(^m, "value"), 0)
     name: ir_slot(^light, text, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^light, IROp.Load, name, held, 0, -1, 0)
+    ^_: ir_emit(^light, IROp.Offset, name, held, 0, -1, 0)
     ^_: ir_emit(^light, IROp.Drop, -1, name, -1, -1, 0)
     start: ir_slot(^light, int, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^light, IROp.Load, start, held, 8, -1, 0)
+    ^_: ir_emit(^light, IROp.Load, start, held, 24, -1, 0)
     ^_: ir_emit(^light, IROp.Drop, -1, start, -1, -1, 0)
     ^_: ir_emit(^light, IROp.Return, -1, -1, -1, -1, 0)
     ^heavy: ir_hashed_function(^m, "drop", "#drop<Res>", "jet_ir_drop_", "", 0)
