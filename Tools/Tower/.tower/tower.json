@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7076,
-    "rev": 115966,
+    "rev": 115967,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -49864,7 +49864,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-15T05:02:12.854Z",
-      "updated": "2026-11-24T02:41:59.055Z",
+      "updated": "2026-12-01T16:39:33.740Z",
       "updatedBy": "Orchestrator",
       "criteriaLastN": 16
     },
@@ -119648,6 +119648,279 @@
       "draft": false,
       "status": "open",
       "created": "2026-12-01T16:35:54.929Z"
+    },
+    {
+      "id": "D-CODEC-ENDSTATE1",
+      "cardId": "c0brgvda",
+      "group": "compiler",
+      "title": "The end state of the generated body codecs and Prelude rows",
+      "situation": "Structural review 4.2 found two generators whose build closure held a file they write. If an AST edit broke that file, the generator could not build to fix it.\n\nStep 4.2a is on dev. It moved the codecs to Compiler/JetCodec, and their generator now builds with jet_foundation, jet_lexer and jet_parser only. The PreludeRows generator still builds with jet_sema, which holds its output. The build steps, the folder move and the reader move in this ballot are not built.\n\nThe owner must pick the end state for both generators. Structural item 4.2 has no owner card, so this ballot files on #6952. Its c15 and c16 govern generated compiler sources, and this ballot settles the scope of c16.",
+      "gist": "Should the compiler's byte codecs stay committed generated code, or come from a template, marker, build-only step or `b.generate`?",
+      "lesson": "The compiler saves checked bodies and syntax as bytes. One example is the prebuilt Core interface (CoreInterface.jet:78). Each AST type needs a `put` that writes it and a `get` that reads it back, about 720 pairs in total. Today a generator writes them into ordinary Jet files that git keeps. One rule must hold under every option: no generator's build closure may contain a file it writes.",
+      "explainer": "Generated files.\n- Compiler/JetCodec/Source/BodyCodec.jet: 8,286 lines, 279 puts.\n- Compiler/JetCodec/Source/SyntaxCodec.jet: 8,014 lines, 324 puts.\n- Compiler/JetSema/Source/Sema/BodyPacketCodec.jet: 2,052 lines, 117 puts.\n\nHand-written file: Compiler/JetCodec/Source/BodyCodecRows.jet (618 lines, 25 puts) holds the id types.\n\nThe generator reads shapes from Compiler/JetFoundation/Source, Compiler/JetSema/Source and Core/Prelude (Main.jet:33-44). Those paths are relative to the checkout root (Main.jet:20). Its rows `CodecFrom{path, package}` and `CodecName{name, package}` say which package gets each codec. Tools/Agent/Land.jet:299-300 runs both generators with `--check` before a land, so a stale file cannot land.\n\nPreludeRows.jet (576 lines) holds the Prelude rule programs as AST literals, so no compile has to parse those texts. A trial built them with `#run` instead. It raised comptime.bodies from 0.4 s to 8.4 s, so the Orchestrator kept the file committed.\n\nThe BodyCodec.jet header explains why the files stay in git (BodyCodec.jet:3-4). The seed builds the compiler from the checkout, and `jet check` reads the codec before any build step runs.\n\nCompiler/build.jet has three steps that rewrite committed generated sources: `lexer-keywords`, `compiler-value-methods` and `environment-names` (build.jet:89-117, `writes(..., kept: true)`). With these steps, a stale file is rewritten and a hand edit is refused (build.jet:3-7).\n\nThose three generators import only Core, so `b.run` of `b.jet()` can run them with no ordering. The codec generator is different. It imports jet_foundation, jet_lexer and jet_parser (BodyCodec/Main.jet:26-28).\n\nThat closure holds JetLexer/Source/Lexer/KeywordSpans.jet, which the `lexer-keywords` step writes. It also holds JetEnvironmentNames/Source/EnvironmentNames.jet, which jet_foundation depends on and the `environment-names` step writes. The precedent for a generator with such a closure is `stencils_bin`: `b.add_executable(\"x64-stencils-gen\", [...], [environment])` (build.jet:118).",
+      "story": "Ravi adds a field to `JobMetadata` in Items.jet. Today he must run `jet Compiler/Toolchain/BodyCodec/Main.jet --write`, or the land fails. If he forgets, `jet check` reads a codec that has no get for the new field, and the error points into generated code.\n\nUnder A, his next `jet build --profile dev Compiler` builds the codec generator, runs it, and rewrites the codec before jet-bare compiles. Each of his builds also pays to compile and run that generator.\n\nNow Ravi edits a type that PreludeRows.jet spells. Today the PreludeRows generator does not build, because it builds with jet_sema, and jet_sema holds the broken file.",
+      "inWild": "// Rust (compiler/rustc_macros/src/serialize.rs): a derive writes the codec at compile time.\n#[derive(Encodable, Decodable)]\npub struct Span { lo: u32, hi: u32 }\n\n// Go (cmd/compile/internal/ir/node.go): a generator reads the source as text and commits node_gen.go.\n//go:generate go run mknode.go\n\n# LLVM (CMake): TableGen writes .inc files during the build. Git does not keep them.\ntablegen(LLVM X86GenRegisterInfo.inc -gen-register-info)",
+      "detail": "Codec users.\n- CoreInterface.jet:78, :508-509 and :680-714 (the prebuilt Core interface).\n- In JetSema: CoreBodies.jet, Registration/Derives.jet and Registration/Items.jet.\n- Tests: JetSema/Tests/BodyCodec.jet, JetSema/Tests/DeriveRecord.jet and JetCLI/Tests/SenderTrySend.jet.\n\nSibling generators that commit their output.\n- Toolchain/EnvironmentRows.jet, whose output is its own leaf package, Compiler/JetEnvironmentNames.\n- Toolchain/LexerKeywordRows.jet, Toolchain/CompilerValueMethods.jet, Toolchain/X64Stencils/Main.jet and Toolchain/RuntimePack.jet.\n- Tools/Agent/OwnedTraitRows.jet.\n- The Views generator of #6793 c12.\n\n#6952 c15 asks for one generator registry with `--check`.\n\n#6952 c16 says every generated registry table (CoreEnumRows, CoreStructureRows and the rest) comes from `b.generate` over its source registry, so it cannot be stale. It adds that precommit checks for those tables are deleted.\n\nThe codecs and PreludeRows.jet are not registry tables. They project AST type declarations and Prelude texts. But \"and the rest\" leaves this open. A uses `b.run` and keeps the Land.jet:299-300 ratchets. So A includes an owner reword of c16 that puts these four files outside it (cutover item 8).\n\n`b.generate` is the ratified form of D-BUILD-GENVALUE1=A, and it ships (option E cites the code). It is the strongest existing alternative, so it is option E.\n\nPreludeRows under every option. Its cycle is separate from the codec choice. The fix (OneSource-4.2 review) moves its readers below jet_sema, into a new package, Compiler/JetPreludeReaders (cutover item 3).\n\nThe readers are:\n- `sema_marker_module_prelude_program`, `sema_marker_module_prelude_rows` and `sema_marker_module_prelude_tags`.\n- `sema_derive_builtin_providers` and `sema_derive_builtin_provider_tables`.\n- `sema_registration_derive_words`, `sema_registration_original_error_program` and `sema_registration_rule_program`.\n- `sema_units_catalog_read`, `sema_units_catalog_tables` and `sema_call_rule_batch_read`.\n\nWhat they call moves with them. These callees and constants leave JetSema:\n- `sema_units_resolve_standard`, `sema_source_words`, the call-rule text builder and the `SEMA_CALL_RULE_*` layout.\n- The embedded Prelude texts: `SEMA_PRELUDE_DERIVE_SOURCE` and `SEMA_PRELUDE_ERROR_SOURCE` (Registration/PreludeDerives.jet:7, :15). Also `SEMA_PRELUDE_RULE_SOURCE` (PreludeRules.jet:7) and `SEMA_PRELUDE_UNITS_SOURCE` (PreludeUnits.jet:6).\n- The parse helpers `sema_derive_builtin_parse` (Derives.jet:3331) and `sema_units_catalog_parse` (Units/Prelude.jet:14).\n\nThe helpers and the error type move too:\n- The word byte helpers `SEMA_WORD_BYTE`, `sema_word_byte_table` and `sema_source_word_byte` (Items.jet:7243-7277).\n- The `SemaUnitDimension*` types and the `sema_units_dimension_expression`, lookup, target and qualified helpers (Units/Dimensions.jet:4-119).\n- The error type `SemaPreludeTextError` and `sema_prelude_text_error` (JetSema Registration/Items.jet:3052-3060).\n\nTwo names in those spans stay in jet_sema. `sema_source_wanted_words` (Items.jet:7250-7275) stays. `SemaUnitDimensionDeclaration` stays too, since only registration uses it.\n\nOnce the JetSema copies go, jet_sema imports back every moved name that it still uses. Every option needs this step. The sites follow:\n- The four texts, at FailureLaw.jet:126, Derives.jet:3552 and Items.jet:3074-3160.\n- `sema_source_word_byte`, at FailureMarks.jet:180-181.\n- `SEMA_WORD_BYTE`, in `sema_source_wanted_words` (Items.jet:7250-7275).\n\nTwo more groups are imported back:\n- The moved `SemaUnitDimension*` types and the lookup, target and qualified helpers, at Dimensions.jet:165-368.\n- `SEMA_CALL_RULE_*`, at Expressions.jet:333 and :625, Calls/Recorded.jet:128-133 and Expressions/Constructors.jet:3572. It is also read at CheckRules.jet:245, :549 and :1615-1629.\n\nJetDriver also imports two moved names from jet_sema. They are `sema_source_word_byte` (CoreReach.jet:87) and `sema_source_words` (Loader/Namespaces.jet:37). So JetDriver gains its own jet_prelude_readers dependency.\n\nEdge cases.\n\n1. Bootstrap. The seed builds the compiler from the checkout. An option that leaves no codec in git (D and E) must build in stages. So must an option that needs a feature the seed lacks (B and C).\n\n2. Check. `jet check Compiler` runs no build step, so it must find a current codec in git.\n\n3. Merges. Two AST edits conflict in the 8k-line files. Under A the fix is to take either side and regenerate.\n\n4. Step folders. No step may make a file inside a folder that another step reads whole (build.jet:8-11). Docs/Spec/spec.md gives the same rule, with E3502. The body-codec step must read JetSema/Source whole for the packet shapes.\n\nToday that folder holds BodyPacketCodec.jet (the body-codec output) and PreludeRows.jet (the prelude-rows output). So A moves both files to a new sibling folder, Compiler/JetSema/Generated/, which no step reads whole. jet_sema still compiles them. The loader makes every `.jet` file under a package root a source unit, outside nested packages (Compiler/JetDriver/Source/Driver/Loader/SourceCatalog.jet:185-204).\n\n5. Paths. A build step runs with Compiler/ as its working folder (LexerKeywordRows.jet:12-15). A gives both generators path flags. The defaults stay the checkout-root paths, so the Land ratchet and a manual run from the checkout root do not change.\n\n6. Reads outside the package. A step cannot read a path that leaves its package (E3502). The only way is `b.dependency(name)` on a package that package.jet lists (spec.md, `b.dependency(name)`). So the body-codec step reads Core/Prelude through a new path dependency on Core in Compiler/package.jet.\n\n7. Ordering. The two generator executables wait for `lexer-keywords` and `environment-names`, which write files in their closure. jet-bare waits for both new steps.\n\nInside the body-codec step, the syntax target reads BodyCodec.jet as a hand file (BodyCodec/Main.jet:111). The packet target reads BodyCodec.jet and SyntaxCodec.jet (:114). The generator writes each target in `codec_targets` order before the next one reads it (:100-115, :896-907). A reorder would read the last build's bytes, so cutover item 7 records the order.\n\n8. Timeouts. A step that sets no limit gets the `action_timeout` build option, stock 30s (spec.md:8879-8881). The codec step parses JetFoundation/Source and JetSema/Source and renders three files, and nothing has timed it. So both new steps set `.timeout(10min)`, as `core-embed` does (build.jet:154).\n\n9. Cost. NoReuse reuses no step result. So every `jet build Compiler` compiles both generators and runs them. The codec generator needs jet_foundation, jet_lexer and jet_parser. PreludeRows needs those three and jet_prelude_readers. This sits on jet-bare's critical path. It is not measured.\n\n10. Byte format. The generator pins the byte format. A change to the format changes the compiler sources. The prebuilt Core that jet carries then needs the explicit `jet build Compiler -- --rebuild-core`.\n\nBeginner path. A contributor edits an AST type and runs `jet build --profile dev Compiler`. Under A the build rewrites the codec. If they run only `jet check`, the land ratchet stops the commit and names the `--write` command.\n\nExpert path. A contributor who adds an id type writes its hand `put` and `get` in BodyCodecRows.jet. The generator then uses them for every field of that type.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Keep the committed generated codecs, and rewrite them with build steps",
+          "detail": "Keep the 4.2a files in git. Build each generator as a host executable that waits for `lexer-keywords` and `environment-names`, as `stencils_bin` waits for `environment` (build.jet:118). Run it in a `body-codec` or `prelude-rows` step that writes the kept files, with a 10-minute timeout. Then `jet build Compiler` rewrites a stale codec before jet-bare compiles, and it refuses a hand edit.\n\nMove BodyPacketCodec.jet and PreludeRows.jet to Compiler/JetSema/Generated/, so no step writes into a folder that a step reads whole. Move the PreludeRows readers into Compiler/JetPreludeReaders, below jet_sema. Keep the `--check` lines in Tools/Agent/Land.jet:299-300 until #6952 c15's generator registry holds them. Reword #6952 c16 so these four files are outside it.",
+          "technical": "One source of truth: the type declaration. The generated put and get are a projection, and the step and the Land ratchet compare them byte for byte. No language or compiler feature is added. jet-bare has no comptime cost for the codecs, because they are ordinary code.\n\nEach `jet build Compiler` pays an unmeasured cost to compile and run the two generators, because NoReuse reuses no step. `jet check` and the seed keep working from the checkout. Git keeps 18.4k generated lines that change with AST edits.\n\nPaths. BodyCodec/Main.jet gains `--foundation=DIR`, `--sema=DIR`, `--prelude=DIR`, `--codec=DIR` and `--packet=FILE`. `--codec` names the folder of BodyCodecRows.jet, BodyCodec.jet and SyntaxCodec.jet. PreludeRows/Main.jet gains `--shapes=DIR` and `--target=FILE`. Each default is today's checkout-root path. The step passes paths relative to Compiler/.\n\nCore/Prelude. Compiler/package.jet gains the path dependency `core_tree: ../Core` (I6 allows path dependencies). The step reads `b.dependency(\"core_tree\").folder(\"Prelude\")`, which the build binds read-only at `.jet/deps/core_tree/Prelude`.\n\nIf the loader refuses that entry, or it changes how any compiler package resolves `core.*`, the fallback is fixed. Write the Core/Prelude shapes that the codec reaches as hand rows in BodyCodecRows.jet, and delete the generator's Core/Prelude read.\n\nTimeouts. Both steps set `.timeout(10min)`, because the stock limit is 30s (spec.md:8879-8881) and neither run is timed.",
+          "code": "// Compiler/build.jet, after `environment-names`. Each generator builds\n// with jet_foundation, jet_lexer and jet_parser, so it waits for the two\n// steps that write files in that closure, as stencils_bin does.\ncodec_bin: b.add_executable(\"body-codec-gen\", [\"Toolchain/BodyCodec/Main.jet\"], [keywords, environment])!\ncodec: b.run(\"body-codec\", b.host(codec_bin), [\"FS\"])!\ncodec.arg(\"--write\")\ncodec.file(b.folder(\"JetFoundation/Source\"), flag: \"--foundation=\")\ncodec.file(b.folder(\"JetSema/Source\"), flag: \"--sema=\")\ncodec.file(b.dependency(\"core_tree\").folder(\"Prelude\"), flag: \"--prelude=\")\ncodec.reads(\"JetCodec/Source/BodyCodecRows.jet\")\ncodec.arg(\"--codec=JetCodec/Source\")\ncodec.arg(\"--packet=JetSema/Generated/BodyPacketCodec.jet\")\ncodec.writes(\"JetCodec/Source/BodyCodec.jet\", kept: true)\ncodec.writes(\"JetCodec/Source/SyntaxCodec.jet\", kept: true)\ncodec.writes(\"JetSema/Generated/BodyPacketCodec.jet\", kept: true)\n// Untimed generator runs: the stock action_timeout is 30s.\ncodec.timeout(10min)\nrows_bin: b.add_executable(\"prelude-rows-gen\", [\"Toolchain/PreludeRows/Main.jet\"], [keywords, environment])!\nrows: b.run(\"prelude-rows\", b.host(rows_bin), [\"FS\"])!\nrows.arg(\"--write\")\nrows.file(b.folder(\"JetFoundation/Source\"), flag: \"--shapes=\")\nrows.arg(\"--target=JetSema/Generated/PreludeRows.jet\")\nrows.writes(\"JetSema/Generated/PreludeRows.jet\", kept: true)\nrows.timeout(10min)\nbare: b.add_executable(\"jet-bare\", [\"JetCLI/run.jet\"], [keywords, stencils, compiler_values, environment, codec, rows])!\n\n$ jet build --profile dev Compiler   # rewrites a stale codec first"
+        },
+        {
+          "key": "B",
+          "name": "Derive the codec with an `impl BodyCodec.Derive` template",
+          "detail": "Write one template like `impl Equatable.Derive` (Compiler/Prelude/Derives.jet:19). It expands a put and a get from `target.reflect()`. Mark each AST type. Delete the generator and the three generated files.",
+          "technical": "B uses the existing derive mechanism, so it adds no new language mechanism (I8 holds).\n\nIts costs follow.\n- The trait and its marker must sit below jet_foundation, where the AST types live.\n- About 520 types gain a marker line.\n- Every compiler build expands about 720 bodies at comptime, and no trial has measured that.\n- The nearest data point is an analogy, not a measurement. The PreludeRows `#run` builders raised comptime.bodies from 0.4 s to 8.4 s.\n- The seed must expand the template to build itself.\n\n`#Codable` cannot do this job. It encodes through the `Dyn` tree (Compiler/JetSema/Source/Sema/Serde.jet), and that tree allocates on the Core-load path.",
+          "code": "// sketch: the exact trait form is part of the timed trial\nimpl BodyCodec.Derive {\n    expand: fn(target: Target) {\n        impl #{name}.BodyCodec {\n            put: fn(self, out: ^BodyCodecOut) {\n                #loop field in target.reflect().fields {\n                    self.#{field}.put(out)\n                }\n            }\n        }\n    }\n}\n\n// Compiler/JetFoundation/Source/AST/Items.jet\n#BodyCodec JobMetadata: struct { … }"
+        },
+        {
+          "key": "C",
+          "name": "Add a compiler marker `#BodyCodec`",
+          "detail": "Sema writes the put and the get for each marked type. It works the way sema lowers `#Codable` today (Compiler/Prelude/Markers.jet:332-352, Compiler/JetSema/Source/Sema/Serde.jet). Delete the generator and the generated files.",
+          "technical": "C is fast, because there is no template expansion.\n\nIts costs follow.\n- A new user-typable marker needs a registry row and ratification (I7).\n- It is a second codec mechanism beside `#Codable`, and a second derive mechanism beside `impl Trait.Derive` (I8).\n- The compiler gains code that only the compiler uses.\n- The seed must know the marker before the tree can use it.\n\nA variant gives `#Codable` a second, binary contract. That changes a public API.",
+          "code": "#BodyCodec JobMetadata: struct {\n    scope: JobScope,\n    …\n}"
+        },
+        {
+          "key": "D",
+          "name": "Generate the codec in a build step only, not in git",
+          "detail": "Delete the committed files. A `jet build` step writes the codec into build output.",
+          "technical": "D is blocked today. The BodyCodec.jet header says that the seed builds the compiler from the checkout, and that `jet check` reads the codec before any build step runs. D needs `jet check` to run build steps first, so a check would do build work. A fresh checkout also could not be checked, or read by tools, until it builds. LLVM TableGen shows this cost: editors see the `.inc` files only after a configured build.",
+          "code": "// Compiler/build.jet\ncodec.output(\"JetCodec/.jet/build/BodyCodec.jet\", flag: \"--out=\")\n\n$ jet check Compiler   # a fresh checkout has no codec until a build writes it"
+        },
+        {
+          "key": "E",
+          "name": "Generate the codec with `b.generate` (D-BUILD-GENVALUE1=A)",
+          "detail": "`b.generate(name) { items }` and `b.generate(name, code)` make a module that joins the package's checked compile (spec.md:9003-9011). It ships. Sema checks it (Compiler/JetSema/Source/Sema/Calls/Build.jet:69-120), and the driver binds `Build.generate` (Compiler/JetDriver/Source/Driver/BuildAdapter.jet:99).\n\nIts case is Tests/Cases/BuildEntry/generate_helper_value_and_inline_block_are_one_mechanism.case, and #6952 c16 names it. Under E, build code returns the put and get items, and the generator and its committed files go.",
+          "technical": "E is the strongest existing alternative: it ships, it is ratified, and c16 names it. Its blockers are where its output lives and what its build code needs.\n\n- Not in git. The module lives at `.jet/generated/<package>/<name>.jet` (spec.md:9003-9004). A kept path under `.jet/` is refused (spec.md:8876). `write_generated` writes there only for inspection (spec.md:9016-9023). So git never holds the codec.\n\n- The seed and `jet check` read the codec from the checkout today (BodyCodec.jet:3-4). So E meets D's fresh-checkout problem.\n\n- Build-time dependencies. Compiler/build.jet would import jet_foundation, jet_lexer and jet_parser to read the AST shapes. Every build would then parse those sources in compile-time build code.\n\n- No text. `b.generate(name, \"...\")` is E3502 (spec.md:9008-9010). The generator renders text today, so it must become `#code` templates. That is B's cost class, and no trial has timed it.",
+          "code": "// sketch: build code returns the codec items as a `Code` value\nb.generate(\"body-codec\", body_codec_items())"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Rust",
+          "note": "rustc derives its metadata codecs with `#[derive(Encodable, Decodable)]` from compiler/rustc_macros/src/serialize.rs. The cost is proc-macro expansion on every build of the compiler. This is the B and C model.",
+          "code": "#[derive(Encodable, Decodable)]\npub struct Span { lo: u32, hi: u32 }"
+        },
+        {
+          "lang": "Go",
+          "note": "cmd/compile/internal/ir/mknode.go reads the node types as text and writes node_gen.go, which git keeps. `go vet` and editors work on a fresh checkout. This is the A model.",
+          "code": "//go:generate go run mknode.go"
+        },
+        {
+          "lang": "LLVM",
+          "note": "TableGen writes .inc files during the CMake build, and git does not keep them. Tools see them only after a configured build. This is the D model, and E keeps its output outside git the same way.",
+          "code": "tablegen(LLVM X86GenRegisterInfo.inc -gen-register-info)"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "A's first half, step 4.2a, is on dev. The codecs live in Compiler/JetCodec, and their generator no longer builds with its own output. The build steps, the folder move and the PreludeRows reader move are designed here and not built.\n\nA meets the closure rule for both generators and adds no comptime cost to jet-bare. It keeps the seed and `jet check` working from the checkout. Its costs are honest: 18.4k generated lines in git, and an unmeasured per-build cost to run two generators under NoReuse.\n\nB, C and E trade those costs for an unmeasured comptime cost, a new mechanism, or output that git never holds. D breaks `jet check` on a fresh checkout.",
+        "gains": [
+          "No comptime cost in jet-bare, and no new language or compiler feature.",
+          "A fresh checkout checks, and the seed builds, with no staging.",
+          "A build rewrites a stale codec, and the land ratchet refuses a stale commit.",
+          "Every generator meets the closure rule once the PreludeRows readers move.",
+          "No step writes into a folder that a step reads whole, once the two jet_sema outputs move to JetSema/Generated."
+        ],
+        "losses": [
+          {
+            "loss": "Every `jet build Compiler` compiles and runs the two generators, because NoReuse reuses no step. jet-bare waits for them. The added wall time is not measured.",
+            "mitigation": "X64Stencils already pays the same kind of cost (stencils_bin, build.jet:118). The proof records the build's wall time before and after, and each new step's time. If the cost is too high, the owner can drop the two steps and keep the Land ratchets alone. That is A's first half as it is on dev today, with the manual `--write`."
+          },
+          {
+            "loss": "Git keeps 18.4k generated lines.",
+            "mitigation": "They change only with AST edits, are reviewed as generated code, and add no comptime cost. The declaration stays the only home a person edits."
+          },
+          {
+            "loss": "A contributor who runs only `jet check` can still try to commit a stale codec.",
+            "mitigation": "The Land ratchet (Land.jet:299-300) refuses the commit and names the `--write` command."
+          },
+          {
+            "loss": "Merges of AST edits conflict in the generated files.",
+            "mitigation": "Take either side and regenerate. The generator builds even when its output is broken."
+          },
+          {
+            "loss": "The reader move adds the package JetPreludeReaders, the folder move touches JetSema internals, and Compiler/package.jet gains a path dependency on Core.",
+            "mitigation": "Both moves change no behavior. The proof is a `--check` that gives identical bytes and a clean `jet check Compiler/JetSema`. If the Core dependency changes how any compiler package resolves `core.*`, the fixed fallback (hand rows for the Prelude shapes) applies."
+          },
+          {
+            "loss": "Two steps get a 10-minute limit that nothing has timed.",
+            "mitigation": "The proof records each step's time, so a later change can tighten the limit on evidence."
+          },
+          {
+            "loss": "#6952 c16 needs an owner reword.",
+            "mitigation": "Cutover item 8 gives the text. It states what c16 leaves open today."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "No timed trial exists. The 8.4 s of the PreludeRows `#run` builders is an analogy, not a measurement of B. B also forces a layering change below jet_foundation and a marker on about 520 types. Any later ballot needs a timed B trial on the `Type` family first."
+          },
+          {
+            "key": "C",
+            "reason": "It adds new syntax, and a second codec and derive mechanism, for one internal use (I7, I8)."
+          },
+          {
+            "key": "D",
+            "reason": "A fresh checkout could not be checked, and the seed could not build from git."
+          },
+          {
+            "key": "E",
+            "reason": "E ships, but its module lives under `.jet/generated/`, which git never holds. So `jet check` and the seed meet D's problem. Its build code would import the compiler's front end and parse the AST sources on every build. `b.generate` takes no text, so the generator must become `#code` templates, which is B's untimed cost. Revisit E with a timed trial and a way to keep its output in git."
+          }
+        ],
+        "tradeoff": "Git keeps generated lines, and each build pays to run two generators. In exchange, jet-bare has no comptime cost for the codecs, and a checkout checks and builds without staging."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude. Adversarial model family: Claude (fresh Opus 5.5 reviewer). Fresh agent: Opus55-BallotReviewer-CodecR5. The adversarial review attacked the recommendation. All four r4 findings are fixed and check out on dev; only wording nits remain: JetDriver import splits and line-level CheckRules sites."
+      },
+      "checkInstructions": "This revision rechecked each cited line in the current dev worktree. It read Compiler/build.jet, Compiler/package.jet, Core/Build/Build.jet, Docs/Spec/spec.md, both generators and Tools/Agent/Land.jet. It also read Compiler/JetSema/Source/Sema/Calls/Build.jet, Compiler/JetDriver/Source/Driver/BuildAdapter.jet and Tools/Agent/CompilerPackages.jet. It read Tools/Tower/.tower/tower.json for #6952 c16 and D-BUILD-GENVALUE1.\n\nNo build, test, probe or timed run was made. The import-back, JetDriver, guard-row and split-import lines come from the r4 review and were not rechecked here. Check each cited line before the vote.\n\nCutover for A. One source of truth: the type declaration.\n\n1. Move Compiler/JetSema/Source/Sema/BodyPacketCodec.jet and Compiler/JetSema/Source/Sema/PreludeRows.jet to Compiler/JetSema/Generated/ (`git mv`). Update the paths in Compiler/Toolchain/BodyCodec/Main.jet (:8 and :114) and Compiler/Toolchain/PreludeRows/Main.jet (:8 and :56). Update Tools/Agent/DeadRowSweep.jet:35 too. Dated audits keep their old paths.\n\n2. Compiler/Toolchain/BodyCodec/Main.jet.\n- Add `--foundation=DIR`, `--sema=DIR`, `--prelude=DIR`, `--codec=DIR` and `--packet=FILE`. Each default is today's checkout-root path (:33-49 and :114).\n- Accept these flags after the mode. Today `body_codec_main` refuses more than one argument (:891-893).\n- Update the usage text (:20 and :893).\n\n3. PreludeRows readers. Create Compiler/JetPreludeReaders, the package `jet_prelude_readers`. Its deps are jet_foundation and jet_parser only. It needs no jet_codec, so `rows_bin` does not wait on `codec`.\n\n- Move the readers listed in detail into it. Move `sema_units_resolve_standard`, `sema_source_words`, the call-rule text builder, the `SEMA_CALL_RULE_*` layout, `SemaPreludeTextError` and `sema_prelude_text_error` too. Move `SEMA_PRELUDE_DERIVE_SOURCE`, `SEMA_PRELUDE_ERROR_SOURCE`, `SEMA_PRELUDE_RULE_SOURCE` and `SEMA_PRELUDE_UNITS_SOURCE`, and the parse helpers `sema_derive_builtin_parse` and `sema_units_catalog_parse`.\n\n- Move `SEMA_WORD_BYTE`, `sema_word_byte_table` and `sema_source_word_byte` (Items.jet:7243-7277). `sema_source_wanted_words` (Items.jet:7250-7275) stays in jet_sema. Move the `SemaUnitDimension*` types and the `sema_units_dimension_expression`, lookup, target and qualified helpers (Units/Dimensions.jet:4-119). `SemaUnitDimensionDeclaration` stays in jet_sema, since only registration uses it. Delete every JetSema copy of a moved name, so each name has one home.\n\n- JetSema/package.jet gains `jet_prelude_readers: ../JetPreludeReaders`. jet_sema imports back every moved name that it still uses. Every site is listed below.\n\n- Texts: the four texts, at FailureLaw.jet:126, Derives.jet:3552 and Items.jet:3074-3160.\n- Word bytes: `sema_source_word_byte` at FailureMarks.jet:180-181, and `SEMA_WORD_BYTE` in `sema_source_wanted_words` (Items.jet:7250-7275).\n- Dimensions: the moved `SemaUnitDimension*` types and the lookup, target and qualified helpers, at Dimensions.jet:165-368.\n\n- Call rules: `SEMA_CALL_RULE_*`, at Expressions.jet:333 and :625, Calls/Recorded.jet:128-133 and Expressions/Constructors.jet:3572. It is also read at CheckRules.jet:245, :549 and :1615-1629.\n\n- Compiler/JetDriver/package.jet gains `jet_prelude_readers: ../JetPreludeReaders`. JetDriver imports two moved names from jet_sema today. Retarget both imports to jet_prelude_readers. They are `sema_source_word_byte` at CoreReach.jet:87 and `sema_source_words` at Loader/Namespaces.jet:37.\n\n- Two lists name moved symbols by file. Point their rows at the new JetPreludeReaders files. One is Tests/Guards/closed_lists/kernel.tsv:852 (`SemaUnitDimensionLookup`). The other is Compiler/JetCLI/hot-text.list, at :812 (`sema_source_word_byte`) and :1462 (`sema_units_dimension_target`).\n\n- Three test files import moved names from jet_sema. They are Compiler/JetParser/Tests/PreludeBuildRows.jet:11-36, Compiler/JetParser/Tests/Parser/CallableBodies.jet:6 and Compiler/JetSema/Tests/RuleBatchText.jet:9. Retarget only the moved names to `jet_prelude_readers`. If a test package lacks the jet_prelude_readers dependency, add it.\n\n- PreludeBuildRows.jet and RuleBatchText.jet split their import lists. Names that stay keep their jet_sema import. PreludeBuildRows.jet keeps `SEMA_PRELUDE_ERROR_LINE_STARTS`, `SEMA_PRELUDE_RULE_LINE_STARTS` and `sema_marker_rules_applied_row` on jet_sema. RuleBatchText.jet keeps `SemaCallRuleBatch`, `SemaCallRuleBatchSite` and `sema_call_rule_batch_expression` on jet_sema. Its `sema_call_rule_batch_read` moves to jet_prelude_readers.\n\n- Compiler/package.jet: add \"JetPreludeReaders\" to `members` (:41-63), after \"JetParser\". Add `jet_prelude_readers` to the `syntax` layer (:72), beside jet_parser, which it imports.\n\n- Tools/Agent/CompilerPackages.jet needs no edit. It follows path dependencies from Compiler/JetCLI (:2-3), so it reaches the new package through jet_sema.\n\n- Compiler/Toolchain/PreludeRows/package.jet: replace jet_sema (:11) with `jet_prelude_readers: ../../JetPreludeReaders`. Change the `jet_sema.[…]` import in PreludeRows/Main.jet (:40-52) to `jet_prelude_readers.[…]`.\n\n- PreludeRows/Main.jet gains `--shapes=DIR` (default Compiler/JetFoundation/Source, :58) and `--target=FILE` (default Compiler/JetSema/Generated/PreludeRows.jet).\n\n- If a moved reader turns out to need jet_codec, add that dependency, and add `codec` to `rows_bin`'s step list.\n\n4. Compiler/package.jet `deps:` (:37-40): add `core_tree: ../Core`. The step then reads Core/Prelude through `b.dependency(\"core_tree\").folder(\"Prelude\")`. Gate: `jet check --keep-going Compiler` gives the same diagnostics with and without the entry.\n\nIf the loader refuses the entry or the diagnostics change, use the fallback. Write the Core/Prelude shapes that the codec reaches as hand rows in BodyCodecRows.jet. Delete PRELUDE_SOURCE and its read (:40 and :821-823), and do not add the dependency.\n\n5. Compiler/build.jet `build`.\n- Add `codec_bin`, `codec`, `rows_bin` and `rows` after `environment-names` (:108-117), as in A's code.\n- Give `codec` and `rows` `.timeout(10min)`, since the stock `action_timeout` is 30s (spec.md:8879-8881).\n- Add `codec` and `rows` to jet-bare's step list (:123).\n- Make the header comment (:3-11) name both steps. It should say that they are host executables that wait for `lexer-keywords` and `environment-names`.\n\n6. Tools/Agent/Land.jet RATCHETS :299-300: keep both lines until #6952 c15 moves them to the generator registry. Then delete them from Land.jet.\n\n7. Headers and order.\n- The headers of the four generated files name the step and the `--write` command. They are BODY_HEADER, SYNTAX_HEADER and PACKET_HEADER (BodyCodec/Main.jet:811-815) and HEADER (PreludeRows/Main.jet:429).\n- The `codec_targets` comment (BodyCodec/Main.jet:100-101) gains one sentence. The body-codec step relies on this order, because syntax and packet read earlier outputs from disk (:111, :114, :898).\n\n8. Tower reword. Workers do not write Tower. The orchestrator files it, and the owner approves it. The proposed addition to #6952 c16 is below. \"The compiler's generated codecs (JetCodec BodyCodec.jet and SyntaxCodec.jet, JetSema BodyPacketCodec.jet) and JetSema PreludeRows.jet are not registry tables in this criterion. They come from `b.run` steps that write kept files, and their Land.jet ratchets stay.\"\n\nA deletes nothing else.\n\nProof for A.\n\n- Run `jet build --profile dev Compiler`. Then run `jet Compiler/Toolchain/BodyCodec/Main.jet --check` and `jet Compiler/Toolchain/PreludeRows/Main.jet --check` from the checkout root. Both show no change, which proves the step's output equals the root run's output byte for byte.\n\n- `jet check Compiler/JetSema` passes, so jet_sema still compiles the moved files.\n- `jet check Compiler/JetDriver` passes, so its retargeted imports resolve.\n- In scratch, add a field to an AST struct and run `jet build --profile dev Compiler`. The build rewrites the three codecs and passes.\n- A hand edit to BodyCodec.jet is refused by the build.\n\n- A code review of build.jet finds that `codec_bin` and `rows_bin` list `keywords` and `environment`. It finds `.timeout(10min)` on `codec` and `rows`. It finds no step that writes inside JetFoundation/Source, JetSema/Source or Core/Prelude.\n- A code review of Compiler/JetPreludeReaders/package.jet finds neither jet_sema nor jet_codec. The PreludeRows generator's package graph has no jet_sema.\n\n- `jet Tools/Agent/CompilerPackages.jet packages` lists jet_prelude_readers before jet_sema.\n- `jet test Compiler/JetSema/Tests/BodyCodec.jet`, `jet test Compiler/JetSema/Tests/DeriveRecord.jet` and `jet test Compiler/JetCLI/Tests/SenderTrySend.jet` pass.\n- After any change to the codec format, the carried Core stops with E2127 (Compiler/Prelude/Diagnostics.jet:17974). Then `jet build Compiler -- --rebuild-core` passes.\n\n- `jet test Compiler/JetParser/Tests/PreludeBuildRows.jet` and `jet test Compiler/JetSema/Tests/RuleBatchText.jet` pass. They hold each PreludeRows constant to its moved reader (PreludeRows/Main.jet:26-27).\n\n- Record the wall time of `jet build --profile dev Compiler` before and after, and the time of each new step. Record the compiler identity too, and do not gate on these numbers. They put a number on the cost loss.\n- A repo-wide `jet check --keep-going` sweep and `jet test Compiler --profile guards` pass on the batch compiler.",
+      "surface": {
+        "gist": "Should the compiler's byte codecs stay committed generated code, or come from a template, marker, build-only step or `b.generate`?",
+        "lesson": "About 720 put and get pairs save AST values as bytes. A generator writes them into files that git keeps. No generator may build with a file it writes.",
+        "trio": {
+          "current": {
+            "note": "Today, an AST edit needs a manual `--write`. The PreludeRows generator still builds with its own output.",
+            "code": "$ jet Compiler/Toolchain/BodyCodec/Main.jet --write\n$ jet Compiler/Toolchain/PreludeRows/Main.jet --write   # builds with jet_sema, which holds PreludeRows.jet"
+          },
+          "wild": {
+            "lang": "Go",
+            "note": "Go's compiler commits its generated node code, so a fresh checkout works with every tool.",
+            "code": "//go:generate go run mknode.go"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Committed files, plus build steps",
+            "gist": "Keep the files. Each build rewrites them. A land check guards commits.",
+            "gains": [
+              "No comptime cost in jet-bare",
+              "A fresh checkout checks",
+              "No new feature"
+            ],
+            "losses": [
+              "18.4k generated lines in git",
+              "Unmeasured per-build generator cost",
+              "A c16 reword"
+            ],
+            "proposed": {
+              "code": "codec_bin: b.add_executable(\"body-codec-gen\", [\"Toolchain/BodyCodec/Main.jet\"], [keywords, environment])!\ncodec: b.run(\"body-codec\", b.host(codec_bin), [\"FS\"])!\ncodec.writes(\"JetCodec/Source/BodyCodec.jet\", kept: true)\ncodec.timeout(10min)"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Derive template",
+            "gist": "`impl BodyCodec.Derive` expands the codecs at comptime.",
+            "gains": [
+              "No generated files",
+              "The existing derive mechanism"
+            ],
+            "losses": [
+              "Unmeasured comptime cost",
+              "A layering change",
+              "520 marker lines"
+            ],
+            "proposed": {
+              "code": "#BodyCodec JobMetadata: struct { … }"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Compiler marker",
+            "gist": "Sema writes the codec for `#BodyCodec` types.",
+            "gains": [
+              "Fast",
+              "No generated files"
+            ],
+            "losses": [
+              "New syntax (I7)",
+              "A second codec mechanism (I8)"
+            ],
+            "proposed": {
+              "code": "#BodyCodec JobMetadata: struct { … }"
+            }
+          },
+          {
+            "key": "D",
+            "name": "Build step only",
+            "gist": "No codec in git. The build writes it.",
+            "gains": [
+              "No generated lines in git"
+            ],
+            "losses": [
+              "`jet check` and the seed fail on a fresh checkout"
+            ],
+            "proposed": {
+              "code": "codec.output(\"JetCodec/.jet/build/BodyCodec.jet\", flag: \"--out=\")"
+            }
+          },
+          {
+            "key": "E",
+            "name": "`b.generate`",
+            "gist": "Build code returns the codec items as a generated module.",
+            "gains": [
+              "Ships, and is ratified",
+              "The form c16 names"
+            ],
+            "losses": [
+              "Output never reaches git",
+              "Build code imports the front end",
+              "Template cost like B"
+            ],
+            "proposed": {
+              "code": "b.generate(\"body-codec\", body_codec_items())"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "Step 4.2a is on dev. Build steps remove the manual `--write`. Two file moves keep step folders apart. Moving the PreludeRows readers removes the last cycle. Each build pays an unmeasured generator cost.",
+          "gains": [
+            "No comptime cost in jet-bare",
+            "Stale codecs are rewritten or refused",
+            "Every generator meets the closure rule"
+          ],
+          "losses": [
+            {
+              "loss": "Generated lines in git, and a per-build generator cost.",
+              "mitigation": "The cost is recorded. If it is too high, keep the land checks alone, as on dev today."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "Unmeasured comptime cost and a layering change. It needs a timed trial first."
+            },
+            {
+              "key": "C",
+              "reason": "New syntax and a second mechanism (I7, I8)."
+            },
+            {
+              "key": "D",
+              "reason": "A fresh checkout could not be checked or seeded."
+            },
+            {
+              "key": "E",
+              "reason": "Its output never reaches git, and it costs like B."
+            }
+          ],
+          "tradeoff": "Generated code in git and a per-build run, for no comptime cost and a working checkout."
+        }
+      },
+      "draftedBy": "Orchestrator",
+      "reviewedBy": "Opus55-BallotReviewer-CodecR5",
+      "draft": false,
+      "status": "open",
+      "created": "2026-12-01T16:39:33.740Z"
     }
   ],
   "questions": [
@@ -121873,6 +122146,13 @@
     }
   ],
   "events": [
+    {
+      "at": "2026-12-01T16:39:33.740Z",
+      "by": "Orchestrator",
+      "action": "decision.add",
+      "ref": "D-CODEC-ENDSTATE1",
+      "note": "The end state of the generated body codecs and Prelude rows"
+    },
     {
       "at": "2026-12-01T16:35:54.929Z",
       "by": "Orchestrator",
