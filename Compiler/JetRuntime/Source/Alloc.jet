@@ -3107,6 +3107,21 @@ priv alloc_frames_key: fn(seed: I64, into: I64, count: I64, bias: I64, low: I64,
     key
 }
 
+// Runs a checked take's or give's observer as a memory hook on this thread.
+// A thread without a TCB runs no task, so it has no stop status to compare:
+// jet_rt_alloc_init's thread before its attach, and a detaching thread
+// once it has left its TCB (Thread.jet jet_rt_thread_detach frees the TCB
+// on the detached base).
+alloc_check_notify: fn(observer: I64, pointer: I64, size: I64, align: I64) {
+    if (thread_base() == I64{0}) {
+        ^_: coll_call3(observer, pointer, size, align)
+        return
+    }
+    before: jet_scheduler_native_status()
+    ^_: coll_call3(observer, pointer, size, align)
+    scheduler_hook_checks_arm(before)
+}
+
 #Export(c) priv jet_rt_alloc_check_take: fn(size: I64, align: I64) -> I64 {
     prefix: alloc_check_prefix(align)
     inner_align: if (align < I64{8}) { I64{8} } else { align }
@@ -3141,11 +3156,7 @@ priv alloc_frames_key: fn(seed: I64, into: I64, count: I64, bias: I64, low: I64,
         alloc_unlock(lock)
     }
     observer: alloc_check_take_observer
-    if (observer != I64{0}) {
-        before: jet_scheduler_native_status()
-        ^_: coll_call3(observer, pointer, size, align)
-        scheduler_hook_checks_arm(before)
-    }
+    if (observer != I64{0}) { alloc_check_notify(observer, pointer, size, align) }
     pointer
 }
 
@@ -3179,11 +3190,7 @@ priv alloc_frames_key: fn(seed: I64, into: I64, count: I64, bias: I64, low: I64,
         }
     }
     observer: alloc_check_give_observer
-    if (observer != I64{0}) {
-        before: jet_scheduler_native_status()
-        ^_: coll_call3(observer, pointer, size, align)
-        scheduler_hook_checks_arm(before)
-    }
+    if (observer != I64{0}) { alloc_check_notify(observer, pointer, size, align) }
     alloc_check_frames(wrapping(pointer - I64{200}), I64{10})
     alloc_check_fill(pointer, size)
     alloc_lock(lock)

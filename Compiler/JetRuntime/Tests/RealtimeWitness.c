@@ -58,6 +58,7 @@ static pthread_mutex_t observer = PTHREAD_MUTEX_INITIALIZER;
 // The checked heap reports every free it accepts here, the runtime's own
 // included (jet_rt_alloc_check_observe), before it reclaims the block.
 static void observe_free(uintptr_t pointer, int64_t size, int64_t alignment) {
+    (void)size; (void)alignment;
     assert(pthread_mutex_lock(&observer) == 0);
     for (unsigned i = 0; i < watch_count; ++i)
         if (watched[i] == pointer) assert(++freed[i] == 1);
