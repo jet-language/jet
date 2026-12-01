@@ -1190,23 +1190,16 @@ priv QUEUE_CREATE_DUE_INDEX: "CREATE INDEX IF NOT EXISTS jet_job_queue_due ON je
 
 priv QUEUE_CREATE_EVENT_INDEX: "CREATE INDEX IF NOT EXISTS jet_job_queue_events_time ON jet_job_queue_events (authority, queue, state, timestamp_ms)"
 
-// The queue database's format version. Version 2 records a canceled job's
-// state as `canceled`; version 1 spelled it the British way and had no
-// format table. The american-tokens1 migration converts a version 1 database.
+// The queue database's format version, which its format table holds.
 priv QUEUE_FORMAT: 2
 
 priv QUEUE_CREATE_FORMAT: "CREATE TABLE jet_job_queue_format (version INTEGER NOT NULL)"
 
-// The format version of the queue a database holds: its format table's, 1
-// for queue tables without one, or 0 when the database holds no queue yet.
+// The format version of the queue a database holds: its format table's, or
+// 0 when the database holds no queue yet.
 priv queue_format_version: fn(driver: ^db.DBDriver) -[DB]> Int ServiceError! {
-    tables: queue_query(^driver, "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('jet_job_queue_format', 'jet_job_queue_jobs')", [DBValue]{}, "format") !! return Err(err)
-    ^names: [String]{}
-    loop row in tables { names.push(queue_row_text(row, "name") !! return Err(err)) }
-    if !names.contains("jet_job_queue_format") {
-        if names.contains("jet_job_queue_jobs") { return Ok(1) }
-        return Ok(0)
-    }
+    tables: queue_query(^driver, "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'jet_job_queue_format'", [DBValue]{}, "format") !! return Err(err)
+    if tables.len() == 0 { return Ok(0) }
     rows: queue_query(^driver, "SELECT version FROM jet_job_queue_format", [DBValue]{}, "format") !! return Err(err)
     if rows.len() != 1 {
         return Err(queue_unavailable("queue format table holds {rows.len()} rows, not one"))
@@ -1232,7 +1225,7 @@ priv queue_initialize_on_driver: fn(driver: ^db.DBDriver, authority: String, nam
             _: queue_execute(^driver, "INSERT INTO jet_job_queue_format (version) VALUES (?)", [DBValue]{.Int(QUEUE_FORMAT)}, "schema") !! return Err(err)
         }
         version != QUEUE_FORMAT -> {
-            return Err(queue_unavailable("queue database is format version {version}, which this runtime no longer reads; the american-tokens1 migration converts it"))
+            return Err(queue_unavailable("queue database is format version {version}, which this runtime no longer reads"))
         }
     }
     statements: [String]{QUEUE_CREATE_META, QUEUE_CREATE_JOBS, QUEUE_CREATE_EVENTS, QUEUE_CREATE_DUE_INDEX, QUEUE_CREATE_EVENT_INDEX}

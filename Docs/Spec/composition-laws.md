@@ -45,9 +45,8 @@ interact, one of the forms is defective. The test matrix for each law is
 "value body" positions, including "an arm's arrow".
 
 **Status.** Points 1 and 2 are live: the parser reads a `->` body after an
-`if`, `else` or `loop` head only to report E0450, whose fix writes the braces,
-and the registered `brace-body1` rewrite (`Spellings.jet` `LANGUAGE_REWRITES`)
-moved every source to braces. Arm tables, hole tables, type tables and the
+`if`, `else` or `loop` head only to report E0450, whose fix writes the
+braces. Arm tables, hole tables, type tables and the
 `else ->` arm inside them keep `->` (G1.1, G1.2), and so do signatures.
 
 **Adversarial gaps.**

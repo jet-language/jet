@@ -180,7 +180,7 @@ per D-ARM-ARROW1=A)*: `if`, `else` and `loop` take their bodies only as
 `{ … }`. The `cond -> expr` body short form is gone from both, and one spelling
 serves statement and value position (`x: if c { a } else { b }`). The parser
 reads a `->` body after those heads only to report E0450, whose edit writes the
-braces. The `brace-body1` rewrite moved every source to braces. Match arms, hole
+braces. Match arms, hole
 tables, type tables, the `else ->` arm inside an arm block, and signatures keep
 `->`. A collecting loop is written inside its container: `[loop x in xs { item }]`
 builds a list, and `Set{loop …}` or `[K: V]{loop …}` builds a set or map. Its
