@@ -131,6 +131,7 @@ use jet_foundation.[
     ast_over_stmt_val,
     ast_over_stmt_while,
     ast_over_stmt_yield,
+    ast_over_lvalue,
 ]
 
 SemaRefutableFallbackCheck: struct {
@@ -526,7 +527,7 @@ sema_stmt_map_group_take: fn(tables: ASTTables, own: ASTTables, statement: StmtN
 sema_stmt_map_group_store: fn(tables: ASTTables, own: ASTTables, statement: StmtNode, raw: [U8], taken: SemaStmtMapGroupTake) -> Bool {
     if ast_over_stmt_kind(tables, own, statement) == .Assign {
         assign_view: ast_over_stmt_assign(tables, own, statement)
-        target: assign_view.target
+        target: ast_over_lvalue(tables, own, assign_view.place)
         op: assign_view.op
         value: assign_view.value
         if op != None || !sema_stmt_names_local(tables, own, value, taken.name) { return false }
@@ -820,7 +821,7 @@ sema_stmt_assigned_local: fn(tables: ASTTables, own: ASTTables, statement: StmtN
     if ast_over_stmt_kind(tables, own, statement) == {
         .Assign -> {
             assign_view: ast_over_stmt_assign(tables, own, statement)
-            target: assign_view.target
+            target: ast_over_lvalue(tables, own, assign_view.place)
             if target == {
                 .Local(name, _) -> return Val("{name}")
                 .Index(_, _, _, _) | .Field(_, _, _) -> return None
@@ -947,7 +948,7 @@ sema_stmt_state_writes: fn(tables: ASTTables, own: ASTTables, statement: StmtNod
     view: ast_over_stmt(tables, own, statement)
     if ast_over_stmt_kind(tables, own, view) == .Assign {
         assign_view: ast_over_stmt_assign(tables, own, view)
-        target: assign_view.target.move()
+        target: ast_over_lvalue(tables, own, assign_view.place)
         if sema_stmt_lvalue_root_is(tables, own, target, name) { return true }
     }
     if sema_stmt_state_nested_writes(tables, own, view, name) { return true }
@@ -1744,7 +1745,7 @@ sema_stmt_refutable_loop_body_can_break_inner: fn(tables: ASTTables, own: ASTTab
             }
             .Assign -> {
                 assign_view: ast_over_stmt_assign(tables, own, statement)
-                target: assign_view.target.move()
+                target: ast_over_lvalue(tables, own, assign_view.place)
                 value: assign_view.value.move()
                 sema_stmt_refutable_lvalue_can_break(tables, own, target, nested_labels, allow_unlabeled) || sema_stmt_refutable_expr_can_break(tables, own, value, nested_labels, allow_unlabeled)
             }

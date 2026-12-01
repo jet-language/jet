@@ -416,26 +416,20 @@ ast_visit_statement: fn(tables: ASTTables, own: ASTTables, statement: StmtNode, 
                 ast_visit_fallback(tables, own, fallback, visitor)
             }
         }
-        // An assigned field or local is visited as the place expression it
-        // names (the ownership checker's LValue-to-Expr reading), so a walk
-        // sees `self.hits = 0` as the field `hits` of `self`. The place is
-        // built here, outside the tables: the tree's handle is the node.
+        // An assigned field or local is visited as its place node, so a walk
+        // sees `self.hits = 0` as the field `hits` of `self`; an indexed slot
+        // visits its base and index, not the slot.
         .Assign -> {
             assign_view: ast_over_stmt_assign(tables, own, statement)
-            target: assign_view.target
+            place: assign_view.place
             value: assign_view.value
-            if target == {
-                .Index(base, index, _, _) -> {
-                    ast_visit_expr(tables, own, base, visitor)
-                    ast_visit_expr(tables, own, index, visitor)
+            if {
+                ast_over_expr_kind(tables, own, place) == .Index -> {
+                    index_view: ast_over_expr_index(tables, own, place)
+                    ast_visit_expr(tables, own, index_view.base, visitor)
+                    ast_visit_expr(tables, own, index_view.index, visitor)
                 }
-                // copy: `base`, `field` and `name` are payloads of read parameter `statement`; the visited place owns these
-                .Field(base, field, span) -> {
-                    ast_visit_expr(tables, own, Expr.Field{base: base.copy(), member: field.copy(), span: span, id: AST_NODE_GENERATED}, visitor)
-                }
-                .Local(name, name_span) -> {
-                    visitor(Expr.Ident{name: name.copy(), span: name_span, id: AST_NODE_GENERATED})
-                }
+                else -> ast_visit_expr(tables, own, place, visitor)
             }
             ast_visit_expr(tables, own, value, visitor)
         }

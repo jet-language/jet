@@ -24,7 +24,6 @@ use jet_foundation.[
     EffectRowEntry,
     Expr,
     Field,
-    LValue,
     Lambda,
     LambdaBody,
     LambdaParam,
@@ -60,6 +59,7 @@ use jet_foundation.[
     ast_over_expr_method_call,
     ast_over_expr_source_start,
     ast_over_expr_span,
+    ast_over_lvalue,
 ]
 
 SemaFieldChainStep: struct {
@@ -542,7 +542,8 @@ sema_field_ref_value: fn(value_type: Type, name: String, span: Span, program: Se
     None
 }
 
-// Build `root.seg0.seg1...` AST expression on a synthetic root local.
+// Build `root.seg0.seg1...` AST expression on a synthetic root local; also
+// the place node of a key path assignment.
 sema_key_path_chain_expr: fn(root_expr: ExprNode, segments: [String], span: Span, check: ^SemaBodyCheck) -> ExprNode {
     ^current: root_expr
     loop segment in segments {
@@ -550,17 +551,6 @@ sema_key_path_chain_expr: fn(root_expr: ExprNode, segments: [String], span: Span
         current = ast_add_expr_field(^check.tables_own, current.move(), segment.copy(), span, AST_NODE_GENERATED)
     }
     current
-}
-
-// Build `root.seg0...seg_{n-1}` as an LValue for assignment.
-sema_key_path_lvalue: fn(root_expr: ExprNode, segments: [String], span: Span, check: ^SemaBodyCheck) -> LValue {
-    ^base: root_expr
-    last: segments.len() - 1
-    loop index in 0..<last {
-        // copy: the key path keeps its segments; each field read owns its member name.
-        base = ast_add_expr_field(^check.tables_own, base.move(), segments[index].copy(), span, AST_NODE_GENERATED)
-    }
-    LValue.Field{base: base, field: segments[last], span: span}
 }
 
 sema_key_path_tcall_arg: fn(value: TExpr) -> TCallArg {
@@ -652,10 +642,10 @@ sema_key_path_value: fn(tables: ASTTables, value_type: Type, segments: [String],
 
         // 2. Writer: `fn(__kp_root: ^T, __kp_val: ^^V) Never! { __kp_root.a.b = __kp_val.move() }`
         write_root: ast_add_expr_ident(^check.tables_own, "__kp_root", span, AST_NODE_GENERATED)
-        write_lval: sema_key_path_lvalue(write_root, segments, span, ^check)
+        write_place: sema_key_path_chain_expr(write_root, segments, span, ^check)
         moved_value: ast_add_expr_ident(^check.tables_own, "__kp_val", span, AST_NODE_GENERATED)
         val_moved: ast_add_expr_method_call(^check.tables_own, moved_value, "move", span, [Type]{}, [Type]{}, [CallArg]{}, AST_NODE_GENERATED)
-        write_stmt: ast_add_stmt_assign(^check.tables_own, write_lval, None, span, val_moved)
+        write_stmt: ast_add_stmt_assign(^check.tables_own, write_place, None, span, val_moved)
         writer_lambda: Lambda{
             take_names: [NamedSpan]{},
             params: [LambdaParam]{
@@ -796,7 +786,8 @@ sema_key_path_try_assign: fn(tables: ASTTables, base: ExprNode, index: ExprNode,
             loop i in 0..<chain.steps.len() {
                 check.context.name_references.push(sema_name_reference(chain.spans[i], chain.steps[i].symbol, Val(SymbolKind.Field)))
             }
-            field_target: sema_key_path_lvalue(base, chain.segments, index_span, ^check)
+            field_place: sema_key_path_chain_expr(base, chain.segments, index_span, ^check)
+            field_target: ast_over_lvalue(tables, check.tables_own, field_place)
             return SemaKeyPathAssignResult{handled: true, stmt: sema_stmt_check_projected_assignment(tables, field_target, op, op_span, value, program, environment, ^check)}
         }
         return SemaKeyPathAssignResult{handled: false, stmt: None}
@@ -824,8 +815,9 @@ sema_key_path_try_assign: fn(tables: ASTTables, base: ExprNode, index: ExprNode,
         full_span: Span{start: index_span.start, end: ast_over_expr_span(tables, check.tables_own, value).end}
         write_base_arg: CallArg{convention: AccessConvention.Write, expr: base, span: ast_over_expr_span(tables, check.tables_own, base), flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false, mark: Val(CallMark{access: PlaceAccess.Write, span: ast_over_expr_span(tables, check.tables_own, base)})}
         if op == .Val(operator) {
+            place: ast_add_expr_ident(^check.tables_own, "__kp_cur", op_span, AST_NODE_GENERATED)
             // copy: the assignment keeps its value and key path; the rewritten call owns its own.
-            mod_stmt: ast_add_stmt_assign(^check.tables_own, LValue.Local{name: "__kp_cur", name_span: op_span}, Val(operator), op_span, value.copy())
+            mod_stmt: ast_add_stmt_assign(^check.tables_own, place, Val(operator), op_span, value.copy())
             mod_lambda_value: Lambda{
                 take_names: [NamedSpan]{},
                 params: [LambdaParam]{LambdaParam{name: "__kp_cur", name_span: op_span, ty: Val(kp_val), ty_span: None, convention: AccessConvention.Write}},

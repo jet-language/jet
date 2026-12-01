@@ -61,7 +61,6 @@ use {
         ImportKind,
         ImportedItem,
         Item,
-        LValue,
         Lambda,
         LambdaBody,
         Marker,
@@ -2159,14 +2158,25 @@ sema_inline_rewrite_optional_body: fn(tables: ^ASTTables, rewrite: ^SemaInlineRe
     }
 }
 
-sema_inline_rewrite_lvalue: fn(tables: ^ASTTables, rewrite: ^SemaInlineRewrite, target: LValue) -> LValue {
-    if target == {
-        .Index(base, index, span, kind) -> LValue.Index{base: sema_inline_rewrite_expr(^tables, ^rewrite, base), index: sema_inline_rewrite_expr(^tables, ^rewrite, index), span: span, kind: kind}
-        .Field(base, field, span) -> LValue.Field{base: sema_inline_rewrite_expr(^tables, ^rewrite, base), field: field, span: span}
+// The rewritten place of an assignment.
+sema_inline_rewrite_place: fn(tables: ^ASTTables, rewrite: ^SemaInlineRewrite, place: ExprNode) -> ExprNode {
+    kind: ast_expr_kind(tables, place)
+    if {
+        kind == .Index -> {
+            index_view: ast_expr_index(tables, place)
+            base: sema_inline_rewrite_expr(^tables, ^rewrite, index_view.base)
+            index: sema_inline_rewrite_expr(^tables, ^rewrite, index_view.index)
+            ast_add_expr_index(^tables, base, index, index_view.span, index_view.kind.move(), index_view.id)
+        }
+        kind == .Field -> {
+            field_view: ast_expr_field(tables, place)
+            base: sema_inline_rewrite_expr(^tables, ^rewrite, field_view.base)
+            ast_add_expr_field(^tables, base, field_view.member.move(), field_view.span, field_view.id)
+        }
         // copy: the rewrite walks the module program by borrowed payload views (Jet has no
-        // consuming match), so an unchanged assignment target is copied into the rebuilt program,
+        // consuming match), so an unchanged assigned name is copied into the rebuilt program,
         // while the caller's program keeps the original.
-        .Local(_, _) -> target.copy()
+        else -> place.copy()
     }
 }
 
@@ -2195,13 +2205,13 @@ sema_inline_rewrite_stmt: fn(tables: ^ASTTables, rewrite: ^SemaInlineRewrite, st
         }
         .Assign -> {
             assign_view: ast_stmt_assign(tables, stmt)
-            target: assign_view.target
+            place: assign_view.place
             op: assign_view.op
             op_span: assign_view.op_span
             value: assign_view.value
-            assign_target: sema_inline_rewrite_lvalue(^tables, ^rewrite, target)
+            assign_place: sema_inline_rewrite_place(^tables, ^rewrite, place)
             assign_value: sema_inline_rewrite_expr(^tables, ^rewrite, value)
-            ast_add_stmt_assign(^tables, assign_target, op, op_span, assign_value)
+            ast_add_stmt_assign(^tables, assign_place, op, op_span, assign_value)
         }
         .Return -> {
             return_view: ast_stmt_return(tables, stmt)

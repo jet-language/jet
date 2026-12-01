@@ -45,7 +45,6 @@ use {
         ImplConstValue,
         ImplDef,
         Item,
-        LValue,
         Lambda,
         LambdaBody,
         MARKER_MEMO,
@@ -2327,14 +2326,27 @@ sema_derive_expand_optional_body: fn(tables: ^ASTTables, expansion: ^SemaDeriveE
     }
 }
 
-sema_derive_expand_lvalue: fn(tables: ^ASTTables, expansion: ^SemaDeriveExpansion, target: LValue) -> LValue {
-    if target == {
-        .Index(base, index, span, kind) -> LValue.Index{base: sema_derive_expand_expr(^tables, ^expansion, base), index: sema_derive_expand_expr(^tables, ^expansion, index), span: span, kind: kind}
-        // A pasted target member `out.#{name} = …` splices its binding like a read does.
-        .Field(base, field, span) -> LValue.Field{base: sema_derive_expand_expr(^tables, ^expansion, base), field: if sema_derive_splice(field) && sema_derive_scope_index(expansion, field) != None { sema_derive_expand_name(^expansion, field, span) } else { field }, span: span}
-        // copy: the assignment target is unchanged by expansion, but the derive template keeps it
+// The expanded place of an assignment. A pasted target member
+// `out.#{name} = …` splices its binding like a read does.
+sema_derive_expand_place: fn(tables: ^ASTTables, expansion: ^SemaDeriveExpansion, place: ExprNode) -> ExprNode {
+    kind: ast_expr_kind(tables, place)
+    if {
+        kind == .Index -> {
+            index_view: ast_expr_index(tables, place)
+            base: sema_derive_expand_expr(^tables, ^expansion, index_view.base)
+            index: sema_derive_expand_expr(^tables, ^expansion, index_view.index)
+            ast_add_expr_index(^tables, base, index, index_view.span, index_view.kind.move(), index_view.id)
+        }
+        kind == .Field -> {
+            field_view: ast_expr_field(tables, place)
+            base: sema_derive_expand_expr(^tables, ^expansion, field_view.base)
+            field: field_view.member.move()
+            member: if sema_derive_splice(field) && sema_derive_scope_index(expansion, field) != None { sema_derive_expand_name(^expansion, field, field_view.span) } else { field }
+            ast_add_expr_field(^tables, base, member, field_view.span, field_view.id)
+        }
+        // copy: the assigned name is unchanged by expansion, but the derive template keeps it
         // for the next deriving declaration, so this expansion gets its own copy.
-        .Local(_, _) -> target.copy()
+        else -> place.copy()
     }
 }
 
@@ -2354,13 +2366,13 @@ sema_derive_expand_stmt: fn(tables: ^ASTTables, expansion: ^SemaDeriveExpansion,
         }
         .Assign -> {
             assign_view: ast_stmt_assign(tables, stmt)
-            target: assign_view.target
+            place: assign_view.place
             op: assign_view.op
             op_span: assign_view.op_span
             value: assign_view.value
-            assign_target: sema_derive_expand_lvalue(^tables, ^expansion, target)
+            assign_place: sema_derive_expand_place(^tables, ^expansion, place)
             assign_value: sema_derive_expand_expr(^tables, ^expansion, value)
-            ast_add_stmt_assign(^tables, assign_target, op, op_span, assign_value)
+            ast_add_stmt_assign(^tables, assign_place, op, op_span, assign_value)
         }
         .Return -> {
             return_view: ast_stmt_return(tables, stmt)

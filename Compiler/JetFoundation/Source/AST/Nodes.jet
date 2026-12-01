@@ -362,3 +362,27 @@ ast_pattern_kind: fn(_tables: ASTTables, node: PatternNode) -> ASTPatternKind {
         .BinMatch(_, _) -> .BinMatch
     }
 }
+
+// The place an assignment writes (`Stmt.Assign.place`), read as its LValue
+// case. LValue is this view only; the AST stores the place node the parser
+// built for the left side: a name, a field or an indexed slot. A node of any
+// other kind reads as the parser's error place, the local `__jet_error`.
+// A name or child node is copied out of the view until node handles are ids.
+ast_lvalue: fn(tables: ASTTables, place: ExprNode) -> LValue from place {
+    kind: ast_expr_kind(tables, place)
+    if {
+        kind == .Ident -> {
+            ident_view: ast_expr_ident(tables, place)
+            LValue.Local{name: ident_view.name.move(), name_span: ident_view.span}
+        }
+        kind == .Field -> {
+            field_view: ast_expr_field(tables, place)
+            LValue.Field{base: field_view.base.move(), field: field_view.member.move(), span: field_view.span}
+        }
+        kind == .Index -> {
+            index_view: ast_expr_index(tables, place)
+            LValue.Index{base: index_view.base.move(), index: index_view.index.move(), span: index_view.span, kind: index_view.kind.move()}
+        }
+        else -> LValue.Local{name: "__jet_error", name_span: ast_expr_span(tables, place)}
+    }
+}

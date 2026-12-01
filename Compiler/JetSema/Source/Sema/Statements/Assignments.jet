@@ -116,6 +116,7 @@ use jet_foundation.[
     ast_over_stmt_transact,
     ast_over_stmt_unsafe,
     ast_over_stmt_while,
+    ast_over_lvalue,
 ]
 
 // Whether a numeric value widens into a different target type, read through
@@ -218,7 +219,7 @@ sema_stmt_transaction_collect_roots: fn(tables: ASTTables, own: ASTTables, state
         if ast_over_stmt_kind(tables, own, statement) == {
             .Assign -> {
                 assign_view: ast_over_stmt_assign(tables, own, statement)
-                target: assign_view.target.move()
+                target: ast_over_lvalue(tables, own, assign_view.place)
                 if sema_stmt_transaction_lvalue_root(tables, own, target) == .Val(root) { sema_stmt_transaction_add_root(root, ^roots) }
             }
             .While -> {
@@ -1354,21 +1355,21 @@ sema_stmt_check_shared_bound: fn(tables: ASTTables, bound: SemaSharedBound, prog
 // When the right side or an index below the cell may lock, the statement
 // binds its values first (SemaSharedBound): the right side, then each index,
 // the order an assignment runs them (sema_shared_access_bind_first).
-sema_stmt_check_shared_place_assignment: fn(tables: ASTTables, handle: ExprNode, target: LValue, op: BinOp?, op_span: Span, expr: ExprNode, span: Span, payload: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
-    if !sema_shared_access_expr_may_lock(tables, check.tables_own, expr, check.scopes) && !sema_shared_access_target_may_lock(target, check.scopes, tables, check.tables_own) {
-        rewritten_expr: sema_shared_access_desugar_place_write(^check.tables_own, handle, target, op, op_span, expr, span, payload)
+sema_stmt_check_shared_place_assignment: fn(tables: ASTTables, handle: ExprNode, place: ExprNode, op: BinOp?, op_span: Span, expr: ExprNode, span: Span, payload: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
+    if !sema_shared_access_expr_may_lock(tables, check.tables_own, expr, check.scopes) && !sema_shared_access_target_may_lock(ast_over_lvalue(tables, check.tables_own, place), check.scopes, tables, check.tables_own) {
+        rewritten_expr: sema_shared_access_desugar_place_write(^check.tables_own, handle, place, op, op_span, expr, span, payload)
         checked: sema_check_expression(tables, rewritten_expr, Val(Type.Named{name: "Unit"}), program, environment, ^check) ?? return None
         return Val(TStmt.ExprStmt{value: checked, span: ast_over_expr_span(tables, check.tables_own, rewritten_expr)})
     }
     ^bound: SemaSharedBound{body: [Stmt]{}, reads: false, span: Span{start: span.start, end: ast_over_expr_span(tables, check.tables_own, expr).end}}
     value: sema_shared_access_bind_first(tables, ^check.tables_own, expr, ^bound, check.scopes)
-    bound_target: sema_shared_access_bind_first_target(tables, ^check.tables_own, target, ^bound, check.scopes)
+    bound_target: sema_shared_access_bind_first_target(tables, ^check.tables_own, place, ^bound, check.scopes)
     if value == .Val(bound_value) {
         if bound_target == .Val(bound_place) {
             write: sema_shared_access_desugar_place_write(^check.tables_own, handle, bound_place, op, op_span, bound_value, span, payload)
             bound.body.push(ast_add_stmt_expr(^check.tables_own, write))
         } else {
-            write: sema_shared_access_desugar_place_write(^check.tables_own, handle, target, op, op_span, bound_value, span, payload)
+            write: sema_shared_access_desugar_place_write(^check.tables_own, handle, place, op, op_span, bound_value, span, payload)
             bound.body.push(ast_add_stmt_expr(^check.tables_own, write))
         }
     } else {
@@ -1376,7 +1377,7 @@ sema_stmt_check_shared_place_assignment: fn(tables: ASTTables, handle: ExprNode,
             write: sema_shared_access_desugar_place_write(^check.tables_own, handle, bound_place, op, op_span, expr, span, payload)
             bound.body.push(ast_add_stmt_expr(^check.tables_own, write))
         } else {
-            write: sema_shared_access_desugar_place_write(^check.tables_own, handle, target, op, op_span, expr, span, payload)
+            write: sema_shared_access_desugar_place_write(^check.tables_own, handle, place, op, op_span, expr, span, payload)
             bound.body.push(ast_add_stmt_expr(^check.tables_own, write))
         }
     }
@@ -1447,7 +1448,7 @@ sema_stmt_check_projected_assignment: fn(tables: ASTTables, target: LValue, op: 
     // Keep nested fields and indexes below the cell inside its locked edit.
     projected: sema_shared_access_write_place(tables, target, program, environment, ^check)
     if projected == .Val(place) {
-        return sema_stmt_check_shared_place_assignment(tables, place.handle, place.target, op, op_span, expr, place.span, place.name, program, environment, ^check)
+        return sema_stmt_check_shared_place_assignment(tables, place.handle, place.place, op, op_span, expr, place.span, place.name, program, environment, ^check)
     }
     if target == .Index(kp_base, kp_index, kp_span, _) {
         kp_written: sema_key_path_try_assign(tables, kp_base, kp_index, op, op_span, expr, kp_span, program, environment, ^check)
@@ -1524,7 +1525,7 @@ sema_stmt_check_projected_assignment: fn(tables: ASTTables, target: LValue, op: 
                         check.diagnostics.push(sema_error("E0111", ast_over_expr_span(tables, check.tables_own, swizzle_base), "this write needs a place, not a temporary", "write access can only be granted to stable storage, not a temporary expression", "bind the value to a changeable name first, then pass the name"))
                         return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "projected_assignment swizzle place")
                     }
-                    return sema_stmt_check_assignment_target(tables, write.target, None, op_span, write.value, program, environment, ^check)
+                    return sema_stmt_check_assignment_target(tables, ast_over_lvalue(tables, check.tables_own, write.place), None, op_span, write.value, program, environment, ^check)
                 }
                 ^args: [CallArg]{}
                 loop index in 0..<count {
@@ -1605,12 +1606,12 @@ sema_stmt_swizzle_base_slots: fn(tables: ASTTables, base: ExprNode, program: Sem
 // slot is written as an item. Several are written whole: each named slot
 // takes its part of `value`, which is evaluated once, and every other slot
 // keeps its value. None when `base` is not a place.
-sema_stmt_swizzle_slots_write: fn(tables: ASTTables, base: ExprNode, slots: SemaSwizzleSlots, packed: Int, count: Int, value: ^^ExprNode, span: Span, check: ^SemaBodyCheck) -> {target: LValue, value: ExprNode}? {
+sema_stmt_swizzle_slots_write: fn(tables: ASTTables, base: ExprNode, slots: SemaSwizzleSlots, packed: Int, count: Int, value: ^^ExprNode, span: Span, check: ^SemaBodyCheck) -> {place: ExprNode, value: ExprNode}? {
     path: sema_stmt_swizzle_path(tables, ^check.tables_own, base) ?? return None
     if count == 1 {
         owner: sema_expression_swizzle_owner(path, slots, span, ^check)
         lane: sema_stmt_swizzle_number(^check.tables_own, packed & 3, span)
-        return Val({target: LValue.Index{base: owner, index: lane, span: span, kind: IndexKind.Unknown}, value: value})
+        return Val({place: ast_add_expr_index(^check.tables_own, owner, lane, span, IndexKind.Unknown, AST_NODE_GENERATED), value: value})
     }
     name: pipe_value_name(span.start)
     ^elements: [Expr]{}
@@ -1631,9 +1632,11 @@ sema_stmt_swizzle_slots_write: fn(tables: ASTTables, base: ExprNode, slots: Sema
         slot_index: sema_stmt_swizzle_number(^check.tables_own, if part >= 0 { part } else { slot }, span)
         elements.push(ast_add_expr_index(^check.tables_own, source, slot_index, span, IndexKind.Unknown, AST_NODE_GENERATED))
     }
-    target: sema_stmt_swizzle_target(tables, check.tables_own, sema_expression_swizzle_owner(path, slots, span, ^check)) ?? return None
+    place: sema_expression_swizzle_owner(path, slots, span, ^check)
+    // A written number is no place: only a name, its fields and its items are.
+    if ast_over_expr_kind(tables, check.tables_own, place) == .Int { return None }
     literal: sema_expression_swizzle_literal(slots.element, elements, span, ^check)
-    Val({target: target, value: sema_expression_swizzle_bound(value, name, count, literal, span, ^check)})
+    Val({place: place, value: sema_expression_swizzle_bound(value, name, count, literal, span, ^check)})
 }
 
 sema_stmt_swizzle_number: fn(own: ^ASTTables, value: Int, span: Span) -> ExprNode {
@@ -1672,30 +1675,6 @@ sema_stmt_swizzle_path: fn(tables: ASTTables, own: ^ASTTables, value: ExprNode) 
         base: sema_stmt_swizzle_path(tables, ^own, inner) ?? return None
         at: sema_stmt_swizzle_path(tables, ^own, index) ?? return None
         return Val(ast_add_expr_index(^own, base, at, span, kind, AST_NODE_GENERATED))
-    }
-    None
-}
-
-// The assignment target a place path from sema_stmt_swizzle_path names.
-sema_stmt_swizzle_target: fn(tables: ASTTables, own: ASTTables, path: ExprNode) -> LValue? {
-    if ast_over_expr_kind(tables, own, path) == .Ident {
-        ident_view: ast_over_expr_ident(tables, own, path)
-        return Val(LValue.Local{name: ident_view.name, name_span: ident_view.span})
-    }
-    if ast_over_expr_kind(tables, own, path) == .Field {
-        field_view: ast_over_expr_field(tables, own, path)
-        base: field_view.base
-        member: field_view.member
-        span: field_view.span
-        return Val(LValue.Field{base: base, field: member, span: span})
-    }
-    if ast_over_expr_kind(tables, own, path) == .Index {
-        index_view: ast_over_expr_index(tables, own, path)
-        base: index_view.base
-        index: index_view.index
-        span: index_view.span
-        kind: index_view.kind
-        return Val(LValue.Index{base: base, index: index, span: span, kind: kind})
     }
     None
 }
@@ -1963,11 +1942,17 @@ sema_stmt_link_guard: fn(tables: ASTTables, own: ^ASTTables, target: LValue, op:
         .Local(_, _) -> return None
     }
     name: "{SEMA_LINK_PLACE_PREFIX}{found.span.start}"
-    // copy: the payloads are of read parameter `target`, which keeps the originals; the new place owns these
     written: if target == {
-        .Field(base, field, span) -> LValue.Field{base: sema_stmt_link_rewrite(tables, ^own, base, name) ?? return None, field: field, span: span}
-        // copy: the literal holds its own `index`; `index` is bound from a borrowed value.
-        .Index(base, index, span, kind) -> LValue.Index{base: sema_stmt_link_rewrite(tables, ^own, base, name) ?? return None, index: index.copy(), span: span, kind: kind}
+        .Field(base, field, span) -> {
+            written_base: sema_stmt_link_rewrite(tables, ^own, base, name) ?? return None
+            // copy: `field` is a payload of read parameter `target`, which keeps the original; the new place owns this
+            ast_add_expr_field(^own, written_base, field.copy(), span, AST_NODE_GENERATED)
+        }
+        .Index(base, index, span, kind) -> {
+            written_base: sema_stmt_link_rewrite(tables, ^own, base, name) ?? return None
+            // copy: `index` and `kind` are payloads of read parameter `target`, which keeps the originals; the new place owns these
+            ast_add_expr_index(^own, written_base, index.copy(), span, kind.copy(), AST_NODE_GENERATED)
+        }
         .Local(_, _) -> return None
     }
     guard_span: found.span

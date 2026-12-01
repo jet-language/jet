@@ -82,6 +82,7 @@ use {
         ast_over_stmt_val,
         ast_over_stmt_while,
         ast_over_stmt_yield,
+        ast_over_lvalue,
     ]
     jet_lexer.[
         TOKEN_BLOCK_COMMENT,
@@ -137,7 +138,7 @@ jfmt_stmt_span: fn(tables: ASTTables, own: ASTTables, stmt: StmtNode) -> Span {
         .Expr -> ast_over_expr_span(tables, own, ast_over_stmt_expr(tables, own, stmt).expr)
         .DeferClose -> ast_over_stmt_defer_close(tables, own, stmt).span
         .Val -> ast_over_stmt_val(tables, own, stmt).binding.name_span
-        .Assign -> jfmt_lvalue_span(ast_over_stmt_assign(tables, own, stmt).target)
+        .Assign -> ast_over_expr_span(tables, own, ast_over_stmt_assign(tables, own, stmt).place)
         .Return -> ast_over_stmt_return(tables, own, stmt).span
         .Break -> ast_over_stmt_break(tables, own, stmt).span
         .BreakValue -> ast_over_stmt_break_value(tables, own, stmt).span
@@ -170,14 +171,6 @@ jfmt_stmt_span: fn(tables: ASTTables, own: ASTTables, stmt: StmtNode) -> Span {
         .Transact -> ast_over_stmt_transact(tables, own, stmt).span
         .ScopeMember -> ast_over_stmt_scope_member(tables, own, stmt).span
         .Yield -> ast_over_stmt_yield(tables, own, stmt).span
-    }
-}
-
-jfmt_lvalue_span: fn(target: LValue) -> Span {
-    if target == {
-        .Local(_, name_span) -> name_span
-        .Index(_, _, span, _) -> span
-        .Field(_, _, span) -> span
     }
 }
 
@@ -552,7 +545,7 @@ jfmt_stmt_gap_next: fn(tables: ASTTables, own: ASTTables, stmt: StmtNode) -> Int
     if ast_over_stmt_kind(tables, own, stmt) == .Expr { return jfmt_expr_start(tables, own, ast_over_stmt_expr(tables, own, stmt).expr) }
     if ast_over_stmt_kind(tables, own, stmt) == .Assign {
         assign_view: ast_over_stmt_assign(tables, own, stmt)
-        target: assign_view.target
+        target: ast_over_lvalue(tables, own, assign_view.place)
         if target == .Field(base, _, _) { return jfmt_expr_start(tables, own, base) }
         if target == .Index(base, _, _, _) { return jfmt_expr_start(tables, own, base) }
     }
@@ -1046,7 +1039,7 @@ jfmt_fmt_stmt: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, stmt: StmtNode)
         }
         .Assign -> {
             assign_view: ast_over_stmt_assign(tables, own, stmt)
-            target: assign_view.target
+            target: ast_over_lvalue(tables, own, assign_view.place)
             op: assign_view.op
             op_span: assign_view.op_span
             value: assign_view.value

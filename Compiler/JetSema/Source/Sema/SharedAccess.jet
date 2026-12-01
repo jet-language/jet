@@ -106,6 +106,7 @@ use jet_foundation.[
     ast_over_stmt_transact,
     ast_over_stmt_unsafe,
     ast_over_stmt_while,
+    ast_over_lvalue,
 ]
 
 SEMA_SHARED_PAYLOAD_PARAM: "__jet_shared_value"
@@ -588,15 +589,19 @@ sema_shared_access_is_payload: fn(tables: ASTTables, own: ASTTables, place: Expr
 // The locked-edit callback spans the whole written place, from its first
 // byte: the payload name the projection reads (spanned at the cell handle)
 // resolves against the callback parameter, which must not start after it.
-sema_shared_access_write_place: fn(tables: ASTTables, target: LValue, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> {handle: ExprNode, target: LValue, span: Span, name: String}? {
+sema_shared_access_write_place: fn(tables: ASTTables, target: LValue, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> {handle: ExprNode, place: ExprNode, span: Span, name: String}? {
     if target == {
         .Field(base, field, span) -> {
             projected: sema_shared_access_project_place(tables, ^check.tables_own, base, environment, program, ^check.scopes) ?? return None
-            return Val({handle: projected.handle, span: Span{start: sema_shared_access_place_start(tables, check.tables_own, base), end: span.end}, target: LValue.Field{base: projected.place, field: field, span: span}, name: projected.name})
+            // copy: `field` is a payload of read parameter `target`, which keeps the original; the new place owns this
+            place: ast_add_expr_field(^check.tables_own, projected.place, field.copy(), span, AST_NODE_GENERATED)
+            return Val({handle: projected.handle, span: Span{start: sema_shared_access_place_start(tables, check.tables_own, base), end: span.end}, place: place, name: projected.name})
         }
         .Index(base, index, span, kind) -> {
             projected: sema_shared_access_project_place(tables, ^check.tables_own, base, environment, program, ^check.scopes) ?? return None
-            return Val({handle: projected.handle, span: Span{start: sema_shared_access_place_start(tables, check.tables_own, base), end: span.end}, target: LValue.Index{base: projected.place, index: index, span: span, kind: kind}, name: projected.name})
+            // copy: `index` and `kind` are payloads of read parameter `target`, which keeps the originals; the new place owns these
+            place: ast_add_expr_index(^check.tables_own, projected.place, index.copy(), span, kind.copy(), AST_NODE_GENERATED)
+            return Val({handle: projected.handle, span: Span{start: sema_shared_access_place_start(tables, check.tables_own, base), end: span.end}, place: place, name: projected.name})
         }
         .Local(_, _) -> {
             return None
@@ -615,9 +620,9 @@ sema_shared_access_place_start: fn(tables: ASTTables, own: ASTTables, value: Exp
     }
 }
 
-sema_shared_access_desugar_place_write: fn(own: ^ASTTables, handle: ExprNode, target: LValue, op: BinOp?, op_span: Span, value: ExprNode, span: Span, name: String) -> ExprNode {
-    // copy: `handle`, `target` and `value` are read parameters the caller keeps
-    assignment: ast_add_stmt_assign(^own, target.copy(), op, op_span, value.copy())
+sema_shared_access_desugar_place_write: fn(own: ^ASTTables, handle: ExprNode, place: ExprNode, op: BinOp?, op_span: Span, value: ExprNode, span: Span, name: String) -> ExprNode {
+    // copy: `handle`, `place` and `value` are read parameters the caller keeps
+    assignment: ast_add_stmt_assign(^own, place.copy(), op, op_span, value.copy())
     sema_shared_access_call(^own, handle.copy(), "edit", LambdaBody.Block{body: [Stmt]{assignment}}, span, name)
 }
 
@@ -741,22 +746,26 @@ sema_shared_access_bind_first_receiver: fn(tables: ASTTables, own: ^ASTTables, r
     sema_shared_access_bind_first_place(tables, ^own, receiver, ^bound, scopes)
 }
 
-// A written target with each index bound first; None when none is.
-sema_shared_access_bind_first_target: fn(tables: ASTTables, own: ^ASTTables, target: LValue, bound: ^SemaSharedBound, scopes: SemaScopeTable) -> LValue? {
-    if target == .Field(base, field, span) {
-        bound_base: sema_shared_access_bind_first_place(tables, ^own, base, ^bound, scopes) ?? return None
-        return Val(LValue.Field{base: bound_base, field: field, span: span})
-    }
-    if target == .Index(base, index, span, kind) {
-        bound_base: sema_shared_access_bind_first_place(tables, ^own, base, ^bound, scopes)
-        bound_index: sema_shared_access_bind_first(tables, ^own, index, ^bound, scopes)
-        if bound_base == .Val(new_base) {
-            if bound_index == .Val(new_index) { return Val(LValue.Index{base: new_base, index: new_index, span: span, kind: kind}) }
-            return Val(LValue.Index{base: new_base, index: index, span: span, kind: kind})
+// A written place with each index bound first; None when none is.
+sema_shared_access_bind_first_target: fn(tables: ASTTables, own: ^ASTTables, place: ExprNode, bound: ^SemaSharedBound, scopes: SemaScopeTable) -> ExprNode? {
+    kind: ast_over_expr_kind(tables, own, place)
+    if {
+        kind == .Field -> {
+            field_view: ast_over_expr_field(tables, own, place)
+            bound_base: sema_shared_access_bind_first_place(tables, ^own, field_view.base, ^bound, scopes) ?? return None
+            Val(ast_add_expr_field(^own, bound_base, field_view.member.move(), field_view.span, AST_NODE_GENERATED))
         }
-        if bound_index == .Val(new_index) { return Val(LValue.Index{base: base, index: new_index, span: span, kind: kind}) }
+        kind == .Index -> {
+            index_view: ast_over_expr_index(tables, own, place)
+            bound_base: sema_shared_access_bind_first_place(tables, ^own, index_view.base, ^bound, scopes)
+            bound_index: sema_shared_access_bind_first(tables, ^own, index_view.index, ^bound, scopes)
+            if bound_base == None && bound_index == None { return None }
+            base: bound_base ?? index_view.base.move()
+            index: bound_index ?? index_view.index.move()
+            Val(ast_add_expr_index(^own, base, index, index_view.span, index_view.kind.move(), AST_NODE_GENERATED))
+        }
+        else -> None
     }
-    None
 }
 
 // Whether an index of a written target may lock
@@ -973,7 +982,7 @@ sema_shared_access_statement_writes_field: fn(tables: ASTTables, own: ASTTables,
     if ast_over_stmt_kind(tables, own, statement) == {
         .Assign -> {
             assign_view: ast_over_stmt_assign(tables, own, statement)
-            target: assign_view.target
+            target: ast_over_lvalue(tables, own, assign_view.place)
             if target == {
                 .Local(_, _) -> return false
                 .Index(base, _, _, _) -> return sema_shared_access_expr_root_is(tables, own, base, handle)

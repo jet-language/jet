@@ -141,6 +141,7 @@ use jet_foundation.[
     module_text,
     ExprNode,
     StmtNode,
+    ast_lvalue,
 ]
 
 // `missing` names the first fact that left the index incomplete ("" when complete).
@@ -1167,12 +1168,6 @@ sema_compiler_index_expr_structural_span: fn(tables: ASTTables, expression: Expr
     }
 }
 
-sema_compiler_index_lvalue_span: fn(target: LValue) -> Span {
-    if target == {
-        .Local(_, span) | .Index(_, _, span, _) | .Field(_, _, span) -> span
-    }
-}
-
 sema_compiler_index_stmt_shape: fn(tables: ASTTables, statement: StmtNode) -> String {
     index: if ast_stmt_kind(tables, statement) == {
         .Expr -> 0
@@ -1218,7 +1213,7 @@ sema_compiler_index_stmt_span: fn(statement: StmtNode) -> Span {
     if statement == {
         .Expr(value) -> expr_span(value)
         .Val(binding) -> Span{start: if binding.sigil_span == .Val(sigil) { sigil.start } else { binding.name_span.start }, end: expr_span(binding.init).end}
-        .Assign(target, _, _, value) -> Span{start: sema_compiler_index_lvalue_span(target).start, end: expr_span(value).end}
+        .Assign(place, _, _, value) -> Span{start: expr_span(place).start, end: expr_span(value).end}
         .Return(_, span) | .While(_, _, span, _, _) | .For(_, _, _, _, _, span, _, _, _) | .Switch(_, _, _, span) | .Break(span) | .BreakValue(_, span) | .Continue(span) | .BreakLabel(_, span) | .BreakLabelValue(_, _, _, span) | .ContinueLabel(_, span) | .Loop(_, span, _, _) | .CountedLoop(_, _, _, _, span, _, _) | .Unsafe(_, _, _, span) | .Impure(_, _, _, span) | .Reactive(_, span) | .Shield(_, span) | .Defer(_, span) | .Switched(_, _, span) | .Region(_, _, _, span) | .Policy(_, _, span) | .TaskGroup(_, _, _, _, span) | .Layout(_, _, _, span) | .AuthorityScope(_, _, _, _, span) | .ComptimeIf(_, _, _, _, span, _) | .ComptimeSwitch(_, _, _, span) | .ComptimeBlock(_, _, span) | .ContextBlock(_, _, span) | .Live(_, span) | .AssumeDet(_, _, _, span) | .Transact(_, _, _, _, span) | .Yield(_, span) | .ScopeMember(_, _, _, _, _, _, _, span) | .DeferClose(_, span) -> span
     }
 }
@@ -1607,7 +1602,7 @@ sema_compiler_index_walk_stmt: fn(state: ^SemaCompilerIndexWalkState, tables: AS
         .DeferClose -> { sema_compiler_index_walk_expr_slot(^state, tables, "close", ast_stmt_defer_close(tables, statement).close) }
         .Assign -> {
             assign: ast_stmt_assign(tables, statement)
-            sema_compiler_index_walk_lvalue(^state, tables, assign.target)
+            sema_compiler_index_walk_lvalue(^state, tables, ast_lvalue(tables, assign.place))
             sema_compiler_index_walk_expr_slot(^state, tables, "value", assign.value)
         }
         .Return -> {

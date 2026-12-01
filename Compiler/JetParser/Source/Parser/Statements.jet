@@ -15,7 +15,6 @@ use {
         Expr,
         ForKind,
         INTERNAL_TABLE_SUBJECT,
-        LValue,
         MARKER_FX,
         MARKER_OFF,
         MARKER_ON,
@@ -2779,9 +2778,9 @@ parser_parse_assignment_or_expression: fn(state: ^JetParserState) -> StmtNode {
         op_token: parser_bump(^state)
         right: parser_parse_expression(^state, 1, 0)
         parser_finish_statement(^state)
-        target: parser_expression_lvalue(^state, left.expr, left.span, op_token)
+        place: parser_assignment_place(^state, left.expr, left.span, op_token)
         assign_value: parser_assignment_value(^state, op_token, right)
-        return ast_add_stmt_assign(^state.ast[0], target, parser_assignment_binop(operator), op_token.span, assign_value)
+        return ast_add_stmt_assign(^state.ast[0], place, parser_assignment_binop(operator), op_token.span, assign_value)
     }
     if parser_report_step_habit(^state) { return ast_add_stmt_expr(^state.ast[0], left.expr.move()) }
     // In an arm of a one-line `if` that a joining `;` ends, that `;` is the
@@ -2965,47 +2964,28 @@ parser_assignment_binop: fn(kind: Int) -> BinOp? {
 }
 
 // S17: an assignment target is a name, an indexed slot or a field place,
-// after any parentheses; a compound update of anything else is E0165. A
+// after any parentheses; a compound update of anything else is E0165. The
+// place is that Ident, Index or Field node itself (Stmt.Assign.place). A
 // place reached through one `c.get(k)?.` step is a field place over the Get
 // index of `c` at `k`; one reached through any other last `link?.` step is a
 // field place over the Link index of `link`.
-parser_expression_lvalue: fn(state: ^JetParserState, expr: ^^ExprNode, fallback_span: Span, operator: Token) -> LValue {
+parser_assignment_place: fn(state: ^JetParserState, expr: ^^ExprNode, fallback_span: Span, operator: Token) -> ExprNode {
     bad_span: ast_expr_span(state.ast[0], expr)
     if parser_is_get_place(state.ast[0], expr) {
         place: parser_get_place(^state.ast[0], expr)
-        return parser_expression_lvalue(^state, ^^place, fallback_span, operator)
+        return parser_assignment_place(^state, ^^place, fallback_span, operator)
     }
     if parser_is_link_place(state.ast[0], expr) {
         place: parser_link_place(^state, expr)
-        return parser_expression_lvalue(^state, ^^place, fallback_span, operator)
+        return parser_assignment_place(^state, ^^place, fallback_span, operator)
     }
     if ast_expr_kind(state.ast[0], expr) == {
         .Paren -> {
             paren_view: ast_expr_paren(state.ast[0], expr)
             inner: paren_view.value.move()
-            return parser_expression_lvalue(^state, inner, fallback_span, operator)
+            return parser_assignment_place(^state, inner, fallback_span, operator)
         }
-        .Ident -> {
-            ident_view: ast_expr_ident(state.ast[0], expr)
-            name: ident_view.name.move()
-            span: ident_view.span
-            return LValue.Local{name: name, name_span: span}
-        }
-        .Field -> {
-            field_view: ast_expr_field(state.ast[0], expr)
-            base: field_view.base.move()
-            member: field_view.member.move()
-            span: field_view.span
-            return LValue.Field{base: base, field: member, span: span}
-        }
-        .Index -> {
-            index_view: ast_expr_index(state.ast[0], expr)
-            base: index_view.base.move()
-            index: index_view.index.move()
-            span: index_view.span
-            kind: index_view.kind.move()
-            return LValue.Index{base: base, index: index, span: span, kind: kind}
-        }
+        .Ident | .Field | .Index -> return expr
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> {}
     }
     if {
@@ -3017,7 +2997,8 @@ parser_expression_lvalue: fn(state: ^JetParserState, expr: ^^ExprNode, fallback_
             parser_add_error(^state, bad_span, "this value can't be assigned to", "only a name or an indexed slot like `items[0]` can appear on the left of `=`", "use `^name: ...` or `map[key] = ...`")
         }
     }
-    LValue.Local{name: "__jet_error", name_span: fallback_span}
+    error_id: parser_node_id(^state)
+    ast_add_expr_ident(^state.ast[0], "__jet_error", fallback_span, error_id)
 }
 
 // A field or index chain over exactly one `c.get(k)?.member` step: `get`
