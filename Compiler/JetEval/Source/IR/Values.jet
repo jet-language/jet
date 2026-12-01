@@ -5,8 +5,8 @@
 // Present, None as a clean failure and Err as a told one, a fixed-width
 // integer as an Int, and a [U8] as its bytes.
 use {
-    jet_foundation.[BUILD_DEBUG, CompilerThreads, DeclTable, IR_MARKER_ARG_VALUE, Interner, NameTable, SymbolTable, TComptimeEnumArg, TComptimeField, TComptimeKey, TComptimeKeyField, TComptimeMapEntry, TComptimeReport, TComptimeValue, TConstantDef, TImplDef, TTypeDef, Type, build_debug_on, compiler_threads_single, checked_comptime_integer_key, symbol_table_count, type_name, FnBody]
-    jet_ir.[IRBuildFailure, IRMember, IRModule, IRProgram, IRSourceTexts, IR_OPTION_INT_NONE, ir_build_roots_in, ir_declared_field_type, ir_default_err, ir_default_err_drift, ir_enum_def, ir_fixed_shape, ir_foreign_index, ir_handle_row_is, ir_host_value_row, ir_keyed_function, ir_list_stride, ir_map_row_hashed, ir_map_shape, ir_name, ir_option_inline, ir_program_bind, ir_program_new, ir_program_put_constant, ir_program_take_sources, ir_row_args, ir_row_ty, ir_source_index, ir_source_texts, ir_static_map_order, ir_struct_members, ir_text_row, ir_tuple_members, ir_type_args, ir_type_def, ir_type_handle_row, ir_untag, ir_value_type, ir_variant_members]
+    jet_foundation.[BUILD_DEBUG, CompilerThreads, DeclTable, IR_MARKER_ARG_VALUE, Interner, InternerMarks, NameTable, SymbolTable, TComptimeEnumArg, TComptimeField, TComptimeKey, TComptimeKeyField, TComptimeMapEntry, TComptimeReport, TComptimeValue, TConstantDef, TImplDef, TTypeDef, Type, build_debug_on, compiler_threads_single, checked_comptime_integer_key, interner_empty, interner_marks, interner_truncate, symbol_table_count, type_find_syntax, type_name, type_none, FnBody]
+    jet_ir.[IRBuildFailure, IRMember, IRModule, IRProgram, IRSourceTexts, IR_OPTION_INT_NONE, ir_build_roots_in, ir_declared_field_type, ir_default_err, ir_default_err_drift, ir_enum_def, ir_fixed_shape, ir_foreign_index, ir_handle_row_is, ir_host_value_row, ir_keyed_function, ir_list_stride, ir_map_row_hashed, ir_map_shape, ir_module_intern_tid, ir_module_new, ir_name, ir_option_inline, ir_program_bind, ir_program_new, ir_program_put_constant, ir_program_take_sources, ir_row_args, ir_row_ty, ir_source_index, ir_source_texts, ir_static_map_order, ir_struct_members, ir_text_row, ir_tuple_members, ir_type_args, ir_type_def, ir_type_handle_row, ir_untag, ir_value_type, ir_variant_members]
     jet_sema.[SemaCheckedForeignFunction]
     jet_backend.[ERR_BYTES, ERR_CAUSE, ERR_CODE, ERR_CONTEXT, ERR_CONTEXT_BYTES, ERR_CONVERSIONS, ERR_CONVERSION_BYTES, ERR_DETAILS, ERR_DETAILS_BYTES, ERR_DETAILS_END, ERR_DETAILS_FIELDS, ERR_DETAILS_HAS_SPAN, ERR_DETAILS_START, ERR_DETAILS_VARIANT, ERR_FIELD_BYTES, ERR_HAS_CODE, ERR_HAS_IDENTITY, ERR_IDENTITY, ERR_MESSAGE, ERR_ROW_SECOND, ERR_ROW_WORDS]
 }
@@ -87,15 +87,17 @@ jet_eval_ir_watched_sources: fn(program: ^IRProgram) {
 // the keys taken over, at their ids in `taken_keys`). The program names ids
 // by the run's `symbols`, copied
 // in only when the table grew since the program last took it, and types by
-// the run's `interner` (jet_eval_ir_build_interner). The build
+// the run's `interner`, moved in: the batch's IR interns its own types into
+// it, and its caller takes it back once the batch is done
+// (jet_eval_ir_interner_back). The build
 // runs on up to `threads` compiler threads, as jet_eval_ir_comptime_build's.
-jet_eval_ir_comptime_build_over: fn(declared: ^^IRProgram, functions: ^^[FnBody], decls: DeclTable, symbols: SymbolTable, interner: Interner, item_keys: [String], landed: ^^[TConstantDef], foreign: ^^[SemaCheckedForeignFunction], taken_keys: ^NameTable, taken: ^[Int], threads: CompilerThreads) -> JetEvalIRComptime {
+jet_eval_ir_comptime_build_over: fn(declared: ^^IRProgram, functions: ^^[FnBody], decls: DeclTable, symbols: SymbolTable, interner: ^^Interner, item_keys: [String], landed: ^^[TConstantDef], foreign: ^^[SemaCheckedForeignFunction], taken_keys: ^NameTable, taken: ^[Int], threads: CompilerThreads) -> JetEvalIRComptime {
     ^program: declared.move()
     program.comptime_values = true
     if symbol_table_count(program.symbols) != symbol_table_count(symbols) {
         program.symbols = symbols.copy()
     }
-    program.interner = jet_eval_ir_build_interner(interner)
+    program.interner = interner.move()
     loop definition in landed.move() {
         ir_program_put_constant(^program, definition, ^taken_keys, ^taken)
     }
@@ -104,15 +106,26 @@ jet_eval_ir_comptime_build_over: fn(declared: ^^IRProgram, functions: ^^[FnBody]
     jet_eval_ir_comptime_roots(program, item_keys, threads)
 }
 
-// The interner one comptime build of the run's checked functions starts
-// from: the run's `interner`, which names their bodies' types, copied, as
-// the build's module grows it with the IR's own types and keeps it while
-// the batch runs (its rows' types are read through it), and the run goes on
-// checking with its own.
-jet_eval_ir_build_interner: fn(interner: Interner) -> Interner { interner.copy() }
+// The run's interner a comptime batch built over, moved in
+// (jet_eval_ir_comptime_build, jet_eval_ir_comptime_build_over), taken back
+// once the batch is done from its module `types`, which holds it
+// (jet_eval_ir_comptime_roots), cut back to `marks`, the rows it held before
+// the batch, so the rows the batch's IR added leave with the batch and the
+// run goes on checking with exactly the interner it lent.
+jet_eval_ir_interner_back: fn(types: ^IRModule, marks: InternerMarks) -> Interner {
+    ^table: types.interner.pop() ?? panic("a comptime batch holds no interner to hand back")
+    held: interner_marks(table)
+    if held.types < marks.types || held.names < marks.names || held.nodes < marks.nodes {
+        panic("a comptime batch handed back an interner without the run's rows")
+    }
+    interner_truncate(^table, marks)
+    table
+}
 
 // Builds the roots `item_keys` of `program` on up to `threads` compiler
-// threads; the result carries the program as its `layouts`.
+// threads; the result carries the program as its `layouts`, and its module
+// `code` the program's interner, which the build moves into it, or, when no
+// build ran (a root it can't find), takes from the program here.
 jet_eval_ir_comptime_roots: fn(program: ^^IRProgram, item_keys: [String], threads: CompilerThreads) -> JetEvalIRComptime {
     kept: ir_build_roots_in(program, item_keys, threads)
     built: kept.result.move()
@@ -120,7 +133,13 @@ jet_eval_ir_comptime_roots: fn(program: ^^IRProgram, item_keys: [String], thread
     loop failure in built.failures { lines.push(jet_eval_ir_build_failure_text(failure)) }
     ^items: [Int]{}
     loop key in item_keys { items.push(ir_keyed_function(built.program, key) ?? -1) }
-    JetEvalIRComptime{code: built.program.move(), layouts: kept.program.move(), items: items.move(), build_failures: lines.move()}
+    ^code: built.program.move()
+    ^layouts: kept.program.move()
+    if code.interner.len() == 0 {
+        code.interner.push(layouts.interner.move())
+        layouts.interner = interner_empty()
+    }
+    JetEvalIRComptime{code: code.move(), layouts: layouts.move(), items: items.move(), build_failures: lines.move()}
 }
 
 jet_eval_ir_build_failure_text: fn(failure: IRBuildFailure) -> String {
@@ -729,4 +748,18 @@ jet_eval_ir_enum_data: fn(m: ^IRModule, p: IRProgram, s: ^JetEvalIRState, defini
     }
     jet_eval_ir_problem(^s, "{declaration.name} is not an enum")
     None
+}
+
+#Test("a comptime batch hands the run's interner back holding only the rows it held") {
+    // The run's interner, as a batch's module holds it.
+    ^code: ir_module_new()
+    held: ir_module_intern_tid(^code, Type.Named{name: "Held"})
+    marks: interner_marks(code.interner[0])
+    made: Type.List{element: Type.Named{name: "BatchOnly"}}
+    _: ir_module_intern_tid(^code, made)
+    back: jet_eval_ir_interner_back(^code, marks)
+    assert_eq(code.interner.len(), 0)
+    assert_eq(interner_marks(back), marks)
+    assert_eq(type_find_syntax(back, made), type_none())
+    assert_eq(type_find_syntax(back, Type.Named{name: "Held"}), held)
 }

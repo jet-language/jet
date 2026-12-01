@@ -25,7 +25,7 @@
 use {
     textparse: core.text.parse
     math: core.math
-    jet_foundation.[BuildDebugEvent, CompilerThreads, NameTable, Span, TComptimeValue, build_debug_ask, build_debug_on, build_debug_tell, build_debug_tracer, compiler_take_rows, compiler_threads_single, diagnostic_from_registry, diagnostic_registry_row_of, diagnostic_stop_parse, diagnostic_with_rights, name_count, name_index, name_intern, name_table_sized]
+    jet_foundation.[BuildDebugEvent, CompilerThreads, Interner, NameTable, Span, TComptimeValue, build_debug_ask, build_debug_on, build_debug_tell, build_debug_tracer, compiler_take_rows, compiler_threads_single, compiler_transfer_rows, diagnostic_from_registry, diagnostic_registry_row_of, diagnostic_stop_parse, diagnostic_with_rights, name_count, name_index, name_intern, name_table_sized]
     jet_ir.[IRDataReloc, IRFunction, IRMember, IRModule, IROp, IRProgram, IRSlotKind, IRType, IRX64Program, IR_X64_COMPTIME_STEPS_SYMBOL, ir_align8, ir_args, ir_emit, ir_function_bind_name, ir_function_new, ir_intern_name, ir_intern_text, ir_keyed_function, ir_module_new, ir_name, ir_name_at, ir_opt_inline_marked_module, ir_opt_report, ir_pointer_row, ir_row_ty, ir_slot, ir_word_row, ir_x64_compile_module, ir_x64_debug_program, ir_x64_object, ir_x64_program]
     jet_backend.[
         X64BindResult,
@@ -730,6 +730,10 @@ jet_eval_native_load: fn(built: ^^JetEvalIRComptime, config: JetEvalConfig, thre
         names.push(name)
     }
     ^program: JetEvalNativeProgram{types: ir_module_new(), layouts: layouts.move(), entries: [Int]{}, results: results.move(), sizes: sizes.move(), params: params.move(), code: X64ComptimeCode{segments: [X64Segment]{}, bytes: [U8]{}, high: 0, failure: ""}, generation: 0, runtime_execution: config.runtime_execution, failure: "", missing: false}
+    // The batch's module holds the run's Interner, which its caller takes
+    // back from `types` (jet_eval_ir_interner_back): it stays there however
+    // the load ends, lent to the module only while the load compiles it.
+    compiler_transfer_rows<Interner>(^program.types.interner, ^code.interner)
     session: config.native ?? {
         program.failure = "no runtime image"
         program.missing = true
@@ -764,6 +768,7 @@ jet_eval_native_load_on: fn(program: ^JetEvalNativeProgram, c: ^JetEvalNativeChi
         program.entries = entries.move()
         return
     }
+    compiler_transfer_rows<Interner>(^code.interner, ^program.types.interner)
     jet_eval_native_missing(^code, session)
     // The executable's entry, which the binder requires; it names every
     // wrapper so none is dropped as unreachable.
@@ -788,7 +793,9 @@ jet_eval_native_load_on: fn(program: ^JetEvalNativeProgram, c: ^JetEvalNativeChi
     reloc_start: compiler_take_rows<Int>(^code.reloc_start)
     reloc_count: compiler_take_rows<Int>(^code.reloc_count)
     relocs: compiler_take_rows<IRDataReloc>(^code.relocs)
-    // copy: the compile below takes the module, and the batch keeps its rows without the functions.
+    // copy: the compile below takes the module, whose Interner it reads, and
+    // the batch keeps its rows without the functions, the Interner with them,
+    // which goes back to the run (jet_eval_ir_interner_back).
     program.types = code.copy()
     code.functions = functions.move()
     code.data_bytes = data_bytes.move()

@@ -172,3 +172,20 @@ run_locals_request: fn(path: String, source: String, threads: Int) -> JetDriverC
     assert(lowered[0] == lowered[1], "the program lowers differently on four threads")
     run_locals_files.remove(path) !! panic("cannot remove the trace: {err}")
 }
+
+// A program whose `#run` values make structs: their comptime batch builds
+// over the run's interner, moved in, lays the struct out in the IR's own
+// rows, and hands the interner back without them (Pipeline.jet
+// jet_driver_comptime_flush), with no value naming a row that left.
+RUN_LOCALS_STRUCT_SOURCE: "Point: struct {{\n    x: Int,\n    y: Int,\n}}\n\nmake: fn(n: Int) -> Point {{\n    points: [Point]{{Point{{x: n, y: n * 2}}}}\n    points[0]\n}}\n\nORIGIN: #run make(3)\n\nFAR: #run make(7)\n\nrun: fn() {{\n    near: #run make(1)\n    print(\"{{ORIGIN.x}} {{FAR.y}} {{near.x}}\")\n}}\n"
+
+#Test("comptime_batch_making_structs_hands_the_interner_back") {
+    path: run_locals_files.join(run_locals_sys.temp_dir(), "jet-run-locals-struct-{run_locals_process.current_pid()}.trace")
+    run_locals_files.write(path, "") !! panic("cannot start the trace: {err}")
+    front: jet_driver_lowering_inputs(run_locals_request(path, RUN_LOCALS_STRUCT_SOURCE, 1), None)!
+    trace: run_locals_files.read(path) !! panic("cannot read the trace: {err}")
+    problems: [loop diagnostic in front.compile.diagnostics { "{diagnostic.code} {diagnostic.what}" }]
+    assert(front.compile.complete && front.compile.internal_problem == None && !jet_driver_has_errors(front.compile.diagnostics) && front.inputs != None, "the program did not compile: {front.compile.internal_problem:Debug} {problems:Debug}")
+    assert(trace.contains("> comptime.build "), "no comptime batch was built:\n{trace}")
+    run_locals_files.remove(path) !! panic("cannot remove the trace: {err}")
+}

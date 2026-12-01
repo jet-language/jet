@@ -109,12 +109,10 @@ Interner: struct {
     types: TypeColumns,
     key_spans: TypeSides<Span>,
     ranges: TypeSides<TypeRange>,
-    measures: TypeSides<Measure>,
-    dimensions: TypeSides<Dimension>,
-    tags: TypeSides<TagMarker>,
-    // A Fn type with metadata (effects, contracts, call names, view
-    // provenance) keeps its written form as its side row, for the metadata.
-    functions: TypeSides<Type>,
+    // The side payloads of FixedList, Measure, Tagged, Quantity and Fn
+    // types (measures, tags, dimensions, Fn metadata) as hash-consed scalar
+    // node trees (TypeNodes.jet).
+    nodes: TypeSides<TypeNode>,
     // A fork's first own row of each table: what interner_merge adds. All 0
     // for the compilation's interner.
     from: InternerMarks{InternerMarks{}},
@@ -125,10 +123,7 @@ InternerMarks: struct {
     types: Int{0},
     key_spans: Int{0},
     ranges: Int{0},
-    measures: Int{0},
-    dimensions: Int{0},
-    tags: Int{0},
-    functions: Int{0},
+    nodes: Int{0},
 }
 
 // A zero-copy worker-local delta over an immutable shared `Interner`:
@@ -140,10 +135,7 @@ InternerDelta: struct {
     types: TypeColumns,
     key_spans: TypeSides<Span>,
     ranges: TypeSides<TypeRange>,
-    measures: TypeSides<Measure>,
-    dimensions: TypeSides<Dimension>,
-    tags: TypeSides<TagMarker>,
-    functions: TypeSides<Type>,
+    nodes: TypeSides<TypeNode>,
 }
 
 // The ids of a worker's own rows in the compilation's interner after
@@ -162,7 +154,7 @@ TYPE_SIDES_INITIAL_SLOTS: 64
 // and its first types the well-known ones, so a phase names each by its
 // constant (TYPE_ID_INT and the rest) without the interner.
 interner: fn() -> Interner {
-    ^result: Interner{names: name_table_compilation(), types: type_columns(), key_spans: type_sides(), ranges: type_sides(), measures: type_sides(), dimensions: type_sides(), tags: type_sides(), functions: type_sides()}
+    ^result: Interner{names: name_table_compilation(), types: type_columns(), key_spans: type_sides(), ranges: type_sides(), nodes: type_sides()}
     _: type_intern_scalar(^result, TypeKind.Int, U32{0}, U32{0}, U32{0})
     _: type_intern_scalar(^result, TypeKind.Float, U32{0}, U32{0}, U32{0})
     _: type_intern_scalar(^result, TypeKind.Bool, U32{0}, U32{0}, U32{0})
@@ -261,7 +253,7 @@ interner_fork: fn(shared: Interner) -> Interner {
 // A tiny empty interner for graphless fallback slots that are unused when a
 // registration graph owns the live Interner.
 interner_empty: fn() -> Interner {
-    Interner{names: name_table_sized(2), types: type_columns_sized(2), key_spans: type_sides_sized(2), ranges: type_sides_sized(2), measures: type_sides_sized(2), dimensions: type_sides_sized(2), tags: type_sides_sized(2), functions: type_sides_sized(2)}
+    Interner{names: name_table_sized(2), types: type_columns_sized(2), key_spans: type_sides_sized(2), ranges: type_sides_sized(2), nodes: type_sides_sized(2)}
 }
 
 // A tiny empty delta for default-constructed check contexts before forking.
@@ -272,10 +264,7 @@ interner_delta_empty: fn() -> InternerDelta {
         types: type_columns_empty_sized(2),
         key_spans: type_sides_sized(2),
         ranges: type_sides_sized(2),
-        measures: type_sides_sized(2),
-        dimensions: type_sides_sized(2),
-        tags: type_sides_sized(2),
-        functions: type_sides_sized(2),
+        nodes: type_sides_sized(2),
     }
 }
 
@@ -287,15 +276,68 @@ interner_fork_delta: fn(shared: Interner) -> InternerDelta {
         types: type_columns_empty_sized(32),
         key_spans: type_sides_sized(4),
         ranges: type_sides_sized(4),
-        measures: type_sides_sized(4),
-        dimensions: type_sides_sized(4),
-        tags: type_sides_sized(4),
-        functions: type_sides_sized(4),
+        nodes: type_sides_sized(4),
     }
 }
 
 interner_marks: fn(table: Interner) -> InternerMarks {
-    InternerMarks{names: table.names.texts.len(), types: table.types.kind.len(), key_spans: table.key_spans.rows.len(), ranges: table.ranges.rows.len(), measures: table.measures.rows.len(), dimensions: table.dimensions.rows.len(), tags: table.tags.rows.len(), functions: table.functions.rows.len()}
+    InternerMarks{names: table.names.texts.len(), types: table.types.kind.len(), key_spans: table.key_spans.rows.len(), ranges: table.ranges.rows.len(), nodes: table.nodes.rows.len()}
+}
+
+// Drops every row and name `table` added after `marks` (interner_marks of
+// it then), restoring it as it was: its rows are append-only and its slots
+// what inserting them in order gives (name_table_truncate), so this reads
+// only the dropped rows.
+interner_truncate: fn(table: ^Interner, marks: InternerMarks) {
+    name_table_truncate(^table.names, marks.names)
+    type_columns_truncate(^table.types, marks.types)
+    type_sides_truncate(^table.key_spans, marks.key_spans)
+    type_sides_truncate(^table.ranges, marks.ranges)
+    type_sides_truncate(^table.nodes, marks.nodes)
+}
+
+type_list_truncate: fn<T>(list: ^[T], count: Int) {
+    loop list.len() > count { _: list.pop() }
+}
+
+// Empties the slot holding `row` (stored as the row plus one) on the probe
+// path of `hash`.
+type_slot_clear: fn(slots: ^[Int], hash: Int, row: Int) {
+    mask: slots.len() - 1
+    ^slot: hash & mask
+    loop {
+        if (slots[slot] & 0xffffffff) == row + 1 { break }
+        slot = (slot + 1) & mask
+    }
+    slots[slot] = 0
+}
+
+type_columns_truncate: fn(table: ^TypeColumns, rows: Int) {
+    if table.kind.len() <= rows { return }
+    ^row: table.kind.len()
+    loop row > rows {
+        row -= 1
+        type_slot_clear(^table.slots, table.hashes[row], row)
+    }
+    type_list_truncate(^table.children, table.first[rows])
+    type_list_truncate(^table.kind, rows)
+    type_list_truncate(^table.a, rows)
+    type_list_truncate(^table.b, rows)
+    type_list_truncate(^table.side, rows)
+    type_list_truncate(^table.canonical, rows)
+    type_list_truncate(^table.first, rows)
+    type_list_truncate(^table.count, rows)
+    type_list_truncate(^table.hashes, rows)
+}
+
+type_sides_truncate: fn<T>(sides: ^TypeSides<T>, rows: Int) {
+    ^row: sides.rows.len()
+    loop row > rows {
+        row -= 1
+        type_slot_clear(^sides.slots, sides.hashes[row], row)
+    }
+    type_list_truncate(^sides.rows, rows)
+    type_list_truncate(^sides.hashes, rows)
 }
 
 // Constant well-known TypeID for scalar primitives (`TYPE_ID_INT`..`TYPE_ID_U64`)
@@ -564,7 +606,7 @@ type_compute_canonical: fn(table: ^Interner, row: Int, kind: TypeKind, a: U32, b
         }
         .Tagged -> {
             ca: type_canonical_word(table, a)
-            if side != none && !tag_is_identity_bearing(table.tags.rows[Int{side} - 1]) { return ca }
+            if side != none && !tag_is_identity_bearing(type_tag_of(table, side)) { return ca }
             if ca == a { return U32{row} }
             type_intern_scalar(^table, TypeKind.Tagged, ca, none, side).id
         }
@@ -625,11 +667,9 @@ type_compute_canonical: fn(table: ^Interner, row: Int, kind: TypeKind, a: U32, b
             ca: type_canonical_word(table, a)
             ^canon_side: side
             if side != none {
-                fn_ty: table.functions.rows[Int{side} - 1]
-                if fn_ty == .Fn(_, _, _, contract, metadata, _) {
-                    if contract == None && function_variadic_obligation(metadata) == None {
-                        canon_side = none
-                    }
+                metadata: type_fn_metadata_of(table, side)
+                if metadata.param_contract == None && function_variadic_obligation(metadata.call_metadata) == None {
+                    canon_side = none
                 }
             }
             ^changed: ca != a || canon_side != side
@@ -782,7 +822,7 @@ type_id_identity_equal: fn(table: Interner, left: TypeID, right: TypeID) -> Bool
         ls: table.types.side[Int{lc}]
         rs: table.types.side[Int{rc}]
         if ls != 0 && rs != 0 {
-            return type_identity_equal(table.functions.rows[Int{ls} - 1], table.functions.rows[Int{rs} - 1])
+            return type_identity_equal(type_syntax(table, TypeID{id: lc}), type_syntax(table, TypeID{id: rc}))
         }
     }
     false
@@ -859,39 +899,6 @@ type_sides_grow: fn<T>(sides: ^TypeSides<T>) {
 
 type_text_hash: fn(text: String) -> Int { Int{text.hash() & U64{0x3fffffff}} }
 
-// A hash of Fn type `ty`'s metadata, read from its names.
-type_fn_side_hash: fn(ty: Type) -> Int {
-    ^hash: U32{0x811c9dc5}
-    if ty == .Fn(params, _, effect_bound, param_contract, call_metadata, return_view_provenance) {
-        hash = type_hash_word(hash, U32{params.len()})
-        if effect_bound == .Val(entries) {
-            hash = type_hash_word(hash, U32{entries.len() + 1})
-            loop entry in entries { hash = type_hash_word(hash, U32{type_text_hash(entry.name)}) }
-        }
-        if param_contract == .Val(rows) {
-            hash = type_hash_word(hash, U32{rows.len() + 1})
-            loop row in rows { hash = type_hash_word(hash, U32{type_text_hash(row.label)}) }
-        }
-        if call_metadata == .Val(metadata) {
-            hash = type_hash_word(hash, U32{metadata.names.len() + 1})
-            if metadata.once { hash = type_hash_word(hash, U32{1}) }
-            loop name in metadata.names { hash = type_hash_word(hash, U32{type_text_hash(name)}) }
-        }
-        if return_view_provenance == .Val(provenance) {
-            hash = type_hash_word(hash, U32{provenance.entries.len() + 1})
-        }
-    }
-    Int{hash}
-}
-
-type_tag_hash: fn(marker: TagMarker) -> Int {
-    if marker == {
-        .User(name) -> type_text_hash(name)
-        // The few internal tags share a hash; the equality check tells them apart.
-        .Internal(_) -> 1
-    }
-}
-
 // The id of the written type `ty`: each part interned, names into the
 // interner's NameTable.
 type_intern_syntax: fn(table: ^Interner, ty: Type) -> TypeID {
@@ -930,7 +937,7 @@ type_intern_syntax: fn(table: ^Interner, ty: Type) -> TypeID {
             ^children: [U32]{}
             loop param in params { children.push(type_intern_syntax(^table, param).id) }
             result: if ret == .Val(value) { type_intern_syntax(^table, value).id } else { none }
-            side: if effect_bound == None && param_contract == None && call_metadata == None && return_view_provenance == None { none } else { type_sides_intern(^table.functions, ty, type_fn_side_hash(ty)) }
+            side: type_node_fn(^table, effect_bound, param_contract, call_metadata, return_view_provenance)
             type_intern(^table, TypeKind.Fn, result, none, side, children)
         }
         .Never -> TYPE_ID_NEVER
@@ -960,7 +967,7 @@ type_intern_syntax: fn(table: ^Interner, ty: Type) -> TypeID {
         }
         .FixedList(elem, len) -> {
             elem_id: type_intern_syntax(^table, elem)
-            side: type_sides_intern(^table.measures, len, type_text_hash(measure_key(len)))
+            side: type_node_measure(^table, len)
             type_intern_scalar(^table, TypeKind.FixedList, elem_id.id, none, side)
         }
         .IntN(signed, bits) -> {
@@ -987,7 +994,7 @@ type_intern_syntax: fn(table: ^Interner, ty: Type) -> TypeID {
         }
         .Tagged(marker, inner) -> {
             inner_id: type_intern_syntax(^table, inner)
-            side: type_sides_intern(^table.tags, marker, type_tag_hash(marker))
+            side: type_node_tag(^table, marker)
             type_intern_scalar(^table, TypeKind.Tagged, inner_id.id, none, side)
         }
         .Union(members) -> {
@@ -1002,11 +1009,11 @@ type_intern_syntax: fn(table: ^Interner, ty: Type) -> TypeID {
         }
         .Quantity(base, dimension) -> {
             base_id: type_intern_syntax(^table, base)
-            side: type_sides_intern(^table.dimensions, dimension, type_text_hash(dimension_identity(dimension)))
+            side: type_node_dimension(^table, dimension)
             type_intern_scalar(^table, TypeKind.Quantity, base_id.id, none, side)
         }
         .Measure(measure) -> {
-            side: type_sides_intern(^table.measures, measure, type_text_hash(measure_key(measure)))
+            side: type_node_measure(^table, measure)
             type_intern_scalar(^table, TypeKind.Measure, none, none, side)
         }
     }
@@ -1031,12 +1038,11 @@ type_syntax: fn(table: Interner, id: TypeID) -> Type {
         .Option -> Type.Option{inner: type_syntax(table, type_a_type(table, id))}
         .Result -> Type.Result{ok: type_syntax(table, type_a_type(table, id)), err: type_syntax(table, type_b_type(table, id))}
         .Fn -> {
-            // copy: the side row keeps the written form; this is a new one
-            if side != 0 { return table.functions.rows[side - 1].copy() }
             params: [loop index in 0..<type_child_count(table, id) { type_syntax(table, type_child_type(table, id, index)) }]
             result: type_a_type(table, id)
             ret: if type_is_none(result) { Type?{None} } else { Val(type_syntax(table, result)) }
-            Type.Fn{params: params, ret: ret, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}
+            metadata: type_fn_metadata_of(table, U32{side})
+            Type.Fn{params: params, ret: ret, effect_bound: metadata.effect_bound.move(), param_contract: metadata.param_contract.move(), call_metadata: metadata.call_metadata.move(), return_view_provenance: metadata.return_view_provenance.move()}
         }
         .Never -> Type.Never
         .Named -> Type.Named{name: name_text(table.names, type_a_name(table, id))}
@@ -1056,20 +1062,20 @@ type_syntax: fn(table: Interner, id: TypeID) -> Type {
             }
             Type.Tuple{fields: fields}
         }
-        .FixedList -> Type.FixedList{elem: type_syntax(table, type_a_type(table, id)), len: table.measures.rows[side - 1]}
+        .FixedList -> Type.FixedList{elem: type_syntax(table, type_a_type(table, id)), len: type_measure_of(table, U32{side})}
         .IntN -> Type.IntN{signed: type_a(table, id) != U32{0}, bits: Int{type_b(table, id)}}
         .InlineRange -> {
             bounds: table.ranges.rows[side - 1]
             Type.InlineRange{base: type_syntax(table, type_a_type(table, id)), lo: bounds.lo, hi: bounds.hi}
         }
-        .Tagged -> Type.Tagged{marker: table.tags.rows[side - 1], inner: type_syntax(table, type_a_type(table, id))}
+        .Tagged -> Type.Tagged{marker: type_tag_of(table, U32{side}), inner: type_syntax(table, type_a_type(table, id))}
         .Union -> {
             members: [loop index in 0..<type_child_count(table, id) { type_syntax(table, type_child_type(table, id, index)) }]
             Type.Union{members: members}
         }
         .Case -> Type.Case{name: name_text(table.names, type_a_name(table, id)), payload: type_syntax(table, type_b_type(table, id))}
-        .Quantity -> Type.Quantity{base: type_syntax(table, type_a_type(table, id)), dimension: table.dimensions.rows[side - 1]}
-        .Measure -> Type.Measure{measure: table.measures.rows[side - 1]}
+        .Quantity -> Type.Quantity{base: type_syntax(table, type_a_type(table, id)), dimension: type_dimension_of(table, U32{side})}
+        .Measure -> Type.Measure{measure: type_measure_of(table, U32{side})}
     }
 }
 
@@ -1152,10 +1158,7 @@ interner_merge: fn(into: ^Interner, worker: ^Interner) -> InternerRemap {
     ^remap: InternerRemap{marks: marks, names: name_table_merge(^into.names, worker.names, marks.names), types: [TypeID]{}}
     key_spans: type_sides_merge(^into.key_spans, ^worker.key_spans, marks.key_spans)
     ranges: type_sides_merge(^into.ranges, ^worker.ranges, marks.ranges)
-    measures: type_sides_merge(^into.measures, ^worker.measures, marks.measures)
-    dimensions: type_sides_merge(^into.dimensions, ^worker.dimensions, marks.dimensions)
-    tags: type_sides_merge(^into.tags, ^worker.tags, marks.tags)
-    functions: type_sides_merge(^into.functions, ^worker.functions, marks.functions)
+    nodes: type_nodes_merge(^into, worker.nodes, marks.nodes, marks.nodes, remap)
     loop row in marks.types..<worker.types.kind.len() {
         kind: type_kind_of_code(worker.types.kind[row])
         a: type_merged_a(remap, kind, worker.types.a[row])
@@ -1165,10 +1168,7 @@ interner_merge: fn(into: ^Interner, worker: ^Interner) -> InternerRemap {
         merged_side: if kind == {
             .Map -> type_remap_side(side, marks.key_spans, key_spans)
             .InlineRange -> type_remap_side(side, marks.ranges, ranges)
-            .FixedList | .Measure -> type_remap_side(side, marks.measures, measures)
-            .Quantity -> type_remap_side(side, marks.dimensions, dimensions)
-            .Tagged -> type_remap_side(side, marks.tags, tags)
-            .Fn -> type_remap_side(side, marks.functions, functions)
+            .FixedList | .Measure | .Quantity | .Tagged | .Fn -> type_remap_side(side, marks.nodes, nodes)
             .Int | .Float | .Bool | .String | .Char | .List | .Shared | .Option | .Result | .Named | .Never | .Apply | .TraitObject | .Tuple | .IntN | .Float32 | .Union | .Case -> side
         }
         ^children: [U32]{}
@@ -1322,18 +1322,6 @@ delta_type_id_canonical: fn(shared: Interner, delta: InternerDelta, id: TypeID) 
     TypeID{id: delta_type_canonical_word(shared, delta, id.id)}
 }
 
-delta_tag_row: fn(shared: Interner, delta: InternerDelta, side: U32) -> TagMarker {
-    row: Int{side}
-    if row <= delta.base.tags { return shared.tags.rows[row - 1] }
-    delta.tags.rows[row - delta.base.tags - 1]
-}
-
-delta_fn_row: fn(shared: Interner, delta: InternerDelta, side: U32) -> Type {
-    row: Int{side}
-    if row <= delta.base.functions { return shared.functions.rows[row - 1] }
-    delta.functions.rows[row - delta.base.functions - 1]
-}
-
 delta_type_id_identity_equal: fn(shared: Interner, delta: InternerDelta, left: TypeID, right: TypeID) -> Bool {
     if left.id == right.id { return true }
     lc: delta_type_canonical_word(shared, delta, left.id)
@@ -1345,7 +1333,7 @@ delta_type_id_identity_equal: fn(shared: Interner, delta: InternerDelta, left: T
         ls: delta_type_side(shared, delta, TypeID{id: lc})
         rs: delta_type_side(shared, delta, TypeID{id: rc})
         if ls != 0 && rs != 0 {
-            return type_identity_equal(delta_fn_row(shared, delta, ls), delta_fn_row(shared, delta, rs))
+            return type_identity_equal(delta_type_syntax(shared, delta, TypeID{id: lc}), delta_type_syntax(shared, delta, TypeID{id: rc}))
         }
     }
     false
@@ -1357,10 +1345,7 @@ delta_side_in_shared: fn(kind: TypeKind, side: U32, base: InternerMarks) -> Bool
     if kind == {
         .Map -> row <= base.key_spans
         .InlineRange -> row <= base.ranges
-        .FixedList | .Measure -> row <= base.measures
-        .Quantity -> row <= base.dimensions
-        .Tagged -> row <= base.tags
-        .Fn -> row <= base.functions
+        .FixedList | .Measure | .Quantity | .Tagged | .Fn -> row <= base.nodes
         .Int | .Float | .Bool | .String | .Char | .List | .Shared | .Option | .Result | .Named | .Never | .Apply | .TraitObject | .Tuple | .IntN | .Float32 | .Union | .Case -> true
     }
 }
@@ -1406,7 +1391,7 @@ delta_compute_canonical: fn(shared: Interner, delta: ^InternerDelta, own_row: In
         }
         .Tagged -> {
             ca: delta_type_canonical_word(shared, delta, a)
-            if side != none && !tag_is_identity_bearing(delta_tag_row(shared, delta, side)) {
+            if side != none && !tag_is_identity_bearing(delta_tag_of(shared, delta, side)) {
                 return ca
             }
             if ca == a { return full_id }
@@ -1469,11 +1454,9 @@ delta_compute_canonical: fn(shared: Interner, delta: ^InternerDelta, own_row: In
             ca: delta_type_canonical_word(shared, delta, a)
             ^canon_side: side
             if side != none {
-                fn_ty: delta_fn_row(shared, delta, side)
-                if fn_ty == .Fn(_, _, _, contract, metadata, _) {
-                    if contract == None && function_variadic_obligation(metadata) == None {
-                        canon_side = none
-                    }
+                metadata: delta_fn_metadata_of(shared, delta, side)
+                if metadata.param_contract == None && function_variadic_obligation(metadata.call_metadata) == None {
+                    canon_side = none
                 }
             }
             ^changed: ca != a || canon_side != side
@@ -1601,7 +1584,7 @@ delta_type_intern_syntax: fn(shared: Interner, delta: ^InternerDelta, ty: Type) 
             ^children: [U32]{}
             loop param in params { children.push(delta_type_intern_syntax(shared, ^delta, param).id) }
             result: if ret == .Val(value) { delta_type_intern_syntax(shared, ^delta, value).id } else { none }
-            side: if effect_bound == None && param_contract == None && call_metadata == None && return_view_provenance == None { none } else { delta_sides_intern(shared.functions, ^delta.functions, delta.base.functions, ty, type_fn_side_hash(ty)) }
+            side: delta_node_fn(shared, ^delta, effect_bound, param_contract, call_metadata, return_view_provenance)
             delta_type_intern(shared, ^delta, TypeKind.Fn, result, none, side, children)
         }
         .Never -> TYPE_ID_NEVER
@@ -1631,7 +1614,7 @@ delta_type_intern_syntax: fn(shared: Interner, delta: ^InternerDelta, ty: Type) 
         }
         .FixedList(elem, len) -> {
             elem_id: delta_type_intern_syntax(shared, ^delta, elem)
-            side: delta_sides_intern(shared.measures, ^delta.measures, delta.base.measures, len, type_text_hash(measure_key(len)))
+            side: delta_node_measure(shared, ^delta, len)
             delta_type_intern_scalar(shared, ^delta, TypeKind.FixedList, elem_id.id, none, side)
         }
         .IntN(signed, bits) -> {
@@ -1658,7 +1641,7 @@ delta_type_intern_syntax: fn(shared: Interner, delta: ^InternerDelta, ty: Type) 
         }
         .Tagged(marker, inner) -> {
             inner_id: delta_type_intern_syntax(shared, ^delta, inner)
-            side: delta_sides_intern(shared.tags, ^delta.tags, delta.base.tags, marker, type_tag_hash(marker))
+            side: delta_node_tag(shared, ^delta, marker)
             delta_type_intern_scalar(shared, ^delta, TypeKind.Tagged, inner_id.id, none, side)
         }
         .Union(members) -> {
@@ -1675,11 +1658,11 @@ delta_type_intern_syntax: fn(shared: Interner, delta: ^InternerDelta, ty: Type) 
         }
         .Quantity(base, dimension) -> {
             base_id: delta_type_intern_syntax(shared, ^delta, base)
-            side: delta_sides_intern(shared.dimensions, ^delta.dimensions, delta.base.dimensions, dimension, type_text_hash(dimension_identity(dimension)))
+            side: delta_node_dimension(shared, ^delta, dimension)
             delta_type_intern_scalar(shared, ^delta, TypeKind.Quantity, base_id.id, none, side)
         }
         .Measure(measure) -> {
-            side: delta_sides_intern(shared.measures, ^delta.measures, delta.base.measures, measure, type_text_hash(measure_key(measure)))
+            side: delta_node_measure(shared, ^delta, measure)
             delta_type_intern_scalar(shared, ^delta, TypeKind.Measure, none, none, side)
         }
     }
@@ -1708,11 +1691,11 @@ delta_type_syntax: fn(shared: Interner, delta: InternerDelta, id: TypeID) -> Typ
         .Option -> Type.Option{inner: delta_type_syntax(shared, delta, TypeID{id: delta_type_a(shared, delta, id)})}
         .Result -> Type.Result{ok: delta_type_syntax(shared, delta, TypeID{id: delta_type_a(shared, delta, id)}), err: delta_type_syntax(shared, delta, TypeID{id: delta_type_b(shared, delta, id)})}
         .Fn -> {
-            if side != 0 { return delta_fn_row(shared, delta, U32{side}) }
             params: [loop index in 0..<delta_type_child_count(shared, delta, id) { delta_type_syntax(shared, delta, TypeID{id: delta_type_child(shared, delta, id, index)}) }]
             result: TypeID{id: delta_type_a(shared, delta, id)}
             ret: if type_is_none(result) { Type?{None} } else { Val(delta_type_syntax(shared, delta, result)) }
-            Type.Fn{params: params, ret: ret, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}
+            metadata: delta_fn_metadata_of(shared, delta, U32{side})
+            Type.Fn{params: params, ret: ret, effect_bound: metadata.effect_bound.move(), param_contract: metadata.param_contract.move(), call_metadata: metadata.call_metadata.move(), return_view_provenance: metadata.return_view_provenance.move()}
         }
         .Never -> Type.Never
         .Named -> Type.Named{name: delta_name_text(shared, delta, Name{id: delta_type_a(shared, delta, id)})}
@@ -1732,29 +1715,20 @@ delta_type_syntax: fn(shared: Interner, delta: InternerDelta, id: TypeID) -> Typ
             }
             Type.Tuple{fields: fields}
         }
-        .FixedList -> {
-            len: if side <= delta.base.measures { shared.measures.rows[side - 1] } else { delta.measures.rows[side - delta.base.measures - 1] }
-            Type.FixedList{elem: delta_type_syntax(shared, delta, TypeID{id: delta_type_a(shared, delta, id)}), len: len}
-        }
+        .FixedList -> Type.FixedList{elem: delta_type_syntax(shared, delta, TypeID{id: delta_type_a(shared, delta, id)}), len: delta_measure_of(shared, delta, U32{side})}
         .IntN -> Type.IntN{signed: delta_type_a(shared, delta, id) != U32{0}, bits: Int{delta_type_b(shared, delta, id)}}
         .InlineRange -> {
             bounds: if side <= delta.base.ranges { shared.ranges.rows[side - 1] } else { delta.ranges.rows[side - delta.base.ranges - 1] }
             Type.InlineRange{base: delta_type_syntax(shared, delta, TypeID{id: delta_type_a(shared, delta, id)}), lo: bounds.lo, hi: bounds.hi}
         }
-        .Tagged -> Type.Tagged{marker: delta_tag_row(shared, delta, U32{side}), inner: delta_type_syntax(shared, delta, TypeID{id: delta_type_a(shared, delta, id)})}
+        .Tagged -> Type.Tagged{marker: delta_tag_of(shared, delta, U32{side}), inner: delta_type_syntax(shared, delta, TypeID{id: delta_type_a(shared, delta, id)})}
         .Union -> {
             members: [loop index in 0..<delta_type_child_count(shared, delta, id) { delta_type_syntax(shared, delta, TypeID{id: delta_type_child(shared, delta, id, index)}) }]
             Type.Union{members: members}
         }
         .Case -> Type.Case{name: delta_name_text(shared, delta, Name{id: delta_type_a(shared, delta, id)}), payload: delta_type_syntax(shared, delta, TypeID{id: delta_type_b(shared, delta, id)})}
-        .Quantity -> {
-            dim: if side <= delta.base.dimensions { shared.dimensions.rows[side - 1] } else { delta.dimensions.rows[side - delta.base.dimensions - 1] }
-            Type.Quantity{base: delta_type_syntax(shared, delta, TypeID{id: delta_type_a(shared, delta, id)}), dimension: dim}
-        }
-        .Measure -> {
-            meas: if side <= delta.base.measures { shared.measures.rows[side - 1] } else { delta.measures.rows[side - delta.base.measures - 1] }
-            Type.Measure{measure: meas}
-        }
+        .Quantity -> Type.Quantity{base: delta_type_syntax(shared, delta, TypeID{id: delta_type_a(shared, delta, id)}), dimension: delta_dimension_of(shared, delta, U32{side})}
+        .Measure -> Type.Measure{measure: delta_measure_of(shared, delta, U32{side})}
     }
 }
 
@@ -1764,10 +1738,7 @@ interner_merge_delta: fn(into: ^Interner, delta: ^InternerDelta) -> InternerRema
     ^remap: InternerRemap{marks: marks, names: name_table_merge(^into.names, delta.names, 1), types: [TypeID]{}}
     key_spans: type_sides_merge(^into.key_spans, ^delta.key_spans, 0)
     ranges: type_sides_merge(^into.ranges, ^delta.ranges, 0)
-    measures: type_sides_merge(^into.measures, ^delta.measures, 0)
-    dimensions: type_sides_merge(^into.dimensions, ^delta.dimensions, 0)
-    tags: type_sides_merge(^into.tags, ^delta.tags, 0)
-    functions: type_sides_merge(^into.functions, ^delta.functions, 0)
+    nodes: type_nodes_merge(^into, delta.nodes, 0, marks.nodes, remap)
     loop row in 0..<delta.types.kind.len() {
         kind: type_kind_of_code(delta.types.kind[row])
         a: type_merged_a(remap, kind, delta.types.a[row])
@@ -1777,10 +1748,7 @@ interner_merge_delta: fn(into: ^Interner, delta: ^InternerDelta) -> InternerRema
         merged_side: if kind == {
             .Map -> type_remap_side(side, marks.key_spans, key_spans)
             .InlineRange -> type_remap_side(side, marks.ranges, ranges)
-            .FixedList | .Measure -> type_remap_side(side, marks.measures, measures)
-            .Quantity -> type_remap_side(side, marks.dimensions, dimensions)
-            .Tagged -> type_remap_side(side, marks.tags, tags)
-            .Fn -> type_remap_side(side, marks.functions, functions)
+            .FixedList | .Measure | .Quantity | .Tagged | .Fn -> type_remap_side(side, marks.nodes, nodes)
             .Int | .Float | .Bool | .String | .Char | .List | .Shared | .Option | .Result | .Named | .Never | .Apply | .TraitObject | .Tuple | .IntN | .Float32 | .Union | .Case -> side
         }
         count: delta.types.count[row]
@@ -1938,4 +1906,25 @@ interner_merge_delta: fn(into: ^Interner, delta: ^InternerDelta) -> InternerRema
     }
     assert(!type_id_identity_equal(table, ids[0], ids[1]))
     assert(type_id_identity_equal(table, ids[6], ids[7]))
+}
+
+#Test("truncating an interner to earlier marks drops what it added since") {
+    ^table: interner()
+    kept: type_intern_syntax(^table, Type.List{element: Type.Named{name: "Kept"}})
+    marks: interner_marks(table)
+    added: Type.Map{key: Type.Named{name: "Fresh"}, key_span: Val(Span{start: 1, end: 2}), value: Type.FixedList{elem: Type.Int, len: Measure.Symbol{kind: "len", name: "N"}}}
+    added_id: type_intern_syntax(^table, added)
+    _: type_intern_syntax(^table, Type.InlineRange{base: Type.Int, lo: 0, hi: 9})
+    // Enough rows and names to grow both tables' slots past their first size.
+    loop index in 0..<3000 { _: type_intern_syntax(^table, Type.Named{name: "Grown{index}"}) }
+    interner_truncate(^table, marks)
+    assert_eq(interner_marks(table), marks)
+    assert_eq(name_find(table.names, "Fresh"), None)
+    assert_eq(name_find(table.names, "Grown7"), None)
+    assert_eq(type_find_syntax(table, Type.Named{name: "Grown7"}), type_none())
+    assert_eq(type_intern_syntax(^table, Type.List{element: Type.Named{name: "Kept"}}), kept)
+    assert_eq(type_syntax(table, kept), Type.List{element: Type.Named{name: "Kept"}})
+    // The same rows interned again get the same ids.
+    assert_eq(type_intern_syntax(^table, added), added_id)
+    assert_eq(type_syntax(table, added_id), added)
 }

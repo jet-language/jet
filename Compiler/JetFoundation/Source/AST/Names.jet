@@ -242,6 +242,29 @@ name_table_grow: fn(table: ^NameTable) {
     table.mask = mask
 }
 
+// Drops every id from `count` on, restoring the table as it held `count`
+// ids. Ids are append-only and a grow reinserts them in id order, so the
+// slots are what inserting the ids in order gives; clearing the dropped ids'
+// slots last id first leaves every kept id's probe path as it was.
+name_table_truncate: fn(table: ^NameTable, count: Int) {
+    if table.texts.len() <= count { return }
+    ^id: table.texts.len()
+    loop id > count {
+        id -= 1
+        ^slot: table.hashes[id] & table.mask
+        loop {
+            if (table.slots[slot] & 0xffffffff) == id + 1 { break }
+            slot = (slot + 1) & table.mask
+        }
+        table.slots[slot] = 0
+        _: table.texts.pop()
+        _: table.ends.pop()
+        _: table.hashes.pop()
+    }
+    bytes: name_start(table, count)
+    loop table.bytes.len() > bytes { _: table.bytes.pop() }
+}
+
 // A load's spelling pool. Each lexed source keeps a table of its own, so its
 // ids stay its own, but equal spellings across a load's sources need only
 // one String: a source's table takes it from the pool (name_pool_adopt)

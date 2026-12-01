@@ -108,7 +108,7 @@ type_id_tuple: fn(table: ^Interner, field_names: [String], field_types: [TypeID]
 }
 
 type_id_fixed_list: fn(table: ^Interner, elem: TypeID, len: Measure) -> TypeID {
-    side: type_sides_intern(^table.measures, len, type_text_hash(measure_key(len)))
+    side: type_node_measure(^table, len)
     type_intern_scalar(^table, TypeKind.FixedList, elem.id, U32{0}, side)
 }
 
@@ -136,7 +136,7 @@ type_id_inline_range: fn(table: ^Interner, base: TypeID, lo: Int, hi: Int) -> Ty
 }
 
 type_id_tagged: fn(table: ^Interner, marker: TagMarker, inner: TypeID) -> TypeID {
-    side: type_sides_intern(^table.tags, marker, type_tag_hash(marker))
+    side: type_node_tag(^table, marker)
     type_intern_scalar(^table, TypeKind.Tagged, inner.id, U32{0}, side)
 }
 
@@ -152,12 +152,12 @@ type_id_case: fn(table: ^Interner, name: String, payload: TypeID) -> TypeID {
 }
 
 type_id_quantity: fn(table: ^Interner, base: TypeID, dimension: Dimension) -> TypeID {
-    side: type_sides_intern(^table.dimensions, dimension, type_text_hash(dimension_identity(dimension)))
+    side: type_node_dimension(^table, dimension)
     type_intern_scalar(^table, TypeKind.Quantity, base.id, U32{0}, side)
 }
 
 type_id_measure: fn(table: ^Interner, measure: Measure) -> TypeID {
-    side: type_sides_intern(^table.measures, measure, type_text_hash(measure_key(measure)))
+    side: type_node_measure(^table, measure)
     type_intern_scalar(^table, TypeKind.Measure, U32{0}, U32{0}, side)
 }
 
@@ -172,10 +172,14 @@ type_id_compute_shape: fn(table: ^Interner, name: String, dimensions: [Int]) -> 
 
 // Plain Fn type with no effect_bound / param_contract / call_metadata / return_view_provenance.
 // Pass `ret = type_none()` when the function type has no return slot.
-type_id_fn_plain: fn(table: ^Interner, params: [TypeID], ret: TypeID) -> TypeID {
+type_id_fn_plain: fn(table: ^Interner, params: [TypeID], ret: TypeID) -> TypeID { type_id_fn_with_side(^table, params, ret, U32{0}) }
+
+// Fn type `params` -> `ret` carrying the metadata of FN node `side` (0 for
+// none), as another of the interner's Fn types names it.
+type_id_fn_with_side: fn(table: ^Interner, params: [TypeID], ret: TypeID, side: U32) -> TypeID {
     ^children: [U32]{}
     loop param in params { children.push(param.id) }
-    type_intern(^table, TypeKind.Fn, ret.id, U32{0}, U32{0}, children)
+    type_intern(^table, TypeKind.Fn, ret.id, U32{0}, side, children)
 }
 
 type_id_fn_meta: fn(
@@ -187,19 +191,8 @@ type_id_fn_meta: fn(
     call_metadata: FunctionCallMetadata?,
     return_view_provenance: ViewProvenanceMap?,
 ) -> TypeID {
-    if effect_bound == None && param_contract == None && call_metadata == None && return_view_provenance == None {
-        return type_id_fn_plain(^table, params, ret)
-    }
-    ^children: [U32]{}
-    ^syntax_params: [Type]{}
-    loop param in params {
-        children.push(param.id)
-        syntax_params.push(type_syntax(table, param))
-    }
-    syntax_ret: if type_is_none(ret) { Type?{None} } else { Val(type_syntax(table, ret)) }
-    fn_ty: Type.Fn{params: syntax_params, ret: syntax_ret, effect_bound: effect_bound, param_contract: param_contract, call_metadata: call_metadata, return_view_provenance: return_view_provenance}
-    side: type_sides_intern(^table.functions, fn_ty, type_fn_side_hash(fn_ty))
-    type_intern(^table, TypeKind.Fn, ret.id, U32{0}, side, children)
+    side: type_node_fn(^table, effect_bound, param_contract, call_metadata, return_view_provenance)
+    type_id_fn_with_side(^table, params, ret, side)
 }
 
 // --- Direct Interner accessors & predicates ---
@@ -214,22 +207,16 @@ type_id_range: fn(table: Interner, id: TypeID) -> TypeRange {
     table.ranges.rows[Int{type_side(table, id)} - 1]
 }
 
-type_id_measure_value: fn(table: Interner, id: TypeID) -> Measure {
-    table.measures.rows[Int{type_side(table, id)} - 1]
-}
+type_id_measure_value: fn(table: Interner, id: TypeID) -> Measure { type_measure_of(table, type_side(table, id)) }
 
-type_id_dimension: fn(table: Interner, id: TypeID) -> Dimension {
-    table.dimensions.rows[Int{type_side(table, id)} - 1]
-}
+type_id_dimension: fn(table: Interner, id: TypeID) -> Dimension { type_dimension_of(table, type_side(table, id)) }
 
-type_id_tag: fn(table: Interner, id: TypeID) -> TagMarker {
-    table.tags.rows[Int{type_side(table, id)} - 1]
-}
+type_id_tag: fn(table: Interner, id: TypeID) -> TagMarker { type_tag_of(table, type_side(table, id)) }
 
+// The written form of Fn type `id` when it carries metadata.
 type_id_fn_row: fn(table: Interner, id: TypeID) -> Type? {
-    side: Int{type_side(table, id)}
-    if side == 0 { return None }
-    Val(table.functions.rows[side - 1])
+    if type_side(table, id) == 0 { return None }
+    Val(type_syntax(table, id))
 }
 
 type_id_named_text: fn(table: Interner, id: TypeID) -> String {
@@ -810,12 +797,7 @@ type_id_with_effective_parameter_fn_return: fn(table: ^Interner, id: TypeID) -> 
             ret: type_a_type(table, id)
             norm_ret: if type_is_none(ret) { type_none() } else { type_id_effective_callable_return(^table, ret) }
             side: type_side(table, id)
-            if side == 0 { return type_id_fn_plain(^table, params, norm_ret) }
-            row: table.functions.rows[Int{side} - 1]
-            if row == .Fn(_, _, eb, pc, cm, rvp) {
-                return type_id_fn_meta(^table, params, norm_ret, eb, pc, cm, rvp)
-            }
-            type_id_fn_plain(^table, params, norm_ret)
+            type_id_fn_with_side(^table, params, norm_ret, side)
         }
         .Tagged -> {
             if type_id_tag(table, id) == (TagMarker.Internal{internal_tag: InternalTag.CppCallbackABI}) {
@@ -881,12 +863,7 @@ type_id_with_effective_fn_returns: fn(table: ^Interner, id: TypeID) -> TypeID {
                 norm_ret = type_id_effective_callable_return(^table, mapped_ret)
             }
             side: type_side(table, id)
-            if side == 0 { return type_id_fn_plain(^table, params, norm_ret) }
-            row: table.functions.rows[Int{side} - 1]
-            if row == .Fn(_, _, eb, pc, cm, rvp) {
-                return type_id_fn_meta(^table, params, norm_ret, eb, pc, cm, rvp)
-            }
-            type_id_fn_plain(^table, params, norm_ret)
+            type_id_fn_with_side(^table, params, norm_ret, side)
         }
         .Apply -> {
             ^changed: false
@@ -1087,7 +1064,7 @@ type_id_substitute: fn(table: ^Interner, id: TypeID, names: [String], actuals: [
                             m: type_id_measure_value(table, bound)
                             if m == .Literal(_, value) {
                                 repl: Measure.Literal{kind: kind, value: value}
-                                new_side = type_sides_intern(^table.measures, repl, type_text_hash(measure_key(repl)))
+                                new_side = type_node_measure(^table, repl)
                             }
                         }
                         break
@@ -1138,12 +1115,7 @@ type_id_substitute: fn(table: ^Interner, id: TypeID, names: [String], actuals: [
             if mapped_ret.id != orig_ret.id { changed = true }
             if !changed { return TypeID{id: id.id} }
             side: type_side(table, id)
-            if side == 0 { return type_id_fn_plain(^table, params, mapped_ret) }
-            row: table.functions.rows[Int{side} - 1]
-            if row == .Fn(_, _, eb, pc, cm, rvp) {
-                return type_id_fn_meta(^table, params, mapped_ret, eb, pc, cm, rvp)
-            }
-            type_id_fn_plain(^table, params, mapped_ret)
+            type_id_fn_with_side(^table, params, mapped_ret, side)
         }
         .Int | .Float | .Bool | .String | .Char | .TraitObject | .IntN | .Float32 | .Measure -> TypeID{id: id.id}
     }
@@ -1238,7 +1210,7 @@ delta_type_id_case: fn(shared: Interner, delta: ^InternerDelta, name: String, pa
 }
 
 delta_type_id_tagged: fn(shared: Interner, delta: ^InternerDelta, marker: TagMarker, inner: TypeID) -> TypeID {
-    side: delta_sides_intern(shared.tags, ^delta.tags, delta.base.tags, marker, type_tag_hash(marker))
+    side: delta_node_tag(shared, ^delta, marker)
     delta_type_intern_scalar(shared, ^delta, TypeKind.Tagged, inner.id, U32{0}, side)
 }
 
@@ -1282,10 +1254,7 @@ delta_merge_delta: fn(shared: Interner, into: ^InternerDelta, from: ^InternerDel
     ^remap: InternerRemap{marks: marks, names: remapped_names, types: [TypeID]{}}
     key_spans: delta_sides_merge(shared.key_spans, ^into.key_spans, ^from.key_spans, marks.key_spans)
     ranges: delta_sides_merge(shared.ranges, ^into.ranges, ^from.ranges, marks.ranges)
-    measures: delta_sides_merge(shared.measures, ^into.measures, ^from.measures, marks.measures)
-    dimensions: delta_sides_merge(shared.dimensions, ^into.dimensions, ^from.dimensions, marks.dimensions)
-    tags: delta_sides_merge(shared.tags, ^into.tags, ^from.tags, marks.tags)
-    functions: delta_sides_merge(shared.functions, ^into.functions, ^from.functions, marks.functions)
+    nodes: delta_nodes_merge(shared, ^into, from.nodes, marks.nodes, remap)
     loop row in 0..<from.types.kind.len() {
         kind: type_kind_of_code(from.types.kind[row])
         a: type_merged_a(remap, kind, from.types.a[row])
@@ -1295,10 +1264,7 @@ delta_merge_delta: fn(shared: Interner, into: ^InternerDelta, from: ^InternerDel
         merged_side: if kind == {
             .Map -> type_remap_side(side, marks.key_spans, key_spans)
             .InlineRange -> type_remap_side(side, marks.ranges, ranges)
-            .FixedList | .Measure -> type_remap_side(side, marks.measures, measures)
-            .Quantity -> type_remap_side(side, marks.dimensions, dimensions)
-            .Tagged -> type_remap_side(side, marks.tags, tags)
-            .Fn -> type_remap_side(side, marks.functions, functions)
+            .FixedList | .Measure | .Quantity | .Tagged | .Fn -> type_remap_side(side, marks.nodes, nodes)
             .Int | .Float | .Bool | .String | .Char | .List | .Shared | .Option | .Result | .Named | .Never | .Apply | .TraitObject | .Tuple | .IntN | .Float32 | .Union | .Case -> side
         }
         count: from.types.count[row]

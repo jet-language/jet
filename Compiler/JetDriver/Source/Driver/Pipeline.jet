@@ -338,7 +338,9 @@ use {
         body_type,
         body_type_id,
         interner_empty,
+        interner_marks,
         interner_merge_delta,
+        comptime_value_holds_types_from,
         type_syntax,
         name_column,
         name_column_get,
@@ -386,6 +388,7 @@ use {
         JetEvalStopFrame,
         jet_eval_compiler_services_program_info,
         jet_eval_compiler_services_program_unread,
+        jet_eval_ir_interner_back,
         jet_eval_native_load,
         jet_eval_native_run,
         jet_eval_native_session_close,
@@ -3855,7 +3858,15 @@ jet_driver_comptime_staged_flush: fn(
         jet_driver_comptime_stage(^programs, values, ^staging, request.compiler_threads)!
         if request.trace_sink == .Val(sink) { sink.end("comptime.stage", 1) }
     }
-    jet_driver_comptime_flush(request, batch, ^values, checked_functions, ^trace, programs[0], ^staging, ^counters, ^diagnostics)
+    // The batch builds over the run's interner, moved in, not copied, and
+    // hands it back holding only the rows it held (jet_driver_comptime_flush).
+    ^tables: programs.pop() ?? panic("a comptime flush found the run's program tables out")
+    ^lent: [Interner]{tables.registration_graph.interner.move()}
+    tables.registration_graph.interner = interner_empty()
+    flushed: jet_driver_comptime_flush(request, batch, ^values, checked_functions, ^trace, tables, ^lent, ^staging, ^counters, ^diagnostics)
+    tables.registration_graph.interner = lent.pop() ?? panic("a comptime batch kept the run's interner")
+    programs.push(tables.move())
+    flushed
 }
 
 // Evaluates the entries of `batch` in order, exactly as the run would one
@@ -3869,7 +3880,11 @@ jet_driver_comptime_staged_flush: fn(
 // a flush reads (module rows, identities) are
 // read from `program`'s graph, whose staged values never change them.
 // `program` is read-only, so that graph is borrowed in place, never copied
-// per flush.
+// per flush. The batch builds over the run's interner, the one row of
+// `interner`, moved in (the graph's own, lent by
+// jet_driver_comptime_staged_flush), and the flush puts it back, however it
+// ends, holding only the rows it held when the flush began
+// (jet_eval_ir_interner_back).
 jet_driver_comptime_flush: fn(
     request: JetDriverCompileRequest,
     batch: JetDriverComptimeBatch,
@@ -3877,6 +3892,7 @@ jet_driver_comptime_flush: fn(
     checked_functions: [SemaComptimeFunctionResult],
     trace: ^JetDriverCompileTrace,
     program: SemaProgramTables,
+    interner: ^[Interner],
     staging: ^JetDriverComptimeStaging,
     counters: ^JetDriverComptimeCounters,
     diagnostics: ^[Diagnostic],
@@ -3887,17 +3903,19 @@ jet_driver_comptime_flush: fn(
     if request.trace_sink == .Val(sink) {
         sink.begin_item("comptime.build", batch.entries[0].source.source_file, jet_driver_comptime_batch_names(batch))
     }
-    ^built: jet_driver_comptime_ir_build(batch, ^staging, values, graph.decls, graph.symbols, graph.interner, graph.module_table, request.compiler_threads)
+    start: interner_marks(interner[0])
+    ^built: jet_driver_comptime_ir_build(batch, ^staging, values, graph.decls, graph.symbols, interner.pop() ?? panic("a comptime flush found no interner to build over"), graph.module_table, request.compiler_threads)
     if request.trace_sink == .Val(sink) {
         sink.end("comptime.build", batch.functions.len() + built.items.len())
     }
     counters.programs_built += 1
     counters.functions_built += batch.functions.len() + built.items.len()
     if built.build_failures.len() > 0 {
+        interner.push(jet_eval_ir_interner_back(^built.code, start))
         if !batch.bare { staging.program.push(built.layouts.move()) }
         if batch.entries.len() > 1 {
             loop index in 0..<batch.entries.len() {
-                single: jet_driver_comptime_flush(request, jet_driver_comptime_batch_single(batch, index), ^values, checked_functions, ^trace, program, ^staging, ^counters, ^diagnostics)
+                single: jet_driver_comptime_flush(request, jet_driver_comptime_batch_single(batch, index), ^values, checked_functions, ^trace, program, ^interner, ^staging, ^counters, ^diagnostics)
                 if single.progressed { flushed.progressed = true }
                 loop refusal in single.refused { flushed.refused.push(refusal) }
                 if single.rejected { flushed.rejected = true }
@@ -3949,16 +3967,29 @@ jet_driver_comptime_flush: fn(
     // each; jet_driver_comptime_flush_items sets what is the item's own.
     ^config: jet_driver_comptime_eval_config(request.eval_config, None, Val(jet_driver_comptime_compiler_for(request)))
     if request.trace_sink == .Val(sink) { sink.end("comptime.load", 1) }
-    ran: jet_driver_comptime_flush_items(request, batch, ^values, checked_functions, ^trace, program, ^counters, ^diagnostics, ^native, ^config)
-    // The declared program the batch ran over goes back to the staging for
-    // the next batch, whichever way its items ended.
+    handed: values.len()
+    ^ran: jet_driver_comptime_flush_items(request, batch, ^values, checked_functions, ^trace, program, ^counters, ^diagnostics, ^native, ^config)
+    // The run's interner and the declared program the batch ran over go
+    // back, whichever way its items ended.
+    interner.push(jet_eval_ir_interner_back(^native.types, start))
     if !batch.bare { staging.program.push(native.layouts.move()) }
+    // AGENTS.md I2: a value the batch hands out naming a type its IR build
+    // made names a row that left with the batch.
+    loop index in handed..<values.len() {
+        if comptime_value_holds_types_from(values[index].value, start.types) {
+            ^stopped: jet_driver_comptime_run_result(values, checked_functions, trace, false, false)
+            stopped.internal_problem = Val("the comptime batch handed out `{values[index].key}` naming a type only its IR build made")
+            ran.stop = Val(stopped.move())
+            break
+        }
+    }
     ran
 }
 
 // The runs of the items of `batch`, loaded as `native`, each value landed
-// in `values` (jet_driver_comptime_flush); `config` runs each item, set to
-// the item's inputs, gates and step limit.
+// in `values` (jet_driver_comptime_flush), its type read through the run's
+// interner, which `native` holds while the batch runs; `config` runs each
+// item, set to the item's inputs, gates and step limit.
 jet_driver_comptime_flush_items: fn(
     request: JetDriverCompileRequest,
     batch: JetDriverComptimeBatch,
@@ -4083,7 +4114,7 @@ jet_driver_comptime_flush_items: fn(
             if evaluation.source_expression == .TypedLit(_, body, _, _) {
                 if typed_lit_body_as_dsl(body) == .Val(dsl_part) { dsl_raw_span = dsl_part.raw_span }
             }
-            ^dsl_recorded: jet_driver_comptime_item_value(graph.interner, source, value, comptime_request.expression)
+            ^dsl_recorded: jet_driver_comptime_item_value(native.types.interner[0], source, value, comptime_request.expression)
             dsl_recorded.place = Val(SemaComptimeBodyPlace{owner: source.key, source: dsl_raw_span, site: evaluation.span})
             dsl_errors: sema_dsl_parse_result_errors(evaluation.source_expression, value, evaluation.span, evaluation.code, evaluation.what, evaluation.fix)
             values.push(dsl_recorded)
@@ -4101,7 +4132,7 @@ jet_driver_comptime_flush_items: fn(
             flushed.stop = Val(jet_driver_comptime_run_result(values, checked_functions, trace, false, false))
             return flushed
         }
-        values.push(jet_driver_comptime_item_value(graph.interner, source, value, comptime_request.expression))
+        values.push(jet_driver_comptime_item_value(native.types.interner[0], source, value, comptime_request.expression))
         flushed.progressed = true
     }
     flushed

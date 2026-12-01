@@ -3,7 +3,7 @@
 // module build keeps going and reports every failure (collect-all).
 use {
     jet_backend.[X64_DEBUG_ITEMS_DROP_SYMBOL]
-    jet_foundation.[CORE_BUILTINS_MODULE, MODULE_CORE_PREFIX, CompilerThreads, CompilerTraceSink, DeclID, DeclTable, Interner, TYPE_ID_POINTER, TypeID, decl_table_find, ModuleID, SourceFile, Span, SymbolID, SymbolTable, Type, TypeTupleField, TConstantDef, NodeKind, TExprType, TFailureCarrier, FnBody, TFuncKind, TGenericParam, TImplDef, BodyLambda, TLocal, TTryConvert, TTypeDef, NameVisibility, compiler_take_rows, compiler_threads_admit, compiler_threads_joined, compiler_threads_taken, compiler_threads_partition, compiler_threads_single, compiler_transfer_rows, interner_empty, symbol_table, type_carrier_identity, type_structural_args, type_structural_head_names, BodyNode, BodyTree, StmtKind, body_fixed_timing, body_node, body_node_index, body_tree_new, module_none, BodyParameter, TEffectFacts, TEffectSpan, TWebParamReconstruction, body_stmt, body_type, body_type_id, symbol_is_local, symbol_local_keys_text, symbol_none, symbol_table_key, NameTable, name_column, name_column_get, name_column_set, name_column_set_first, name_column_table, name_column_value, name_count, name_empty, name_find, name_index, name_intern, name_pair_find_slot, name_pair_slot, name_table_sized, OWNED_TRAITS, owned_trait_arithmetic, owned_trait_operator_hook, ir_host_value_name, builtin_carrier_declaration, type_written_head]
+    jet_foundation.[CORE_BUILTINS_MODULE, MODULE_CORE_PREFIX, CompilerThreads, CompilerTraceSink, DeclID, DeclTable, Interner, TYPE_ID_POINTER, TypeID, decl_table_find, ModuleID, SourceFile, Span, SymbolID, SymbolTable, Type, TypeTupleField, TConstantDef, NodeKind, TExprType, TFailureCarrier, FnBody, TFuncKind, TGenericParam, TImplDef, BodyLambda, TLocal, TTryConvert, TTypeDef, NameVisibility, compiler_take_rows, compiler_threads_admit, compiler_threads_joined, compiler_threads_taken, compiler_threads_partition, compiler_threads_single, compiler_transfer_rows, interner_empty, interner_marks, interner_truncate, symbol_table, type_carrier_identity, type_structural_args, type_structural_head_names, BodyNode, BodyTree, StmtKind, body_fixed_timing, body_node, body_node_index, body_tree_new, module_none, BodyParameter, TEffectFacts, TEffectSpan, TWebParamReconstruction, body_stmt, body_type, body_type_id, symbol_is_local, symbol_local_keys_text, symbol_none, symbol_table_key, NameTable, name_column, name_column_get, name_column_set, name_column_set_first, name_column_table, name_column_value, name_count, name_empty, name_find, name_index, name_intern, name_pair_find_slot, name_pair_slot, name_table_sized, OWNED_TRAITS, owned_trait_arithmetic, owned_trait_operator_hook, ir_host_value_name, builtin_carrier_declaration, type_written_head]
     jet_sema.[SemaCheckedForeignFunction, sema_inference_substitute_type]
 }
 
@@ -2317,9 +2317,9 @@ ir_build_program: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolT
 // at several lineages, until no candidate is left or none is refuted.
 ir_build_checked_waves: fn(p: ^^IRProgram, rows: [Int], threads: CompilerThreads, trace_sink: CompilerTraceSink?) -> IRBuildKept {
     checking: ir_pool_candidates(p.pools)
-    // The build interns into `p`'s interner; building again starts from
-    // the one `p` holds now.
-    saved: if checking { p.interner.copy() } else { interner_empty() }
+    // The build moves `p`'s interner into its module and interns into it;
+    // building again takes it back without the rows the build added.
+    start: interner_marks(p.interner)
     pool_layouts: ir_pool_layout_rows(p)
     roots: ir_build_root_jobs(p, rows)
     release_program: !p.checks.debug_views && !checking
@@ -2330,7 +2330,8 @@ ir_build_checked_waves: fn(p: ^^IRProgram, rows: [Int], threads: CompilerThreads
     refuted: ir_pool_refuted(waves.program.pools, marks, waves.result.program, waves.program.functions[waves.program.entry].key)
     if refuted.len() == 0 { return waves }
     ^again: waves.program.move()
-    again.interner = saved
+    again.interner = waves.result.program.interner.pop() ?? panic("ir_build_checked_waves: the built module holds no interner")
+    interner_truncate(^again.interner, start)
     ir_pool_refute(^again.pools, refuted)
     ir_build_checked_waves(again, rows, threads, trace_sink)
 }
