@@ -61,8 +61,6 @@ use {
     ]
     core.build.[BuildGraph, BuildGraphNode]
     build_files: core.files
-    build_math: core.math
-    jetpack_artifact_store.[BuildNodeRecord, BuildRecord, ObjectHandle]
     jet_driver.[BuildPlanExecutable, BuildPlanExecution, BuildPlanSelection, BuildSessionGeneratedModule, BuildSessionOption, BuildSessionPlan, BuildSessionValue, build_plan_contributions, build_plan_execution, build_plan_generated, build_plan_selection]
     jet_pkg_model.[
         ContributionLayer,
@@ -1159,123 +1157,11 @@ jet_cli_build_host: fn(owned_request: ^^JetDriverCompileRequest, scope: ^JetDriv
     JetDriverVerbOutput{stdout: jet_cli_build_report(query, subject, json), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
 }
 
-// Exact IEEE-754 fixed-three formatting, including half-to-even and -0.
-// Multiplying the binary significand by 125 is exact in Int; 1000 = 125*8.
-// A floating multiply/round would double-round.
-jet_cli_build_duration: fn(value: Float) -> String {
-    bits: build_math.to_bits(value)
-    raw_exponent: (bits >> 52) & 2047
-    if raw_exponent == 2047 { panic("build record duration must be finite") }
-    ^significand: bits & 4503599627370495
-    ^exponent: -1071
-    if raw_exponent != 0 {
-        significand += 4503599627370496
-        exponent = raw_exponent - 1072
-    }
-    ^scaled: significand * 125
-    if exponent < 0 {
-        shift: -exponent
-        if shift > 60 { scaled = 0 } else {
-            divisor: 1 << shift
-            quotient: scaled /% divisor
-            remainder: scaled % divisor
-            half: divisor /% 2
-            scaled = quotient
-            if remainder > half || (remainder == half && quotient % 2 != 0) { scaled += 1 }
-        }
-        exponent = 0
-    }
-    ^digits: [Int]{}
-    loop {
-        digits.push(scaled % 10)
-        scaled /%= 10
-        if scaled == 0 { break }
-    }
-    loop exponent > 0 {
-        ^carry: 0
-        loop index in 0..<digits.len() {
-            doubled: digits[index] * 2 + carry
-            digits[index] = doubled % 10
-            carry = doubled /% 10
-        }
-        if carry != 0 { digits.push(carry) }
-        exponent -= 1
-    }
-    loop digits.len() < 4 { digits.push(0) }
-    ^bytes: [U8]{}
-    if bits < 0 { bytes.push(U8{45}) }
-    ^index: digits.len()
-    loop index > 0 {
-        index -= 1
-        bytes.push(U8{48 + digits[index]})
-        if index == 3 { bytes.push(U8{46}) }
-    }
-    String.from_bytes(bytes) !! panic("decimal digits are ASCII")
-}
-
-// Host must supply this pair only after successful native object production and
-// CAS publication. A graph key is not an artifact/cache key: it names the
-// options that shape the image (jet_driver_build_nodes_under_options) but not
-// the compiler and runtime identity. Retain the verified object handle separately;
-// the current RecordIndex contract has no native-object link kind. No host
-// supplies one yet, so only the inspect-build tests read `_node`.
-JetCLICompileNodeObservation: struct {
-    _node: BuildNodeRecord,
-    object: ObjectHandle,
-}
-
-jet_cli_build_compile_observation: fn(executed: BuildGraphNode, duration_ms: Float, previous: BuildRecord?, object: ObjectHandle) -> JetCLICompileNodeObservation JetCLIReadError! {
-    if executed.kind != "compile" {
-        return Err(jet_cli_read_error("native object production requires a compile node"))
-    }
-    if duration_ms - duration_ms != 0.0 || duration_ms < 0.0 {
-        return Err(jet_cli_read_error("native compile duration is not a finite non-negative observation"))
-    }
-    // CmdCompile15122-15129 names the first canonical input when a prior
-    // authenticated record exists. It does not claim that input changed.
-    reason: if {
-        previous == None -> "first-run"
-        executed.inputs.len() > 0 -> "input:{executed.inputs[0]}"
-        else -> "first-run"
-    }
-    Ok(
-        JetCLICompileNodeObservation{
-            _node: BuildNodeRecord{kind: executed.kind, key: executed.key, subject: executed.subject, duration_ms: duration_ms, why_ran: reason, inputs: executed.inputs},
-            object: object,
-        },
-    )
-}
-
-// Only authenticated producer evidence can supply timing/rebuild reasons.
-// Planned nodes carry only what the compiler knows before a run (kind, key,
-// subject, inputs): a step that has not run gets no time and no reason, so no
-// row reads as a measured run. `nodes` is empty when no build was recorded.
-jet_cli_build_nodes_report: fn(program: String, record: BuildRecord?, planned: [BuildGraphNode], json: Bool) -> String {
-    ^recorded: [BuildNodeRecord]{}
-    ^measured: false
-    if record == {
-        .Val(value) -> {
-            recorded = value.nodes
-            measured = true
-        }
-        .None -> measured = false
-    }
+// Planned nodes carry what the compiler knows before a run (kind, key,
+// subject, inputs). No build is recorded, so no row carries a time or a
+// reason it ran.
+jet_cli_build_nodes_report: fn(program: String, planned: [BuildGraphNode], json: Bool) -> String {
     if json {
-        ^rows: [JetCLIStatusValue]{}
-        loop node in recorded {
-            rows.push(
-                jet_cli_status_object(
-                    [
-                        jet_cli_status_field("kind", jet_cli_status_text(node.kind)),
-                        jet_cli_status_field("key", jet_cli_status_text(node.key)),
-                        jet_cli_status_field("subject", jet_cli_status_text(node.subject)),
-                        jet_cli_status_field("duration_ms", JetCLIStatusValue.Float{text: jet_cli_build_duration(node.duration_ms)}),
-                        jet_cli_status_field("why_ran", jet_cli_status_text(node.why_ran)),
-                        jet_cli_status_field("inputs", jet_cli_status_texts(node.inputs)),
-                    ],
-                ),
-            )
-        }
         ^planned_rows: [JetCLIStatusValue]{}
         loop node in planned {
             planned_rows.push(
@@ -1293,44 +1179,26 @@ jet_cli_build_nodes_report: fn(program: String, record: BuildRecord?, planned: [
             [
                 jet_cli_status_field("schema", jet_cli_status_text("jet.explain-build/v1")),
                 jet_cli_status_field("program", jet_cli_status_text(program)),
-                jet_cli_status_field("nodes", jet_cli_status_array(rows)),
                 jet_cli_status_field("planned", jet_cli_status_array(planned_rows)),
             ],
         )
         return "{jet_cli_status_json(document)}\n"
     }
-    if !measured {
-        ^text: "No build recorded for {program} yet; planned steps:\n"
-        loop node in planned {
-            text += "{node.kind}\t{node.key}\t{node.subject}\t{node.inputs.join(",")}\n"
-        }
-        return text
-    }
-    ^text: ""
-    loop node in recorded {
-        text += "{node.kind}\t{node.key}\t{node.subject}\t{jet_cli_build_duration(node.duration_ms)}\t{node.why_ran}\t{node.inputs.join(",")}\n"
+    ^text: "Planned steps for {program}:\n"
+    loop node in planned {
+        text += "{node.kind}\t{node.key}\t{node.subject}\t{node.inputs.join(",")}\n"
     }
     text
 }
 
-// The store-owning host resolves the canonical program and supplies the
-// authenticated last record, if any. With no record the command still answers
-// with the planned nodes; a record for another program means the store is
-// damaged and is refused with E2104.
-jet_cli_build_nodes_host: fn(owned_request: ^^JetDriverCompileRequest, scope: ^JetDriverBuildQueryScope, file: String, program: String, record: BuildRecord?, json: Bool, color: Bool, verbose: Bool) -> JetDriverVerbOutput Err! {
+// The host resolves the canonical program; the command answers with the
+// planned nodes.
+jet_cli_build_nodes_host: fn(owned_request: ^^JetDriverCompileRequest, scope: ^JetDriverBuildQueryScope, file: String, program: String, json: Bool, color: Bool, verbose: Bool) -> JetDriverVerbOutput Err! {
     response: jet_driver_query_build_plan(owned_request, ^scope)!
     request: response.request.move()
     query: response.query.move()
     if !query.complete || query.internal_problem != None {
         return jet_cli_build_query_failure(request, query, file, json, color, verbose)
     }
-    if record == {
-        .Val(retained) -> {
-            if retained.program != program {
-                return jet_cli_execute(jet_cli_inspect_b_report("E2104", "build execution-node evidence belongs to another program", jet_cli_why("E2104"), "select the authenticated last-build record for this program", color, json, JET_DRIVER_EXIT_USER_ERROR))!
-            }
-            {stdout: jet_cli_build_nodes_report(program, Val(retained), query.nodes, json), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
-        }
-        .None -> {stdout: jet_cli_build_nodes_report(program, None, query.nodes, json), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
-    }
+    {stdout: jet_cli_build_nodes_report(program, query.nodes, json), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
 }

@@ -56,7 +56,6 @@ jet find [--effect <effect>] [--example <input -> output>] [<query>] [<file.jet|
 jet trust [args]                     Review or change trusted authority
 jet clean [args]                     Remove unused package-store data
 jet split [args]                     Extract closed Package facts into Configs or members
-jet cache <command>                  Manage the machine-wide artifact store
 jet project <command>                Inspect project files and modules
 jet search <query>                   Search the local package catalog
 jet crash < <report.txt>             Name the functions and lines of a release crash report

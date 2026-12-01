@@ -4,8 +4,8 @@
 #
 #   Tools/Perf/ColdAttribution/run.sh [--runs N] [--keep DIR] <program.jet> [jet run args...]
 #
-# Each round makes two cold runs, each with a fresh, empty JET_STORE_DIR:
-# one untraced and timed (user, sys and wall seconds), then one traced
+# Each round makes two runs: one untraced and timed (user, sys and wall
+# seconds), then one traced
 # (`jet run --trace-file FILE`). The trace attributes CPU (the cpu_ns of each span's end)
 # to the user's code: the parse spans of the program's own source files and
 # the sema.module spans of its own modules. A span counts as the user's when
@@ -42,10 +42,8 @@ mkdir -p "$work"
 
 TIMEFORMAT='%3U %3S %3R'
 for ((i = 1; i <= runs; i++)); do
-  rm -rf "$work/store" "$work/tstore"
-  { time JET_STORE_DIR="$work/store" "$jet" run "$dir/$file" "$@" > "$work/out$i.txt" 2>&1; } 2> "$work/time$i.txt"
-  JET_STORE_DIR="$work/tstore" "$jet" run --trace-file "$work/trace$i.json" "$dir/$file" "$@" > "$work/tout$i.txt" 2>&1
-  rm -rf "$work/store" "$work/tstore"
+  { time "$jet" run "$dir/$file" "$@" > "$work/out$i.txt" 2>&1; } 2> "$work/time$i.txt"
+  "$jet" run --trace-file "$work/trace$i.json" "$dir/$file" "$@" > "$work/tout$i.txt" 2>&1
   # The names the trace's parse and sema.module spans carry, and which of
   # them are the user's: a file of that name (with .jet added for a
   # module) under the program's directory.

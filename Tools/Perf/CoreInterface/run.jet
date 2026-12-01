@@ -21,7 +21,7 @@
 // Arms: built-in Core (no JET_TOOLCHAIN_ROOT), and when given, --tree (a
 // JET_TOOLCHAIN_ROOT naming the tree the jets were built from) and
 // --edited-tree (one naming a copy of it with one comment changed). Every
-// run has an empty JET_STORE_DIR and XDG_CACHE_HOME, no JET_SEED, and
+// run has an empty XDG_CACHE_HOME, no JET_SEED, and
 // NO_COLOR=1, pinned to --cpus (default every CPU).
 //
 // For each arm and each program and command:
@@ -228,7 +228,7 @@ run: fn() -> Never Err! {
     lines.extend(compiler_lines("Before", jets[0])!)
     lines.extend(compiler_lines("After", jets[1])!)
     pinned: if cpus.len() > 0 { " pinned to CPUs {args["cpus"]}," } else { "" }
-    lines.push("Each row ran {runs} warm and {cold} cold runs per jet, the jets alternating run by run,{pinned} each with an empty JET_STORE_DIR and XDG_CACHE_HOME, no JET_SEED and NO_COLOR=1; each jet first ran once cold, unrecorded. Values are medians. User and sys are this program's RUSAGE_CHILDREN change across the run; peak and faults are GNU time's %M, %F and %R. A row is worse when its wall or user plus sys rises by more than 3% and 2 ms, or its peak by more than max(1 MB, 1%). Produced by `jet Tools/Perf/CoreInterface/run.jet`.")
+    lines.push("Each row ran {runs} warm and {cold} cold runs per jet, the jets alternating run by run,{pinned} each with an empty XDG_CACHE_HOME, no JET_SEED and NO_COLOR=1; each jet first ran once cold, unrecorded. Values are medians. User and sys are this program's RUSAGE_CHILDREN change across the run; peak and faults are GNU time's %M, %F and %R. A row is worse when its wall or user plus sys rises by more than 3% and 2 ms, or its peak by more than max(1 MB, 1%). Produced by `jet Tools/Perf/CoreInterface/run.jet`.")
     lines.extend(headline_lines(rows))
     lines.extend([String]{"", "## A/B", "", "| Arm | Program | Command | Wall ms | User+sys ms | Peak MB | Wall after/before | Cold wall ms | Cold user+sys ms | Cold peak MB | Cold major faults | Verdict |", "|---|---|---|---|---|---|---:|---|---|---|---|---|"})
     ^worse: false
@@ -351,16 +351,14 @@ evict: fn(jet: String) Err! {
 // `detail` is not "".
 sample: fn(jet: String, gnu: String, cpus: [Int], work: String, dir: String, arm: Arm, program: Program, command: String, label: String, trace: String, detail: String) -> Sample Err! {
     run_dir: files.join(work, "runs/{label}")
-    store: files.join(run_dir, "store")
     cache: files.join(run_dir, "cache")
     time_file: files.join(run_dir, "time")
-    files.create_dir_all(store)!
     files.create_dir_all(cache)!
     ^argv: [String]{gnu, "-f", "%M %F %R", "-o", time_file, jet, command}
     if trace != "" { argv.extend([String]{"--trace-file", trace.copy()}) }
     if detail != "" { argv.extend([String]{"--trace-detail", detail.copy()}) }
     argv.push(program.file)
-    ^spec: process.cmd(argv).cwd(dir).env_remove("JET_SEED").env_remove("JET_TRACE_FILE").env_remove("JET_TRACE_DETAIL").env("JET_STORE_DIR", store).env("XDG_CACHE_HOME", cache).env("NO_COLOR", "1")
+    ^spec: process.cmd(argv).cwd(dir).env_remove("JET_SEED").env_remove("JET_TRACE_FILE").env_remove("JET_TRACE_DETAIL").env("XDG_CACHE_HOME", cache).env("NO_COLOR", "1")
     spec = if arm.root == "" { spec.env_remove("JET_TOOLCHAIN_ROOT") } else { spec.env("JET_TOOLCHAIN_ROOT", arm.root) }
     spec = spec.timeout(time.duration_seconds(TIMEOUT_SECONDS)).output_limit(OUTPUT_LIMIT)
     if cpus.len() > 0 { spec = spec.cpu_affinity(cpus.copy()) }  // copy: every run pins to the same CPUs
@@ -379,7 +377,6 @@ sample: fn(jet: String, gnu: String, cpus: [Int], work: String, dir: String, arm
     timed: files.read(time_file)!.trim().split("\n").to_list()
     fields: timed[timed.len() - 1].trim().split(" ").to_list()
     if fields.len() != 3 { return Err("{label}: GNU time wrote no peak and faults") }
-    files.remove_all(store) !! ()
     files.remove_all(cache) !! ()
     Ok(
         Sample{

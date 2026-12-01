@@ -79,7 +79,7 @@ USAGE: [String]{
     "  --profile              CPU-profile the top rung of every failing series with jet perf (Tools/Perf/Scaling/Profile)",
     "  --layout files|single  repeatable; default both (a multi-file failure is a gate failure)",
     "  --work-dir DIR  --receipt FILE  --seed S",
-    "  --build-root DIR       projects/stores/compiler outputs/profile.jettrace (default $JET_SCRATCH_ROOT/scaling-gate)",
+    "  --build-root DIR       projects/compiler outputs/profile.jettrace (default $JET_SCRATCH_ROOT/scaling-gate)",
     "  --mode timing|counters counter-only mode gates deterministic work, not time/RSS/floors",
     "  --jobs N              parallel counter-mode compiles (default 1); timing stays serial",
     "Receipts checkpoint every baseline, rung and profile compile; rerunning the same",
@@ -723,21 +723,19 @@ memory_bytes: fn(text: String) -> Int? {
 
 // ----------------------------------------------------------------- measure
 
-// The compile of `built` into `dir`, ready to start: a fresh project and store
-// under the build root (projects, stores, emitted Rust, outputs and profile
-// traces stay off the evidence tree), output to dir/stdout.log and dir/stderr.log.
+// The compile of `built` into `dir`, ready to start: a fresh project under
+// the build root (projects, emitted Rust, outputs and profile traces stay
+// off the evidence tree), output to dir/stdout.log and dir/stderr.log.
 prepare: fn(config: Config, compiler: Compiler, built: Corpus, n: Int, dir: String, profiled: Bool) -> Rung Err! {
     files.remove_all(dir) !! ()
     files.create_dir_all(dir)!
     build_dir: files.join(config.build_root, crypto.sha256(absolute(dir)).hex())
     files.remove_all(build_dir) !! ()
     project_dir: files.join(build_dir, "project")
-    store: files.join(build_dir, "store")
     trace: files.join(dir, "trace.json")
     receipt: files.join(dir, "receipt")
     entry: files.join(project_dir, "main.jet")
     write_files(built.files, project_dir)!
-    files.create_dir_all(store)!
     command: if compiler.kind == {
         "bootstrap" -> [String]{compiler.path ?? ""}
         "jet" -> [String]{compiler.path ?? "", config.jet_command, "--color", "never", "--trace-file", trace, "--phase-counters", entry}
@@ -771,7 +769,7 @@ prepare: fn(config: Config, compiler: Compiler, built: Corpus, n: Int, dir: Stri
         loop variable in bootstrap { spec = spec.env(variable.name, variable.value) }
     }
     loop variable in
-        [{name: "JET_STORE_DIR", value: store}, {name: "TMPDIR", value: build_dir}, {name: "NO_COLOR", value: "1"}] {
+        [{name: "TMPDIR", value: build_dir}, {name: "NO_COLOR", value: "1"}] {
         spec = spec.env(variable.name, variable.value)
     }
     x: if built.kind == .Domain { built.code_lines } else { n }

@@ -189,14 +189,13 @@ function main() {
     const ranked = [];
     for (const [index, trace] of traces.entries()) {
       // Each trace has a user cache of its own, empty, and a project of its
-      // own unless it runs in the twins' copy; that one also has an empty
-      // store and names no toolchain tree, as a cold run out of tree.
+      // own unless it runs in the twins' copy; that one names no toolchain
+      // tree, as a cold run out of tree.
       const entered = join(work, `${index}.entered`);
       const env = { ...process.env, XDG_CACHE_HOME: join(work, `cache-${index}`) };
       let cwd;
       if (trace.dir) {
         cwd = join(twins, trace.dir);
-        env.JET_STORE_DIR = join(work, `store-${index}`);
         delete env.JET_TOOLCHAIN_ROOT;
         delete env.JET_SEED;
       } else {

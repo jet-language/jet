@@ -28,8 +28,8 @@
 // lines. A compile of it runs in a fresh toolchain tree copied from DIR
 // (every file of `Compiler/` and `Core/` but their `.jet` folders, and the
 // other CompilerPackages.jet `inputs`), which is the compile's
-// JET_TOOLCHAIN_ROOT. Every compile has an empty JET_STORE_DIR and
-// XDG_CACHE_HOME, so no compile cache serves it (AGENTS.md: measure live),
+// JET_TOOLCHAIN_ROOT. Every compile has an empty XDG_CACHE_HOME, so no
+// compile cache serves it (AGENTS.md: measure live),
 // runs pinned to --cpus (default: every CPU) in a --memory scope (default
 // 16G, no swap), and is killed after --timeout seconds (default 1200).
 // JET_COMPILER_IDENTITY is the IDENTITY file beside JET when there is one.
@@ -623,7 +623,7 @@ corpus_source: fn(options: Options, inputs: [String]) -> Source {
 }
 
 // A fresh toolchain tree under `project`: every file of `Compiler/` and of
-// `Core/` but their `.jet` build and store folders (the build.jet steps read
+// `Core/` but their `.jet` build folders (the build.jet steps read
 // the generators, the Prelude and the runtime there, and the compiler's
 // `toolchain:` embeds read both), then every other input.
 copy_project: fn(options: Options, inputs: [String], project: String) -> String? {
@@ -665,12 +665,11 @@ measure: fn(options: Options, inputs: [String], lines: Int, jet: String, identit
     base: slot_dir(options, compiler, mode, repeat)
     files.remove_all(base) !! ()
     project: files.join(base, "project")
-    store: files.join(base, "store")
     cache: files.join(base, "cache")
     trace_file: files.join(base, "trace.jsonl")
     counts_file: files.join(base, "counts.jettrace")
     ^failed: Run{mode: mode, repeat: repeat, compiler: compiler, rc: 1, wall_ns: 0, cpu_ns: 0, instructions: -1, cycles: -1, peak_bytes: 0, lines: lines, trace: None, note: "", budget: ""}
-    loop dir in ([String]{project, store, cache}) {
+    loop dir in ([String]{project, cache}) {
         files.create_dir_all(dir) !! {
             failed.note = "cannot create {dir}: {err}"
             return failed
@@ -683,7 +682,7 @@ measure: fn(options: Options, inputs: [String], lines: Int, jet: String, identit
     ^argv: if compiler == "" { [String]{jet} } else { [String]{options.tool, "perf", "attach", "--lens", "counts", "--quiet", "--out", counts_file, "--", jet} }
     argv.extend(mode_args(mode, options.threads))
     argv.extend([String]{"--trace-file", trace_file.copy()})
-    ^spec: process.cmd(argv).cwd(project).env("JET_TOOLCHAIN_ROOT", project).env("JET_STORE_DIR", store).env("XDG_CACHE_HOME", cache)
+    ^spec: process.cmd(argv).cwd(project).env("JET_TOOLCHAIN_ROOT", project).env("XDG_CACHE_HOME", cache)
     if identity != "" { spec = spec.env("JET_COMPILER_IDENTITY", identity) }
     spec = spec.memory_scope(options.memory).timeout(time.duration_seconds(options.timeout)).output_limit(GIB)
     if options.cpus.len() > 0 { spec = spec.cpu_affinity(options.cpus.copy()) }
@@ -872,10 +871,10 @@ first_line: fn(argv: [String], cwd: String) -> String {
     receipt.output.trim()
 }
 
-// A compile's trace, out and err stay; its copy, store and cache go. Its
+// A compile's trace, out and err stay; its copy and cache go. Its
 // rows go to --out.
 keep_run: fn(options: Options, run_value: Run, commit: String, jet: String, load: String) {
-    loop dir in ([String]{"project", "store", "cache"}) {
+    loop dir in ([String]{"project", "cache"}) {
         files.remove_all(files.join(slot_dir(options, run_value.compiler, run_value.mode, run_value.repeat), dir)) !! ()
     }
     if options.out == "" {
@@ -2358,10 +2357,9 @@ cell_sample: fn(options: Options, inputs: [String], jet: String, identity: Strin
     ^sample: Sample{label: label.copy(), wall_ns: 0, cpu_user_ns: 0, cpu_sys_ns: 0, peak_rss_bytes: 0, parallelism_pct: 0, startup_ns: -1, phases: [PhaseRow]{}, counters: [Counter]{}, artifact_sha256: "", diagnostic_sha256: "", run_exit: -1, stdout_sha256: "", problems: [String]{}}
     files.remove_all(dir) !! ()
     files.remove_all(project) !! ()
-    store: files.join(dir, "store")
     cache: files.join(dir, "cache")
     trace_file: files.join(dir, "trace.jsonl")
-    loop path in ([String]{project, store, cache}) {
+    loop path in ([String]{project, cache}) {
         files.create_dir_all(path) !! {
             sample.problems.push("cannot create {path}: {err}")
             return sample
@@ -2375,7 +2373,7 @@ cell_sample: fn(options: Options, inputs: [String], jet: String, identity: Strin
     ^argv: [String]{jet, "build", "--color", "never", "--trace-file", trace_file.copy()}
     if arm == "single" { argv.extend([String]{"--threads", "1"}) }
     argv.push(prepared.program.entry.copy())
-    ^spec: process.cmd(argv).cwd(project).env("JET_STORE_DIR", store).env("XDG_CACHE_HOME", cache).env("NO_COLOR", "1").env("TMPDIR", dir)
+    ^spec: process.cmd(argv).cwd(project).env("XDG_CACHE_HOME", cache).env("NO_COLOR", "1").env("TMPDIR", dir)
     if prepared.selfhost { spec = spec.env("JET_TOOLCHAIN_ROOT", project) }
     if identity != "" { spec = spec.env("JET_COMPILER_IDENTITY", identity) }
     spec = spec.memory_scope(options.memory).timeout(time.duration_seconds(options.timeout)).output_limit(GIB)
