@@ -804,34 +804,6 @@ jet_eval_native_load_on: fn(program: ^JetEvalNativeProgram, c: ^JetEvalNativeChi
     code.reloc_start = reloc_start.move()
     code.reloc_count = reloc_count.move()
     code.relocs = relocs.move()
-    // The function names by the id of the object symbol each one's code
-    // goes by (JetIR X64Select.jet), for a fault's report, and each one's
-    // declaration, for the listing of the batch (JetEvalNativeProgram).
-    ^symbols: name_table_sized(code.functions.len() * 2)
-    ^labels: [String]{}
-    ^files: [String]{}
-    ^places: [String]{}
-    ^symbol_ids: [Int]{}
-    loop function in code.functions {
-        named: if {
-            function.symbol.id != U32{0} -> function.symbol
-            function.key.id != U32{0} -> function.key
-            else -> function.name
-        }
-        id: name_index(name_intern(^symbols, code.names.texts[Int{named.id}]))
-        symbol_ids.push(id)
-        loop labels.len() <= id {
-            labels.push("")
-            files.push("")
-            places.push("")
-        }
-        if labels[id] == "" {
-            file: ir_name(code, function.source_file)
-            labels[id] = ir_name(code, function.name)
-            places[id] = "{function.line}\t{file}"
-            files[id] = file.move()
-        }
-    }
     code.fast_o0 = true
     // Each turn poll spends a step of the CALL's limit.
     code.step_count = true
@@ -839,6 +811,37 @@ jet_eval_native_load_on: fn(program: ^JetEvalNativeProgram, c: ^JetEvalNativeChi
     // code is the code it has without them (jet_eval_native_bind_batch).
     watched: build_debug_on()
     compiled: ir_x64_compile_module(code, threads)
+    // The function names by the id of the object symbol each one's code
+    // goes by (JetIR X64Select.jet), for a fault's report and a stop's
+    // frames, and each one's declaration, for the listing of the batch
+    // (JetEvalNativeProgram). They are read from the compiled module: its
+    // tail calls jump to owning variants (JetIR TailCalls.jet) the batch as
+    // built doesn't have, and a stop's frame runs in one.
+    ^symbols: name_table_sized(compiled.program.functions.len() * 2)
+    ^labels: [String]{}
+    ^files: [String]{}
+    ^places: [String]{}
+    ^symbol_ids: [Int]{}
+    loop function in compiled.program.functions {
+        named: if {
+            function.symbol.id != U32{0} -> function.symbol
+            function.key.id != U32{0} -> function.key
+            else -> function.name
+        }
+        id: name_index(name_intern(^symbols, compiled.program.names.texts[Int{named.id}]))
+        symbol_ids.push(id)
+        loop labels.len() <= id {
+            labels.push("")
+            files.push("")
+            places.push("")
+        }
+        if labels[id] == "" {
+            file: ir_name(compiled.program, function.source_file)
+            labels[id] = ir_name(compiled.program, function.name)
+            places[id] = "{function.line}\t{file}"
+            files[id] = file.move()
+        }
+    }
     ^line_rows: [[X64LineRow]]{}
     loop _ in 0..<labels.len() { line_rows.push([X64LineRow]{}) }
     loop (index, sid) in symbol_ids {
