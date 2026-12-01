@@ -1130,7 +1130,7 @@ ir_list_try_empty: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, with_
 }
 
 // `xs.remove(value)` (the first equal element, None when there is none) and
-// `xs.remove(at, .Slot)` (a position in 0..<len, else the List bounds stop),
+// `xs.remove(at, .Slot)` (a position in 0..<len, None past either end),
 // the element moves into an Option box and every later element moves down
 // one slot. A run-time `RemoveBy` selector (`by`, the tag word: Val 0, Slot
 // 1) picks between the two searches.
@@ -1184,14 +1184,18 @@ ir_list_remove: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, list: In
     result
 }
 
-// `found` = the checked position `operand` (the List bounds stop past the end).
+// `found` = the position `operand` when it lies in 0..<length, unchanged
+// otherwise: an absent position is None, as an absent value is (the Mutate
+// law, Docs/Spec/Reference/core-library.md).
 ir_list_remove_slot: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, operand: Int, length: Int, found: Int, span: Span) {
     index: ir_native_index(^m, p, ^b, operand, span)
     if ir_failed(b) {
         return
     }
-    ir_list_bounds(^m, p, ^b, index, length, false, span)
+    inside: ir_index_order(^m, ^b, IROp.Lt, index, length)
+    ir_open_if(^b.f, inside, b.line)
     _: ir_emit(^b.f, IROp.Copy, found, index, -1, -1, b.line)
+    ir_end(^b.f, b.line)
 }
 
 // `found` = the first position whose element equals `operand`, unchanged when
