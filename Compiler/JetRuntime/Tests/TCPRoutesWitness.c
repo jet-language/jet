@@ -80,7 +80,6 @@ extern int64_t jet_net_tcp_shutdown(Stream *, int64_t, Error **);
 extern int64_t jet_net_tcp_close(Stream *, Error **);
 extern int64_t jet_net_sendfile(Stream *, Text *, int64_t *, Error **);
 static Text *text(const char *s) { return jet_rt_string_from_static(s, (int64_t)strlen(s)); }
-static void text_is(Text *t, const char *s) { assert(t && t->length == (int64_t)strlen(s) && !memcmp(t->data, s, (size_t)t->length)); }
 /* Checks the String value a route wrote and drops it (jet_rt_string_drop takes a value too). */
 static void value_is(JetString *v, const char *s) {
     assert(jet_string_len(v) == (int64_t)strlen(s) && !memcmp(jet_string_data(v), s, strlen(s)));

@@ -64,7 +64,7 @@ static void observe_free(void *ptr,int64_t size,int64_t align) {
 // Texts are shared by owner count, so a carrier and its clone can name the
 // same text block; each block is watched once and must be freed exactly once.
 static void watch(void *p,int64_t n,int64_t a){for(size_t i=0;i<count;i++)if(watched[i].ptr==p){assert(watched[i].size==n && watched[i].align==a);return;}assert(count<128);watched[count].ptr=p;watched[count].size=n;watched[count].align=a;watched[count++].frees=0;}
-static void watch_handle(Text *t){watch((char *)(t)-8,104,8);if((const char *)t->data!=(const char *)t+32)watch(t->data,t->cap,1);}
+static void watch_handle(Text *t){jet_text_watch_blocks(t,watch);}
 static void watch_value(const JetString *v){jet_string_watch_blocks(v,watch);}
 static void watch_authority(Authority *a){watch(a,sizeof(Authority),8);watch_value(&a->scope);watch_value(&a->revision);}
 static void watch_source_shell(Source *s){watch(s,sizeof(Source),8);watch(s->parameters,24,8);if(s->parameters->cap)watch(s->parameters->data,s->parameters->cap*8,8);}

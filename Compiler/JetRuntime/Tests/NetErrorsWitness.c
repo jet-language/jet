@@ -83,7 +83,7 @@ static void watch(void *p,int64_t bytes,int64_t align) {
 }
 static int64_t owners(Text *t) { return *(int64_t *)((char *)t-8) & 0x3fffffffffffffff; }
 static Text *owner_of(const JetString *v) { assert(jet_string_is_owned(v)); return (Text *)(uintptr_t)jet_string_owner(v); }
-static void watch_text(Text *t) { watch((char *)(t)-8,104,8); if((const char *)t->data!=(const char *)t+32) watch(t->data,t->capacity,1); }
+static void watch_text(Text *t) { jet_text_watch_blocks(t,watch); }
 static void watch_detail(Detail *d) {
     watch(d,sizeof(Detail),8);
     jet_string_watch_blocks(&d->operation,watch); jet_string_watch_blocks(&d->address,watch); jet_string_watch_blocks(&d->name,watch); jet_string_watch_blocks(&d->message,watch);

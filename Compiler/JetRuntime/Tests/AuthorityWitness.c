@@ -67,8 +67,7 @@ static void authority_watch(Authority *value) {
     if(value->cap) watch(value->data,value->cap*8,8);
     for(int64_t i=0;i<value->len;++i) {
         Text *text=value->data[i];
-        watch((char *)(text)-8,104,8);
-        if((const char *)text->data!=(const char *)text+32) watch(text->data,text->cap,1);
+        jet_text_watch_blocks(text,watch);
         if(i) assert(compare(value->data[i-1],text)<0);
     }
 }
@@ -153,7 +152,7 @@ int main(int argc,char **argv) {
     narrow(clone,"FS");
     narrow(clone,"FS.Read");
     narrow(clone,"FS(\"repo\")");
-    narrow(clone,"FS/repo");
+    narrow(clone,"FS.Read(\"repo/src\")");
     narrow(clone,"Net.Read");
     narrow(clone,"Net.Read(\"api\")");
     narrow(clone,"");

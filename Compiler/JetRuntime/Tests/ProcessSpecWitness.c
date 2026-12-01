@@ -73,8 +73,8 @@ static void watch(void *p,int64_t bytes,int64_t align) {
     for(size_t i=0;i<count;++i) if(watched[i].p==p) { assert(!watched[i].frees && bytes==watched[i].bytes && align==watched[i].align); return; }
     watched[count].p=p; watched[count].bytes=bytes; watched[count].align=align; watched[count++].frees=0;
 }
-static void watch_text(Text *t) { if(t) { watch((char *)(t)-8,104,8); if((const char *)t->data!=(const char *)t+32) watch(t->data,t->capacity,1); } }
-// Heap text is [count][data,len,cap,cache]; the owner count is the word before.
+static void watch_text(Text *t) { if(t) jet_text_watch_blocks(t,watch); }
+// Heap text is [count][data,len,cap,cache,hi,lo][buffer]; the owner count is the word before.
 static int64_t owners(Text *t) { return *(int64_t *)((char *)t-8)&INT64_C(0x3fffffffffffffff); }
 // An owned copy of t whose first byte differs: clones share t's bytes, so a
 // differing field is a different text, never a write through a shared one.
@@ -89,7 +89,7 @@ static void watch_list(List *list,bool pairs) {
     for(int64_t i=0;i<list->len*(pairs?2:1);++i) watch_text(list->data[i]);
 }
 static void watch_spec(Spec *s) {
-    watch(s,184,8); watch_list(s->cmd,false); watch_text(s->cwd);
+    watch(s,sizeof(Spec),8); watch_list(s->cmd,false); watch_text(s->cwd);
     watch_list(s->env_set,true); watch_list(s->env_remove,false);
     if(s->in) watch(s->in,8,8);
     int64_t *limits[]={s->timeout,s->output,s->cpu,s->memory,s->files};
@@ -206,7 +206,7 @@ static void affinity(void) {
     int64_t above=jet_int_add(hi,1), below=jet_int_sub(lo,1);
     int64_t cpus[]={3,0,-2,above,below};
     Spec *b=jet_process_spec_cpu_affinity(own(a),cpus,5); defaults(a);
-    Words *w=b->cpu_affinity; assert(w && w->len==5 && w->data[0]==3 && w->data[1]==0 && w->data[2]==-2 && w->data[3]==INT64_MAX && w->data[4]==-INT64_MAX);
+    Words *w=b->cpu_affinity; assert(w && w->len==5 && w->data[0]==3 && w->data[1]==0 && w->data[2]==-2 && w->data[3]==INT64_MAX && w->data[4]==INT64_MIN);
     assert(!jet_rt_handle_eq_process_spec(a,b));
     Spec *c=jet_rt_handle_clone_process_spec(b); assert(c->cpu_affinity!=b->cpu_affinity && c->cpu_affinity->data!=w->data && jet_rt_handle_eq_process_spec(b,c));
     ++c->cpu_affinity->data[4]; assert(!jet_rt_handle_eq_process_spec(b,c)); --c->cpu_affinity->data[4];

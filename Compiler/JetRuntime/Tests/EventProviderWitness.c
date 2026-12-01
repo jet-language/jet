@@ -39,11 +39,12 @@ extern void *jet_rt_handle_clone_jet_event_trace(void *);
 extern void jet_rt_handle_drop_jet_event_trace(void *);
 
 // Every live allocation, so each scenario proves it returns to its baseline.
-static struct { void *pointer; int64_t size; } live[4096];
+static struct { void *pointer; int64_t size, alignment; } live[4096];
 static size_t live_count, allocated;
 static void observe_alloc(void *pointer, int64_t size, int64_t alignment) {
     assert(live_count < sizeof live / sizeof live[0]);
     live[live_count].pointer = pointer;
+    live[live_count].alignment = alignment;
     live[live_count++].size = size;
     ++allocated;
 }
@@ -52,7 +53,7 @@ static void observe_free(void *pointer, int64_t size, int64_t alignment) {
         size_t at = 0;
         while (at < live_count && live[at].pointer != pointer) ++at;
         if (at < live_count) {
-            assert(live[at].size == size);
+            assert(live[at].size == size && live[at].alignment == alignment);
             live[at] = live[--live_count];
             // Poison tracked blocks so a read after free fails loudly.
             memset(pointer, 0xA5, (size_t)size);

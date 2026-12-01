@@ -21,6 +21,13 @@ _Static_assert(sizeof(JetString) == 24, "a String value is 24 bytes");
 #define JET_STRING_OWNER_BITS UINT64_C(0x0000FFFFFFFFFFFF)
 #define JET_STRING_COMPACT UINT64_C(0x0001000000000000)
 
+/* A heap text's header block (Text.jet RT_TEXT_BLOCK) is [count][data, len,
+ * cap][cache][hi][lo][buffer]: a text that fits the inline buffer has data =
+ * handle + JET_TEXT_INLINE_AT; a longer one owns a separate buffer whose
+ * first byte (base) that word holds, cap + (data - base) bytes in all. */
+#define JET_TEXT_BLOCK 104
+#define JET_TEXT_INLINE_AT 48
+
 static inline int jet_string_is_inline(const JetString *value) {
     uint64_t top = value->w2 >> 56;
     return top >= 0xC0 && top <= 0xD7;
@@ -71,9 +78,19 @@ static inline JetString jet_string_of_handle(const void *handle) {
     return jet_string_borrow((const void *)(uintptr_t)words[0], (int64_t)words[1], handle);
 }
 
+/* Passes each heap block text handle `handle` owns to `watch(pointer, size,
+ * align)`, as the checked heap reports the free of it: its header block, and
+ * its separate buffer when it has one. */
+static inline void jet_text_watch_blocks(const void *handle, void (*watch)(void *, int64_t, int64_t)) {
+    const uint64_t *words = (const uint64_t *)handle;
+    uint64_t at = (uint64_t)(uintptr_t)handle;
+    watch((char *)(uintptr_t)at - 8, JET_TEXT_BLOCK, 8);
+    if (words[0] != at + JET_TEXT_INLINE_AT) watch((void *)(uintptr_t)words[6], (int64_t)(words[2] + (words[0] - words[6])), 1);
+}
+
 /* Passes each heap block owned value `value` holds to `watch(pointer, size,
  * align)`, as the checked heap reports the free of it: a compact owner's
- * 40-byte payload, or a heap text's header block and its separate buffer.
+ * 40-byte payload, or a heap text's blocks (jet_text_watch_blocks).
  * An inline, static or view value holds none. */
 static inline void jet_string_watch_blocks(const JetString *value, void (*watch)(void *, int64_t, int64_t)) {
     if (!jet_string_is_owned(value)) return;
@@ -82,9 +99,7 @@ static inline void jet_string_watch_blocks(const JetString *value, void (*watch)
         watch((void *)(uintptr_t)owner, 40, 8);
         return;
     }
-    const uint64_t *handle = (const uint64_t *)(uintptr_t)owner;
-    watch((char *)(uintptr_t)owner - 8, 104, 8);
-    if (handle[0] != owner + 32) watch((void *)(uintptr_t)handle[0], (int64_t)handle[2], 1);
+    jet_text_watch_blocks((const void *)(uintptr_t)owner, watch);
 }
 
 /* Declares the runtime export `name##_into(JetString *, param)`, which writes

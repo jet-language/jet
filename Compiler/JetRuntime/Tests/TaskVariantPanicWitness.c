@@ -173,11 +173,11 @@ static const char *expected_reason(int64_t mode) {
         return range_reason;
     }
     if (mode == 2 || (mode >= 33 && mode <= 36)) return numeric_reason;
-    if (mode == 3) return "the list has 1 item, so position 1 doesn't exist";
-    if (mode == 4) return "the list has 9223372036854775807 items, so position -9223372036854775808 doesn't exist";
+    if (mode == 3) return "the list has 1 item, so position 1 doesn't exist; positions stop one below the count, and xs.last() reads the last item";
+    if (mode == 4) return "the list has 9223372036854775807 items, so position -9223372036854775808 doesn't exist; positions count up from 0, and xs.get(i) gives None outside the list";
     if (mode >= 5 && mode <= 17) return range_reason;
     if ((mode >= 18 && mode <= 25) || mode == 30 || mode == 31) return overflow_reason;
-    if (mode == 26 || mode == 27) return "the list has 0 items, so position 0 doesn't exist";
+    if (mode == 26 || mode == 27) return "the list has 0 items, so position 0 doesn't exist; positions stop one below the count, and xs.last() reads the last item";
     if (mode == 29) return divide_reason;
     if (mode == 32) return "the list has -9223372036854775808 items, so position 9223372036854775807 doesn't exist";
     return reason;

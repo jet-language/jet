@@ -47,7 +47,7 @@ static JetString (*const getters[])(const Error *) = {
 };
 static void *watched[3];
 static int64_t sizes[3];
-static unsigned frees[3];
+static unsigned frees[3], slots;
 // The checked heap reports every free it accepts here, the runtime's own
 // included (jet_rt_alloc_check_observe), before it reclaims the block.
 static void observe_free(void *pointer, int64_t bytes, int64_t align) {
@@ -59,15 +59,17 @@ static void observe_free(void *pointer, int64_t bytes, int64_t align) {
     }
 }
 static int64_t owners(const Text *t) { return *(const int64_t *)((const char *)t - 8) & 0x3fffffffffffffff; }
-// The payload text is shared by refcount: only the last owner frees its block.
+static void watch(void *pointer, int64_t bytes, int64_t align) {
+    assert(slots < 3 && align == (slots == 2 ? 1 : 8));
+    watched[slots] = pointer; sizes[slots++] = bytes;
+}
+// The payload text is shared by refcount: only the last owner frees its blocks.
 static void drop(Error *value, bool last) {
-    watched[0] = value; sizes[0] = 16;
-    watched[1] = (char *)value->payload - 8; sizes[1] = 40;
-    watched[2] = value->payload->capacity ? (void *)value->payload->data : NULL; sizes[2] = value->payload->capacity;
+    slots = 0; watch(value, 16, 8); jet_text_watch_blocks(value->payload, watch);
     memset(frees, 0, sizeof(frees));
     jet_rt_handle_drop_jet_service_error(value);
     assert(frees[0] == 1 && frees[1] == (unsigned)last);
-    if (sizes[2]) assert(frees[2] == (unsigned)last);
+    if (slots == 3) assert(frees[2] == (unsigned)last);
     memset(watched, 0, sizeof(watched));
 }
 static void text(const Text *value, const char *bytes, size_t length) {
