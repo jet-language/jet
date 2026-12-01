@@ -1374,14 +1374,16 @@ compile_pass: fn(name: String, snap: String, out: String, memory: String, second
     PassRun{name: name.copy(), rc: if code == 0 && rows == 0 { 0 } else { 1 }, seconds: time.elapsed(watch).ns /% 1000000000, peak: 0, note: "cap {memory}", lines: lines}
 }
 
-// `jet build Compiler` of the snapshot, then the kept sources it regenerates
+// `jet build Compiler -- --rebuild-core` of the snapshot (the seed was built
+// from other sources, so its Core is not this snapshot's), then the kept
+// sources it regenerates
 // (`kept: true`), which must be committed as it wrote them, and the runtime
 // generators' tables, which must be current.
 build_pass: fn(passes: Passes, worktree: String, head: String, snap: String, out: String, seed_jet: String, identity: String, package_dirs: [String], named: [String]) -[Exec, FS, Time, Time.Wait]> PassRun {
     if !passes.build {
         return PassRun{name: "", rc: 0, seconds: 0, peak: 0, note: "", lines: [String]{}}
     }
-    ^run: compile_pass("build", snap, out, BUILD_MEMORY, 1800, [String]{seed_jet, "{snap}/Tools/Agent/JetEnv.jet", seed_jet, "build", "-O1", "--threads", "12", "Compiler"}, identity, package_dirs, 21)
+    ^run: compile_pass("build", snap, out, BUILD_MEMORY, 1800, [String]{seed_jet, "{snap}/Tools/Agent/JetEnv.jet", seed_jet, "build", "-O1", "--threads", "12", "Compiler", "--", "--rebuild-core"}, identity, package_dirs, 21)
     if run.rc != 0 { return run }
     stale: stale_kept(worktree, head, snap, named)
     if stale.len() > 0 {
@@ -3370,7 +3372,8 @@ s2_cache_ready: fn(cache: String, source_identity: String) -[FS]> Bool {
 }
 
 // Build an s2 compiler from `s1_dir` over `tree`, or reuse the cached s2 for
-// `source_identity`.
+// `source_identity`. s2 builds its own Core library (`--rebuild-core`): it
+// proves that s1 builds the whole compiler, Core with it.
 ensure_s2: fn(tree: String, s1_dir: String, identity: String, source_identity: String, work: String, log: String) -[Exec, Env, FS, IO, Time.Wait]> S2Build {
     cache: s2_cache_dir(scratch_root(), source_identity)
     if s2_cache_ready(cache, source_identity) {
@@ -3387,7 +3390,7 @@ ensure_s2: fn(tree: String, s1_dir: String, identity: String, source_identity: S
     files.remove_all("{s2_snap}/Compiler/JetCLI/.jet/build") !! ()
     ^env: compile_env(identity, s2_snap)
     env.push(Setting{name: "JET", value: s1_jet.copy()})
-    argv: [String]{s1_jet, "{s2_snap}/Tools/Agent/JetEnv.jet", s1_jet, "build", "-O1", "--keep-going", "--threads", "12", "Compiler"}
+    argv: [String]{s1_jet, "{s2_snap}/Tools/Agent/JetEnv.jet", s1_jet, "build", "-O1", "--keep-going", "--threads", "12", "Compiler", "--", "--rebuild-core"}
     build_log: "{work}/s2-build"
     code: run_heavy(s2_snap, 1800, BUILD_MEMORY, CENSUS_CPUS, argv, env, build_log)
     built_dir: "{s2_snap}/Compiler/JetCLI/.jet/build"

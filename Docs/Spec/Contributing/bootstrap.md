@@ -49,7 +49,7 @@ openssl pkeyutl -verify -pubin -inkey ../jet/Tools/Release/jet-release.pub.pem -
 jq -r '.artifacts.release[] | "\(.sha256)  \(.path)"' CANDIDATE.json | sha256sum -c --ignore-missing
 mkdir ../seed && tar -xzf "jet-$TAG-linux-x64.tar.gz" -C ../seed && (cd ../seed && sha256sum -c --quiet SHA256SUMS)
 cd ../jet && SEED=$(realpath ../seed)
-"$SEED/jet" build Compiler                     # writes Compiler/JetCLI/.jet/build/{jet,jet-runtime,IDENTITY}
+"$SEED/jet" build Compiler -- --rebuild-core   # writes Compiler/JetCLI/.jet/build/{jet,jet-runtime,IDENTITY}
 export PATH=$PWD/Compiler/JetCLI/.jet/build:$PATH
 jet test Compiler --profile ui Tests/UI/list_expected_type_mismatch.jet
 jet run Examples/Basics/Hello.jet
@@ -78,11 +78,21 @@ variables](../Reference/environment.md)). `jet build Compiler` builds
 `jet-bare`, with it the runtime pack it lowers (`jet-runtime/`), and then
 `jet`: `jet-bare` with the runtime, the Core library and its identity built
 in, and that identity in `IDENTITY` beside it. The pack holds no C, and the
-build compiles no C. The testkit
-keeps its scratch in `$JET_SCRATCH_ROOT/testkit`, else `~/.cache/jet/testkit`.
+build compiles no C. The testkit keeps its scratch in
+`$JET_SCRATCH_ROOT/testkit`, else `~/.cache/jet/testkit`.
 
 A seed released before these defaults finds neither; run its build with
 `JET_TOOLCHAIN_ROOT=$PWD JET_COMPILER_IDENTITY=$(cat "$SEED/IDENTITY")`.
+
+The Core library is built once per source tree: `core.identity`, one of the
+parts `jet` carries, is the source key of the tree its Core was built from
+(the key over `Compiler/`, `Core/` and `Jetpack/` that `b.source_key()`
+gives a build script). `jet build Compiler` carries the Core library of the
+`jet` running it and builds only the runtime beside it. When that `jet` was
+built from other sources, the build stops with E2127
+(`Jet.PrebuiltCoreMismatch`); `jet build Compiler -- --rebuild-core` builds
+the Core library from the tree, as the first build from a seed and every
+build after an edit under those folders must.
 
 `Land.jet land --scratch-copy DIR` clones the checkout into `DIR`, which must
 not exist yet, with the checkout's git identity. It applies the patch, runs
@@ -104,13 +114,15 @@ the seed directory and `WORK` a
 scratch directory outside the checkout.
 
 ```sh
-"$SEED/jet" build -O1 Compiler     # s1: Compiler/JetCLI/.jet/build/{jet,jet-runtime,IDENTITY}
+"$SEED/jet" build -O1 Compiler -- --rebuild-core     # s1: Compiler/JetCLI/.jet/build/{jet,jet-runtime,IDENTITY}
 mkdir -p "$WORK" && cp -r Compiler/JetCLI/.jet/build "$WORK/s1"
-"$WORK/s1/jet" build -O1 Compiler  # s2, built by s1 with s1's own runtime pack
+"$WORK/s1/jet" build -O1 Compiler -- --rebuild-core  # s2, built by s1 with s1's own runtime pack
 ```
 
 The build writes `IDENTITY` (`jet@a0.0.N#<digest>`) beside the
-compiler it makes, so each stage runs under its own identity. Copy `s2` out
+compiler it makes, so each stage runs under its own identity. Every stage
+builds its own Core library (`--rebuild-core`); a stage that carried its
+builder's would prove nothing of the Core its own compiler builds. Copy `s2` out
 the same way and build `s3` with it. The build is trusted when `s2` and `s3`
 are byte-identical, and the runtime pack `s2` builds is byte-identical to the
 one `s1` built for it. Every release proves that fixed point. The

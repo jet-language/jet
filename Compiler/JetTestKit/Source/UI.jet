@@ -1,6 +1,6 @@
 use {
     files: core.files
-    jet_environment_names.[ENV_JET_COMPILER_EXTENSION, ENV_JET_FFI_CACHE_DIR, ENV_JET_ORG_UNSAFE_POLICY, ENV_JET_SCHEMA_CACHE_DIR, ENV_JET_TOOLCHAIN_ROOT]
+    jet_environment_names.[ENV_JET_COMPILER_EXTENSION, ENV_JET_FFI_CACHE_DIR, ENV_JET_FRONT_CORE_CARRIED, ENV_JET_FRONT_CORE_OBJECT_OUTPUT, ENV_JET_FRONT_CORE_SOURCE, ENV_JET_FRONT_LIBRARY_OBJECT_OUTPUT, ENV_JET_ORG_UNSAFE_POLICY, ENV_JET_SCHEMA_CACHE_DIR, ENV_JET_TOOLCHAIN_ROOT]
 }
 
 // Ordered exactly like uiInvocation: the first invocation row wins. Hook-only
@@ -32,6 +32,12 @@ kit_ui_directives: fn() -> [KitUIDirective] {
         // `jet inspect impact` of the file for the dotted path the directive
         // spells: one no single module of the program starts is refused (E2122).
         {name: "inspect_impact", argv: ["inspect", "impact", "$file", "$arg"], parent: false, exit: "nonzero", streams: "both", capability: ""},
+        // `@carried_core KEY`: the toolchain build's runtime step (`jet doc`
+        // under Toolchain/RuntimePack.jet's variables), carrying the Core
+        // library of the jet under test and holding it to the source key
+        // KEY (kit_ui_outcomes); a key that jet's Core wasn't built from is
+        // refused (E2127).
+        {name: "carried_core", argv: ["doc", "$file"], parent: false, exit: "nonzero", streams: "both", capability: ""},
         {name: "retired_gate_flag", argv: ["run", "$file", "--allow-impure"], parent: false, exit: "nonzero", streams: "both", capability: ""},
         // `jet build` of the file under the build option the directive
         // spells (`@build_option --bounds off`): a check removal its package
@@ -568,6 +574,13 @@ kit_ui_outcomes: fn(entry: KitEntry, ctx: KitCtx) -> [KitOutcome] {
     }
     if call.org_policy != "" {
         overlay.push(KitEnvVar{name: ENV_JET_ORG_UNSAFE_POLICY, value: Val(files.join(work, call.org_policy))})
+    }
+    if kit_ui_arg(text, "carried_core") == .Val(key) {
+        carried: files.join(ctx.scratch, "carried-core")
+        overlay.push(KitEnvVar{name: ENV_JET_FRONT_LIBRARY_OBJECT_OUTPUT, value: Val(files.join(carried, "jet_runtime_jet"))})
+        overlay.push(KitEnvVar{name: ENV_JET_FRONT_CORE_OBJECT_OUTPUT, value: Val(files.join(carried, "jet_core"))})
+        overlay.push(KitEnvVar{name: ENV_JET_FRONT_CORE_CARRIED, value: Val(ctx.env.jet)})
+        overlay.push(KitEnvVar{name: ENV_JET_FRONT_CORE_SOURCE, value: Val(key)})
     }
     published: "{kit_steps_byte_slice(original, 0, original.count_bytes() - 4)}.published.snapshot"
     if kit_exec_optional(published) == .Val(snapshot) {

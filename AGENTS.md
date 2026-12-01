@@ -208,8 +208,10 @@ A violation stops the affected work until fixed at the root.
   sema rule, guard, or gate, sweep every Jet source in the repo and fix all hits
   in the same batch.
 - **Verification scoped to the claim:** Run commands with `jet` (`JET` =
-  admitted native compiler). Use `jet build --profile dev Compiler` for fast dev
-  rebuilds. Choose the proof that actually establishes the criterion: a code
+  admitted native compiler). Use `jet build --profile dev Compiler -- --rebuild-core`
+  for fast dev rebuilds of edited sources (plain `jet build --profile dev
+  Compiler` carries the running jet's Core and stops with E2127 when that jet
+  was built from other sources). Choose the proof that actually establishes the criterion: a code
   review for structural/cutover claims (copies deleted, one source, rule matches
   approved text); a targeted test/case for behavior; per-tier runs for tier
   claims ("every tier" includes web and comptime where applicable, or states

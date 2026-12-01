@@ -43,6 +43,14 @@
 // spans (JetDriver CoreInterface.jet), and core.bodies, the Prelude's
 // function checks as the Core library's check left them (JetSema
 // CoreBodies.jet), which jet carries as parts too.
+//
+// The Core library is built once per source tree. core.identity names the
+// tree it was built from (b.source_key()), and jet carries it as a part. A
+// build carries the Core library of the jet running it: the runtime step
+// writes that jet's Core parts as its own and builds only the runtime, and
+// stops with E2127 when that jet's Core was built from other sources.
+// `jet build Compiler -- --rebuild-core` builds Core from the tree instead,
+// as the first build from a seed or after a Core or compiler change must.
 RUNTIME_DIR: "JetCLI/.jet/build/jet-runtime"
 
 RUNTIME_FILES: [String]{
@@ -65,6 +73,7 @@ RUNTIME_FILES: [String]{
     "jet_runtime.wasm.tsv",
     "provenance.json",
     "native.key",
+    "core.identity",
 }
 
 // The runtime's folder, then the IR builder, optimizer and selector, the
@@ -87,6 +96,7 @@ PRELUDE_COPIES: [String]{
 KEYWORD_SOURCES: [String]{"JetLexer/Data/Lexer/Keywords.jet", "JetLexer/Source/Lexer/Tokens.jet"}
 
 build: fn(b: Build) -[Exec, FS]> Err! {
+    rebuild_core: b.args().contains("--rebuild-core")
     #Impure("run the source generators, the runtime pack step and the Core embed step") {
         prelude: b.run("prelude-sources", b.jet(), ["Exec", "FS"])!
         prelude.arg("run")
@@ -142,10 +152,12 @@ build: fn(b: Build) -[Exec, FS]> Err! {
         // `policy.memory` is the kernel of the backend sources the unit holds.
         runtime.reads("JetBackend/package.jet")
         runtime.arg("--out={RUNTIME_DIR}")
+        runtime.arg("--source-key={b.source_key()}")
+        if !rebuild_core { runtime.file(b.jet(), flag: "--core-from=") }
         loop file in RUNTIME_FILES { runtime.writes("{RUNTIME_DIR}/{file}") }
         runtime.output("{RUNTIME_DIR}/IDENTITY", flag: "--identity=")
-        // Lowering the runtime, checking every Core body and building the
-        // Core library.
+        // Lowering the runtime, and with --rebuild-core checking every Core
+        // body and building the Core library.
         runtime.timeout(30min)
         embed: b.run("core-embed", b.host(bare), ["Exec", "FS"])!
         embed.arg("self")

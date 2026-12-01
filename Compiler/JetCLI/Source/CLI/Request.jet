@@ -8,7 +8,9 @@ use {
     jet_environment_names.[
         ENV_JET_BUILD_THREADS,
         ENV_JET_COMPILER_IDENTITY,
+        ENV_JET_FRONT_CORE_CARRIED,
         ENV_JET_FRONT_CORE_OBJECT_OUTPUT,
+        ENV_JET_FRONT_CORE_SOURCE,
         ENV_JET_FRONT_LIBRARY_LIFECYCLE,
         ENV_JET_FRONT_LIBRARY_OBJECT_OUTPUT,
         ENV_JET_FRONT_RUNTIME_IMAGE_OUTPUT,
@@ -27,6 +29,8 @@ use {
     cli_term: core.term
     jet_foundation.[
         AppAuthorizedDirectory,
+        Diagnostic,
+        diagnostic_from_registry,
         BuildOptions,
         BuildSettingOverride,
         AppAuthorizedDirectoryEntry,
@@ -244,12 +248,24 @@ jet_cli_keep_going_append: fn(rows: [String]) -> String {
 // (compiler_threads_join): while both compile each phase admits its share
 // of the cap, the Core check waiting for its image holds none, and Core
 // takes the whole cap once the runtime's object is made.
+//
+// JET_FRONT_CORE_CARRIED as well: the Core library is the one the jet at
+// that path carries, not built again (jet_cli_runtime_core_carried).
 jet_cli_runtime_library: fn(request: ^^JetDriverCompileRequest, prefix: String, lifecycle: String?, compiler_threads: CompilerThreads, trace_sink: JetCLITraceSink?) -> JetDriverCompileResult Err! {
     ^selected: request.move()
     selected.release_state_aside = true
     selected.runtime_library = true
+    ^core_object: [U8]?{None}
     if cli_sys.get(ENV_JET_FRONT_CORE_OBJECT_OUTPUT) == .Val(core_prefix) {
-        return jet_cli_runtime_with_core(selected, prefix, lifecycle, core_prefix, compiler_threads, trace_sink)!
+        if cli_sys.get(ENV_JET_FRONT_CORE_CARRIED) == .Val(carrier) {
+            carried: jet_cli_runtime_core_carried(core_prefix, carrier, trace_sink)
+            if carried.move() == {
+                .Stopped(result) -> return result
+                .Carried(object) -> { core_object = Val(object) }
+            }
+        } else {
+            return jet_cli_runtime_with_core(selected, prefix, lifecycle, core_prefix, compiler_threads, trace_sink)!
+        }
     }
     alone: jet_cli_runtime_ir(jet_cli_lowering_inputs(selected, trace_sink)!, prefix, lifecycle, compiler_threads, trace_sink)!
     if alone.move() == {
@@ -258,9 +274,78 @@ jet_cli_runtime_library: fn(request: ^^JetDriverCompileRequest, prefix: String, 
             object: jet_cli_runtime_object(library, interface_text, threads, prefix, trace_sink)
             if object.problem != "" { return jet_driver_compile_escaped_failure(object.problem) }
             pack: jet_cli_runtime_pack_linked(prefix, object.bytes.move(), trace_sink)
-            jet_cli_runtime_packed(result, prefix, pack.move(), [U8]?{None}, compiler_threads, trace_sink)
+            jet_cli_runtime_packed(result, prefix, pack.move(), core_object.move(), compiler_threads, trace_sink)
         }
     }
+}
+
+// The Core library a toolchain build carries (jet_cli_runtime_core_carried):
+// its object, its other parts written at the Core prefix; else the result
+// that stops the build.
+JetCLICoreCarried: enum {
+    Stopped(result: JetDriverCompileResult),
+    Carried(object: [U8]),
+}
+
+// A toolchain build of unchanged sources carries the Core library of the jet
+// `carrier` that runs it (Compiler/build.jet) instead of building it again.
+// That jet's `core.identity` part names the source key of the tree its Core
+// was built from (Host.jet JET_CLI_CORE_IDENTITY_FILE), and the build gives
+// the key of the tree it compiles (JET_FRONT_CORE_SOURCE). When they are the
+// same, each Core part the carrier holds (the `core.` parts of
+// JET_CLI_RUNTIME_PART_FILES but the identity) lands at `core_prefix` as the
+// Core build writes it (`core.exports` as `{core_prefix}.exports`,
+// CoreLibrary.jet), the object with no Core build skipped
+// (`{core_prefix}.skipped` empty), and the object is the one the runtime
+// image links. Else nothing is written and the build stops with E2127,
+// whose fix is the build that builds Core again
+// (`jet build Compiler -- --rebuild-core`).
+jet_cli_runtime_core_carried: fn(core_prefix: String, carrier: String, trace_sink: JetCLITraceSink?) -> JetCLICoreCarried {
+    source: cli_sys.get(ENV_JET_FRONT_CORE_SOURCE) ?? ""
+    if source == "" {
+        return JetCLICoreCarried.Stopped{result: jet_driver_compile_escaped_failure("`{ENV_JET_FRONT_CORE_CARRIED}` names a carried Core library and `{ENV_JET_FRONT_CORE_SOURCE}` names no source key to hold it to")}
+    }
+    identity: jet_cli_carried_part(carrier, JET_CLI_CORE_IDENTITY_FILE)
+    built_from: if identity == .Val(bytes) { foundation_byte_text(bytes, 0, bytes.len()) } else { "" }
+    if built_from.trim() != source {
+        problem: if identity == None {
+            "the jet running this build carries no Core library built from known sources"
+        } else {
+            "the jet running this build carries a Core library built from other sources than this tree"
+        }
+        ^result: jet_driver_compile_escaped_failure("")
+        result.internal_problem = None
+        result.diagnostics = [Diagnostic]{diagnostic_from_registry("E2127", None, problem, JET_CLI_CORE_CARRIED_WHY, JET_CLI_CORE_CARRIED_FIX)}
+        return JetCLICoreCarried.Stopped{result: result}
+    }
+    if trace_sink == .Val(sink) { sink.begin("runtime.core.carried", "", -1, -1) }
+    ^written: 0
+    loop name in JET_CLI_RUNTIME_PART_FILES {
+        if !name.starts_with("core.") || name == JET_CLI_CORE_IDENTITY_FILE { skip }
+        bytes: jet_cli_carried_part(carrier, name) ?? return JetCLICoreCarried.Stopped{result: jet_driver_compile_escaped_failure("the jet `{carrier}` names this tree's Core library and carries no `{JET_CLI_RUNTIME_PART_PREFIX}{name}` part of it")}
+        cli_files.write_bytes("{core_prefix}{textparse.strip_prefix(name, "core")}", bytes) !! return JetCLICoreCarried.Stopped{result: jet_driver_compile_escaped_failure("cannot write the carried Core part `{name}`: {err}")}
+        written += bytes.len()
+    }
+    cli_files.write("{core_prefix}.skipped", "") !! return JetCLICoreCarried.Stopped{result: jet_driver_compile_escaped_failure("cannot write the carried Core's skipped list: {err}")}
+    object: jet_cli_carried_part(carrier, JET_CLI_CORE_OBJECT_FILE) ?? return JetCLICoreCarried.Stopped{result: jet_driver_compile_escaped_failure("the jet `{carrier}` names this tree's Core library and carries no `{JET_CLI_RUNTIME_PART_PREFIX}{JET_CLI_CORE_OBJECT_FILE}` part of it")}
+    cli_files.write_bytes("{core_prefix}.o", object) !! return JetCLICoreCarried.Stopped{result: jet_driver_compile_escaped_failure("cannot write the carried Core object: {err}")}
+    if trace_sink == .Val(sink) { sink.end("runtime.core.carried", written + object.len()) }
+    JetCLICoreCarried.Carried{object: object}
+}
+
+// Why and how to fix a carried Core of other sources: the Prelude registry's
+// text for E2127 (Jet.PrebuiltCoreMismatch).
+JET_CLI_CORE_CARRIED_WHY: "A toolchain build carries the Core library of the jet running it instead of building Core again, and that Core is only good for the exact sources that jet was built from. Jet builds Core again only when asked."
+
+JET_CLI_CORE_CARRIED_FIX: "Build the Core library from the tree's sources: `jet build Compiler -- --rebuild-core`."
+
+// The bytes of the part `name` (JET_CLI_RUNTIME_PART_PREFIX then `name`) the
+// executable `path` carries; None when it carries none.
+jet_cli_carried_part: fn(path: String, name: String) -[FS.Read]> [U8]? {
+    found: jet_cli_file_part_range(path, "{JET_CLI_RUNTIME_PART_PREFIX}{name}") ?? return None
+    bytes: cli_files.read_at(path, found.at, found.size) !! return None
+    if bytes.len() != found.size { return None }
+    Val(bytes)
 }
 
 // The runtime library with the Core library beside it, whose object lands

@@ -3,7 +3,7 @@
 // `runtime` step, and the runtime's one-namespace unit.
 //
 //   jet Toolchain/RuntimePack.jet pack --jet=JET --tree=DIR... --out=DIR
-//       --identity=FILE
+//       --identity=FILE --source-key=KEY [--core-from=CARRIER]
 //   jet Toolchain/RuntimePack.jet [--root DIR] unit OUT [--test NAME]...
 //   jet Toolchain/RuntimePack.jet [--root DIR] unit OUT --check
 //
@@ -47,6 +47,13 @@
 // the runtime. The release gate holds provenance.json's compilerSha256 to
 // that part (Tools/Release Gate.jet).
 //
+// KEY is the source key of the tree the build compiles (Core/Build
+// Build.jet `source_key`), which OUT/core.identity records as the tree the
+// Core library was built from. With `--core-from`, the Core library is not
+// built: JET writes the Core parts the jet CARRIER carries (JetCLI
+// Request.jet jet_cli_runtime_core_carried) and lowers only the runtime, and
+// stops with E2127 when CARRIER's core.identity names another tree.
+//
 // `unit` writes the runtime's one-namespace unit, OUT/unit.jet, and its
 // OUT/package.jet, then prints OUT/unit.jet: each sources.list source after a
 // `// [unit source: PATH]` line, its Core imports dropped and gathered once
@@ -69,7 +76,7 @@ use {
     term: core.term
 }
 
-USAGE: "usage: jet Toolchain/RuntimePack.jet pack --jet=JET --tree=DIR... --out=DIR --identity=FILE\n       jet Toolchain/RuntimePack.jet [--root DIR] unit OUT [--test NAME]...|--check"
+USAGE: "usage: jet Toolchain/RuntimePack.jet pack --jet=JET --tree=DIR... --out=DIR --identity=FILE --source-key=KEY [--core-from=CARRIER]\n       jet Toolchain/RuntimePack.jet [--root DIR] unit OUT [--test NAME]...|--check"
 
 // The checkout folder of the Compiler package, which every recorded path names.
 PACKAGE: "Compiler"
@@ -116,6 +123,11 @@ Toolchain: struct {
     // `jet@<JET_VERSION>` of the built jet, the running compiler's.
     version: String,
     out: String,
+    // The source key of the tree the build compiles (`--source-key`).
+    source_key: String,
+    // The jet whose Core library the build carries (`--core-from`), else
+    // None: the Core library is built.
+    core_from: String?,
 }
 
 fail: fn(message: String) -> Never { process.fail(1, "runtime-pack: {message}") }
@@ -482,7 +494,7 @@ absolute: fn(path: String) -> String {
 
 pack: fn(args: [String]) {
     flags: parse_flags(args)
-    known: [String]{"jet", "out", "identity"}
+    known: [String]{"jet", "out", "identity", "source-key", "core-from"}
     loop entry in flags.values {
         if !known.contains(entry.key) { fail("unknown flag --{entry.key}\n{USAGE}") }
     }
@@ -513,7 +525,8 @@ pack: fn(args: [String]) {
     }
     compiler_sha256: digest_of(compiler_digests.pop() ?? fail("the compiler digest was not read"))
     version: versions.pop() ?? fail("the compiler version was not read")
-    tool: Toolchain{root: root, jet: jet.copy(), version: "jet@{version}", out: absolute(flag(flags, "out"))}
+    core_from: if flags.values.get("core-from") == .Val(carrier) { Val(absolute(carrier)) } else { String?{None} }
+    tool: Toolchain{root: root, jet: jet.copy(), version: "jet@{version}", out: absolute(flag(flags, "out")), source_key: flag(flags, "source-key"), core_from: core_from}
     build(tool, work, library, flags, compiler_sha256)!
     files.remove_all(work) !! ()
     files.write(identity, "{tool.version}#{compiler_sha256}\n") !! fail("cannot write `{identity}`: {err}")
@@ -617,8 +630,9 @@ build: fn(tool: Toolchain, work: String, library: String, flags: Flags, compiler
     // jet_cli_compile_prepared) under `jet doc`: the checked program stopped
     // before lowering, then built as IR; under the seam `jet doc` builds no
     // index or pages. The jet reads its own embedded Core, and the Core
-    // library is built from it.
-    doc: process.cmd([String]{tool.jet.copy(), "doc", files.join(library, "unit.jet")}).cwd(library)
+    // library is built from it, or with `--core-from` written from the Core
+    // parts the carrier carries when they were built from this tree.
+    ^doc: process.cmd([String]{tool.jet.copy(), "doc", files.join(library, "unit.jet")}).cwd(library)
         .stdin(.Inherit).stdout(.Inherit).stderr(.Inherit)
         .env_remove("JET_TOOLCHAIN_ROOT")
         .env("JET_COMPILER_IDENTITY", "{tool.version}#{compiler_sha256}")
@@ -631,6 +645,9 @@ build: fn(tool: Toolchain, work: String, library: String, flags: Flags, compiler
         .env("JET_FRONT_RUNTIME_IMAGE_OUTPUT", image)
         .env("JET_FRONT_RUNTIME_WEB_OUTPUT", web)
         .env("JET_FRONT_CORE_OBJECT_OUTPUT", core)
+    if tool.core_from == .Val(carrier) {
+        doc = doc.env("JET_FRONT_CORE_CARRIED", carrier).env("JET_FRONT_CORE_SOURCE", tool.source_key)
+    }
     ^inventories: [PackInventories]{}
     task.group run_doc {
         t_inv: task pack_inventories(tool.root, flags)!
@@ -738,6 +755,9 @@ build: fn(tool: Toolchain, work: String, library: String, flags: Flags, compiler
     move_into(image, files.join(out, "jet_runtime.image"))
     move_into("{web}.wasm", files.join(out, "jet_runtime.wasm"))
     move_into("{web}.wasm.tsv", files.join(out, "jet_runtime.wasm.tsv"))
+    // The tree the Core library was built from (JetCLI Host.jet
+    // JET_CLI_CORE_IDENTITY_FILE): this one, built or carried.
+    files.write(files.join(out, "core.identity"), "{tool.source_key}\n") !! fail("cannot write core.identity: {err}")
     fields: [String:Dyn]{
         "backend": Dyn.Text("jet-native"),
         "runtimeKey": Dyn.Text(key.copy()),

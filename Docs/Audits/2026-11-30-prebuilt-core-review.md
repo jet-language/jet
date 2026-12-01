@@ -140,3 +140,12 @@ The ruling names two parts: the Core source digest and a layout/ABI identity. Th
   2. Build again unchanged: the runtime step's Core spans are absent from the trace.
   3. Touch Core/Plugin/Plugin.jet: the build stops with the new code and the rebuild command.
   4. Run `-- --rebuild-core`: Core is rebuilt.
+
+## 8. Owner rulings and what was built
+
+- **Identity:** the full source key, `b.source_key()` (`jet-source/v1` over Compiler/, Core/ and Jetpack/, JetCLI Request.jet `jet_cli_source_key`), not option A's narrower digest. Any edit under those folders needs `-- --rebuild-core`.
+- **Spelling:** `jet build Compiler -- --rebuild-core` (A2): Compiler/build.jet reads `b.args()`. No CLI flag, no environment variable, no setting, no new Build API.
+- **Compile side unchanged:** `jet check`/`test`/`build` of a program still bind the Core built into `jet`, or the named tree's Core text under `JET_TOOLCHAIN_ROOT`, as before.
+- **Where the stop is:** the carry and the comparison run in jet-bare's runtime-library compile (JetCLI Request.jet `jet_cli_runtime_core_carried`), which RuntimePack.jet's `build` runs with `JET_FRONT_CORE_CARRIED` (the running jet) and `JET_FRONT_CORE_SOURCE` (the tree's key) when build.jet passes `--core-from=`. A mismatch is E2127 (`Jet.PrebuiltCoreMismatch`) before any Core part is written. RuntimePack writes `core.identity` itself, from `--source-key=`, on both paths, and core-embed carries it as a part.
+- **Every trust or fixed-point pipeline rebuilds Core:** Land's seed build and s2, Chain stages, Release Admit s2 and Build stages, test.jet's ship build, the census build.
+- **Known edge:** `b.source_key()` is taken when build.jet runs, before the generator steps rewrite a stale kept file. A `--rebuild-core` build that regenerates a file therefore records the key from before that file was regenerated, and the next plain build stops with E2127 until one more `--rebuild-core`. The stop is sound: it never carries a Core of other sources.

@@ -45,7 +45,7 @@ node "$G/census-errors.mjs" "$OUT/check-keep-going.tsv" "$S" 2>&1 | awk 'NR<=21'
 [ "${CENSUS_BUILD:-1}" = 0 ] && exit 0
 rm -rf Compiler/JetCLI/.jet/build
 JET_COMPILER_IDENTITY=$ID JET_TOOLCHAIN_ROOT=${CENSUS_BUILD_ROOT:-$S} \
-  timeout 1800 prlimit --stack=1073741824:1073741824 -- taskset -c 16-27 bash "$G/jetenv.sh" "$S" "$C/jet" build --keep-going --keep-going-report "$OUT/build-keep-going.tsv" --threads 12 Compiler > "$OUT/build.out" 2> "$OUT/build.err"
+  timeout 1800 prlimit --stack=1073741824:1073741824 -- taskset -c 16-27 bash "$G/jetenv.sh" "$S" "$C/jet" build --keep-going --keep-going-report "$OUT/build-keep-going.tsv" --threads 12 Compiler -- --rebuild-core > "$OUT/build.out" 2> "$OUT/build.err"
 brc=$?
 rows=$(awk 'NR>1' "$OUT/build-keep-going.tsv" 2>/dev/null | wc -l)
 echo "build rc=$brc rows=$rows"
