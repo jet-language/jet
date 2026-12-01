@@ -103,13 +103,15 @@ s2_syntax_old_binding: fn(line: String) -> Bool {
 }
 
 // A negative UI fixture keeps a retired spelling as its subject: the lines of a
-// `Tests/UI` fixture that its `.stderr` snapshot reports an Error at.
+// `Tests/UI` fixture that its `.stderr` snapshot reports an Error at. A
+// snapshot names its fixture by its path or by its file name alone.
 s2_syntax_ui_subject_lines: fn(path: String) -> [Int] {
     ^lines: [Int]{}
     if !path.starts_with("Tests/UI/") || !path.ends_with(".jet") { return lines }
     stem: policy_slice_bytes(path, 0, path.bytes().len() - 4)
     snapshot: s2_syntax_files_api.read("{stem}.stderr") !! return lines
-    marker: "--> {path}:"
+    parts: path.split("/").to_list()
+    markers: [String]{"--> {path}:", "--> {parts[parts.len() - 1]}:"}
     ^error: false
     loop line in snapshot.lines() {
         if line.starts_with("Error: ") {
@@ -121,10 +123,12 @@ s2_syntax_ui_subject_lines: fn(path: String) -> [Int] {
             skip
         }
         if !error { skip }
-        at: s2_syntax_parse.find_from(line, marker, 0) ?? skip
-        rest: policy_slice_bytes(line, at + marker.bytes().len(), line.bytes().len())
-        number: Int.parse(rest.split(":").to_list()[0]) !! skip
-        lines.push(number)
+        loop marker in markers {
+            at: s2_syntax_parse.find_from(line, marker, 0) ?? skip
+            rest: policy_slice_bytes(line, at + marker.bytes().len(), line.bytes().len())
+            number: Int.parse(rest.split(":").to_list()[0]) !! skip
+            lines.push(number)
+        }
     }
     lines
 }
@@ -221,6 +225,8 @@ s2_syntax_proposal_marker_census_matches_syntax_registry: fn() {
     s2_syntax_proposal_marker_census_matches_syntax_registry()
 }
 
+// A UI fixture whose snapshot reports an Error at a foreign binding word keeps
+// it as its subject, as the live surface scan does.
 s2_syntax_old_binding_migration_paths_stay_removed: fn() {
     roots: [String]{"Compiler/JetFoundation/Data/Syntax", "Compiler/JetParser/Source/Parser", "Compiler/JetDriver/Source/FixEngine.jet", "Compiler/JetLSP/Source", "Docs/Spec/Reference/syntax-surface.jet", "Tools/Editors/Vscode/README.md", "Tools/Editors/Zed/README.md", "Tests/CLI", "Tests/LSP", "Tests/UI"}
     ^failures: [String]{}
@@ -228,8 +234,9 @@ s2_syntax_old_binding_migration_paths_stay_removed: fn() {
         loop path in s2_syntax_paths(root) {
             if path.ends_with(".rs") || s2_syntax_skip(path) { skip }
             source: s2_syntax_files_api.read(path) !! skip
+            subjects: s2_syntax_ui_subject_lines(path)
             loop (index, line) in source.lines() {
-                if s2_syntax_old_binding(line) {
+                if !subjects.contains(index + 1) && s2_syntax_old_binding(line) {
                     failures.push("{path}:{index + 1} contains retired binding spelling")
                 }
             }
