@@ -6101,9 +6101,13 @@ bridge roots; this direct block is the Rust declaration surface described here.
 
 ### C ABI
 
+A header import, `use m: "<lib>.h"`, is bound in memory on every compile
+from the header as it is then; the compile neither reads nor writes a binding
+file for it, so nothing an earlier compile produced is reused.
 `jet inspect bind <header.h> [--pkg <lib>] [--overlay <path>] [--link <lib>] [-o <out.jet>]`
-reads bindable C prototypes and writes the cache
-`.jet/bindings/c/<lib>.jet` by default. The generated module is marked
+runs the same bind and writes it out, to `.jet/bindings/c/<lib>.jet` by
+default, where a headerless `use m: c.<lib>` reads it as an explicit binding.
+The generated module is marked
 `#Bindgen c.<lib>.__bindgen__: module`. A source overlay uses
 `#Import c.<lib>: module { ... }`; the effective module is the generated
 binding union, with the overlay winning an incompatible redeclaration. A

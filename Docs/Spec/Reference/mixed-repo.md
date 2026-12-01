@@ -64,7 +64,7 @@ The bind command is selected by the foreign source surface:
 
 | Host surface | Bind command | Jet import | Boundary |
 | --- | --- | --- | --- |
-| C | `jet inspect bind counter.h --pkg counter` | `use counter: "counter.h"` | checked C ABI |
+| C | none: the compile binds the header (`jet inspect bind counter.h --pkg counter` exports a binding for `use counter: c.counter`) | `use counter: "counter.h"` | checked C ABI |
 | C++ | `jet inspect bind cpp counter.hpp --target <triple> --clang <absolute-clang++> --ar <absolute-ar> --pkg counter --namespace acme -I . -L . -l counter_impl -l pthread` | `use cpp: cpp.counter` | clang-generated C++ shim |
 | JVM | `JAVA_HOME=<jdk> jet inspect bind java Counter.java --pkg counter` | `use counter: java.counter` | embedded JNI bridge |
 | JavaScript | `jet inspect bind js ops.d.ts --runtime ops.mjs --pkg ops` | `use ops: js.ops` | supervised Node scalar sidecar |
@@ -102,9 +102,9 @@ The integration matrix keeps these cases close to the normal loop:
   boundary and C++ calls a Jet callback.
 - Java, JavaScript, Python, and C++ failures become checked fallback results;
   foreign exception text is not copied into the user transcript.
-- A C header import is bound again on every compile, so its binding always
-  follows the current header and local archive; nothing an earlier bind wrote
-  is trusted.
+- A C header import is bound in memory on every compile, so its binding
+  always follows the current header and local archive; the compile neither
+  reads nor writes `.jet/bindings/c` for it.
 - Corrupt descriptors in an explicit `jet inspect bind` C, C++, JavaScript, or
   Python binding produce E3208 before the binding is used. Rebinding
   regenerates it.

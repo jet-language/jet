@@ -1,8 +1,8 @@
 // The C header binder's host half: `jet inspect bind <header.h>` and the
-// compiler's bind of every header import on every compile. Both generate
-// through jet_pkg_model's pkg_cbind_bind_files, record the bind's inputs
-// through pkg_cbind_provenance, and write through jet_cli_c_bind_publish, so
-// the command and the compiler share one bind.
+// compiler's in-memory bind of every header import on every compile. Both
+// generate through jet_pkg_model's pkg_cbind_bind_files and record the bind's
+// inputs through pkg_cbind_provenance, so the command and the compiler share
+// one bind. Only the command writes files (jet_cli_c_bind_publish).
 use {
     cli_files: core.files
     jet_driver.[
@@ -30,7 +30,9 @@ use {
     ]
 }
 
-// The cache directory below a project root, one part at a time.
+// The cache directory below a project root, one part at a time: where
+// `jet inspect bind` publishes by default and the compile's in-memory
+// bindings are named.
 JET_CLI_C_BINDINGS_PARTS: [String]{".jet", "bindings", "c"}
 
 // One header-path import: the library its basename names and the header.
@@ -244,14 +246,16 @@ jet_cli_c_bind_header_path: fn(root: String, header: String) -> String {
 }
 
 // The compiler's bind over the sources of the program `entry_path` heads
-// (jet_cli_c_bind_inputs): every header import is bound again on every
-// compile and published as `.jet/bindings/c/<lib>.jet` before the caches are
-// read. Nothing an earlier bind wrote is consulted to skip one. An unreadable
-// header, a failed bind, or a bind that leaves an opaque handle unresolved is
-// E3208 and leaves the old files as they were. Only a source that names a
-// `.h"` path can import a header, so a program none of whose sources does has
-// nothing to bind and none is parsed.
-jet_cli_c_bind_refresh: fn(root: String, entry_path: String, files: [JetDriverAuthorizedSourceFile], color: Bool) -[FS, Env, Time]> JetDriverVerbOutput? {
+// (jet_cli_c_bind_inputs): every header import is bound in memory on every
+// compile. Each bind adds its `<lib>.jet` cache, `<lib>.metadata` (when it
+// has one) and `<lib>.provenance` to `bound` under the root-relative
+// `.jet/bindings/c/` paths the driver looks them up by; nothing is written,
+// and the cache read (jet_cli_foreign_cache_files) skips the files on disk
+// for a library bound here. An unreadable header, a failed bind, or a bind
+// that leaves an opaque handle unresolved is E3208. Only a source that names
+// a `.h"` path can import a header, so a program none of whose sources does
+// has nothing to bind and none is parsed.
+jet_cli_c_bind_program: fn(root: String, entry_path: String, files: [JetDriverAuthorizedSourceFile], bound: ^[JetDriverAuthorizedSourceFile], color: Bool) -[FS, Env]> JetDriverVerbOutput? {
     names_header: loop file in files {
         if file.source.contains(".h\"") {
             break true
@@ -259,34 +263,40 @@ jet_cli_c_bind_refresh: fn(root: String, entry_path: String, files: [JetDriverAu
     } ?? false
     if !names_header { return None }
     inputs: jet_cli_c_bind_inputs(files, entry_path, cli_files.is_file(jet_cli_authority_path(root, "package.jet")))
+    directory: JET_CLI_C_BINDINGS_PARTS.join("/")
     loop request in inputs.headers {
         header_path: jet_cli_c_bind_header_path(root, request.header)
         header_text: cli_files.read(header_path) !! {
             return Val(jet_cli_report_output("", "E3208", jet_cli_c_bind_what(request.header), jet_cli_c_bind_unreadable(jet_cli_io_error_text(err)), jet_cli_c_bind_fix(request.lib), color, JET_DRIVER_EXIT_USER_ERROR))
         }
         overlay: inputs.overlays.get(request.lib) ?? HandleOverlay.empty()
-        bound: pkg_cbind_bind_files(header_text, request.lib, overlay) !! {
+        files_bound: pkg_cbind_bind_files(header_text, request.lib, overlay) !! {
             return Val(jet_cli_report_output("", "E3208", jet_cli_c_bind_what(request.header), "{err.message}.", jet_cli_c_bind_fix(request.lib), color, JET_DRIVER_EXIT_USER_ERROR))
         }
-        if jet_cli_c_bind_unresolved(bound) == .Val(why) {
+        if jet_cli_c_bind_unresolved(files_bound) == .Val(why) {
             return Val(jet_cli_report_output("", "E3208", jet_cli_c_bind_what(request.header), why, jet_cli_c_bind_fix(request.lib), color, JET_DRIVER_EXIT_USER_ERROR))
         }
-        held: JetCLIRootedDirectory.open(root, JET_CLI_C_BINDINGS_PARTS, true) !! return Val(jet_cli_c_bind_write_refused(request.header, request.lib, err.message, color))
-        provenance: jet_cli_c_bind_provenance(root, held.path, request.lib, request.lib, header_path, header_text, bound) !! {
+        provenance: jet_cli_c_bind_provenance(root, jet_cli_authority_path(root, directory), request.lib, request.lib, header_path, header_text, files_bound) !! {
             return Val(jet_cli_report_output("", "E3208", jet_cli_c_bind_what(request.header), "{err.message}.", jet_cli_c_bind_fix(request.lib), color, JET_DRIVER_EXIT_USER_ERROR))
         }
-        _owner: held.lock("C binding cache") !! return Val(jet_cli_c_bind_write_refused(request.header, request.lib, err.message, color))
-        jet_cli_c_bind_publish(held, request.lib, bound, provenance) !! return Val(jet_cli_c_bind_write_refused(request.header, request.lib, err.message, color))
+        jet_cli_c_bind_source(root, "{directory}/{request.lib}.jet", files_bound.cache, ^bound)
+        if files_bound.metadata == .Val(text) {
+            jet_cli_c_bind_source(root, "{directory}/{request.lib}.metadata", text, ^bound)
+        }
+        jet_cli_c_bind_source(root, "{directory}/{request.lib}.provenance", provenance, ^bound)
     }
     None
 }
 
-jet_cli_c_bind_write_refused: fn(header: String, lib: String, why: String, color: Bool) -> JetDriverVerbOutput {
-    jet_cli_report_output("", "E3208", jet_cli_c_bind_what(header), "the binding cache could not be written ({why}).", jet_cli_c_bind_fix(lib), color, JET_DRIVER_EXIT_USER_ERROR)
+// One in-memory bind file as an authorized source at the root-relative
+// `relative` path; its identity names it bound, with no file behind it.
+jet_cli_c_bind_source: fn(root: String, relative: String, text: String, bound: ^[JetDriverAuthorizedSourceFile]) {
+    identity: "authority-file-v1;kind=bound;length={text.count_bytes()};modified_ns=none;device=none;inode=none"
+    bound.push(JetDriverAuthorizedSourceFile{path: jet_cli_authority_path(root, relative), relative_path: relative, identity: identity, source: text})
 }
 
 // The E3208 why of a bind that left opaque handles unresolved, None when it
-// left none. Neither the command nor the refresh publishes such a binding: a
+// left none. Neither the command nor the compile uses such a binding: a
 // handle without its close contract cannot cross the C boundary safely.
 jet_cli_c_bind_unresolved: fn(bound: CBindFiles) -> String? {
     if bound.handle_skipped.len() == 0 { return None }

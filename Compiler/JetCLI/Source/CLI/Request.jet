@@ -1374,9 +1374,17 @@ jet_cli_cache_file: fn(root: String, relative: String, budget: ^JetCLISourceBudg
 
 // `collect_authorized_foreign_cache_files`: every generated C and C++ binding
 // (not the `.adapted.jet` views) with its `.metadata` and `.provenance`
-// sidecars, in relative-path order.
+// sidecars, in relative-path order. `caches` arrives holding the compile's
+// in-memory header-import bindings (jet_cli_c_bind_program): a binding on disk
+// at one of their paths is not read, and they count against `budget` too.
 jet_cli_foreign_cache_files: fn(root: String, caches: ^[JetDriverAuthorizedSourceFile], budget: ^JetCLISourceBudget) -[FS]> String? {
     ^collected: [JetCLICacheSource]{}
+    loop file in caches {
+        size: file.source.count_bytes()
+        _: jet_cli_source_read_limit(budget, size, file.path) !! return Val(err.message)
+        budget.bytes += size
+        budget.files += 1
+    }
     loop cache_directory in jet_driver_active_foreign_cache_directories() {
         directory: jet_cli_authority_path(root, cache_directory)
         directory_info: cli_files.stat(directory) !! {
@@ -1403,6 +1411,12 @@ jet_cli_foreign_cache_files: fn(root: String, caches: ^[JetDriverAuthorizedSourc
             }
             name: entry.name
             relative: "{cache_directory}/{name}"
+            bound_here: loop file in caches {
+                if file.relative_path == relative {
+                    break true
+                }
+            } ?? false
+            if bound_here { skip }
             path: jet_cli_authority_path(root, relative)
             stat: held.entry_stat(name) !! return Val("cannot inspect `{path}`: {err}")
             if stat.is_symlink { return Val("`{path}` is a symbolic link") }
@@ -1454,6 +1468,7 @@ jet_cli_foreign_cache_files: fn(root: String, caches: ^[JetDriverAuthorizedSourc
         source: String.from_bytes(file.read.bytes.move()) !! return Val("cannot read `{path}`: file is not valid UTF-8")
         caches.push(JetDriverAuthorizedSourceFile{path: path, relative_path: file.relative_path, identity: jet_cli_identity_key("file", file.read.stat), source: source})
     }
+    caches.sort_by(fn(left: JetDriverAuthorizedSourceFile, right: JetDriverAuthorizedSourceFile) { left.relative_path <=> right.relative_path })
     None
 }
 
@@ -1640,8 +1655,11 @@ jet_cli_first_party_battery: fn(name: String, source: String, entry: String) -[F
 }
 
 // Authorizes the directory `canonical` as one more source root unless a root
-// already holds it; the refusal when its tree can't be read securely.
-jet_cli_authorize_dependency_root: fn(roots: ^[JetDriverAuthorizedSourceRoot], canonical: String, color: Bool) -[FS]> JetDriverVerbOutput? {
+// already holds it; the refusal when its tree can't be read securely or one
+// of its header imports can't be bound. Its header imports are bound in
+// memory like the entry root's (jet_cli_c_bind_program); it has no entry, so
+// only a package root binds any.
+jet_cli_authorize_dependency_root: fn(roots: ^[JetDriverAuthorizedSourceRoot], canonical: String, color: Bool) -[FS, Env]> JetDriverVerbOutput? {
     loop existing in roots {
         if existing.canonical_path == canonical { return None }
     }
@@ -1653,6 +1671,9 @@ jet_cli_authorize_dependency_root: fn(roots: ^[JetDriverAuthorizedSourceRoot], c
     ^budget: JetCLISourceBudget{entries: 0, bytes: 0, files: 0}
     if jet_cli_walk_sources(canonical, "", 0, ^files, ^directories, true, ^budget) == .Val(problem) {
         return Val(jet_cli_report_output("", "E2105", "can't securely read the sources under `{canonical}`: {problem}", jet_cli_why("E2105"), "remove the symbolic link or unreadable file, or check a file outside this tree", color, JET_DRIVER_EXIT_USER_ERROR))
+    }
+    if jet_cli_c_bind_program(canonical, "", files, ^caches, color) == .Val(refusal) {
+        return Val(refusal)
     }
     if jet_cli_foreign_cache_files(canonical, ^caches, ^budget) == .Val(problem) {
         return Val(jet_cli_report_output("", "E2105", "can't securely read the foreign bindings under `{canonical}`: {problem}", jet_cli_why("E2105"), "remove the symbolic link or unreadable file, or regenerate the bindings with `jet bind`", color, JET_DRIVER_EXIT_USER_ERROR))
@@ -3285,12 +3306,12 @@ jet_cli_prepare_snapshot: fn(anchor: String, entry: String, overlays: [JetDriver
     if !entry_found {
         return jet_cli_snapshot_refused("`{entry}` is not a checked source file of `{root}`", "check a `.jet` file that is not inside a skipped or nested project directory", color)
     }
-    // A header import's missing or stale C cache is bound now, so the cache
-    // read below sees it (CHeaderBind.jet).
-    if jet_cli_c_bind_refresh(root, entry_path, files, color) == .Val(refusal) {
+    // Each header import is bound in memory now (CHeaderBind.jet); the cache
+    // read below adds the explicit bindings on disk beside those.
+    ^caches: [JetDriverAuthorizedSourceFile]{}
+    if jet_cli_c_bind_program(root, entry_path, files, ^caches, color) == .Val(refusal) {
         return JetCLISnapshotted.Refused{output: refusal}
     }
-    ^caches: [JetDriverAuthorizedSourceFile]{}
     if jet_cli_foreign_cache_files(root, ^caches, ^budget) == .Val(problem) {
         return jet_cli_snapshot_refused("can't securely read the foreign bindings under `{root}`: {problem}", "remove the symbolic link or unreadable file, or regenerate the bindings with `jet bind`", color)
     }

@@ -1,0 +1,23 @@
+# Claim: a header import is bound in memory on every compile, so a binding of the same library already on disk is neither read nor rewritten: the program calls `fresh_value` from the current header while `.jet/bindings/c/rebind.jet` still holds only `stale_value`, byte for byte as `jet inspect bind` wrote it
+# Replaces the hand-port of tests/cffi.rs::absent_or_malformed_hash_regenerates_declared_header_cache, whose `.hash` states no compile reads any more
+# Fixture: the headers, C provider and package manifest from that port; the C provider is built with cc and ar as it was
+requires: tool:cc|gcc|clang
+requires: tool:ar
+fixture: HeaderImportNeverReadsAStaleBindingOnDisk.fixture
+write: package.jet header_import_never_reads_a_stale_binding_on_disk.package.template
+env: NO_COLOR=1
+env: JETPACK_ROOT={work}/jetpack
+mkdir: .jet/bindings/c
+step: jet inspect bind seed/stale.h --pkg rebind
+exit: 0
+file: .jet/bindings/c/rebind.jet ~ "stale_value"
+copy: .jet/bindings/c/rebind.jet stale.jet
+capture: cc = first-spawnable cc --version | gcc --version | clang --version
+step: {cap:cc} -c rebind.c -o rebind.o
+exit: 0
+step: ar rcs librebind.a rebind.o
+exit: 0
+step: jet check main.jet
+exit: 0 # `rebind.fresh_value` resolves only through the in-memory bind of include/rebind.h
+file: .jet/bindings/c/rebind.jet == stale.jet
+file: .jet/bindings/c/rebind.jet !~ "fresh_value"
