@@ -1,7 +1,7 @@
 // Test-only transport. One dynamic Thread TLS key; no alternate TCB or process
-// env hooks. TLS32: authorizer closure0, trust raw-text8, fault text16, borrow
-// flag24. The source owns cleanup; the C test transport supplies its real code
-// address.
+// env hooks. TLS56: authorizer closure0, trust raw-text8, fault present16,
+// borrow flag24, fault String value32. The source owns cleanup; the C test
+// transport supplies its real code address.
 ^vault_test_key: I64{0}
 
 ^vault_test_destructor: I64{0}
@@ -46,8 +46,8 @@ vault_test_state_ensure: fn() -> I64 {
     if (vault_test_key == I64{0}) { panic("vault test hooks used before initialization") }
     ^state: vault_test_state()
     if (state == I64{0}) {
-        state = jet_rt_alloc(I64{32}, I64{8})
-        thread_zero(state, I64{32})
+        state = jet_rt_alloc(I64{56}, I64{8})
+        thread_zero(state, I64{56})
         jet_rt_tls_set(vault_test_key, state)
     }
     state
@@ -70,11 +70,10 @@ vault_test_borrow_stop: fn() {
     if (sync_load(wrapping(state + I64{24})) != I64{0}) { vault_test_borrow_stop() }
     authorizer: sync_load(state)
     trust: sync_load(wrapping(state + I64{8}))
-    fault: sync_load(wrapping(state + I64{16}))
     if (authorizer != I64{0}) { scheduler_closure_drop(authorizer) }
     if (trust != I64{0}) { jet_rt_string_drop(trust) }
-    if (fault != I64{0}) { jet_rt_string_drop(fault) }
-    jet_rt_free(state, I64{32}, I64{8})
+    if (sync_load(wrapping(state + I64{16})) != I64{0}) { jet_rt_string_drop(wrapping(state + I64{32})) }
+    jet_rt_free(state, I64{56}, I64{8})
     I64{0}
 }
 
@@ -112,29 +111,41 @@ vault_test_borrow_stop: fn() {
     if ((answer & I64{255}) == I64{0}) { I64{0} } else { I64{1} }
 }
 
-vault_test_set_text: fn(offset: I64, text: I64) {
+// The trust path stays a one-word text handle, unlike the fault: the C test
+// transport reads it back through jet_rt_vault_test_trust_path as a nullable
+// `const Text *` and dereferences its data and length words, which an inline
+// String value does not have.
+#Export(c) jet_rt_vault_set_test_trust_path: fn(path: I64) {
     state: vault_test_state_ensure()
-    previous: sync_load(wrapping(state + offset))
+    previous: sync_load(wrapping(state + I64{8}))
     // Clone before dropping: callers may borrow the existing hook value.
-    next: if (text == I64{0}) { I64{0} } else { rt_text_clone(text) }
-    sync_store(wrapping(state + offset), next)
+    next: if (path == I64{0}) { I64{0} } else { rt_text_clone(path) }
+    sync_store(wrapping(state + I64{8}), next)
     if (previous != I64{0}) { jet_rt_string_drop(previous) }
 }
-
-#Export(c) jet_rt_vault_set_test_trust_path: fn(path: I64) { vault_test_set_text(I64{8}, path) }
 
 #Export(c) jet_rt_vault_test_trust_path: fn() -> I64 {
     state: vault_test_state()
     if (state == I64{0}) { I64{0} } else { sync_load(wrapping(state + I64{8})) }
 }
 
-#Export(c) jet_rt_vault_set_test_fault: fn(fault: I64) { vault_test_set_text(I64{16}, fault) }
+// No getter hands the fault slot out, so the new name cannot alias it.
+#Export(c) jet_rt_vault_set_test_fault: fn(fault: I64) {
+    state: vault_test_state_ensure()
+    slot: wrapping(state + I64{32})
+    if (sync_load(wrapping(state + I64{16})) != I64{0}) { jet_rt_string_drop(slot) }
+    if (fault == I64{0}) {
+        sync_store(wrapping(state + I64{16}), I64{0})
+        return
+    }
+    jet_rt_string_clone_into(slot, fault)
+    sync_store(wrapping(state + I64{16}), I64{1})
+}
 
 #Export(c) jet_rt_vault_test_fault: fn(name: I64) -> Bool {
     state: vault_test_state()
     if (state == I64{0}) { return false }
-    fault: sync_load(wrapping(state + I64{16}))
-    fault != I64{0} && jet_rt_string_eq(fault, name)
+    sync_load(wrapping(state + I64{16})) != I64{0} && jet_rt_string_eq(wrapping(state + I64{32}), name)
 }
 
 // Reusable native barrier48: refs0 mutex8 participants16 remaining24
@@ -181,7 +192,7 @@ vault_test_barrier_retain: fn(barrier: I64) { ^_: sync_add(barrier, I64{1}) }
     sync_mutex_unlock(mutex)
 }
 
-// Immutable shared config32: refs0 raw-root Text8 entered16 release24.
+// Immutable shared config48: refs0 entered8 release16 raw-root String value24.
 // A blocked writer keeps the exact snapshot alive across replacement/clear.
 vault_test_backup_drop: fn(config: I64) {
     if (config == I64{0}) {
@@ -190,10 +201,10 @@ vault_test_backup_drop: fn(config: I64) {
     if (sync_add(config, I64{-1}) != I64{1}) {
         return
     }
-    jet_rt_string_drop(sync_load(wrapping(config + I64{8})))
+    jet_rt_string_drop(wrapping(config + I64{24}))
+    jet_rt_vault_test_barrier_drop(sync_load(wrapping(config + I64{8})))
     jet_rt_vault_test_barrier_drop(sync_load(wrapping(config + I64{16})))
-    jet_rt_vault_test_barrier_drop(sync_load(wrapping(config + I64{24})))
-    jet_rt_free(config, I64{32}, I64{8})
+    jet_rt_free(config, I64{48}, I64{8})
 }
 
 #Export(c) jet_rt_vault_set_test_backup_barrier: fn(root: I64, entered: I64, release: I64) {
@@ -203,13 +214,13 @@ vault_test_backup_drop: fn(config: I64) {
         if (entered == I64{0} || release == I64{0}) {
             panic("vault test backup barrier pair is incomplete")
         }
-        next = jet_rt_alloc(I64{32}, I64{8})
+        next = jet_rt_alloc(I64{48}, I64{8})
         sync_store(next, I64{1})
-        sync_store(wrapping(next + I64{8}), rt_text_clone(root))
+        jet_rt_string_clone_into(wrapping(next + I64{24}), root)
         vault_test_barrier_retain(entered)
         vault_test_barrier_retain(release)
-        sync_store(wrapping(next + I64{16}), entered)
-        sync_store(wrapping(next + I64{24}), release)
+        sync_store(wrapping(next + I64{8}), entered)
+        sync_store(wrapping(next + I64{16}), release)
     } else if (entered != I64{0} || release != I64{0}) {
         panic("vault test backup barrier root is absent")
     }
@@ -231,9 +242,9 @@ vault_test_backup_drop: fn(config: I64) {
     if (config == I64{0}) {
         return
     }
-    if jet_rt_string_eq(sync_load(wrapping(config + I64{8})), root) {
+    if jet_rt_string_eq(wrapping(config + I64{24}), root) {
+        jet_rt_vault_test_barrier_wait(sync_load(wrapping(config + I64{8})))
         jet_rt_vault_test_barrier_wait(sync_load(wrapping(config + I64{16})))
-        jet_rt_vault_test_barrier_wait(sync_load(wrapping(config + I64{24})))
     }
     vault_test_backup_drop(config)
 }
