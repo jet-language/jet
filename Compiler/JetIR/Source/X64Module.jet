@@ -88,6 +88,11 @@ IRX64Tables: struct {
     files: [String],
     file_rows: [Int]{[Int]{}},
     debug_types: [X64DebugType],
+    // The debug types' child rows (X64ModuleDebug.members, enumerators,
+    // variants).
+    debug_members: [X64DebugMember]{[X64DebugMember]{}},
+    debug_enumerators: [X64DebugEnumerator]{[X64DebugEnumerator]{}},
+    debug_variants: [X64DebugVariant]{[X64DebugVariant]{}},
     // The data row of the byte caching whether the CPU has FMA3 (X64Select.jet
     // ir_x64_fma), -1 when no function calls jet_std_math_fma.
     fma: Int,
@@ -296,7 +301,14 @@ ir_x64_debug_add: fn(tables: ^IRX64Tables, ty: ^^X64DebugType) -> Int {
 
 // A pointer to debug row `target`.
 ir_x64_debug_pointer: fn(tables: ^IRX64Tables, target: Int) -> Int {
-    ir_x64_debug_add(^tables, X64DebugType{name: "", size: 8, kind: X64DebugTypeKind.Pointer{target: target}})
+    ir_x64_debug_add(^tables, X64DebugType{name: "", size: 8, kind: X64DebugTypeKind.Pointer, target: target})
+}
+
+// Appends a member to the debug types' members; returns its row.
+ir_x64_debug_member: fn(tables: ^IRX64Tables, name: String, offset: Int, ty: Int) -> Int {
+    row: tables.debug_members.len()
+    tables.debug_members.push(X64DebugMember{name: name, offset: offset, ty: ty})
+    row
 }
 
 // A Shared value's runtime cell keeps the pointer to its value's bytes at
@@ -323,10 +335,10 @@ ir_x64_debug_types: fn(m: IRModule, tables: ^IRX64Tables) {
     loop _ in 0..<m.types.len() {
         tables.debug_types.push(X64DebugType{name: "", size: 0, kind: X64DebugTypeKind.Opaque})
     }
-    word: ir_x64_debug_add(^tables, X64DebugType{name: "I64", size: 8, kind: X64DebugTypeKind.Base{encoding: X64DebugEncoding.Signed}})
-    byte: ir_x64_debug_add(^tables, X64DebugType{name: "U8", size: 1, kind: X64DebugTypeKind.Base{encoding: X64DebugEncoding.Unsigned}})
+    word: ir_x64_debug_add(^tables, X64DebugType{name: "I64", size: 8, kind: X64DebugTypeKind.Base, encoding: X64DebugEncoding.Signed})
+    byte: ir_x64_debug_add(^tables, X64DebugType{name: "U8", size: 1, kind: X64DebugTypeKind.Base, encoding: X64DebugEncoding.Unsigned})
     pointer: ir_x64_debug_pointer(^tables, -1)
-    int: ir_x64_debug_add(^tables, X64DebugType{name: "Int", size: 8, kind: X64DebugTypeKind.Typedef{target: word}})
+    int: ir_x64_debug_add(^tables, X64DebugType{name: "Int", size: 8, kind: X64DebugTypeKind.Typedef, target: word})
     ^shared: IRX64DebugRows{word: word, byte: byte, pointer: pointer, int: int, string: -1, decimal: -1, fraction: -1, duration: -1}
     loop (row, ty) in m.types {
         described: ir_x64_debug_type(m, ^tables, ^shared, row, ty)
@@ -340,16 +352,16 @@ ir_x64_debug_type: fn(m: IRModule, tables: ^IRX64Tables, shared: ^IRX64DebugRows
     if ir_x64_debug_variants(m, ^tables, shared, row, ty) == .Val(described) { return described }
     if ty.kind == {
         .Unit -> X64DebugType{name: "Unit", size: 0, kind: X64DebugTypeKind.Opaque}
-        .Bool -> X64DebugType{name: "Bool", size: 1, kind: X64DebugTypeKind.Base{encoding: X64DebugEncoding.Bool}}
-        .Int -> X64DebugType{name: "Int", size: 8, kind: X64DebugTypeKind.Typedef{target: shared.word}}
+        .Bool -> X64DebugType{name: "Bool", size: 1, kind: X64DebugTypeKind.Base, encoding: X64DebugEncoding.Bool}
+        .Int -> X64DebugType{name: "Int", size: 8, kind: X64DebugTypeKind.Typedef, target: shared.word}
         .Word -> {
             bits: ir_x64_bits(ir_x64_shape(ty))
             // Whole bytes, rounded up: a U4 is 1 byte.
-            X64DebugType{name: "{if ty.signed { "I" } else { "U" }}{bits}", size: (bits + 7) /% 8, kind: X64DebugTypeKind.Base{encoding: if ty.signed { X64DebugEncoding.Signed } else { X64DebugEncoding.Unsigned }}}
+            X64DebugType{name: "{if ty.signed { "I" } else { "U" }}{bits}", size: (bits + 7) /% 8, kind: X64DebugTypeKind.Base, encoding: if ty.signed { X64DebugEncoding.Signed } else { X64DebugEncoding.Unsigned }}
         }
-        .Float -> X64DebugType{name: "Float", size: 8, kind: X64DebugTypeKind.Base{encoding: X64DebugEncoding.Float}}
-        .Float32 -> X64DebugType{name: "F32", size: 4, kind: X64DebugTypeKind.Base{encoding: X64DebugEncoding.Float}}
-        .Char -> X64DebugType{name: "Char", size: 4, kind: X64DebugTypeKind.Base{encoding: X64DebugEncoding.Char}}
+        .Float -> X64DebugType{name: "Float", size: 8, kind: X64DebugTypeKind.Base, encoding: X64DebugEncoding.Float}
+        .Float32 -> X64DebugType{name: "F32", size: 4, kind: X64DebugTypeKind.Base, encoding: X64DebugEncoding.Float}
+        .Char -> X64DebugType{name: "Char", size: 4, kind: X64DebugTypeKind.Base, encoding: X64DebugEncoding.Char}
         .Pointer -> {
             // A precise number's or a Duration's handle, known by its row
             // (the row's type is a table spelling, keyed or bare).
@@ -357,21 +369,21 @@ ir_x64_debug_type: fn(m: IRModule, tables: ^IRX64Tables, shared: ^IRX64DebugRows
                 if shared.decimal < 0 {
                     shared.decimal = ir_x64_debug_handle(^tables, "Decimal", "coefficient", "scale", shared.int, shared.word)
                 }
-                return X64DebugType{name: "Decimal", size: 8, kind: X64DebugTypeKind.Typedef{target: shared.decimal}}
+                return X64DebugType{name: "Decimal", size: 8, kind: X64DebugTypeKind.Typedef, target: shared.decimal}
             }
             if ir_handle_row_is(m, row, "JetFraction") {
                 if shared.fraction < 0 {
                     shared.fraction = ir_x64_debug_handle(^tables, "Fraction", "numerator", "denominator", shared.int, shared.int)
                 }
-                return X64DebugType{name: "Fraction", size: 8, kind: X64DebugTypeKind.Typedef{target: shared.fraction}}
+                return X64DebugType{name: "Fraction", size: 8, kind: X64DebugTypeKind.Typedef, target: shared.fraction}
             }
             if ir_handle_row_is(m, row, "Duration") {
                 if shared.duration < 0 {
-                    members: [X64DebugMember]{X64DebugMember{name: "ns", offset: 0, ty: shared.word}}
-                    record: ir_x64_debug_add(^tables, X64DebugType{name: "Duration", size: 8, kind: X64DebugTypeKind.Struct{members: members}})
+                    first: ir_x64_debug_member(^tables, "ns", 0, shared.word)
+                    record: ir_x64_debug_add(^tables, X64DebugType{name: "Duration", size: 8, kind: X64DebugTypeKind.Struct, first: first, count: 1})
                     shared.duration = ir_x64_debug_pointer(^tables, record)
                 }
-                return X64DebugType{name: "Duration", size: 8, kind: X64DebugTypeKind.Typedef{target: shared.duration}}
+                return X64DebugType{name: "Duration", size: 8, kind: X64DebugTypeKind.Typedef, target: shared.duration}
             }
             // A Shared handle: named as Jet spells it, a typedef of the
             // pointer to its runtime cell, which points at the value's bytes
@@ -380,18 +392,18 @@ ir_x64_debug_type: fn(m: IRModule, tables: ^IRX64Tables, shared: ^IRX64DebugRows
             written: ir_module_row_ty(m, row)
             if ir_untag(written) == .Shared(_) {
                 value: ir_x64_debug_pointer(^tables, m.list_elements.get(row) ?? -1)
-                members: [X64DebugMember]{X64DebugMember{name: "", offset: IR_X64_SHARED_PAYLOAD, ty: value}}
-                cell: ir_x64_debug_add(^tables, X64DebugType{name: "Shared", size: IR_X64_SHARED_PAYLOAD + 8, kind: X64DebugTypeKind.Struct{members: members}})
-                return X64DebugType{name: ir_type_name(written), size: 8, kind: X64DebugTypeKind.Typedef{target: ir_x64_debug_pointer(^tables, cell)}}
+                first: ir_x64_debug_member(^tables, "", IR_X64_SHARED_PAYLOAD, value)
+                cell: ir_x64_debug_add(^tables, X64DebugType{name: "Shared", size: IR_X64_SHARED_PAYLOAD + 8, kind: X64DebugTypeKind.Struct, first: first, count: 1})
+                return X64DebugType{name: ir_type_name(written), size: 8, kind: X64DebugTypeKind.Typedef, target: ir_x64_debug_pointer(^tables, cell)}
             }
             // Any other runtime handle (a task's, a channel endpoint's,
             // Bytes, a Clock): named as Jet spells it, a typedef of the
             // runtime state's pointer, which the debugger reads by that name
             // (JetDebug Native.jet native_debug_runtime_handle).
             if ir_task_element(written) != None || ir_channel_element(written, "Sender") != None || ir_channel_element(written, "Receiver") != None || ir_runtime_handle(ir_nominal_name(ir_untag(written)) ?? "") != None {
-                return X64DebugType{name: ir_type_name(written), size: 8, kind: X64DebugTypeKind.Typedef{target: shared.pointer}}
+                return X64DebugType{name: ir_type_name(written), size: 8, kind: X64DebugTypeKind.Typedef, target: shared.pointer}
             }
-            X64DebugType{name: "Pointer", size: 8, kind: X64DebugTypeKind.Pointer{target: -1}}
+            X64DebugType{name: "Pointer", size: 8, kind: X64DebugTypeKind.Pointer}
         }
         .Aggregate -> {
             written: ir_module_row_ty(m, row)
@@ -402,20 +414,25 @@ ir_x64_debug_type: fn(m: IRModule, tables: ^IRX64Tables, shared: ^IRX64DebugRows
             if ir_untag(written) == .String {
                 if shared.string < 0 {
                     data: ir_x64_debug_pointer(^tables, shared.byte)
-                    members: [X64DebugMember]{X64DebugMember{name: "data", offset: 0, ty: data}, X64DebugMember{name: "len", offset: 8, ty: shared.word}, X64DebugMember{name: "form", offset: 16, ty: shared.word}}
-                    shared.string = ir_x64_debug_add(^tables, X64DebugType{name: "String", size: 24, kind: X64DebugTypeKind.Struct{members: members}})
+                    first: ir_x64_debug_member(^tables, "data", 0, data)
+                    ir_x64_debug_member(^tables, "len", 8, shared.word)
+                    ir_x64_debug_member(^tables, "form", 16, shared.word)
+                    shared.string = ir_x64_debug_add(^tables, X64DebugType{name: "String", size: 24, kind: X64DebugTypeKind.Struct, first: first, count: 3})
                 }
-                return X64DebugType{name: "String", size: 24, kind: X64DebugTypeKind.Typedef{target: shared.string}}
+                return X64DebugType{name: "String", size: 24, kind: X64DebugTypeKind.Typedef, target: shared.string}
             }
             if ir_untag(written) == .List(_) || ir_untag(written) == .Map(_, _, _) {
                 target: m.list_elements.get(row) ?? -1
                 data: ir_x64_debug_pointer(^tables, target)
-                members: [X64DebugMember]{X64DebugMember{name: "len", offset: 0, ty: shared.word}, X64DebugMember{name: "cap", offset: 8, ty: shared.word}, X64DebugMember{name: "data", offset: 16, ty: data}}
-                return X64DebugType{name: ir_type_name(written), size: ty.size, kind: X64DebugTypeKind.Struct{members: members}}
+                first: ir_x64_debug_member(^tables, "len", 0, shared.word)
+                ir_x64_debug_member(^tables, "cap", 8, shared.word)
+                ir_x64_debug_member(^tables, "data", 16, data)
+                return X64DebugType{name: ir_type_name(written), size: ty.size, kind: X64DebugTypeKind.Struct, first: first, count: 3}
             }
             list: m.debug_members.get(row) ?? -1
             if list >= 0 {
-                return X64DebugType{name: ir_type_name(written), size: ty.size, kind: X64DebugTypeKind.Struct{members: ir_x64_debug_members(m, shared, list)}}
+                first: ir_x64_debug_members(m, ^tables, shared, list)
+                return X64DebugType{name: ir_type_name(written), size: ty.size, kind: X64DebugTypeKind.Struct, first: first, count: m.member_count[list]}
             }
             X64DebugType{name: "Aggregate", size: ty.size, kind: X64DebugTypeKind.Opaque}
         }
@@ -427,13 +444,14 @@ ir_x64_debug_type: fn(m: IRModule, tables: ^IRX64Tables, shared: ^IRX64DebugRows
 // holds values laid out as (a List's elements, a struct's or tuple's
 // members), else to unknown bytes.
 ir_x64_debug_alloc: fn(tables: ^IRX64Tables, served: IRAllocServed) -> X64DebugType {
-    X64DebugType{name: served.name, size: 8, kind: X64DebugTypeKind.Typedef{target: ir_x64_debug_pointer(^tables, served.held)}}
+    X64DebugType{name: served.name, size: 8, kind: X64DebugTypeKind.Typedef, target: ir_x64_debug_pointer(^tables, served.held)}
 }
 
 // A pointer to a runtime handle of two words named `first` and `second`.
 ir_x64_debug_handle: fn(tables: ^IRX64Tables, name: String, first: String, second: String, first_ty: Int, second_ty: Int) -> Int {
-    members: [X64DebugMember]{X64DebugMember{name: first, offset: 0, ty: first_ty}, X64DebugMember{name: second, offset: 8, ty: second_ty}}
-    handle: ir_x64_debug_add(^tables, X64DebugType{name: name, size: 16, kind: X64DebugTypeKind.Struct{members: members}})
+    start: ir_x64_debug_member(^tables, first, 0, first_ty)
+    ir_x64_debug_member(^tables, second, 8, second_ty)
+    handle: ir_x64_debug_add(^tables, X64DebugType{name: name, size: 16, kind: X64DebugTypeKind.Struct, first: start, count: 2})
     ir_x64_debug_pointer(^tables, handle)
 }
 
@@ -454,38 +472,48 @@ ir_x64_debug_variants: fn(m: IRModule, tables: ^IRX64Tables, shared: IRX64DebugR
         if m.variants[at].selector < 0 || m.member_count[m.variants[at].members] > 0 { payload_free = false }
     }
     if payload_free {
-        enumerators: [loop at in described.first..<end { X64DebugEnumerator{name: ir_short_name(ir_name(m, m.variants[at].name)), value: m.variants[at].selector} }]
-        return Val(X64DebugType{name: name, size: ty.size, kind: X64DebugTypeKind.Enum{enumerators: enumerators}})
+        first: tables.debug_enumerators.len()
+        loop at in described.first..<end {
+            tables.debug_enumerators.push(X64DebugEnumerator{name: ir_short_name(ir_name(m, m.variants[at].name)), value: m.variants[at].selector})
+        }
+        return Val(X64DebugType{name: name, size: ty.size, kind: X64DebugTypeKind.Enum, first: first, count: described.count})
     }
-    ^arms: [X64DebugVariant]{}
+    first: tables.debug_variants.len()
     ^box_size: 8
     loop at in described.first..<end {
         variant: m.variants[at]
         member: ir_x64_debug_arm(m, ^tables, shared, described.selector, variant)
-        arms.push(X64DebugVariant{value: if variant.selector < 0 { None } else { Val(variant.selector) }, member: member})
+        tables.debug_variants.push(X64DebugVariant{value: if variant.selector < 0 { None } else { Val(variant.selector) }, member: member})
         if variant.end > box_size { box_size = variant.end }
     }
     if described.selector == {
         .Box -> {
-            selector: X64DebugMember{name: "tag", offset: 0, ty: shared.word}
-            box: ir_x64_debug_add(^tables, X64DebugType{name: name, size: box_size, kind: X64DebugTypeKind.Variants{discriminant: selector, variants: arms}})
-            Val(X64DebugType{name: name, size: 8, kind: X64DebugTypeKind.Typedef{target: ir_x64_debug_pointer(^tables, box)}})
+            discriminant: ir_x64_debug_member(^tables, "tag", 0, shared.word)
+            box: ir_x64_debug_add(^tables, X64DebugType{name: name, size: box_size, kind: X64DebugTypeKind.Variants, first: first, count: described.count, discriminant: discriminant})
+            Val(X64DebugType{name: name, size: 8, kind: X64DebugTypeKind.Typedef, target: ir_x64_debug_pointer(^tables, box)})
         }
-        .Word -> Val(X64DebugType{name: name, size: 8, kind: X64DebugTypeKind.Variants{discriminant: X64DebugMember{name: "word", offset: 0, ty: shared.word}, variants: arms}})
-        .Pointer -> Val(X64DebugType{name: name, size: 8, kind: X64DebugTypeKind.Variants{discriminant: X64DebugMember{name: "box", offset: 0, ty: shared.pointer}, variants: arms}})
+        .Word -> {
+            discriminant: ir_x64_debug_member(^tables, "word", 0, shared.word)
+            Val(X64DebugType{name: name, size: 8, kind: X64DebugTypeKind.Variants, first: first, count: described.count, discriminant: discriminant})
+        }
+        .Pointer -> {
+            discriminant: ir_x64_debug_member(^tables, "box", 0, shared.pointer)
+            Val(X64DebugType{name: name, size: 8, kind: X64DebugTypeKind.Variants, first: first, count: described.count, discriminant: discriminant})
+        }
     }
 }
 
 // The members of member list `list` of `m` at their offsets, a boxed one
-// as the untyped pointer.
-ir_x64_debug_members: fn(m: IRModule, shared: IRX64DebugRows, list: Int) -> [X64DebugMember] {
+// as the untyped pointer, added to the debug types' members; returns the
+// first one's row.
+ir_x64_debug_members: fn(m: IRModule, tables: ^IRX64Tables, shared: IRX64DebugRows, list: Int) -> Int {
     start: m.member_start[list]
-    ^members: [X64DebugMember]{}
+    first: tables.debug_members.len()
     loop at in start..<(start + m.member_count[list]) {
         field: m.members[at]
-        members.push(X64DebugMember{name: ir_name(m, field.name), offset: field.offset, ty: if field.boxed { shared.pointer } else { field.ty }})
+        tables.debug_members.push(X64DebugMember{name: ir_name(m, field.name), offset: field.offset, ty: if field.boxed { shared.pointer } else { field.ty }})
     }
-    members
+    first
 }
 
 // The member a value holds while `variant` is selected: its one unnamed
@@ -502,7 +530,8 @@ ir_x64_debug_arm: fn(m: IRModule, tables: ^IRX64Tables, shared: IRX64DebugRows, 
         return X64DebugMember{name: "", offset: held.offset, ty: target}
     }
     name: ir_name(m, variant.name)
-    payload: ir_x64_debug_add(^tables, X64DebugType{name: name.copy(), size: variant.end, kind: X64DebugTypeKind.Struct{members: ir_x64_debug_members(m, shared, variant.members)}})
+    first: ir_x64_debug_members(m, ^tables, shared, variant.members)
+    payload: ir_x64_debug_add(^tables, X64DebugType{name: name.copy(), size: variant.end, kind: X64DebugTypeKind.Struct, first: first, count: m.member_count[variant.members]})
     X64DebugMember{name: name, offset: 0, ty: payload}
 }
 
@@ -1005,7 +1034,7 @@ ir_x64_compile_module_logged: fn(program: ^^IRModule, threads: CompilerThreads, 
     loop _ in 0..<workers { seats.push(IRX64Seat{row: -1}) }
     order: if m.fast_o0 { ir_x64_fast_order(weights) } else { compiler_threads_heaviest_first(weights) }
     fast: if m.fast_o0 { ir_x64_fast_module_new(m, true) } else { ir_x64_fast_module_empty() }
-    inputs: Shared{IRX64Inputs{programs: [IRModule]{m.move()}, fast: fast.move(), names: names, order: order, next: 0, seats: seats.move(), poll: poll, trap: trap, turn: turn, zone_plot: zone_plot, zone_frame: zone_frame}}
+    ^inputs: IRX64Inputs{fast: fast.move(), order: order.move(), next: 0, seats: seats.move(), poll: poll, trap: trap, turn: turn, zone_plot: zone_plot, zone_frame: zone_frame}
     ^outputs: [IRX64FunctionResult?]{}
     ^stops: [String]{}
     outputs.try_reserve(count) !! ()
@@ -1013,20 +1042,18 @@ ir_x64_compile_module_logged: fn(program: ^^IRModule, threads: CompilerThreads, 
     ^tables_box: [IRX64Tables]{}
     task.group ir_x64_select_and_tables {
         starting: task {
-            reads: inputs.guard_read()
-            ^t: ir_x64_tables_start(reads.value.programs[0])
-            ir_x64_debug_types(reads.value.programs[0], ^t)
+            ^t: ir_x64_tables_start(m)
+            ir_x64_debug_types(m, ^t)
             t.move()
         }
-        ir_x64_select_rows(inputs, workers, ^outputs, ^stops)
+        ir_x64_select_rows(m, names, ^inputs, workers, ^outputs, ^stops)
         tables_box.push(compiler_threads_joined(starting))
     }
     if trace_sink == .Val(sink) { sink.end("ir.x64.select", count) }
     if trace_sink == .Val(sink) { sink.begin("ir.x64.scatter", "", -1, -1) }
-    ^shells: ir_x64_take_inputs(inputs)
-    program_back: compiler_threads_taken(^shells.programs)
+    program_back: m.move()
     ^tables: compiler_threads_taken(^tables_box)
-    if shells.fast.use_indexed_rt { tables.runtime_symbols = shells.fast.runtime_symbols.move() }
+    if inputs.fast.use_indexed_rt { tables.runtime_symbols = compiler_take_rows<String>(^inputs.fast.runtime_symbols) }
     has_stops: stops.len() == count
     functions.try_reserve(count) !! ()
     debug_value.try_reserve(count) !! ()
@@ -1531,15 +1558,14 @@ ir_x64_fast_module_new: fn(m: IRModule, use_indexed_rt: Bool) -> IRX64FastModule
     }
 }
 
-// The selecting threads' inputs, read-only while they run: the module
-// (moved in and taken back after the join), the JET_X64_EMIT_LOG names
-// (ir_x64_log_names), the claim order (heaviest first) and its next rank,
-// which a thread takes with one atomic add, and per seat the row its thread
-// is selecting (-1 none).
+// The selecting threads' state besides the module and the JET_X64_EMIT_LOG
+// names (ir_x64_log_names), which they borrow too: the fast module's tables,
+// the claim order (heaviest first) and its next rank, which a thread takes
+// with one atomic add, and per seat the row its thread is selecting (-1
+// none). The threads borrow it read-only; only the round between two groups
+// (ir_x64_reclaim) writes it.
 IRX64Inputs: struct {
-    programs: [IRModule],
     fast: IRX64FastModule{ir_x64_fast_module_empty()},
-    names: [String],
     order: [Int],
     next: Atomic<Int>,
     seats: [IRX64Seat],
@@ -1574,11 +1600,11 @@ IRX64Selected: struct {
 // thread's finished rows go with it and are selected again (selection is
 // deterministic), so a round that leaves rows behind has stopped on one;
 // one that left rows with no stop gives each that stop instead.
-ir_x64_select_rows: fn(inputs: Shared<IRX64Inputs>, workers: Int, outputs: ^[IRX64FunctionResult?], stops: ^[String]) {
+ir_x64_select_rows: fn(m: IRModule, names: [String], inputs: ^IRX64Inputs, workers: Int, outputs: ^[IRX64FunctionResult?], stops: ^[String]) {
     total: outputs.len()
     ^filled: 0
     loop {
-        ^parts: ir_x64_claimers(inputs, 0, workers, ^stops)
+        ^parts: ir_x64_claimers(m, names, inputs, 0, workers, ^stops)
         loop parts.len() > 0 {
             ^part: parts.pop() ?? {
                 break
@@ -1614,27 +1640,26 @@ ir_x64_select_rows: fn(inputs: Shared<IRX64Inputs>, workers: Int, outputs: ^[IRX
             loop row in missing { stops[row] = "the x64 selection threads left it unselected" }
             return
         }
-        ir_x64_reclaim(inputs, missing)
+        ir_x64_reclaim(^inputs, missing)
     }
 }
 
 // The next round claims `rows`.
-ir_x64_reclaim: fn(inputs: Shared<IRX64Inputs>, rows: ^^[Int]) {
-    ^permit: inputs.guard_edit()
-    permit.value.order = rows.move()
-    permit.value.next.store(0)
+ir_x64_reclaim: fn(inputs: ^IRX64Inputs, rows: ^^[Int]) {
+    inputs.order = rows.move()
+    inputs.next.store(0)
 }
 
 // Runs `tasks` claiming threads from seat `seat` on, one task each; returns
 // their selections. A stopped thread's function keeps its panic text in
 // `stops` (ir_x64_stopped).
-ir_x64_claimers: fn(inputs: Shared<IRX64Inputs>, seat: Int, tasks: Int, stops: ^[String]) -> [[IRX64Selected]] {
+ir_x64_claimers: fn(m: IRModule, names: [String], inputs: IRX64Inputs, seat: Int, tasks: Int, stops: ^[String]) -> [[IRX64Selected]] {
     if tasks <= 0 { return [[IRX64Selected]]{} }
     ^parts: [[IRX64Selected]]{}
     task.group ir_x64_threads {
-        head: task ir_x64_claimed(inputs, seat)
-        parts = ir_x64_claimers(inputs, seat + 1, tasks - 1, ^stops)
-        part: head.join() !! ir_x64_stopped(inputs, seat, err, ^stops)
+        head: task ir_x64_claimed(m, names, inputs, seat)
+        parts = ir_x64_claimers(m, names, inputs, seat + 1, tasks - 1, ^stops)
+        part: head.join() !! ir_x64_stopped(inputs, seat, err, m.functions.len(), ^stops)
         parts.push(part)
     }
     parts
@@ -1644,59 +1669,44 @@ ir_x64_claimers: fn(inputs: Shared<IRX64Inputs>, seat: Int, tasks: Int, stops: ^
 // Reuses one IRPatchEmitter per worker (eliminating per-function scratch heap
 // allocations) and claims small functions in chunks of 16 to cut atomic RMW
 // contention across 24+ cores.
-ir_x64_claimed: fn(inputs: Shared<IRX64Inputs>, seat: Int) -> [IRX64Selected] {
-    reads: inputs.guard_read()
-    order_len: reads.value.order.len()
+ir_x64_claimed: fn(m: IRModule, names: [String], inputs: IRX64Inputs, seat: Int) -> [IRX64Selected] {
+    order_len: inputs.order.len()
     ^selected: [IRX64Selected]{}
-    est: order_len.div_euclid(reads.value.seats.len() + 1) + 16
+    est: order_len.div_euclid(inputs.seats.len() + 1) + 16
     selected.try_reserve(est) !! ()
-    poll: reads.value.poll
-    trap: reads.value.trap
-    turn: reads.value.turn
-    zone_plot: reads.value.zone_plot
-    zone_frame: reads.value.zone_frame
-    heavy_limit: reads.value.seats.len() * 4
+    heavy_limit: inputs.seats.len() * 4
     ^patch: ir_patch_emitter_new()
     loop {
-        cur: reads.value.next.load()
+        cur: inputs.next.load()
         if cur >= order_len { break }
         step: if cur < heavy_limit { 1 } else { 16 }
-        first: reads.value.next.add(step)
+        first: inputs.next.add(step)
         if first >= order_len { break }
         end: if first + step < order_len { first + step } else { order_len }
         loop rank in first..<end {
-            row: reads.value.order[rank]
-            reads.value.seats[seat].row.store(row)
-            compiled: ir_x64_select_function_in(reads.value.programs[0], reads.value.fast, row, reads.value.names, poll, trap, turn, zone_plot, zone_frame, ^patch)
+            row: inputs.order[rank]
+            inputs.seats[seat].row.store(row)
+            compiled: ir_x64_select_function_in(m, inputs.fast, row, names, inputs.poll, inputs.trap, inputs.turn, inputs.zone_plot, inputs.zone_frame, ^patch)
             selected.push(IRX64Selected{row: row, compiled: compiled.move()})
         }
     }
-    reads.value.seats[seat].row.store(-1)
+    inputs.seats[seat].row.store(-1)
     selected
 }
 
-// A thread at `seat` stopped: the function it was selecting keeps the panic text.
-ir_x64_stopped: fn(inputs: Shared<IRX64Inputs>, seat: Int, failure: TaskFailure, stops: ^[String]) -> [IRX64Selected] {
-    reads: inputs.guard_read()
-    row: reads.value.seats[seat].row.load()
+// A thread at `seat` stopped: the function it was selecting keeps the panic
+// text in `stops`, which holds a row for each of the `total` functions.
+ir_x64_stopped: fn(inputs: IRX64Inputs, seat: Int, failure: TaskFailure, total: Int, stops: ^[String]) -> [IRX64Selected] {
+    row: inputs.seats[seat].row.load()
     if row >= 0 {
-        total: reads.value.programs[0].functions.len()
         if stops.len() < total {
             stops.try_reserve(total) !! ()
             loop stops.len() < total { stops.push("") }
         }
         stops[row] = compiler_threads_failure_text(failure)
-        reads.value.seats[seat].row.store(-1)
+        inputs.seats[seat].row.store(-1)
     }
     [IRX64Selected]{}
-}
-
-ir_x64_take_inputs: fn(inputs: Shared<IRX64Inputs>) -> IRX64Inputs {
-    ^permit: inputs.guard_edit()
-    ^fast_out: ir_x64_fast_module_empty()
-    fast_out.runtime_symbols = compiler_take_rows<String>(^permit.value.fast.runtime_symbols)
-    fast_out.use_indexed_rt = permit.value.fast.use_indexed_rt
-    IRX64Inputs{programs: compiler_take_rows<IRModule>(^permit.value.programs), fast: fast_out.move(), names: [String]{}, order: [Int]{}, next: 0, seats: [IRX64Seat]{}}
 }
 
 // The relocatable object of `compiled` (moved in, every row moved on): its
@@ -1726,18 +1736,17 @@ ir_x64_reached_pair: fn(functions_in: ^^[X64CompiledFunction], debug_in: ^^[X64F
 }
 
 ir_x64_write_with_release: fn(owned_in: ^^IRX64Result, program: ^^X64ObjectModule, functions: ^^[X64CompiledFunction], debug_value: ^^[X64FunctionDebug], exports: [X64RuntimeExport], data_exports: [X64DataExport], threads: CompilerThreads, debug_info: Bool, own_sections: Bool, split: Bool, ways: Int) -> X64ExecutableResult {
-    owned: owned_in.move()
+    ^rest: owned_in.move()
     if ways <= 1 {
         return x64_object_functions_threads(program, functions, debug_value, exports, data_exports, threads, debug_info, own_sections, split)
     }
-    released: Shared{IRX64Released{runs: [[IRFunction]]{}, rest: [IRX64Result]{}}}
-    ir_x64_release_fill(released, owned, ways)
+    all: compiler_take_rows<IRFunction>(^rest.program.functions)
     ^objects: [X64ExecutableResult]{}
     task.group ir_x64_object_release {
-        rest: task ir_x64_release_rest(released)
-        dropped: task ir_x64_release_runs(released, -1)
+        rest_dropped: task ^^rest { rest.functions.len() }
+        dropped: task ^^all { ir_x64_release_runs(all) }
         objects.push(x64_object_functions_threads(program, functions, debug_value, exports, data_exports, threads, debug_info, own_sections, split))
-        _: compiler_threads_joined(rest)
+        _: compiler_threads_joined(rest_dropped)
         _: compiler_threads_joined(dropped)
     }
     compiler_threads_taken(^objects)
@@ -1999,17 +2008,8 @@ ir_x64_reached_only: fn(functions: ^[X64CompiledFunction], debug_value: ^[X64Fun
     compiler_transfer_rows<X64FunctionDebug>(^debug_value, ^kept_debug)
 }
 
-// What ir_x64_object releases: the compile's IR functions in runs, each
-// dropped on a thread of its own, and the `rest` of the compile. A task's
-// arguments stay shared with the thread that spawns it, which drops them
-// after the join, so what a task drops reaches it here: it pops it off.
-IRX64Released: struct {
-    runs: [[IRFunction]],
-    rest: [IRX64Result],
-}
-
 // The most runs the IR functions of an object's compile drop in
-// (ir_x64_release_fill): on one thread their drop outlasts the object write.
+// (ir_x64_release_runs): on one thread their drop outlasts the object write.
 IR_X64_RELEASE_WAYS: 4
 
 // Dropping an IR function's instructions costs about this much per
@@ -2026,80 +2026,40 @@ ir_x64_release_ways: fn(program: IRModule, threads: CompilerThreads) -> Int {
     if admitted > IR_X64_RELEASE_WAYS { IR_X64_RELEASE_WAYS } else { admitted }
 }
 
-// Moves `compiled` into `released` in O(1): its IR functions list moves
-// whole, and `ir_x64_release_runs` splits it into `ways` chunks off the main
-// thread so x64_object_functions_threads starts immediately.
-ir_x64_release_fill: fn(released: Shared<IRX64Released>, compiled: ^^IRX64Result, ways: Int) {
-    ^owned: compiled.move()
-    all: compiler_take_rows<IRFunction>(^owned.program.functions)
-    permit: released.guard_edit()
-    if all.len() > 0 { permit.value.runs.push(all.move()) }
-    permit.value.rest.push(owned)
+// Drops `all` (moved in), the IR functions of an object's compile, off the
+// thread that writes the object: splits them into up to
+// IR_X64_RELEASE_WAYS runs and drops each run on a thread of its own;
+// returns how many there were.
+ir_x64_release_runs: fn(all: ^^[IRFunction]) -> Int {
+    ^rows: all.move()
+    if rows.len() == 0 { return 0 }
+    ways: if IR_X64_RELEASE_WAYS > 1 { IR_X64_RELEASE_WAYS } else { 1 }
+    share: rows.len() /% ways + 1
+    ^chunks: [[IRFunction]]{}
+    loop rows.len() > 0 {
+        ^run: [IRFunction]{}
+        run.try_reserve(share) !! ()
+        loop run.len() < share && rows.len() > 0 {
+            row: rows.pop() ?? break
+            run.push(row)
+        }
+        chunks.push(run)
+    }
+    ir_x64_release_chunks(^chunks)
 }
 
-// Splits the queued IR function list into up to IR_X64_RELEASE_WAYS runs off
-// the main thread and drops each run on a thread of its own.
-ir_x64_release_runs: fn(released: Shared<IRX64Released>, runs: Int) -> Int {
-    if runs < 0 {
-        ^all: ir_x64_release_pop_run(released)
-        if all.len() == 0 { return 0 }
-        ways: if IR_X64_RELEASE_WAYS > 1 { IR_X64_RELEASE_WAYS } else { 1 }
-        share: all.len() /% ways + 1
-        ^chunks: [[IRFunction]]{}
-        loop all.len() > 0 {
-            ^run: [IRFunction]{}
-            run.try_reserve(share) !! ()
-            loop run.len() < share && all.len() > 0 {
-                row: all.pop() ?? break
-                run.push(row)
-            }
-            chunks.push(run)
-        }
-        count: chunks.len()
-        ir_x64_release_push_runs(released, ^chunks)
-        return ir_x64_release_runs(released, count)
-    }
-    if runs == 0 { return 0 }
-    if runs == 1 { return ir_x64_release_run(released) }
+// Drops each run of `chunks` (taken off it) on a thread of its own, the
+// last on this one; returns how many IR functions they held.
+ir_x64_release_chunks: fn(chunks: ^[[IRFunction]]) -> Int {
+    head: chunks.pop() ?? return 0
+    if chunks.len() == 0 { return head.len() }
     ^count: 0
     task.group ir_x64_release_threads {
-        head: task ir_x64_release_run(released)
-        count = ir_x64_release_runs(released, runs - 1)
-        count += compiler_threads_joined(head)
+        dropping: task ^^head { head.len() }
+        count = ir_x64_release_chunks(^chunks)
+        count += compiler_threads_joined(dropping)
     }
     count
-}
-
-// Pops a run off `released` and drops it here, outside the lock; returns how
-// many IR functions it held.
-ir_x64_release_run: fn(released: Shared<IRX64Released>) -> Int {
-    run: ir_x64_release_pop_run(released)
-    run.len()
-}
-
-ir_x64_release_pop_run: fn(released: Shared<IRX64Released>) -> [IRFunction] {
-    permit: released.guard_edit()
-    permit.value.runs.pop() ?? [IRFunction]{}
-}
-
-ir_x64_release_push_runs: fn(released: Shared<IRX64Released>, chunks: ^[[IRFunction]]) {
-    permit: released.guard_edit()
-    loop chunks.len() > 0 {
-        chunk: chunks.pop() ?? break
-        permit.value.runs.push(chunk)
-    }
-}
-
-// Pops the rest of the compile off `released` and drops it here, outside the
-// lock; returns how many rows of it there were (one).
-ir_x64_release_rest: fn(released: Shared<IRX64Released>) -> Int {
-    rest: ir_x64_release_pop_rest(released)
-    rest.len()
-}
-
-ir_x64_release_pop_rest: fn(released: Shared<IRX64Released>) -> [IRX64Result] {
-    permit: released.guard_edit()
-    compiler_take_rows<IRX64Result>(^permit.value.rest)
 }
 
 // Order the functions of `compiled` (and their debug rows) for the object's
@@ -2310,7 +2270,16 @@ ir_x64_object_module: fn(owned: ^IRX64Result) -> X64ObjectModule {
     }
     X64ObjectModule{
         data: compiler_take_rows<X64Data>(^owned.tables.data),
-        debug: X64ModuleDebug{directory: ir_name(owned.program, owned.program.debug_directory), files: compiler_take_rows<String>(^owned.tables.files), types: compiler_take_rows<X64DebugType>(^owned.tables.debug_types), level: owned.program.debug_level, sources: compiler_take_rows<X64DebugSource>(^owned.program.debug_sources)},
+        debug: X64ModuleDebug{
+            directory: ir_name(owned.program, owned.program.debug_directory),
+            files: compiler_take_rows<String>(^owned.tables.files),
+            types: compiler_take_rows<X64DebugType>(^owned.tables.debug_types),
+            level: owned.program.debug_level,
+            sources: compiler_take_rows<X64DebugSource>(^owned.program.debug_sources),
+            members: compiler_take_rows<X64DebugMember>(^owned.tables.debug_members),
+            enumerators: compiler_take_rows<X64DebugEnumerator>(^owned.tables.debug_enumerators),
+            variants: compiler_take_rows<X64DebugVariant>(^owned.tables.debug_variants),
+        },
         functions: sources.move(),
         runtime_symbols: compiler_take_rows<String>(^owned.tables.runtime_symbols),
     }
@@ -2360,13 +2329,15 @@ ir_x64_member_name: fn(name: String) -> String? {
     ir_x64_debug_types(m, ^tables)
     described: tables.debug_types[row]
     assert_eq(described.name, ir_type_name(handle))
-    to_cell: if described.kind == .Typedef(target) { target } else { -1 }
+    to_cell: if described.kind == .Typedef { described.target } else { -1 }
     assert(to_cell >= 0, "the handle is a typedef of a pointer")
-    cell: if tables.debug_types[to_cell].kind == .Pointer(target) { target } else { -1 }
+    cell: if tables.debug_types[to_cell].kind == .Pointer { tables.debug_types[to_cell].target } else { -1 }
     assert(cell >= 0, "the pointer points at the cell")
-    members: if tables.debug_types[cell].kind == .Struct(listed) { listed } else { [X64DebugMember]{} }
-    assert(members.len() == 1 && members[0].name == "" && members[0].offset == IR_X64_SHARED_PAYLOAD, "the cell's one member is its payload word")
-    value: if tables.debug_types[members[0].ty].kind == .Pointer(target) { target } else { -1 }
+    held: tables.debug_types[cell]
+    assert(held.kind == .Struct && held.count == 1, "the cell is a struct of one member")
+    member: tables.debug_members[held.first]
+    assert(member.name == "" && member.offset == IR_X64_SHARED_PAYLOAD, "the cell's one member is its payload word")
+    value: if tables.debug_types[member.ty].kind == .Pointer { tables.debug_types[member.ty].target } else { -1 }
     assert_eq(value, int_row)
 }
 
@@ -2397,7 +2368,7 @@ ir_x64_member_name: fn(name: String) -> String? {
         names.push(named)
         ^tables: ir_x64_tables_start(m)
         ir_x64_debug_types(m, ^tables)
-        program: X64ObjectModule{data: [X64Data]{}, debug: X64ModuleDebug{directory: "", files: [String]{}, types: compiler_take_rows<X64DebugType>(^tables.debug_types)}, functions: [X64FunctionSource]{}}
+        program: X64ObjectModule{data: [X64Data]{}, debug: X64ModuleDebug{directory: "", files: [String]{}, types: compiler_take_rows<X64DebugType>(^tables.debug_types), members: compiler_take_rows<X64DebugMember>(^tables.debug_members), enumerators: compiler_take_rows<X64DebugEnumerator>(^tables.debug_enumerators), variants: compiler_take_rows<X64DebugVariant>(^tables.debug_variants)}, functions: [X64FunctionSource]{}}
         symbols: X64DwarfSymbols{text: 1, abbrev: 2, line: 3, loclists: 4, addr: 5, rnglists: 6, functions: [Int]{}}
         built: x64_dwarf_sections(program, [X64CompiledFunction]{}, [X64FunctionDebug]{}, [Int]{}, [Int]{}, 0, symbols, compiler_threads_single(), true)
         infos.push(dwarf_test_bytes(built.info))
@@ -2427,7 +2398,7 @@ ir_x64_member_name: fn(name: String) -> String? {
         assert(ir_handle_row_is(m, row, runtimes[at]), "{shown[at]} is its runtime's handle row")
         described: tables.debug_types[row]
         assert_eq(described.name, shown[at])
-        to_handle: if described.kind == .Typedef(target) { target } else { -1 }
+        to_handle: if described.kind == .Typedef { described.target } else { -1 }
         assert(to_handle >= 0, "{shown[at]} is a typedef of its handle's pointer")
     }
 }

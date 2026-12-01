@@ -57,7 +57,7 @@
 // The other addresses (`.debug_addr`'s, the call sites', `.debug_line`'s and
 // `.debug_jetline`'s) and the section offsets are relocations against
 // section symbols, so any ELF linker can place the sections.
-use jet_foundation.[CompilerThreads, compiler_threads_admit, compiler_threads_joined, compiler_threads_taken, compiler_threads_partition, compiler_threads_single]
+use jet_foundation.[CompilerThreads, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, compiler_threads_single]
 
 ELF64_R_X86_64_32: 10
 
@@ -666,37 +666,42 @@ dwarf_type_ref: fn(info: ^[U8], refs: ^[Int], rows: ^[Int], row: Int) {
     elf64_u32(^info, 0)
 }
 
-dwarf_members: fn(info: ^[U8], refs: ^[Int], rows: ^[Int], members: [X64DebugMember]) {
-    loop member in members {
-        if member.ty < 0 { skip }
-        dwarf_uleb(^info, DWARF_ABBREV_MEMBER)
-        dwarf_string(^info, member.name)
-        dwarf_type_ref(^info, ^refs, ^rows, member.ty)
-        dwarf_uleb(^info, member.offset)
-    }
+dwarf_member: fn(info: ^[U8], refs: ^[Int], rows: ^[Int], member: X64DebugMember) {
+    if member.ty < 0 { return }
+    dwarf_uleb(^info, DWARF_ABBREV_MEMBER)
+    dwarf_string(^info, member.name)
+    dwarf_type_ref(^info, ^refs, ^rows, member.ty)
+    dwarf_uleb(^info, member.offset)
+}
+
+// The members `members[first..<first + count]`, then the end of the
+// children.
+dwarf_members: fn(info: ^[U8], refs: ^[Int], rows: ^[Int], members: [X64DebugMember], first: Int, count: Int) {
+    loop at in first..<(first + count) { dwarf_member(^info, ^refs, ^rows, members[at]) }
     dwarf_uleb(^info, 0)
 }
 
-// Every type DIE, in row order; returns each row's DIE offset.
-dwarf_types: fn(info: ^[U8], types: [X64DebugType]) -> [Int] {
+// Every type DIE of `module_debug`, in row order; returns each row's DIE
+// offset.
+dwarf_types: fn(info: ^[U8], module_debug: X64ModuleDebug) -> [Int] {
     ^offsets: [Int]{}
     ^refs: [Int]{}
     ^rows: [Int]{}
-    loop ty in types {
+    loop ty in module_debug.types {
         offsets.push(info.len())
         if ty.kind == {
-            .Base(encoding) -> {
+            .Base -> {
                 dwarf_uleb(^info, DWARF_ABBREV_BASE)
                 dwarf_string(^info, ty.name)
-                dwarf_u8(^info, dwarf_encoding(encoding))
+                dwarf_u8(^info, dwarf_encoding(ty.encoding))
                 dwarf_u8(^info, ty.size)
             }
-            .Pointer(target) -> {
+            .Pointer -> {
                 if {
-                    target >= 0 -> {
+                    ty.target >= 0 -> {
                         dwarf_uleb(^info, DWARF_ABBREV_POINTER)
                         dwarf_u8(^info, 8)
-                        dwarf_type_ref(^info, ^refs, ^rows, target)
+                        dwarf_type_ref(^info, ^refs, ^rows, ty.target)
                     }
                     else -> {
                         dwarf_uleb(^info, DWARF_ABBREV_VOID_POINTER)
@@ -704,13 +709,13 @@ dwarf_types: fn(info: ^[U8], types: [X64DebugType]) -> [Int] {
                     }
                 }
             }
-            .Struct(members) -> {
+            .Struct -> {
                 dwarf_uleb(^info, DWARF_ABBREV_STRUCT)
                 dwarf_string(^info, ty.name)
                 dwarf_uleb(^info, ty.size)
-                dwarf_members(^info, ^refs, ^rows, members)
+                dwarf_members(^info, ^refs, ^rows, module_debug.members, ty.first, ty.count)
             }
-            .Union(members) -> {
+            .Union -> {
                 if {
                     ty.name == "" -> dwarf_uleb(^info, DWARF_ABBREV_ANONYMOUS_UNION)
                     else -> {
@@ -719,25 +724,27 @@ dwarf_types: fn(info: ^[U8], types: [X64DebugType]) -> [Int] {
                     }
                 }
                 dwarf_uleb(^info, ty.size)
-                dwarf_members(^info, ^refs, ^rows, members)
+                dwarf_members(^info, ^refs, ^rows, module_debug.members, ty.first, ty.count)
             }
-            .Enum(enumerators) -> {
+            .Enum -> {
                 dwarf_uleb(^info, DWARF_ABBREV_ENUM)
                 dwarf_string(^info, ty.name)
                 dwarf_u8(^info, ty.size)
-                loop enumerator in enumerators {
+                loop at in ty.first..<(ty.first + ty.count) {
+                    enumerator: module_debug.enumerators[at]
                     dwarf_uleb(^info, DWARF_ABBREV_ENUMERATOR)
                     dwarf_string(^info, enumerator.name)
                     dwarf_sleb(^info, enumerator.value)
                 }
                 dwarf_uleb(^info, 0)
             }
-            .Variants(discriminant, variants) -> {
+            .Variants -> {
                 dwarf_uleb(^info, DWARF_ABBREV_STRUCT)
                 dwarf_string(^info, ty.name)
                 dwarf_uleb(^info, ty.size)
                 // The discriminant member, then the variant part naming it
                 // (the unit starts `info`, so its offset is unit-relative).
+                discriminant: module_debug.members[ty.discriminant]
                 selector: info.len()
                 dwarf_uleb(^info, DWARF_ABBREV_MEMBER)
                 dwarf_string(^info, discriminant.name)
@@ -745,7 +752,8 @@ dwarf_types: fn(info: ^[U8], types: [X64DebugType]) -> [Int] {
                 dwarf_uleb(^info, discriminant.offset)
                 dwarf_uleb(^info, DWARF_ABBREV_VARIANT_PART)
                 elf64_u32(^info, selector)
-                loop variant in variants {
+                loop at in ty.first..<(ty.first + ty.count) {
+                    variant: module_debug.variants[at]
                     if variant.value == {
                         .Val(value) -> {
                             dwarf_uleb(^info, DWARF_ABBREV_VARIANT)
@@ -753,17 +761,18 @@ dwarf_types: fn(info: ^[U8], types: [X64DebugType]) -> [Int] {
                         }
                         .None -> dwarf_uleb(^info, DWARF_ABBREV_DEFAULT_VARIANT)
                     }
-                    dwarf_members(^info, ^refs, ^rows, [X64DebugMember]{variant.member})
+                    dwarf_member(^info, ^refs, ^rows, variant.member)
+                    dwarf_uleb(^info, 0)
                 }
                 dwarf_uleb(^info, 0)
                 dwarf_uleb(^info, 0)
             }
-            .Typedef(target) -> {
+            .Typedef -> {
                 if {
-                    target >= 0 -> {
+                    ty.target >= 0 -> {
                         dwarf_uleb(^info, DWARF_ABBREV_TYPEDEF)
                         dwarf_string(^info, ty.name)
-                        dwarf_type_ref(^info, ^refs, ^rows, target)
+                        dwarf_type_ref(^info, ^refs, ^rows, ty.target)
                     }
                     else -> {
                         dwarf_uleb(^info, DWARF_ABBREV_OPAQUE)
@@ -793,11 +802,11 @@ dwarf_types: fn(info: ^[U8], types: [X64DebugType]) -> [Int] {
 // A Constant is its value (DW_OP_consts), an EntryValue the value its
 // register had at the function's entry (DW_OP_entry_value).
 dwarf_location_into: fn(expr: ^[U8], location: X64DebugLocation, indirect: Bool) {
-    if location == {
-        .Register(reg) -> {
+    if location.kind == {
+        .Register -> {
             // DW_OP_reg0 + n / DW_OP_breg0 + n name registers below 32;
             // DW_OP_regx / DW_OP_bregx the rest (xmm15 is 32).
-            number: x64_dwarf_register(reg)
+            number: x64_dwarf_register(location.value)
             if {
                 indirect && number < 32 -> {
                     dwarf_u8(^expr, 0x70 + number)
@@ -815,23 +824,23 @@ dwarf_location_into: fn(expr: ^[U8], location: X64DebugLocation, indirect: Bool)
                 }
             }
         }
-        .Frame(offset) -> {
+        .Frame -> {
             dwarf_u8(^expr, 0x91)
-            dwarf_sleb(^expr, offset)
+            dwarf_sleb(^expr, location.value)
             if indirect { dwarf_u8(^expr, 0x06) }
         }
-        .FrameAddress(offset) -> {
+        .FrameAddress -> {
             dwarf_u8(^expr, 0x91)
-            dwarf_sleb(^expr, offset)
+            dwarf_sleb(^expr, location.value)
             if !indirect { dwarf_u8(^expr, 0x9f) }
         }
-        .Constant(value) -> {
+        .Constant -> {
             dwarf_u8(^expr, 0x11)
-            dwarf_sleb(^expr, value)
+            dwarf_sleb(^expr, location.value)
             if !indirect { dwarf_u8(^expr, 0x9f) }
         }
-        .EntryValue(reg) -> {
-            number: x64_dwarf_register(reg)
+        .EntryValue -> {
+            number: x64_dwarf_register(location.value)
             dwarf_u8(^expr, 0xa3)
             if {
                 number < 32 -> {
@@ -1006,7 +1015,7 @@ dwarf_info: fn(sections: ^X64DwarfSections, program: X64ObjectModule, functions:
     dwarf_section_offset(^info, ^relas, symbols.addr, DWARF_ADDR_HEADER)
     dwarf_section_offset(^info, ^relas, symbols.loclists, DWARF_LISTS_HEADER)
     dwarf_section_offset(^info, ^relas, symbols.rnglists, DWARF_LISTS_HEADER)
-    type_offsets: dwarf_types(^info, program.debug.types)
+    type_offsets: dwarf_types(^info, program.debug)
 
     // The address table: version 5, 8-byte addresses, no segment selector,
     // then function i's start at index i.
@@ -1049,10 +1058,7 @@ dwarf_info: fn(sections: ^X64DwarfSections, program: X64ObjectModule, functions:
         }
         else -> {
             bounds: compiler_threads_partition(weights, workers)
-            inputs: Shared{DwarfInfoShared{program: program, functions: functions, debug: debug_value, offsets: offsets, sizes: sizes, type_offsets: type_offsets, symbols: symbols, widths: widths}}
-            parts: [loop part in 0..<(bounds.len() - 1) { Shared{DwarfInfoPart{start: bounds[part], end: bounds[part + 1], outputs: [DwarfInfoRows]{}}} }]
-            ^_: dwarf_info_parts(inputs, parts, 0)
-            loop part in parts { taken.push(dwarf_info_part_take(part)) }
+            taken = dwarf_info_parts(program, functions, debug_value, offsets, sizes, type_offsets, symbols, widths, bounds, 0)
         }
     }
     // The unit's length counts every part and its closing null entry; an
@@ -1226,28 +1232,6 @@ DwarfListWidths: struct {
     ranges: Int,
 }
 
-// The threads' inputs for the subprograms: shared handles of the module,
-// the compiled functions, their debug rows, offsets and sizes, the type DIE
-// offsets, the section symbols and the list index widths; read only.
-DwarfInfoShared: struct {
-    program: X64ObjectModule,
-    functions: [X64CompiledFunction],
-    debug: [X64FunctionDebug],
-    offsets: [Int],
-    sizes: [Int],
-    type_offsets: [Int],
-    symbols: X64DwarfSymbols,
-    widths: DwarfListWidths,
-}
-
-// One thread's consecutive function range and its rows (`outputs` holds
-// one row once the thread finished).
-DwarfInfoPart: struct {
-    start: Int,
-    end: Int,
-    outputs: [DwarfInfoRows],
-}
-
 // One part's location or range lists: their bytes, each list's offset in
 // them (a list's number in the part is its place here), and per index the
 // part's `.debug_info` names a list by, a pair: the index's place in the
@@ -1270,28 +1254,6 @@ DwarfInfoRows: struct {
     ranges: DwarfLists,
 }
 
-// Builds `parts[from..]`, one task per part and the last part on this
-// thread; returns how many parts were built.
-dwarf_info_parts: fn(inputs: Shared<DwarfInfoShared>, parts: [Shared<DwarfInfoPart>], from: Int) -> Int {
-    if from >= parts.len() - 1 { return dwarf_info_part(inputs, parts[from]) }
-    ^built: 0
-    task.group dwarf_info_threads {
-        head: task dwarf_info_part(inputs, parts[from])
-        built = dwarf_info_parts(inputs, parts, from + 1)
-        built += compiler_threads_joined(head)
-    }
-    built
-}
-
-// One thread: the subprograms of its function range, in function order.
-dwarf_info_part: fn(inputs: Shared<DwarfInfoShared>, part: Shared<DwarfInfoPart>) -> Int {
-    ^permit: part.guard_edit()
-    reads: inputs.guard_read()
-    built: dwarf_info_rows(reads.value.program, reads.value.functions, reads.value.debug, reads.value.offsets, reads.value.sizes, reads.value.type_offsets, reads.value.symbols, reads.value.widths, permit.value.start, permit.value.end)
-    permit.value.outputs.push(built)
-    1
-}
-
 // The subprograms of functions [start, end), in function order.
 dwarf_info_rows: fn(program: X64ObjectModule, functions: [X64CompiledFunction], debug_value: [X64FunctionDebug], offsets: [Int], sizes: [Int], type_offsets: [Int], symbols: X64DwarfSymbols, widths: DwarfListWidths, start: Int, end: Int) -> DwarfInfoRows {
     ^info: [U8]{}
@@ -1305,10 +1267,22 @@ dwarf_info_rows: fn(program: X64ObjectModule, functions: [X64CompiledFunction], 
     DwarfInfoRows{info: info.move(), relas: relas.move(), refs: refs.move(), lists: lists.move(), ranges: ranges.move()}
 }
 
-// A part's rows, after its thread joined.
-dwarf_info_part_take: fn(part: Shared<DwarfInfoPart>) -> DwarfInfoRows {
-    permit: part.guard_edit()
-    compiler_threads_taken(^permit.value.outputs)
+// The subprograms of the function ranges `bounds[from..]` marks, a range
+// per thread from `from` on and the last on this thread, in range order.
+dwarf_info_parts: fn(program: X64ObjectModule, functions: [X64CompiledFunction], debug_value: [X64FunctionDebug], offsets: [Int], sizes: [Int], type_offsets: [Int], symbols: X64DwarfSymbols, widths: DwarfListWidths, bounds: [Int], from: Int) -> [DwarfInfoRows] {
+    ^done: [DwarfInfoRows]{}
+    if from >= bounds.len() - 1 { return done }
+    if from == bounds.len() - 2 {
+        done.push(dwarf_info_rows(program, functions, debug_value, offsets, sizes, type_offsets, symbols, widths, bounds[from], bounds[from + 1]))
+        return done
+    }
+    task.group dwarf_info_threads {
+        head: task dwarf_info_rows(program, functions, debug_value, offsets, sizes, type_offsets, symbols, widths, bounds[from], bounds[from + 1])
+        rest: dwarf_info_parts(program, functions, debug_value, offsets, sizes, type_offsets, symbols, widths, bounds, from + 1)
+        done.push(compiler_threads_joined(head))
+        loop rows in rest.move() { done.push(rows) }
+    }
+    done
 }
 
 // One function's subprogram DIE in `info`: its start is `.debug_addr` index
@@ -2044,9 +2018,9 @@ dwarf_test_bytes: fn(pieces: [X64ObjectPiece]) -> [U8] {
 // argument, its register and value, which the link's walk reads through;
 // a parameter's entry value is DW_OP_entry_value of its register.
 #Test("a call keeps its arguments as call site parameters") {
-    assert_eq(dwarf_location(X64DebugLocation.EntryValue{reg: X64_RDI}, false), [U8]{0xa3, 1, 0x55, 0x9f})
+    assert_eq(dwarf_location(X64DebugLocation{kind: X64DebugLocationKind.EntryValue, value: X64_RDI}, false), [U8]{0xa3, 1, 0x55, 0x9f})
     function: X64CompiledFunction{id: X64FunctionID{value: 0}, name: "f0", code: [U8]{U8{0x90}, U8{0x90}, U8{0x90}, U8{0x90}, U8{0x90}, U8{0xc3}}, relocs: [X64Reloc]{}, align: X64_FUNCTION_ALIGN}
-    kept: [X64CallArgument]{X64CallArgument{reg: X64_RDI, value: X64DebugLocation.Constant{value: 3}}, X64CallArgument{reg: X64_RSI, value: X64DebugLocation.Frame{offset: -16}}}
+    kept: [X64CallArgument]{X64CallArgument{reg: X64_RDI, value: X64DebugLocation{kind: X64DebugLocationKind.Constant, value: 3}}, X64CallArgument{reg: X64_RSI, value: X64DebugLocation{kind: X64DebugLocationKind.Frame, value: -16}}}
     debug: X64FunctionDebug{lines: [X64LineRow]{}, body: 0, cfi: [U8]{}, ranges: [X64VariableRange]{}, calls: [X64CallSite]{X64CallSite{at: 5, line: 2, column: 3, arguments: kept}}}
     sources: [X64FunctionSource]{X64FunctionSource{name: "f0", file: 0, line: 1, variables: [X64DebugVariable]{}}}
     program: X64ObjectModule{data: [X64Data]{}, debug: X64ModuleDebug{directory: "", files: [String]{"a.jet"}, types: [X64DebugType]{}}, functions: sources}
@@ -2108,9 +2082,9 @@ dwarf_test_list: fn(bytes: [U8], from: Int, exprs: Bool{false}) -> [Int] {
     // f0's `x` is in rdi, then in a frame slot; `y`, of the run of `g`
     // inlined at offsets 2..<5, is 7 for part of it.
     ranges: [X64VariableRange]{
-        X64VariableRange{variable: 0, start: 0, end: 2, location: X64DebugLocation.Register{reg: X64_RDI}},
-        X64VariableRange{variable: 0, start: 2, end: 7, location: X64DebugLocation.Frame{offset: -16}},
-        X64VariableRange{variable: 1, start: 3, end: 5, location: X64DebugLocation.Constant{value: 7}},
+        X64VariableRange{variable: 0, start: 0, end: 2, location: X64DebugLocation{kind: X64DebugLocationKind.Register, value: X64_RDI}},
+        X64VariableRange{variable: 0, start: 2, end: 7, location: X64DebugLocation{kind: X64DebugLocationKind.Frame, value: -16}},
+        X64VariableRange{variable: 1, start: 3, end: 5, location: X64DebugLocation{kind: X64DebugLocationKind.Constant, value: 7}},
     }
     debug: [X64FunctionDebug]{
         X64FunctionDebug{lines: [X64LineRow]{}, body: 0, cfi: [U8]{}, ranges: ranges, inlines: [X64InlineRange]{X64InlineRange{site: 1, start: 2, end: 5}}},
@@ -2122,7 +2096,7 @@ dwarf_test_list: fn(bytes: [U8], from: Int, exprs: Bool{false}) -> [Int] {
     }
     sites: [X64InlineSite]{X64InlineSite{function: 1, name: "g", file: 0, line: 3, parent: 0, call_line: 2}}
     sources: [X64FunctionSource]{X64FunctionSource{name: "f0", file: 0, line: 1, variables: variables, inlines: sites}, X64FunctionSource{name: "f1", file: 0, line: 3, variables: [X64DebugVariable]{}}}
-    types: [X64DebugType]{X64DebugType{name: "Int", size: 8, kind: X64DebugTypeKind.Base{encoding: X64DebugEncoding.Signed}}}
+    types: [X64DebugType]{X64DebugType{name: "Int", size: 8, kind: X64DebugTypeKind.Base, encoding: X64DebugEncoding.Signed}}
     program: X64ObjectModule{data: [X64Data]{}, debug: X64ModuleDebug{directory: "", files: [String]{"a.jet"}, types: types}, functions: sources}
     symbols: X64DwarfSymbols{text: 1, abbrev: 2, line: 3, loclists: 4, addr: 5, rnglists: 6, functions: [Int]{10, 11}}
     built: x64_dwarf_sections(program, functions, debug, [Int]{0, 0}, [Int]{8, 8}, 0, symbols, compiler_threads_single(), true)

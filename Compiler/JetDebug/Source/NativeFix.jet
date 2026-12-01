@@ -322,25 +322,27 @@ native_fix_known: fn(targets: NativeFixTargets, reloc: X64Reloc, runtime_symbols
     targets.runtime.get(x64_reloc_symbol(reloc, runtime_symbols))
 }
 
-// How the struct `name` of the edit differs from the running image: None
-// when the image has no struct of that name or one of them has the same
-// layout. One name can belong to many structs (each instance of a generic
-// type, such as a Result's `Ok`, and same-named types of other modules), so
-// the edit's struct changed only when none of them matches it; the change
-// shown is the one against the first.
-native_fix_layout_change: fn(image: NativeImage, name: String, size: Int, members: [X64DebugMember]) -> String? {
+// How the edit's struct `ty`, whose members are rows of `members`, differs
+// from the running image: None when the image has no struct of that name or
+// one of them has the same layout. One name can belong to many structs (each
+// instance of a generic type, such as a Result's `Ok`, and same-named types
+// of other modules), so the edit's struct changed only when none of them
+// matches it; the change shown is the one against the first.
+native_fix_layout_change: fn(image: NativeImage, ty: X64DebugType, members: [X64DebugMember]) -> String? {
     ^first: ""
     loop (_, old) in image.types {
-        if old.name != name || old.tag != NATIVE_TAG_STRUCT || old.group < 0 { skip }
-        change: native_fix_layout_against(image.members[old.group], old.size, size, members) ?? return None
+        if old.name != ty.name || old.tag != NATIVE_TAG_STRUCT || old.group < 0 { skip }
+        change: native_fix_layout_against(image.members[old.group], old.size, ty, members) ?? return None
         if first == "" { first = change }
     }
     if first == "" { return None }
     Val(first)
 }
 
-native_fix_layout_against: fn(before: [NativeMember], old_size: Int, size: Int, members: [X64DebugMember]) -> String? {
-    loop member in members {
+native_fix_layout_against: fn(before: [NativeMember], old_size: Int, ty: X64DebugType, members: [X64DebugMember]) -> String? {
+    end: ty.first + ty.count
+    loop at in ty.first..<end {
+        member: members[at]
         ^found: false
         loop was in before {
             if was.name != member.name { skip }
@@ -351,12 +353,12 @@ native_fix_layout_against: fn(before: [NativeMember], old_size: Int, size: Int, 
     }
     loop was in before {
         ^kept: false
-        loop member in members {
-            if member.name == was.name { kept = true }
+        loop at in ty.first..<end {
+            if members[at].name == was.name { kept = true }
         }
         if !kept { return Val("field `{was.name}` removed") }
     }
-    if old_size != size { return Val("its size changed from {old_size} to {size} bytes") }
+    if old_size != ty.size { return Val("its size changed from {old_size} to {ty.size} bytes") }
     None
 }
 
@@ -365,11 +367,9 @@ native_fix_layout_against: fn(before: [NativeMember], old_size: Int, size: Int, 
 // image knows keeps its layout.
 native_fix_layouts: fn(image: NativeImage, object: X64ObjectModule) -> String? {
     loop ty in object.debug.types {
-        if ty.name == "" { skip }
-        if ty.kind == .Struct(members) {
-            if native_fix_layout_change(image, ty.name, ty.size, members) == .Val(change) {
-                return Val("`{native_jet_spelling(ty.name)}` changed its layout ({change})")
-            }
+        if ty.name == "" || ty.kind != .Struct { skip }
+        if native_fix_layout_change(image, ty, object.debug.members) == .Val(change) {
+            return Val("`{native_jet_spelling(ty.name)}` changed its layout ({change})")
         }
     }
     None
@@ -503,9 +503,8 @@ native_fix_type_shown: fn(debug_value: X64ModuleDebug, ty: Int, depth: Int) -> S
     if found.name != "" { return native_jet_spelling(found.name) }
     if depth >= NATIVE_FIX_TYPE_DEPTH { return "?" }
     if found.kind == {
-        .Pointer(target) -> native_fix_type_shown(debug_value, target, depth + 1)
-        .Typedef(target) -> native_fix_type_shown(debug_value, target, depth + 1)
-        .Base(_) | .Struct(_) | .Union(_) | .Enum(_) | .Variants(_, _) | .Opaque -> "?"
+        .Pointer | .Typedef -> native_fix_type_shown(debug_value, found.target, depth + 1)
+        .Base | .Struct | .Union | .Enum | .Variants | .Opaque -> "?"
     }
 }
 
@@ -896,7 +895,7 @@ native_fix_line_address: fn(debug_value: X64FunctionDebug, low: Int, line: Int) 
     main: X64CompiledFunction{id: X64FunctionID{value: -1}, name: "main", code: [U8]{0xc3}, relocs: [X64Reloc]{}, align: 16}
     rounds: X64CompiledFunction{id: X64FunctionID{value: 1}, name: "p.rounds", code: call, relocs: [X64Reloc]{x64_reloc_function(1, 0)}, align: 16}
     scored: X64CompiledFunction{id: X64FunctionID{value: 0}, name: "p.score", code: [U8]{0xb8, 2, 0, 0, 0, 0xc3}, relocs: [X64Reloc]{}, align: 16}
-    debug_types: [X64DebugType]{X64DebugType{name: "I64", size: 8, kind: X64DebugTypeKind.Base{encoding: X64DebugEncoding.Signed}}, X64DebugType{name: "Int", size: 8, kind: X64DebugTypeKind.Typedef{target: 0}}}
+    debug_types: [X64DebugType]{X64DebugType{name: "I64", size: 8, kind: X64DebugTypeKind.Base, encoding: X64DebugEncoding.Signed}, X64DebugType{name: "Int", size: 8, kind: X64DebugTypeKind.Typedef, target: 0}}
     widened: [X64DebugVariable]{X64DebugVariable{name: "round", ty: 1, line: 1, parameter: true, indirect: false}, X64DebugVariable{name: "bonus", ty: 1, line: 1, parameter: true, indirect: false}}
     kept: [X64DebugVariable]{X64DebugVariable{name: "round", ty: 1, line: 1, parameter: true, indirect: false}, X64DebugVariable{name: "made", ty: 1, line: 2, parameter: false, indirect: false}}
     rounds_source: X64FunctionSource{name: "rounds", file: -1, line: 5, variables: [X64DebugVariable]{}}

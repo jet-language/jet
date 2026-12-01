@@ -38,6 +38,7 @@ use {
         X64CompiledFunction,
         X64Code,
         X64DebugLocation,
+        X64DebugLocationKind,
         X64DebugVariable,
         X64EmitKind,
         X64FloatOp,
@@ -702,11 +703,17 @@ ir_x64_is_poll: fn(m: IRModule, id: Int) -> Bool {
 // ---------------------------------------------------------------------------
 // Calls.
 
-// One argument of a runtime helper call the selector builds itself.
-IRX64Arg: enum {
-    Slot(slot: Int),
-    Imm(value: Int),
-    Data(id: Int),
+// One argument of a runtime helper call the selector builds itself: `value`
+// is a slot, an immediate or a module data row, as `kind` says.
+IRX64Arg: struct {
+    kind: IRX64ArgKind,
+    value: Int,
+}
+
+IRX64ArgKind: enum {
+    Slot,
+    Imm,
+    Data,
 }
 
 // Calls `target` with the slots `args[start..<start + count]` and stores the
@@ -796,7 +803,7 @@ ir_x64_call: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Allocatio
 // The arguments of a call (its slots `args[start..]`, each passed at
 // `places`, as ir_x64_call lays them out) in general registers whose values
 // the caller keeps while the call runs, so a debugger can read a
-// parameter's value at its callee's entry (X64DebugLocation.EntryValue): a
+// parameter's value at its callee's entry (X64DebugLocationKind.EntryValue): a
 // constant, a callee-saved register, a frame home or a frame address.
 ir_x64_kept_arguments: fn(al: IRX64Allocation, args: [Int], start: Int, places: [Int]) -> [X64CallArgument] {
     ^kept: [X64CallArgument]{}
@@ -805,16 +812,16 @@ ir_x64_kept_arguments: fn(al: IRX64Allocation, args: [Int], start: Int, places: 
         slot: args[start + row]
         if {
             al.consts[slot] -> {
-                kept.push(X64CallArgument{reg: place, value: X64DebugLocation.Constant{value: al.values[slot]}})
+                kept.push(X64CallArgument{reg: place, value: X64DebugLocation{kind: X64DebugLocationKind.Constant, value: al.values[slot]}})
             }
             al.frames[slot] != 0 -> {
-                kept.push(X64CallArgument{reg: place, value: X64DebugLocation.FrameAddress{offset: al.frames[slot]}})
+                kept.push(X64CallArgument{reg: place, value: X64DebugLocation{kind: X64DebugLocationKind.FrameAddress, value: al.frames[slot]}})
             }
             al.regs[slot] < 0 -> {
-                kept.push(X64CallArgument{reg: place, value: X64DebugLocation.Frame{offset: al.homes[slot]}})
+                kept.push(X64CallArgument{reg: place, value: X64DebugLocation{kind: X64DebugLocationKind.Frame, value: al.homes[slot]}})
             }
             IR_X64_SLOT_REGISTERS.contains(al.regs[slot]) -> {
-                kept.push(X64CallArgument{reg: place, value: X64DebugLocation.Register{reg: al.regs[slot]}})
+                kept.push(X64CallArgument{reg: place, value: X64DebugLocation{kind: X64DebugLocationKind.Register, value: al.regs[slot]}})
             }
             else -> {}
         }
@@ -995,12 +1002,12 @@ ir_x64_asm_load_size: fn(leaf: IRFunction) -> Int {
 ir_x64_helper: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Allocation, symbol: String, args: [IRX64Arg], dst: Int) {
     loop (position, arg) in args {
         reg: IR_X64_ARGUMENT_REGISTERS[position]
-        if arg == {
-            .Slot(slot) -> { ir_x64_load(^e, m, f, al, slot, reg) }
-            .Imm(value) -> { x64_mov_ri(^e.code, reg, value) }
-            .Data(id) -> {
+        if arg.kind == {
+            .Slot -> { ir_x64_load(^e, m, f, al, arg.value, reg) }
+            .Imm -> { x64_mov_ri(^e.code, reg, arg.value) }
+            .Data -> {
                 at: x64_lea_rip(^e.code, reg)
-                e.relocs.push(x64_reloc_data(at, id))
+                e.relocs.push(x64_reloc_data(at, arg.value))
             }
         }
     }
@@ -3245,7 +3252,7 @@ ir_x64_float_binary: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64A
 
 ir_x64_string_binary: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Allocation, at: Int) {
     op: f.op[at]
-    args: [IRX64Arg]{IRX64Arg.Slot{slot: f.a[at]}, IRX64Arg.Slot{slot: f.b[at]}}
+    args: [IRX64Arg]{IRX64Arg{kind: IRX64ArgKind.Slot, value: f.a[at]}, IRX64Arg{kind: IRX64ArgKind.Slot, value: f.b[at]}}
     if op == .Eq || op == .Ne {
         ir_x64_helper(^e, m, f, al, "jet_rt_string_eq", args, -1)
         x64_movzx_r8(^e.code, X64_RAX, X64_RAX)
@@ -4276,7 +4283,7 @@ ir_x64_select: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Allocat
                 return ir_x64_store(^e, m, f, al, dst, reg)
             }
             text: ir_x64_text_rows_get(tables.texts, m.names.texts[f.a[at]])
-            ir_x64_helper(^e, m, f, al, "jet_rt_int_from_static", [IRX64Arg]{IRX64Arg.Data{id: text}, IRX64Arg.Imm{value: ir_x64_use_length(tables, text)}}, dst)
+            ir_x64_helper(^e, m, f, al, "jet_rt_int_from_static", [IRX64Arg]{IRX64Arg{kind: IRX64ArgKind.Data, value: text}, IRX64Arg{kind: IRX64ArgKind.Imm, value: ir_x64_use_length(tables, text)}}, dst)
         }
         .Copy | .Move -> ir_x64_transfer(^e, m, f, al, at)
         .Drop | .Close -> ir_x64_drop(^e, m, f, al, at)
@@ -5222,7 +5229,7 @@ ir_x64_same_key: fn(a: [Int], b: [Int]) -> Bool {
 // .frames) as the rbp-relative address it is to the body's end. A
 // parameter the body never writes is, past its register's range (or all
 // along when nothing reads it), the value its argument register had at
-// entry (X64DebugLocation.EntryValue), which the caller's call site keeps
+// entry (X64DebugLocationKind.EntryValue), which the caller's call site keeps
 // (ir_x64_kept_arguments). An aggregate's slot carries the address of its
 // bytes, so its variable is `indirect`: the debugger reads the bytes there,
 // an aggregate parameter's entry value too (the caller's bytes, which it
@@ -5298,13 +5305,13 @@ ir_x64_variables: fn(m: IRModule, f: IRFunction, al: IRX64Allocation, positions:
         start: if bound < body { body } else { bound }
         if place != slot && al.consts[place] && al.starts[place] <= al.ends[place] {
             if end > start {
-                ranges.push(X64VariableRange{variable: variable, start: start, end: end, location: X64DebugLocation.Constant{value: al.values[place]}})
+                ranges.push(X64VariableRange{variable: variable, start: start, end: end, location: X64DebugLocation{kind: X64DebugLocationKind.Constant, value: al.values[place]}})
             }
             skip
         }
         if al.starts[place] > al.ends[place] || ir_x64_class(ty) == .Empty || al.consts[place] {
             if entry >= 0 && end > body {
-                ranges.push(X64VariableRange{variable: variable, start: body, end: end, location: X64DebugLocation.EntryValue{reg: entry}})
+                ranges.push(X64VariableRange{variable: variable, start: body, end: end, location: X64DebugLocation{kind: X64DebugLocationKind.EntryValue, value: entry}})
             }
             skip
         }
@@ -5315,7 +5322,7 @@ ir_x64_variables: fn(m: IRModule, f: IRFunction, al: IRX64Allocation, positions:
         limit: if freed && stop < end { stop } else { end }
         if al.frames[place] != 0 {
             if limit > start {
-                ranges.push(X64VariableRange{variable: variable, start: start, end: limit, location: X64DebugLocation.FrameAddress{offset: al.frames[place]}})
+                ranges.push(X64VariableRange{variable: variable, start: start, end: limit, location: X64DebugLocation{kind: X64DebugLocationKind.FrameAddress, value: al.frames[place]}})
             }
             skip
         }
@@ -5323,15 +5330,15 @@ ir_x64_variables: fn(m: IRModule, f: IRFunction, al: IRX64Allocation, positions:
             // An xmm register is 16 + n (x64_dwarf_register).
             reg: if al.regs[place] >= 0 { al.regs[place] } else { 16 + al.xmms[place] }
             if stop > start {
-                ranges.push(X64VariableRange{variable: variable, start: start, end: stop, location: X64DebugLocation.Register{reg: reg}})
+                ranges.push(X64VariableRange{variable: variable, start: start, end: stop, location: X64DebugLocation{kind: X64DebugLocationKind.Register, value: reg}})
             }
             after: if stop > start { stop } else { start }
             if entry >= 0 && !dropped_param && end > after {
-                ranges.push(X64VariableRange{variable: variable, start: after, end: end, location: X64DebugLocation.EntryValue{reg: entry}})
+                ranges.push(X64VariableRange{variable: variable, start: after, end: end, location: X64DebugLocation{kind: X64DebugLocationKind.EntryValue, value: entry}})
             }
         } else {
             if limit > start {
-                ranges.push(X64VariableRange{variable: variable, start: start, end: limit, location: X64DebugLocation.Frame{offset: al.homes[place]}})
+                ranges.push(X64VariableRange{variable: variable, start: start, end: limit, location: X64DebugLocation{kind: X64DebugLocationKind.Frame, value: al.homes[place]}})
             }
         }
     }
@@ -5352,7 +5359,7 @@ ir_x64_variables: fn(m: IRModule, f: IRFunction, al: IRX64Allocation, positions:
         start: if from < body { body } else { from }
         stop: positions[al.ends[split] + 1]
         if stop <= start { skip }
-        location: if al.regs[split] >= 0 { X64DebugLocation.Register{reg: al.regs[split]} } else { X64DebugLocation.Frame{offset: al.homes[split]} }
+        location: if al.regs[split] >= 0 { X64DebugLocation{kind: X64DebugLocationKind.Register, value: al.regs[split]} } else { X64DebugLocation{kind: X64DebugLocationKind.Frame, value: al.homes[split]} }
         loop (k, place) in places {
             if place != home || scattered[place] { skip }
             ir_x64_cut_ranges(^ranges, first + k, start, stop)
@@ -8376,7 +8383,8 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
     assert_eq(kept.len(), 2)
     assert_eq(kept[0].reg, X64_RDI)
     assert_eq(kept[1].reg, X64_RSI)
-    assert(kept[1].value == X64DebugLocation.Constant{value: 3})
+    three_kept: X64DebugLocation{kind: X64DebugLocationKind.Constant, value: 3}
+    assert(kept[1].value == three_kept)
     ^placed: false
     loop row in compiled.debug.lines {
         if row.call && row.line == 3 && row.column == 5 && row.at + 5 == compiled.debug.calls[0].at {
@@ -8385,7 +8393,7 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
     }
     assert(placed)
     ^entered: false
-    entry: X64DebugLocation.EntryValue{reg: X64_RDI}
+    entry: X64DebugLocation{kind: X64DebugLocationKind.EntryValue, value: X64_RDI}
     loop range in compiled.debug.ranges {
         if compiled.variables[range.variable].name == "n" && range.location == entry {
             entered = true
@@ -8448,7 +8456,7 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
     compiled: ir_x64_compile_function(m, ir_x64_tables(m), 0)
     assert(compiled.errors.is_empty())
     ^entered: false
-    entry: X64DebugLocation.EntryValue{reg: X64_RDI}
+    entry: X64DebugLocation{kind: X64DebugLocationKind.EntryValue, value: X64_RDI}
     loop range in compiled.debug.ranges {
         variable: compiled.variables[range.variable]
         if variable.name == "pair" && range.location == entry { entered = variable.indirect }
@@ -8536,7 +8544,10 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
     ^held: false
     loop range in compiled.debug.ranges {
         name: compiled.variables[range.variable].name
-        if name == "k" { constant = range.location == X64DebugLocation.Constant{value: 7} }
+        if name == "k" {
+            k_location: X64DebugLocation{kind: X64DebugLocationKind.Constant, value: 7}
+            constant = range.location == k_location
+        }
         if name == "x" && range.end > range.start { held = true }
     }
     assert(constant)
@@ -8626,7 +8637,7 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
     loop range in compiled.debug.ranges {
         if compiled.variables[range.variable].name == "a" {
             a_end = range.end
-            if range.location == .Frame(_) { a_frame = true }
+            if range.location.kind == .Frame { a_frame = true }
         }
     }
     assert(a_frame, "spilled a should have a Frame location")

@@ -3382,18 +3382,9 @@ link_emit_slice_jobs: fn(c: LinkContext, slices: [LinkSectionSlice], at: Int) ->
     done
 }
 
-// The emitting threads' inputs, read only: the link context (moved in and
-// back out, one row) and the rows in emit order.
-LinkEmitInputs: struct {
-    contexts: [LinkContext],
-    rows: [Int],
-}
-
-// One thread's consecutive range of `rows` and, once it finished, the
-// range's pieces and reports in row order.
+// One thread's consecutive range of the emitted rows: the range's pieces and
+// reports in row order.
 LinkEmitPart: struct {
-    start: Int,
-    end: Int,
     bytes: [[U8]],
     errors: [[String]],
 }
@@ -3435,14 +3426,7 @@ link_emit_pieces: fn(c: ^^LinkContext, rows: [Int], threads: CompilerThreads) ->
     slice_results: if split_slices.len() > 0 { link_emit_slice_jobs(c, split_slices, 0) } else { [LinkSliceDone]{} }
     small_workers: if small_rows.len() == 0 { 0 } else { compiler_threads_admit(threads, small_rows.len(), small_total, LINK_EMIT_MIN_WEIGHT_PER_THREAD, 0, 0) }
     bounds: if small_workers <= 1 { [Int]{0, small_rows.len()} } else { compiler_threads_partition(small_weights, small_workers) }
-    inputs: Shared{LinkEmitInputs{contexts: [LinkContext]{c.move()}, rows: small_rows}}
-    ^parts: [Shared<LinkEmitPart>]{}
-    if small_rows.len() > 0 {
-        loop part in 0..<(bounds.len() - 1) {
-            parts.push(Shared{LinkEmitPart{start: bounds[part], end: bounds[part + 1], bytes: [[U8]]{}, errors: [[String]]{}}})
-        }
-    }
-    if parts.len() > 0 { ^_: link_emit_parts(inputs, parts, 0) }
+    parts: if small_rows.len() > 0 { link_emit_parts(c, small_rows, bounds, 0) } else { [LinkEmitPart]{} }
     ^pieces: LinkPieces{bytes: [[U8]]{}, chunks: [[[U8]]]{}, errors: [[String]]{}}
     pieces.bytes.try_reserve(live) !! ()
     pieces.chunks.try_reserve(live) !! ()
@@ -3457,45 +3441,50 @@ link_emit_pieces: fn(c: ^^LinkContext, rows: [Int], threads: CompilerThreads) ->
         pieces.chunks[row].push(res.bytes)
         pieces.errors[row].extend(res.errors)
     }
-    ^back: inputs.guard_edit()
-    loop part in parts {
-        ^held: part.guard_edit()
-        ^index: held.value.end
-        loop index > held.value.start {
+    loop (part, held_in) in parts.move() {
+        ^held: held_in.move()
+        ^index: bounds[part + 1]
+        loop index > bounds[part] {
             index -= 1
-            pieces.bytes[back.value.rows[index]] = compiler_threads_taken(^held.value.bytes)
-            pieces.errors[back.value.rows[index]] = compiler_threads_taken(^held.value.errors)
+            pieces.bytes[small_rows[index]] = compiler_threads_taken(^held.bytes)
+            pieces.errors[small_rows[index]] = compiler_threads_taken(^held.errors)
         }
     }
-    context: compiler_threads_taken(^back.value.contexts)
-    LinkEmitted{context: context.move(), pieces: pieces.move()}
+    LinkEmitted{context: c.move(), pieces: pieces.move()}
 }
 
-// Builds `parts[from..]`, one task per part and the last part on this
-// thread; returns how many parts were built.
-link_emit_parts: fn(inputs: Shared<LinkEmitInputs>, parts: [Shared<LinkEmitPart>], from: Int) -> Int {
-    if from >= parts.len() - 1 { return link_emit_part(inputs, parts[from]) }
-    ^built: 0
-    task.group link_emit_threads {
-        head: task link_emit_part(inputs, parts[from])
-        built = link_emit_parts(inputs, parts, from + 1)
-        built += compiler_threads_joined(head)
+// The pieces of the ranges of `rows` that `bounds` marks from range `from`
+// on, a range per thread and the last on this thread, in range order.
+link_emit_parts: fn(c: LinkContext, rows: [Int], bounds: [Int], from: Int) -> [LinkEmitPart] {
+    ^done: [LinkEmitPart]{}
+    if from >= bounds.len() - 1 { return done }
+    if from == bounds.len() - 2 {
+        done.push(link_emit_part(c, rows, bounds[from], bounds[from + 1]))
+        return done
     }
-    built
+    task.group link_emit_threads {
+        head: task link_emit_part(c, rows, bounds[from], bounds[from + 1])
+        rest: link_emit_parts(c, rows, bounds, from + 1)
+        done.push(compiler_threads_joined(head))
+        loop part in rest.move() { done.push(part) }
+    }
+    done
 }
 
-// One thread: the pieces of its range of rows.
-link_emit_part: fn(inputs: Shared<LinkEmitInputs>, part: Shared<LinkEmitPart>) -> Int {
-    ^permit: part.guard_edit()
-    reads: inputs.guard_read()
-    loop index in permit.value.start..<permit.value.end {
+// One thread: the pieces of rows `rows[start..<end]`.
+link_emit_part: fn(c: LinkContext, rows: [Int], start: Int, end: Int) -> LinkEmitPart {
+    ^bytes: [[U8]]{}
+    ^reports: [[String]]{}
+    bytes.try_reserve(end - start) !! ()
+    reports.try_reserve(end - start) !! ()
+    loop index in start..<end {
         ^piece: [U8]{}
         ^errors: [String]{}
-        link_emit_section(reads.value.contexts[0], ^errors, ^piece, reads.value.rows[index])
-        permit.value.bytes.push(piece)
-        permit.value.errors.push(errors)
+        link_emit_section(c, ^errors, ^piece, rows[index])
+        bytes.push(piece)
+        reports.push(errors)
     }
-    1
+    LinkEmitPart{bytes: bytes.move(), errors: reports.move()}
 }
 
 // Address of the local file symbol `fsym` (a GOT entry for a local).

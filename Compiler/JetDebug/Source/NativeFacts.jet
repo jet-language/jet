@@ -256,36 +256,36 @@ native_image_of_types: fn(debug_value: X64ModuleDebug) -> NativeImage {
     loop (row, ty) in debug_value.types {
         ^made: NativeType{name: ty.name, size: ty.size, tag: NATIVE_TAG_STRUCT, encoding: X64DebugEncoding.Unsigned, target: -1, group: -1}
         if ty.kind == {
-            .Base(encoding) -> {
+            .Base -> {
                 made.tag = NATIVE_TAG_BASE
-                made.encoding = encoding
+                made.encoding = ty.encoding
             }
-            .Pointer(target) -> {
-                made = NativeType{name: "", size: 8, tag: NATIVE_TAG_POINTER, encoding: X64DebugEncoding.Unsigned, target: target, group: -1}
+            .Pointer -> {
+                made = NativeType{name: "", size: 8, tag: NATIVE_TAG_POINTER, encoding: X64DebugEncoding.Unsigned, target: ty.target, group: -1}
             }
-            .Typedef(target) -> {
+            .Typedef -> {
                 // A typedef of no type is written as an opaque struct.
-                if target >= 0 {
+                if ty.target >= 0 {
                     made.tag = NATIVE_TAG_TYPEDEF
                     made.size = 0
-                    made.target = target
+                    made.target = ty.target
                 }
             }
-            .Struct(members) -> { made.group = native_image_members(^image, members) }
-            .Union(members) -> {
+            .Struct -> { made.group = native_image_members(^image, debug_value.members, ty.first, ty.count) }
+            .Union -> {
                 made.tag = NATIVE_TAG_UNION
-                made.group = native_image_members(^image, members)
+                made.group = native_image_members(^image, debug_value.members, ty.first, ty.count)
             }
-            .Enum(enumerators) -> {
+            .Enum -> {
                 made.tag = NATIVE_TAG_ENUM
                 made.encoding = X64DebugEncoding.Signed
                 made.group = image.enumerators.len()
-                image.enumerators.push([loop enumerator in enumerators { NativeEnumerator{name: enumerator.name, value: enumerator.value} }])
+                image.enumerators.push([loop at in ty.first..<(ty.first + ty.count) { NativeEnumerator{name: debug_value.enumerators[at].name, value: debug_value.enumerators[at].value} }])
             }
-            .Variants(discriminant, variants) -> {
-                made.group = native_image_members(^image, [X64DebugMember]{discriminant})
+            .Variants -> {
+                made.group = native_image_members(^image, debug_value.members, ty.discriminant, 1)
                 made.variants = image.variants.len()
-                arms: [loop variant in variants { NativeVariant{value: variant.value, member: NativeMember{name: variant.member.name, offset: variant.member.offset, ty: variant.member.ty, die: -1}} }]
+                arms: [loop at in ty.first..<(ty.first + ty.count) { native_image_variant(debug_value.variants[at]) }]
                 image.variants.push(NativeVariants{discriminant: image.members[made.group][0], arms: arms})
             }
             .Opaque -> {}
@@ -295,10 +295,15 @@ native_image_of_types: fn(debug_value: X64ModuleDebug) -> NativeImage {
     image
 }
 
-// `members` as a new group of image.members; its index.
-native_image_members: fn(image: ^NativeImage, members: [X64DebugMember]) -> Int {
-    image.members.push([loop member in members { NativeMember{name: member.name, offset: member.offset, ty: member.ty, die: -1} }])
+// `members[first..<first + count]` as a new group of image.members; its
+// index.
+native_image_members: fn(image: ^NativeImage, members: [X64DebugMember], first: Int, count: Int) -> Int {
+    image.members.push([loop at in first..<(first + count) { NativeMember{name: members[at].name, offset: members[at].offset, ty: members[at].ty, die: -1} }])
     image.members.len() - 1
+}
+
+native_image_variant: fn(variant: X64DebugVariant) -> NativeVariant {
+    NativeVariant{value: variant.value, member: NativeMember{name: variant.member.name, offset: variant.member.offset, ty: variant.member.ty, die: -1}}
 }
 
 // The bytes of the section named `name`; None when the image has none.
@@ -1413,21 +1418,21 @@ native_main_entry: fn(code: [U8], low: Int, functions: [X64JetlineFunction]) -> 
 // ir_x64_debug_variants): a typedef of a pointer to a box whose tag selects
 // `Ok` (1) or `Err` (0), each payload at 8.
 #Test("a_result_the_compile_describes_shows_ok_or_err") {
-    int: X64DebugMember{name: "", offset: 8, ty: 1}
-    error: X64DebugMember{name: "", offset: 8, ty: 3}
-    tag: X64DebugMember{name: "tag", offset: 0, ty: 0}
+    // Members: Ok's payload (0), Err's payload (1), the box's tag (2).
+    members: [X64DebugMember]{X64DebugMember{name: "", offset: 8, ty: 1}, X64DebugMember{name: "", offset: 8, ty: 3}, X64DebugMember{name: "tag", offset: 0, ty: 0}}
+    enumerators: [X64DebugEnumerator]{X64DebugEnumerator{name: "Empty", value: 0}, X64DebugEnumerator{name: "Bad", value: 1}}
     arms: [X64DebugVariant]{X64DebugVariant{value: Val(1), member: X64DebugMember{name: "Ok", offset: 0, ty: 2}}, X64DebugVariant{value: Val(0), member: X64DebugMember{name: "Err", offset: 0, ty: 4}}}
     types: [X64DebugType]{
-        X64DebugType{name: "I64", size: 8, kind: X64DebugTypeKind.Base{encoding: X64DebugEncoding.Signed}},
-        X64DebugType{name: "Int", size: 8, kind: X64DebugTypeKind.Typedef{target: 0}},
-        X64DebugType{name: "Ok", size: 16, kind: X64DebugTypeKind.Struct{members: [X64DebugMember]{int}}},
-        X64DebugType{name: "ParseError", size: 8, kind: X64DebugTypeKind.Enum{enumerators: [X64DebugEnumerator]{X64DebugEnumerator{name: "Empty", value: 0}, X64DebugEnumerator{name: "Bad", value: 1}}}},
-        X64DebugType{name: "Err", size: 16, kind: X64DebugTypeKind.Struct{members: [X64DebugMember]{error}}},
-        X64DebugType{name: "Int ParseError!", size: 16, kind: X64DebugTypeKind.Variants{discriminant: tag, variants: arms}},
-        X64DebugType{name: "", size: 8, kind: X64DebugTypeKind.Pointer{target: 5}},
-        X64DebugType{name: "Int ParseError!", size: 8, kind: X64DebugTypeKind.Typedef{target: 6}},
+        X64DebugType{name: "I64", size: 8, kind: X64DebugTypeKind.Base, encoding: X64DebugEncoding.Signed},
+        X64DebugType{name: "Int", size: 8, kind: X64DebugTypeKind.Typedef, target: 0},
+        X64DebugType{name: "Ok", size: 16, kind: X64DebugTypeKind.Struct, first: 0, count: 1},
+        X64DebugType{name: "ParseError", size: 8, kind: X64DebugTypeKind.Enum, first: 0, count: 2},
+        X64DebugType{name: "Err", size: 16, kind: X64DebugTypeKind.Struct, first: 1, count: 1},
+        X64DebugType{name: "Int ParseError!", size: 16, kind: X64DebugTypeKind.Variants, first: 0, count: 2, discriminant: 2},
+        X64DebugType{name: "", size: 8, kind: X64DebugTypeKind.Pointer, target: 5},
+        X64DebugType{name: "Int ParseError!", size: 8, kind: X64DebugTypeKind.Typedef, target: 6},
     }
-    image: native_image_of_types(X64ModuleDebug{directory: "", files: [String]{}, types: types})
+    image: native_image_of_types(X64ModuleDebug{directory: "", files: [String]{}, types: types, members: members, enumerators: enumerators, variants: arms})
     ^ok: native_low_bytes(1, 8)
     ok.extend(native_low_bytes(3, 8))
     ^failed: native_low_bytes(0, 8)
@@ -1447,17 +1452,16 @@ native_main_entry: fn(code: [U8], low: Int, functions: [X64JetlineFunction]) -> 
 // A List's inline header [len, cap, data] (JetIR BuildRoutes.jet); an
 // aggregate local's DWARF type points at it.
 #Test("an item watch reaches the List's data word through its pointer") {
-    count: X64DebugMember{name: "len", offset: 0, ty: 1}
-    room: X64DebugMember{name: "cap", offset: 8, ty: 1}
-    data: X64DebugMember{name: "data", offset: 16, ty: 2}
+    // The header's members: len, cap, data.
+    members: [X64DebugMember]{X64DebugMember{name: "len", offset: 0, ty: 1}, X64DebugMember{name: "cap", offset: 8, ty: 1}, X64DebugMember{name: "data", offset: 16, ty: 2}}
     types: [X64DebugType]{
-        X64DebugType{name: "I64", size: 8, kind: X64DebugTypeKind.Base{encoding: X64DebugEncoding.Signed}},
-        X64DebugType{name: "Int", size: 8, kind: X64DebugTypeKind.Typedef{target: 0}},
-        X64DebugType{name: "", size: 8, kind: X64DebugTypeKind.Pointer{target: 1}},
-        X64DebugType{name: "[Int]", size: 24, kind: X64DebugTypeKind.Struct{members: [X64DebugMember]{count, room, data}}},
-        X64DebugType{name: "", size: 8, kind: X64DebugTypeKind.Pointer{target: 3}},
+        X64DebugType{name: "I64", size: 8, kind: X64DebugTypeKind.Base, encoding: X64DebugEncoding.Signed},
+        X64DebugType{name: "Int", size: 8, kind: X64DebugTypeKind.Typedef, target: 0},
+        X64DebugType{name: "", size: 8, kind: X64DebugTypeKind.Pointer, target: 1},
+        X64DebugType{name: "[Int]", size: 24, kind: X64DebugTypeKind.Struct, first: 0, count: 3},
+        X64DebugType{name: "", size: 8, kind: X64DebugTypeKind.Pointer, target: 3},
     }
-    image: native_image_of_types(X64ModuleDebug{directory: "", files: [String]{}, types: types})
+    image: native_image_of_types(X64ModuleDebug{directory: "", files: [String]{}, types: types, members: members})
     memory: NativeMemory{trace: None, blocks: [NativeBlock]{NativeBlock{address: 4096, bytes: native_low_bytes(8192, 8)}}}
     passed: native_watch_through(image, memory, 4, 4096, None) ?? panic("the pointer is readable")
     assert_eq(passed.ty, 3)
