@@ -6,6 +6,7 @@
 // set and then to provisioning from nixpkgs.
 use {
     jet_foundation.[Diagnostic, diagnostic_from_registry]
+    jet_environment_names.[ENV_JET_BUILD_TARGET]
     jetpack_foundation.[
         ADA_MODULE_ROOT,
         ASM_MODULE_ROOT,
@@ -63,6 +64,44 @@ CFFI_NIXPKGS_TARGET_PREFIX: "nixpkgs:"
 
 // Libc-family names the platform always links and that have no `.pc` file.
 CFFI_ALWAYS_LINKED_LIBC: [String]{"c", "m", "pthread", "dl", "rt", "util"}
+
+// The C++ runtime library a C++ binding links for `target`.
+pkg_ffi_cxx_runtime_for_target: fn(target: String) -> String {
+    if {
+        target.contains("apple") || target.contains("darwin") -> "c++"
+        target.contains("windows-msvc") -> "msvcprt"
+        else -> "stdc++"
+    }
+}
+
+// The shared-library suffix of a binding's link proof for `target`.
+pkg_ffi_proof_suffix_for_target: fn(target: String) -> String {
+    if {
+        target.contains("windows") -> "dll"
+        target.contains("apple") || target.contains("darwin") -> "dylib"
+        else -> "so"
+    }
+}
+
+// The linker flag that makes an undefined symbol a link error on `target`.
+pkg_ffi_undefined_symbol_flag_for_target: fn(target: String) -> String {
+    if target.contains("apple") || target.contains("darwin") { "-Wl,-undefined,error" } else { "-Wl,--no-undefined" }
+}
+
+// The target triple: `JET_BUILD_TARGET` when set, else rustc's host line.
+pkg_ffi_host_target: fn() -[Env, Exec, Time.Wait]> String {
+    if sys.get(ENV_JET_BUILD_TARGET) == .Val(target) {
+        if target.trim() != "" { return target }
+    }
+    rustc: sys.get("RUSTC") ?? "rustc"
+    receipt: process.cmd([String]{rustc, "-vV"}).run() !! return "unknown-rustc-target"
+    if !receipt.success { return "unknown-rustc-target" }
+    lines: receipt.output.split("\n").to_list()
+    loop line in lines {
+        if line.starts_with("host: ") { return line.removeprefix("host: ") }
+    }
+    "unknown-rustc-target"
+}
 
 // Native-library link inputs for rustc.
 LinkFlags: struct {

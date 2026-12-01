@@ -5,7 +5,7 @@
 // initializes `dart_api_dl`, and pins isolate-local callbacks for Jet calls.
 use {
     jet_foundation.[TYPE_NAMES]
-    jetpack_foundation.[DART_MODULE_ROOT, JET_KEYWORD_LIST, foundation_sanitize_crate_name]
+    jetpack_foundation.[DART_MODULE_ROOT, JET_KEYWORD_LIST]
     files: core.files
     jet_pkg_model.[
         ForeignBindError,
@@ -175,47 +175,6 @@ pkg_dart_bind: fn(path: String, source: String, lib: String, cache: String) -[FS
     }
     pkg_binder_remove_tree_quiet(build)
     Ok(result)
-}
-
-// Build the native Jet compute plugin as a cdylib linked against the bridge
-// archive, returning the library path.
-pkg_dart_build_compute: fn(guest_rust: String, host_rust: String, ffi: FFILink?, clinks: [String], lib: String, cache: String) -[FS, Env, Exec, Time.Wait]> String ForeignBindError! {
-    source: files.join(cache, "{lib}_compute.rs")
-    output: files.join(cache, "libjet_dart_{lib}_compute{VariantOS.current().shared_ext()}")
-    archive: files.join(cache, "libjet_dart_{lib}.a")
-    pkg_binder_remove_file_quiet(output)
-    pkg_binder_write(source, "{guest_rust}\n{host_rust}", "could not write the native Jet plugin source")!
-    ^argv: [String]{"rustc", "--edition", "2021", "--crate-type", "cdylib", "-O", "--crate-name", foundation_sanitize_crate_name("jet_dart_{lib}"), source, "-o", output}
-    if ffi == {
-        .Val(link) -> {
-            argv.push("--extern")
-            argv.push("{link.crate_name}={link.rlib_path}")
-            loop deps_dir in link.dependency_dirs() {
-                if !files.is_dir(deps_dir) { skip }
-                argv.push("-L")
-                argv.push("dependency={deps_dir}")
-            }
-        }
-        .None -> {}
-    }
-    loop arg in clinks { argv.push(arg.copy()) }
-    argv.push("-L")
-    argv.push("native={cache}")
-    argv.push("-l")
-    argv.push("static=jet_dart_{lib}")
-    if pkg_dart_run(argv, "rustc") == {
-        .Ok(_) -> {}
-        .Err(error) -> {
-            pkg_binder_remove_file_quiet(output)
-            pkg_binder_remove_file_quiet(archive)
-            return Err(error)
-        }
-    }
-    if !files.is_file(output) {
-        pkg_binder_remove_file_quiet(archive)
-        return Err(ForeignBindError.Source("rustc did not produce the native Jet compute library"))
-    }
-    Ok(output)
 }
 
 // Extend a contract provenance record with the compute plugin identity.
