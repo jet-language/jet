@@ -434,10 +434,12 @@ log_sink_open: fn(path: I64) -> I64 {
     jet_rt_free(out, I64{32}, I64{8})
 }
 
-// jet_log_json_escape: only " \ LF CR TAB are escaped.
+// RFC 8259 JSON string escaping: " \ BS FF LF CR TAB and all other control bytes < 0x20 as \u00XX.
 log_json_escape_push: fn(target: I64, value: I64) {
     data_value: rt_text_data(value)
     length: rt_text_len(value)
+    hex: rt_static_text("0123456789abcdef")
+    hex_data: rt_text_data(hex)
     ^start: I64{0}
     ^at: I64{0}
     loop at < length {
@@ -445,6 +447,8 @@ log_json_escape_push: fn(target: I64, value: I64) {
         escape: if {
             (byte == I64{34}) -> rt_static_text("\\\"")
             (byte == I64{92}) -> rt_static_text("\\\\")
+            (byte == I64{8}) -> rt_static_text("\\b")
+            (byte == I64{12}) -> rt_static_text("\\f")
             (byte == I64{10}) -> rt_static_text("\\n")
             (byte == I64{13}) -> rt_static_text("\\r")
             (byte == I64{9}) -> rt_static_text("\\t")
@@ -453,6 +457,12 @@ log_json_escape_push: fn(target: I64, value: I64) {
         if (escape != I64{0}) {
             rt_text_append(target, data_value + start, at - start)
             jet_rt_string_builder_push(target, escape)
+            start = at + I64{1}
+        } else if (byte >= I64{0} && byte < I64{32}) {
+            rt_text_append(target, data_value + start, at - start)
+            jet_rt_string_builder_push(target, rt_static_text("\\u00"))
+            rt_text_append(target, wrapping(hex_data + ((byte >> I64{4}) & I64{15})), I64{1})
+            rt_text_append(target, wrapping(hex_data + (byte & I64{15})), I64{1})
             start = at + I64{1}
         }
         at += I64{1}
@@ -512,25 +522,6 @@ log_write: fn(line: I64) {
     sync_mutex_unlock(log_process)
 }
 
-// `line.replace(" }", "}")` over the whole rendered record.
-log_drop_space_before_brace: fn(line: I64) -> I64 {
-    data_value: rt_text_data(line)
-    length: rt_text_len(line)
-    result: rt_text_builder_with_capacity(length)
-    ^start: I64{0}
-    ^at: I64{0}
-    last: length - I64{1}
-    loop at < last {
-        if (rt_text_byte(wrapping(data_value + at)) == I64{32} && rt_text_byte(wrapping(wrapping(data_value + at) + I64{1})) == I64{125}) {
-            rt_text_append(result, data_value + start, at - start)
-            start = at + I64{1}
-            at += I64{2}
-        } else { at += I64{1} }
-    }
-    rt_text_append(result, data_value + start, length - start)
-    result
-}
-
 log_emit_json: fn(state: I64, level: I64, message: I64, ts: I64, fields: I64, count: I64) {
     line: jet_rt_string_builder_new()
     jet_rt_string_builder_push(line, rt_static_text("{{\"level\":\""))
@@ -548,11 +539,9 @@ log_emit_json: fn(state: I64, level: I64, message: I64, ts: I64, fields: I64, co
     rt_text_push_number(line, ts)
     log_fields_json_push(line, fields, count)
     log_spans_json_push(line, state)
-    jet_rt_string_builder_push(line, rt_static_text(" }}"))
-    finished: log_drop_space_before_brace(line)
+    jet_rt_string_builder_push(line, rt_static_text("}}"))
+    log_write(line)
     jet_rt_string_drop(line)
-    log_write(finished)
-    jet_rt_string_drop(finished)
 }
 
 log_leap: fn(year: I64) -> Bool {
