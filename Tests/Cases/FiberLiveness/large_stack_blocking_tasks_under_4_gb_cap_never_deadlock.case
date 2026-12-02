@@ -1,0 +1,65 @@
+# Regression case: under `ulimit -v 4194304` (4 GiB RLIMIT_AS),
+# a 192 MiB compile-sized task group running 32 watched channel-receiving
+# workers (66+ concurrent blocking tasks) must never deadlock, and genuine
+# worker memory exhaustion under both threaded (`JET_SCHEDULER_THREADS=32`)
+# and single-threaded (`JET_SCHEDULER_THREADS=1`) modes must exit promptly
+# with the out-of-memory diagnostic and nonzero status (134).
+fixture: Fixtures/LargeStackCap
+env: NO_COLOR=1
+env: JETPACK_ROOT={work}/jetpack
+step build_o0_threaded_4g: jet build -O0 main.jet
+limit: memory=4194304
+timeout: 60s
+exit: 0
+step build_o0_single_4g: jet build -O0 --threads 1 main.jet
+limit: memory=4194304
+timeout: 60s
+exit: 0
+step o0_threaded_4g: sh -c 'JET_SCHEDULER_THREADS=32 .jet/build/main complete'
+limit: memory=4194304
+timeout: 30s
+exit: 0
+stdout: = "completed 128 jobs sum 8256\n"
+stderr: empty
+step o0_single_4g: sh -c 'JET_SCHEDULER_THREADS=1 .jet/build/main complete'
+limit: memory=4194304
+timeout: 30s
+exit: 0
+stdout: = "completed 128 jobs sum 8256\n"
+stderr: empty
+step o0_oom_threaded: sh -c 'JET_SCHEDULER_THREADS=32 .jet/build/main oom; echo status $?'
+timeout: 30s
+exit: 0
+stdout: = "status 134\n"
+stderr: ~ "memory allocation of " # the registered out-of-memory report
+stderr: ~ " bytes failed\n" # with its byte count
+stderr: !~ "panic" # exhaustion is no program panic
+step o0_oom_single: sh -c 'JET_SCHEDULER_THREADS=1 .jet/build/main oom; echo status $?'
+timeout: 30s
+exit: 0
+stdout: = "status 134\n"
+stderr: ~ "memory allocation of " # the registered out-of-memory report
+stderr: ~ " bytes failed\n" # with its byte count
+stderr: !~ "panic" # exhaustion is no program panic
+step: jet build --release main.jet
+exit: 0
+step o2_threaded_4g: sh -c 'JET_SCHEDULER_THREADS=32 .jet/build/main complete'
+limit: memory=4194304
+timeout: 30s
+exit: 0
+stdout: = "completed 128 jobs sum 8256\n"
+stderr: empty
+step o2_oom_threaded: sh -c 'JET_SCHEDULER_THREADS=32 .jet/build/main oom; echo status $?'
+timeout: 30s
+exit: 0
+stdout: = "status 134\n"
+stderr: ~ "memory allocation of " # the registered out-of-memory report
+stderr: ~ " bytes failed\n" # with its byte count
+stderr: !~ "panic" # exhaustion is no program panic
+step o2_oom_single: sh -c 'JET_SCHEDULER_THREADS=1 .jet/build/main oom; echo status $?'
+timeout: 30s
+exit: 0
+stdout: = "status 134\n"
+stderr: ~ "memory allocation of " # the registered out-of-memory report
+stderr: ~ " bytes failed\n" # with its byte count
+stderr: !~ "panic" # exhaustion is no program panic

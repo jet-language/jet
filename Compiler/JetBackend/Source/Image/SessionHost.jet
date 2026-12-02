@@ -330,20 +330,25 @@ x64_comptime_receive_bytes: fn(child: ^X64ComptimeChild, count: Int) -> [U8]? {
     Val(bytes)
 }
 
-// Drains the child's stdout and stderr until neither holds more.
-x64_comptime_settle: fn(child: ^X64ComptimeChild) {
+// Drains the child's stdout and stderr until neither holds more (`wait: false`)
+// or until both pipes reach EOF (`wait: true`).
+x64_comptime_settle: fn(child: ^X64ComptimeChild, wait: Bool{false}) {
     if child.pid <= 0 {
         return
     }
     poll: child.scratch
+    timeout: if wait { -1 } else { 0 }
     loop {
+        if child.output < 0 && child.errors < 0 {
+            return
+        }
         #Unsafe("the poll set is our scratch page's first two entries") {
             os_store_word(poll, child.output & 4294967295 | 1 << 32)
             os_store_word(poll + 8, child.errors & 4294967295 | 1 << 32)
         }
         ^ready: 0
         #Unsafe("poll reads and writes the two entries of our scratch page") {
-            ready = os_syscall(7, poll, 2, 0, 0, 0, 0)
+            ready = os_syscall(7, poll, 2, timeout, 0, 0, 0)
         }
         if ready == -4 { skip }
         if ready <= 0 {
@@ -396,16 +401,16 @@ x64_comptime_reap: fn(child: ^X64ComptimeChild, kill: Bool) {
     if child.pid <= 0 {
         return
     }
+    // Close the command pipe first so a child blocked in read(fd 3) observes
+    // EOF immediately instead of waiting for a parent that is shutting it down.
+    x64_comptime_close_fd(child.command)
+    child.command = -1
     if kill {
         #Unsafe("kills our own child") { ^_: os_syscall(62, child.pid, 9, 0, 0, 0, 0) }
     }
-    // The output pipes end when the child does.
-    loop x64_comptime_drain(^child, false) {
-
-    }
-    loop x64_comptime_drain(^child, true) {
-
-    }
+    // Drain stdout and stderr together via poll so a full stderr pipe cannot
+    // block the child while we wait for stdout EOF.
+    x64_comptime_settle(^child, wait: true)
     ^result: 0
     loop {
         #Unsafe("wait4 writes the status word into our scratch page") {
@@ -417,13 +422,11 @@ x64_comptime_reap: fn(child: ^X64ComptimeChild, kill: Bool) {
         child.status = if result == child.pid { os_load_word(child.scratch + 80) & 4294967295 } else { 0 }
     }
     child.pid = 0
-    x64_comptime_close_fd(child.command)
     x64_comptime_close_fd(child.reply)
     x64_comptime_close_fd(child.output)
     x64_comptime_close_fd(child.errors)
     // The child is gone, so closing its lifeline signals nothing.
     x64_comptime_close_fd(child.lifeline)
-    child.command = -1
     child.reply = -1
     child.output = -1
     child.errors = -1

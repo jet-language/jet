@@ -1,0 +1,106 @@
+// Under a 4 GiB address-space limit (`ulimit -v 4194304`), a large-stack
+// task group (192 MiB, matching the compiler's compile group) spawns 32
+// watched workers whose inner tasks block on a channel receive while a
+// driver sends 128 jobs and collects all 128 answers (66+ concurrent tasks).
+// Without halving fiber reservations under a tight RLIMIT_AS,
+// fiberSpace200 / capped_stack = 25 fibers forced the remaining blocking
+// tasks onto OS carrier threads, deadlocking all 32 carriers in __futex_wait
+// while the monitor ignored futex waits forever.
+// `oom` additionally verifies that genuine memory exhaustion inside a worker
+// under both threaded and single-threaded schedules aborts promptly with the
+// registered out-of-memory report and nonzero status (no deadlock).
+package: {
+    name: "large_stack_cap"
+    authority: { allow: [Env, Exec, Exec.Args, FS, FS.Read, IO, Mem.Alloc] }
+}
+
+use {
+    files: core.files
+    process: core.process
+    sys: core.sys
+}
+
+COMPILE_STACK: 201326592
+
+WORKERS: 32
+
+JOBS: 128
+
+check_loop: fn(jobs: Receiver<Int>, answers: Sender<Int>) -> Int {
+    ^done: 0
+    loop {
+        item: jobs.receive() !! break
+        answers.send(item + 1) !! break
+        done += 1
+    }
+    done
+}
+
+watched_worker: fn(jobs: Receiver<Int>, answers: Sender<Int>) -> Int {
+    ^done: 0
+    task.group watch {
+        inner: task check_loop(jobs, answers)
+        done = inner.join() !! 0
+    }
+    done
+}
+
+run_complete: fn() {
+    { sender: job_tx, receiver: job_rx }: channel<Int>(capacity: 1)
+    { sender: ans_tx, receiver: ans_rx }: channel<Int>(capacity: 1)
+    ^sum: 0
+    task.group compile_stack(stack: COMPILE_STACK) {
+        ^handles: [Task<Int>]{}
+        loop _ in 0..<WORKERS {
+            handles.push(task watched_worker(job_rx, ans_tx)!)
+        }
+        driver: task {
+            loop i in 0..<JOBS { job_tx.send(i) !! break }
+            job_tx.close()
+        }!
+        loop _ in 0..<JOBS {
+            sum += ans_rx.receive() !! 0
+        }
+        ^_: driver.join() !! ()
+        loop handle in handles { ^_: handle.join() !! 0 }
+    }
+    print("completed {JOBS} jobs sum {sum}")
+}
+
+vm_size_bytes: fn() -[FS]> Int {
+    text: files.read("/proc/self/status") !! panic("read status")
+    loop line in text.lines() {
+        if line.starts_with("VmSize:") {
+            return (Int.parse(line.remove_prefix("VmSize:").remove_suffix("kB").trim()) !! -1) * 1024
+        }
+    }
+    -1
+}
+
+grow_until_oom: fn() -> Int {
+    ^values: [Int]{}
+    loop { values.push(values.len()) }
+    values.len()
+}
+
+run_oom: fn() {
+    limit: vm_size_bytes() + 67108864
+    sys.set_memory_limit(limit, limit) !! panic("set_memory_limit")
+    task.group compile_stack(stack: COMPILE_STACK) {
+        ^workers: [Task<Int>]{}
+        loop _ in 0..<4 {
+            workers.push(task grow_until_oom()!)
+        }
+        ^total: 0
+        loop worker in workers { total += worker.join() !! 0 }
+        print("unexpected {total}")
+    }
+}
+
+run: fn() {
+    args: process.args()
+    if {
+        args.len() > 0 && args[0] == "oom" -> run_oom()!
+        else -> run_complete()!
+    }
+}
