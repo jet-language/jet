@@ -188,13 +188,17 @@ SigningKey: struct {
     /// A fresh Ed25519 seed from the OS CSPRNG. There is no fallback generator.
     new_random: fn() -[Rand]> SigningKey CryptoError! {
         seed: random.bytes(32) !! return Err(CryptoError.Unavailable)
-        Ok(SigningKey{bytes: seed})
+        ^key: SigningKey{bytes: seed}
+        crypto_rt.secret_keep(^key.bytes)
+        Ok(key)
     }
 
     /// An Ed25519 seed. It must be exactly 32 bytes.
     from_bytes: fn(bytes: [U8]) -> SigningKey CryptoError! {
         if bytes.len() != 32 { return Err(CryptoError.Length) }
-        Ok(SigningKey{bytes: bytes})
+        ^key: SigningKey{bytes: bytes}
+        crypto_rt.secret_keep(^key.bytes)
+        Ok(key)
     }
 
     /// The RFC 8032 public key for this seed.
@@ -224,13 +228,17 @@ X25519SecretKey: struct {
     /// A fresh X25519 private key from the OS CSPRNG.
     new_random: fn() -[Rand]> X25519SecretKey CryptoError! {
         key: random.bytes(32) !! return Err(CryptoError.Unavailable)
-        Ok(X25519SecretKey{bytes: key})
+        ^secret_key: X25519SecretKey{bytes: key}
+        crypto_rt.secret_keep(^secret_key.bytes)
+        Ok(secret_key)
     }
 
     /// A raw X25519 private key. It must be exactly 32 bytes.
     from_bytes: fn(bytes: [U8]) -> X25519SecretKey CryptoError! {
         if bytes.len() != 32 { return Err(CryptoError.Length) }
-        Ok(X25519SecretKey{bytes: bytes})
+        ^secret_key: X25519SecretKey{bytes: bytes}
+        crypto_rt.secret_keep(^secret_key.bytes)
+        Ok(secret_key)
     }
 
     /// The RFC 7748 public key. A key that isn't 32 bytes stops with a panic;
@@ -444,7 +452,8 @@ seal: fn(recipients: [X25519PublicKey], bytes: [U8], aad: [U8]) -[Rand]> Sealed 
         }
     }
     eph_sk: random.bytes(32) !! return Err(CryptoError.Unavailable)
-    eph_pk: x25519_public(X25519SecretKey{bytes: copy_bytes(eph_sk)}) !! return Err(CryptoError.KeyRejected)
+    eph_key_pub: X25519SecretKey.from_bytes(copy_bytes(eph_sk)) !! return Err(CryptoError.KeyRejected)
+    eph_pk: x25519_public(eph_key_pub) !! return Err(CryptoError.KeyRejected)
     salt: random.bytes(16) !! return Err(CryptoError.Unavailable)
     nonce: random.bytes(24) !! return Err(CryptoError.Unavailable)
     file_key: random.bytes(32) !! return Err(CryptoError.Unavailable)
@@ -461,7 +470,8 @@ seal: fn(recipients: [X25519PublicKey], bytes: [U8], aad: [U8]) -[Rand]> Sealed 
     loop b in nonce { header.push(b) }
     ^stanzas: [U8]{}
     loop rec in sorted {
-        shared: x25519(X25519SecretKey{bytes: copy_bytes(eph_sk)}, rec) !! return Err(CryptoError.KeyRejected)
+        eph_key_rec: X25519SecretKey.from_bytes(copy_bytes(eph_sk)) !! return Err(CryptoError.KeyRejected)
+        shared: x25519(eph_key_rec, rec) !! return Err(CryptoError.KeyRejected)
         ^key_info: [U8]{}
         loop b in "JETV1 wrap".bytes() { key_info.push(b) }
         loop b in eph_pk.bytes { key_info.push(b) }
@@ -617,7 +627,9 @@ x25519: fn(secret_key: X25519SecretKey, public_key: X25519PublicKey) -> SharedSe
     }
     shared: x25519_scalarmult(secret_key.bytes, public_key.bytes)
     if all_zero(shared) { return Err(CryptoError.KeyRejected) }
-    Ok(SharedSecret{bytes: shared})
+    ^result: SharedSecret{bytes: shared}
+    crypto_rt.secret_keep(^result.bytes)
+    Ok(result)
 }
 
 x25519_public: fn(secret_key: X25519SecretKey) -> X25519PublicKey CryptoError! {
@@ -739,8 +751,7 @@ x25519_shared: fn(secret_key: X25519SecretKey, public_key: X25519PublicKey) -> S
 
 /// Generate a fresh X25519 private key for the beginner envelope helpers.
 generatekey: fn() -[Rand]> X25519SecretKey CryptoError! {
-    bytes: random.bytes(32) !! return Err(CryptoError.Unavailable)
-    Ok(X25519SecretKey{bytes: bytes})
+    X25519SecretKey.new_random()!
 }
 
 privateencrypt: fn(key: X25519SecretKey, bytes: [U8]) -[Rand]> Sealed CryptoError! {
@@ -761,9 +772,11 @@ wrap: fn(key: Secret, recipient: X25519PublicKey) -[Rand]> WrappedKey CryptoErro
         return Err(CryptoError.KeyRejected)
     }
     eph_sk: random.bytes(32) !! return Err(CryptoError.Unavailable)
-    eph_pk: x25519_public(X25519SecretKey{bytes: copy_bytes(eph_sk)}) !! return Err(CryptoError.KeyRejected)
+    eph_key_pub: X25519SecretKey.from_bytes(copy_bytes(eph_sk)) !! return Err(CryptoError.KeyRejected)
+    eph_pk: x25519_public(eph_key_pub) !! return Err(CryptoError.KeyRejected)
     salt: random.bytes(16) !! return Err(CryptoError.Unavailable)
-    shared: x25519(X25519SecretKey{bytes: copy_bytes(eph_sk)}, recipient) !! return Err(CryptoError.KeyRejected)
+    eph_key_rec: X25519SecretKey.from_bytes(copy_bytes(eph_sk)) !! return Err(CryptoError.KeyRejected)
+    shared: x25519(eph_key_rec, recipient) !! return Err(CryptoError.KeyRejected)
     ^key_info: [U8]{}
     loop b in "JETW1 key".bytes() { key_info.push(b) }
     loop b in eph_pk.bytes { key_info.push(b) }

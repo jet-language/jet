@@ -1,0 +1,73 @@
+package: {
+    name: "verify_dump"
+    authority: { allow: [Env, FS, IO] }
+}
+
+use {
+    crypto: core.crypto
+    expert: core.crypto.expert
+    files: core.files
+    process: core.process
+}
+
+unmask: fn(encoded: String) -> [U8] {
+    ^out: [U8]{}
+    loop b in encoded.bytes() { out.push(wrapping(b + U8{1})) }
+    out
+}
+
+contains_bytes: fn(haystack: [U8], needle: [U8]) -> Bool {
+    if needle.len() == 0 || needle.len() > haystack.len() { return false }
+    limit: haystack.len() - needle.len()
+    loop i in 0..limit {
+        ^matched: true
+        loop j in 0..<needle.len() {
+            if haystack[i + j] != needle[j] {
+                matched = false
+                break
+            }
+        }
+        if matched { return true }
+    }
+    false
+}
+
+run: fn() {
+    args: process.args()
+    assert(args.len() >= 1)
+    dump_path: args[0]
+    dump: files.read_bytes(dump_path) !! panic("read dump failed")
+    assert(dump.len() > 0)
+
+    control: unmask("BNMSQNK^UHRHAKD^B@M@QX^@KOG@^//0")
+    sec_live: unmask("RDBQDS^KHUD^AXSDR^B@M@QX^//////1")
+    sec_spare: unmask("RDBQDS^RO@QD^B@O^B@M@QX^///////2")
+    signer_bytes: unmask("RHFMHMF^JDX^RDBQDS^B@M@QX^/////3")
+    x_priv_bytes: unmask("W14408^OQHU^RDBQDS^B@M@QX^/////4")
+    closed_bytes: unmask("BKNRDC^RDBQDS^VHODC^B@M@QX^////5")
+
+    // Recompute the exact 32-byte SharedSecret produced by crash_check.jet
+    x_priv: crypto.X25519SecretKey.from_bytes(x_priv_bytes.copy()) !! panic("x_priv")
+    peer_pub: crypto.X25519PublicKey.from_bytes([U8]{
+        U8{0xde}, U8{0x9e}, U8{0xdb}, U8{0x7d}, U8{0x7b}, U8{0x7d}, U8{0xc1}, U8{0xb4},
+        U8{0xd3}, U8{0x5b}, U8{0x61}, U8{0xc2}, U8{0xec}, U8{0xe4}, U8{0x35}, U8{0x37},
+        U8{0x3f}, U8{0x83}, U8{0x43}, U8{0xc8}, U8{0x5b}, U8{0x78}, U8{0x67}, U8{0x4d},
+        U8{0xad}, U8{0xfc}, U8{0x7e}, U8{0x14}, U8{0x6f}, U8{0x88}, U8{0x2b}, U8{0x4f},
+    }) !! panic("peer_pub")
+    shared: crypto.x25519(x_priv, peer_pub) !! panic("shared")
+    ^shared_bytes: [U8]{}
+    #Unsafe("test verifies recomputed shared secret bytes are absent from the crash dump") {
+        shared_bytes = expert.shared_secret_bytes(shared)
+    }
+    close(shared)
+    close(x_priv)
+
+    assert(contains_bytes(dump, control))
+    assert(!contains_bytes(dump, sec_live))
+    assert(!contains_bytes(dump, sec_spare))
+    assert(!contains_bytes(dump, signer_bytes))
+    assert(!contains_bytes(dump, x_priv_bytes))
+    assert(!contains_bytes(dump, shared_bytes))
+    assert(!contains_bytes(dump, closed_bytes))
+    print("verify_dump: control=present secrets_and_spare=absent")
+}

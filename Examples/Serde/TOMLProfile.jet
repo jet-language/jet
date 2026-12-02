@@ -1,0 +1,136 @@
+// TOML profile: typed RFC 3339 dates, I64 and U16 number bounds, error
+// locations (line, column, path) for syntax and duplicate keys, and the
+// documented write order (top-level scalars before [table] and [[array]]).
+use {
+    core.encoding.[EncodingError]
+    core.time.[ZonedDateTime]
+    toml: core.encoding.toml
+}
+
+#Codable
+Endpoint: struct {
+    host: String,
+    port: U16,
+}
+
+#Codable
+Route: struct {
+    path: String,
+    timeout_ms: U16,
+}
+
+#Codable
+ServiceDoc: struct {
+    endpoint: Endpoint,
+    name: String,
+    routes: [Route],
+    port: U16,
+    deployed_at: ZonedDateTime,
+}
+
+#Codable
+BoundsDoc: struct {
+    min_i64: I64,
+    max_i64: I64,
+    min_u16: U16,
+    max_u16: U16,
+}
+
+#Codable
+PortDoc: struct {
+    port: U16,
+}
+
+#Codable
+SignedDoc: struct {
+    count: I64,
+}
+
+format_loc: fn(failure: EncodingError) -> String {
+    line: failure.line ?? -1
+    col: failure.column ?? -1
+    "line={line} col={col} path={failure.path} kind={failure.kind} reason={failure.reason}"
+}
+
+format_fields: fn(errs: [FieldError]) -> String {
+    ^parts: [String]{}
+    loop e in errs { parts.push("{e.path}:{e.reason}") }
+    parts.join("; ")
+}
+
+run: fn() {
+    // 1. Typed RFC 3339 ZonedDateTime + documented write order ([table] & [[array_of_tables]])
+    service_toml: "name = \"gateway\"\nport = 8080\ndeployed_at = 2026-06-15T14:30:00-04:00\n\n[endpoint]\nhost = \"127.0.0.1\"\nport = 443\n\n[[routes]]\npath = \"/health\"\ntimeout_ms = 250\n\n[[routes]]\npath = \"/api\"\ntimeout_ms = 1500\n"
+    doc: toml.decode<ServiceDoc>(service_toml) !! panic("service decode failed")
+    ts: doc.deployed_at
+    d: ts.date()
+    t: ts.time()
+    print("date.parsed={d.year()}-{d.month()}-{d.day()}T{t.hour()}:{t.minute()}:{t.second()} offset={ts.offset_seconds()}")
+
+    // Reject invalid calendar date
+    if toml.parse("bad_date = 2026-02-30T00:00:00Z\n") == {
+        .Ok(_) -> panic("expected invalid calendar date error")
+        .Err(err) -> print("date.invalid={format_loc(err)}")
+    }
+
+    // Reject seconds-precision offset as Unsupported
+    if toml.parse("precise = 2026-06-15T14:30:00+02:30:45\n") == {
+        .Ok(_) -> panic("expected unsupported seconds offset error")
+        .Err(err) -> {
+            assert(err.kind == .Unsupported)
+            print("date.offset_seconds={format_loc(err)}")
+        }
+    }
+
+    // 2. Number bounds: I64 min/max + overflow/underflow, U16 min/max + overflow/negative
+    bounds_toml: "min_i64 = -9223372036854775808\nmax_i64 = 9223372036854775807\nmin_u16 = 0\nmax_u16 = 65535\n"
+    bounds: toml.decode<BoundsDoc>(bounds_toml) !! panic("bounds decode failed")
+    print("bounds.ok=i64:[{bounds.min_i64},{bounds.max_i64}] u16:[{bounds.min_u16},{bounds.max_u16}]")
+
+    if toml.decode<SignedDoc>("count = 9223372036854775808\n") == {
+        .Ok(_) -> panic("expected i64 positive overflow error")
+        .Err(errs) -> print("bounds.i64_overflow={format_fields(errs)}")
+    }
+
+    if toml.decode<SignedDoc>("count = -9223372036854775809\n") == {
+        .Ok(_) -> panic("expected i64 negative underflow error")
+        .Err(errs) -> print("bounds.i64_underflow={format_fields(errs)}")
+    }
+
+    if toml.decode<PortDoc>("port = 65536\n") == {
+        .Ok(_) -> panic("expected u16 overflow error")
+        .Err(errs) -> print("bounds.u16_overflow={format_fields(errs)}")
+    }
+
+    if toml.decode<PortDoc>("port = -1\n") == {
+        .Ok(_) -> panic("expected u16 negative error")
+        .Err(errs) -> print("bounds.u16_negative={format_fields(errs)}")
+    }
+
+    // 3. Error locations: malformed syntax line and duplicate key
+    malformed_toml: "title = \"ok\"\n[service]\nport = \n"
+    if toml.parse(malformed_toml) == {
+        .Ok(_) -> panic("expected malformed syntax error")
+        .Err(err) -> print("loc.malformed={format_loc(err)}")
+    }
+
+    duplicate_toml: "name = \"first\"\n[service]\nport = 80\nport = 90\n"
+    if toml.parse(duplicate_toml) == {
+        .Ok(_) -> panic("expected duplicate key error")
+        .Err(err) -> print("loc.duplicate={format_loc(err)}")
+    }
+
+    // 4. Documented write order: scalars first, then [table], then [[array_of_tables]]
+    rendered: toml.to_string(doc)
+    print("write_order.begin")
+    print(rendered)
+    print("write_order.end")
+
+    roundtrip: toml.decode<ServiceDoc>(rendered) !! panic("roundtrip decode failed")
+    assert(roundtrip.name == doc.name)
+    assert(roundtrip.port == doc.port)
+    assert(roundtrip.endpoint.host == doc.endpoint.host)
+    assert(roundtrip.routes.len() == 2)
+    assert(roundtrip.routes[1].path == "/api")
+    print("roundtrip.ok=name:{roundtrip.name} routes:{roundtrip.routes.len()}")
+}
