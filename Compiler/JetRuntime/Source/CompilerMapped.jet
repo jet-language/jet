@@ -55,12 +55,12 @@ MAPPED_LEASE_SLOTS: I64{64}
 
 // The lease slots: MAPPED_LEASE_SLOTS records of 64 bytes, allocated with the
 // lease-break handler's install and never freed, or 0 before it (and when the
-// kernel refused the handler). Slot64: state0 (0 free, 1 claimed, 2 held, 3
-// breaking, 4 closing, 5 settled), descriptor number8, spare temp file
-// number16 (-1 once used or closed), pointer24, length32, copied40 (1 once
-// the break mapped a copy), memfd name48 ("jet-map"), copy read offset56.
-// Only atomic word operations touch a slot, since the handler may run on any
-// thread at any instruction.
+// kernel refused the handler). Slot64: state0 (0 free, 1 installing, 2 held, 3
+// breaking, 4 closing, 5 settled, 6 break while installing), descriptor
+// number8 (-1 when unused), spare temp file number16 (-1 once used or closed),
+// pointer24, length32, copied40 (1 once the break mapped a copy), memfd
+// name48 ("jet-map"), copy read offset56. Only atomic word operations touch a
+// slot, since the handler may run on any thread at any instruction.
 ^compiler_mapped_leases: I64{0}
 
 // 1 once the first lease looked for the handler, whether or not it went in.
@@ -176,7 +176,7 @@ compiler_mapped_unregister: fn(node: I64) {
     }
     jet_fd_stat_raw(file, scratch, errno)
     ^failure: if (rt_text_word(errno) == I64{0}) { I64{0} } else { -rt_text_word(wrapping(errno + I64{8})) }
-    length: rt_text_word(wrapping(scratch + I64{56}))
+    ^length: rt_text_word(wrapping(scratch + I64{56}))
     if (failure == I64{0} && length < I64{0}) {
         jet_fd_drop_raw(file)
         jet_rt_free(scratch, I64{160}, I64{8})
@@ -203,8 +203,20 @@ compiler_mapped_unregister: fn(node: I64) {
             } else {
                 spare: compiler_mapped_spare(key, scratch)
                 if (spare < I64{0}) { failure = spare } else if compiler_mapped_clone(spare, number) {
-                    kind = MAPPED_CLONE
-                    pointer = compiler_mapped_mmap(spare, length)
+                    cloned_stat: host_call_restarting(I64{5}, spare, scratch, I64{0})
+                    if (cloned_stat < I64{0}) { failure = cloned_stat } else {
+                        cloned_len: rt_text_word(wrapping(scratch + I64{48}))
+                        if (cloned_len < I64{0}) { failure = I64{-22} } else {
+                            length = cloned_len
+                            if (length == I64{0}) {
+                                kind = MAPPED_COPY
+                                pointer = I64{1}
+                            } else {
+                                kind = MAPPED_CLONE
+                                pointer = compiler_mapped_mmap(spare, length)
+                            }
+                        }
+                    }
                 } else {
                     slot = compiler_mapped_hold(file, number, spare, length, scratch, errno)
                     if (slot != I64{0}) {
@@ -264,6 +276,7 @@ compiler_mapped_unregister: fn(node: I64) {
     if (slot != I64{0}) {
         spare: sync_load(wrapping(slot + I64{16}))
         if (spare >= I64{0}) { compiler_mapped_close(spare) }
+        sync_store(wrapping(slot + I64{8}), I64{-1})
         sync_store(slot, I64{0})
     }
     scratch: jet_rt_alloc(I64{32}, I64{8})
@@ -418,8 +431,11 @@ compiler_mapped_copy: fn(from: I64, to: I64, length: I64, offset: I64) -> I64 {
         done += moved
     }
     ^sized: I64{0}
-    #Unsafe("ftruncate sizes the unnamed temp file this map owns") {
-        sized = host_syscall(I64{77}, to, length, I64{0}, I64{0}, I64{0}, I64{0})
+    loop {
+        #Unsafe("ftruncate sizes the unnamed temp file this map owns") {
+            sized = host_syscall(I64{77}, to, length, I64{0}, I64{0}, I64{0}, I64{0})
+        }
+        if (sized != I64{-4}) { break }
     }
     sized
 }
@@ -441,20 +457,22 @@ compiler_mapped_hold: fn(file: I64, fd: I64, spare: I64, length: I64, scratch: I
         index += I64{1}
     }
     if (slot == I64{0}) { return I64{0} }
+    sync_store(wrapping(slot + I64{8}), I64{-1})
     pointer: compiler_mapped_mmap(fd, length)
     if (pointer < I64{0} && pointer >= I64{-4095}) {
         sync_store(slot, I64{0})
         return I64{0}
     }
-    sync_store(wrapping(slot + I64{8}), fd)
     sync_store(wrapping(slot + I64{16}), spare)
     sync_store(wrapping(slot + I64{24}), pointer)
     sync_store(wrapping(slot + I64{32}), length)
     sync_store(wrapping(slot + I64{40}), I64{0})
     // memfd_create's name, "jet-map" and its NUL.
     sync_store(wrapping(slot + I64{48}), I64{31632318933525866})
-    // Held before the lease: a break may come the moment the lease is taken.
-    sync_store(slot, I64{2})
+    // Publish fd while state remains 1 (installing): any break signal arriving
+    // during F_SETLEASE or the post-lease fstat flips 1 -> 6 without touching
+    // pointer or spare, so this function settles or cleans up race-free.
+    sync_store(wrapping(slot + I64{8}), fd)
     ^granted: false
     #Unsafe("fcntl names the lease-break signal for, then takes a read lease on, the map's own read-only descriptor") {
         if (host_syscall(I64{72}, fd, I64{10}, MAPPED_LEASE_SIGNAL, I64{0}, I64{0}, I64{0}) == I64{0}) {
@@ -463,22 +481,28 @@ compiler_mapped_hold: fn(file: I64, fd: I64, spare: I64, length: I64, scratch: I
     }
     if granted {
         // Confirm the file did not shrink between the first fstat and the
-        // lease; if it did and no break has started, drop the lease and fall
-        // through to the zero-padded copy so reading the mapped range cannot
-        // fault with SIGBUS.
+        // lease. Because state is still 1 (or 6), no concurrent handler runs
+        // settle; if it shrank, release the lease and fall through to the
+        // zero-padded copy so reading the mapped range cannot fault with SIGBUS.
         jet_fd_stat_raw(file, scratch, errno)
-        if (rt_text_word(errno) == I64{0} && rt_text_word(wrapping(scratch + I64{56})) >= length) {
-            return slot
-        }
-        if (sync_cas(slot, I64{2}, I64{4}) == I64{2}) {
+        if (rt_text_word(errno) != I64{0} || rt_text_word(wrapping(scratch + I64{56})) < length) {
             compiler_mapped_unlease(fd)
-            compiler_mapped_munmap(pointer, length)
+            sync_store(wrapping(slot + I64{8}), I64{-1})
             sync_store(slot, I64{0})
+            compiler_mapped_munmap(pointer, length)
             return I64{0}
         }
+        if (sync_cas(slot, I64{1}, I64{2}) == I64{1}) { return slot }
+        // A lease-break signal arrived while installing (state == 6): settle
+        // synchronously here so the map is already copied and unleased.
+        sync_store(slot, I64{3})
+        compiler_mapped_settle(slot)
+        sync_store(slot, I64{5})
+        sync_futex_wake(slot, I64{2147483647})
         return slot
     }
-    // No lease was taken, so no break names the slot: it is free again.
+    // No lease was taken, and state stayed 1 (or 6), so no handler ran settle.
+    sync_store(wrapping(slot + I64{8}), I64{-1})
     sync_store(slot, I64{0})
     compiler_mapped_munmap(pointer, length)
     I64{0}
@@ -493,6 +517,11 @@ compiler_mapped_lease_table: fn() -> I64 {
         size: MAPPED_LEASE_SLOTS * I64{64}
         slots: jet_rt_alloc(size, I64{8})
         thread_zero(slots, size)
+        ^slot_at: I64{0}
+        loop slot_at < MAPPED_LEASE_SLOTS {
+            sync_store(wrapping(slots + slot_at * I64{64} + I64{8}), I64{-1})
+            slot_at += I64{1}
+        }
         ^status: I64{0}
         // sa_flags SA_SIGINFO | SA_RESTORER | SA_ONSTACK | SA_RESTART: the
         // handler reads si_fd, runs on the thread's alternate signal stack
@@ -542,10 +571,16 @@ rt_mapped_lease_break_address: fn() -> I64 {
     ^index: I64{0}
     loop index < MAPPED_LEASE_SLOTS {
         slot: wrapping(table + index * I64{64})
-        if (sync_load(wrapping(slot + I64{8})) == fd && sync_cas(slot, I64{2}, I64{3}) == I64{2}) {
-            compiler_mapped_settle(slot)
-            sync_store(slot, I64{5})
-            sync_futex_wake(slot, I64{2147483647})
+        if (sync_load(wrapping(slot + I64{8})) == fd) {
+            if (sync_cas(slot, I64{1}, I64{6}) == I64{1}) {
+                index += I64{1}
+                skip
+            }
+            if (sync_cas(slot, I64{2}, I64{3}) == I64{2}) {
+                compiler_mapped_settle(slot)
+                sync_store(slot, I64{5})
+                sync_futex_wake(slot, I64{2147483647})
+            }
         }
         index += I64{1}
     }
@@ -555,7 +590,9 @@ rt_mapped_lease_break_address: fn() -> I64 {
 // The break's copy for one held slot, into its spare, else into a memfd (an
 // unnamed file in memory) when the spare's file system is full; then the
 // lease is released. The file's bytes are still the ones the views read:
-// the writer waits for the release.
+// the writer waits for the release. If neither copy path succeeds, the process
+// aborts closed without releasing the lease, so safe views never observe
+// external writes or fault with SIGBUS.
 compiler_mapped_settle: fn(slot: I64) {
     fd: sync_load(wrapping(slot + I64{8}))
     spare: sync_load(wrapping(slot + I64{16}))
@@ -570,7 +607,12 @@ compiler_mapped_settle: fn(slot: I64) {
             compiler_mapped_close(memory)
         }
     }
-    if copied { sync_store(wrapping(slot + I64{40}), I64{1}) }
+    if !copied {
+        message: rt_static_text("fatal: mapped file lease break copy failed\n")
+        ^_: host_call_restarting(I64{1}, I64{2}, rt_text_data(message), rt_text_len(message))
+        alloc_abort()
+    }
+    sync_store(wrapping(slot + I64{40}), I64{1})
     compiler_mapped_unlease(fd)
     if (spare >= I64{0}) {
         compiler_mapped_close(spare)
