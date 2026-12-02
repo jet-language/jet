@@ -22,8 +22,8 @@ run: fn() {
     live_tree.start() !! panic("start")
 
     // Two failures inside first window -> 2 restarts, still alive.
-    _: worker.call(-1) == .Err(.Ambiguous(_))
-    _: worker.call(-1) == .Err(.Ambiguous(_))
+    _: worker.call(-1) !! 0
+    _: worker.call(-1) !! 0
     ok1: worker.call(1) !! panic("alive after 2 restarts")
     r1: live_tree.restarts(worker) !! panic("restarts 1")
 
@@ -32,22 +32,26 @@ run: fn() {
     r_expired: live_tree.restarts(worker) !! panic("restarts expired")
 
     // Two MORE failures inside the fresh window -> 2 restarts again, still alive!
-    _: worker.call(-1) == .Err(.Ambiguous(_))
-    _: worker.call(-1) == .Err(.Ambiguous(_))
+    _: worker.call(-1) !! 0
+    _: worker.call(-1) !! 0
     ok2: worker.call(2) !! panic("alive in fresh window")
     r2: live_tree.restarts(worker) !! panic("restarts 2")
 
     // 3rd failure inside the fresh window exhausts limit=2 and stops the worker.
-    _: worker.call(-1) == .Err(.Ambiguous(_))
+    _: worker.call(-1) !! 0
     ^stopped: false
     loop _ in 0..<50 {
         if worker.call(1) == {
-            .Err(ServiceError.Unavailable(_)) -> {
-                stopped = true
-                break
+            .Err(refused) -> {
+                if refused.reason == .Unavailable(_) {
+                    stopped = refused.value == Val(1)
+                    break
+                } else if refused.reason == .Ambiguous(_) {
+                    time.sleep(5ms)
+                } else {
+                    panic("unexpected err: {refused.reason:Debug}")
+                }
             }
-            .Err(ServiceError.Ambiguous(_)) -> time.sleep(5ms)
-            .Err(other) -> panic("unexpected err: {other:Debug}")
             .Ok(v) -> panic("expected Unavailable, got {v}")
         }
     }

@@ -38,8 +38,13 @@ run: fn() {
     ^reset_ok: true
     loop _ in 0..<3 {
         if counter.call(-1) == {
-            .Err(ServiceError.Ambiguous(_)) -> { ambiguous += 1 }
-            .Err(other) -> panic("expected Ambiguous, got {other:Debug}")
+            .Err(refused) -> {
+                if refused.reason == .Ambiguous(_) && refused.value == None {
+                    ambiguous += 1
+                } else {
+                    panic("expected Ambiguous, got {refused.reason:Debug}")
+                }
+            }
             .Ok(v) -> panic("expected failure, got {v}")
         }
         after: counter.call(5) !! panic("call after restart")
@@ -50,17 +55,24 @@ run: fn() {
     print("after_three:{ambiguous}:{restarts_after_3}:{reset_ok}:{elapsed_ms >= 40}")
 
     // 4th failure inside the 5s window exhausts the budget and stops the worker.
-    fourth_ambiguous: counter.call(-1) == .Err(.Ambiguous(_))
+    fourth_ambiguous: if counter.call(-1) == {
+        .Err(refused) -> refused.reason == .Ambiguous(_) && refused.value == None
+        .Ok(_) -> false
+    }
     // Give the worker task a brief moment to close its mailbox on exit.
     ^exhausted: false
     loop _ in 0..<50 {
         if counter.call(1) == {
-            .Err(ServiceError.Unavailable(msg)) -> {
-                exhausted = msg.contains("counter") && msg.contains("restart budget")
-                break
+            .Err(refused) -> {
+                if refused.reason == .Unavailable(msg) {
+                    exhausted = msg.contains("counter") && msg.contains("restart budget") && refused.value == Val(1)
+                    break
+                } else if refused.reason == .Ambiguous(_) {
+                    time.sleep(5ms)
+                } else {
+                    panic("unexpected err: {refused.reason:Debug}")
+                }
             }
-            .Err(ServiceError.Ambiguous(_)) -> time.sleep(5ms)
-            .Err(other) -> panic("unexpected err: {other:Debug}")
             .Ok(v) -> panic("expected Unavailable after budget exhaustion, got {v}")
         }
     }
