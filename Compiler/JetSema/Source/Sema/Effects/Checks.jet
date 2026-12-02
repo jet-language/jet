@@ -2024,10 +2024,10 @@ sema_effect_state_reader_path: fn(nodes: [SemaEffectNode], index: Int, seen: ^[B
     [Int]{}
 }
 
-// Solves the first module state name written directly or transitively (through
-// `call_targets` or `value_targets`) for every node in `nodes`. Returns an
-// empty list when no node writes module state so programs without module writes
-// pay zero cost.
+// Solves a module state name written directly or transitively (through
+// `call_targets` or `value_targets`) for every node in `nodes` in one O(V+E)
+// reverse BFS. Returns an empty list when no node writes module state so
+// programs without module writes pay zero cost.
 sema_effect_solve_module_writes: fn(nodes: [SemaEffectNode], callers: [[Int]], any_module_writes: Bool) -> [String?] {
     if !any_module_writes { return [String?]{} }
     count: nodes.len()
@@ -2039,11 +2039,11 @@ sema_effect_solve_module_writes: fn(nodes: [SemaEffectNode], callers: [[Int]], a
             }
         }
     }
-    ^can_write: ([loop _ in 0..<count { false }])
+    ^writer_node: ([loop _ in 0..<count { -1 }])
     ^pending: [Int]{}
     loop index in 0..<count {
         if nodes[index].rare == .Val(rare) && rare.module_writes.len() > 0 {
-            can_write[index] = true
+            writer_node[index] = index
             pending.push(index)
         }
     }
@@ -2051,40 +2051,89 @@ sema_effect_solve_module_writes: fn(nodes: [SemaEffectNode], callers: [[Int]], a
     loop cursor < pending.len() {
         incoming: pending[cursor]
         cursor += 1
+        writer: writer_node[incoming]
         loop caller in callers[incoming] {
-            if !can_write[caller] {
-                can_write[caller] = true
+            if writer_node[caller] < 0 {
+                writer_node[caller] = writer
                 pending.push(caller)
             }
         }
         loop caller in value_callers[incoming] {
-            if !can_write[caller] {
-                can_write[caller] = true
+            if writer_node[caller] < 0 {
+                writer_node[caller] = writer
                 pending.push(caller)
             }
         }
     }
     ^out: ([loop _ in 0..<count { String?{None} }])
-    ^seen: ([loop _ in 0..<count { false }])
-    ^visited: [Int]{}
     loop index in 0..<count {
-        if !can_write[index] { skip }
-        if nodes[index].rare == .Val(rare) && rare.module_writes.len() > 0 {
+        writer: writer_node[index]
+        if writer < 0 { skip }
+        if nodes[writer].rare == .Val(rare) && rare.module_writes.len() > 0 {
             out[index] = Val(rare.module_writes[0].name)
-            skip
-        }
-        path: sema_effect_state_writer_path(nodes, index, ^seen, ^visited)
-        loop row in visited { seen[row] = false }
-        visited.clear()
-        if path.len() > 0 {
-            writer: nodes[path[path.len() - 1]]
-            writes: writer.rare ?? SEMA_EFFECT_NODE_NO_RARE
-            if writes.module_writes.len() > 0 {
-                out[index] = Val(writes.module_writes[0].name)
-            }
         }
     }
     out
+}
+
+// Reverse edges supplementing `callers` for purity/memo state-reach walks:
+// `value_targets` plus any `call_targets` sealed out of `callers`, so reverse
+// reachability matches sema_effect_state_writer_path / _reader_path exactly.
+sema_effect_state_extra_callers: fn(nodes: [SemaEffectNode], table: ModuleTable) -> [[Int]] {
+    count: nodes.len()
+    core_db: module_find(table, "<corelib>/core.db")
+    ^extra: ([loop _ in 0..<count { [Int]{} }])
+    loop index in 0..<count {
+        if nodes[index].rare == .Val(rare) {
+            loop target in rare.value_targets {
+                if target >= 0 && target < count { extra[target].push(index) }
+            }
+        }
+        if core_db == .Val(db) && nodes[index].module_identity == db {
+            loop target in nodes[index].call_targets {
+                if target < 0 || target >= count { skip }
+                if sema_effect_sealed_edge(table, core_db, nodes[index], nodes[target]) {
+                    extra[target].push(index)
+                }
+            }
+        }
+    }
+    extra
+}
+
+// O(V+E) reverse BFS computing which nodes can reach at least one direct
+// module state write (`is_write: true`) or read (`is_write: false`).
+sema_effect_state_reach: fn(nodes: [SemaEffectNode], callers: [[Int]], extra_callers: [[Int]], is_write: Bool) -> [Bool] {
+    count: nodes.len()
+    ^can_reach: ([loop _ in 0..<count { false }])
+    ^pending: [Int]{}
+    loop index in 0..<count {
+        if nodes[index].rare == .Val(rare) {
+            direct: if is_write { rare.module_writes.len() > 0 } else { rare.module_reads.len() > 0 }
+            if direct {
+                can_reach[index] = true
+                pending.push(index)
+            }
+        }
+    }
+    ^cursor: 0
+    loop cursor < pending.len() {
+        incoming: pending[cursor]
+        cursor += 1
+        loop caller in callers[incoming] {
+            if !can_reach[caller] {
+                can_reach[caller] = true
+                pending.push(caller)
+            }
+        }
+        loop caller in extra_callers[incoming] {
+            if !can_reach[caller] {
+                can_reach[caller] = true
+                pending.push(caller)
+            }
+        }
+    }
+    can_reach
 }
 
 // A changeable module storage global whose every write sits inside `#Unsafe`
@@ -8798,6 +8847,9 @@ sema_effects_check_modules: fn(type_delta: ^[InternerDelta], modules: ^[SemaGrap
     // value. Reuse one seen bitmap + undo list instead of allocating O(nodes)
     // bools per function.
     if any_module_writes || any_module_reads {
+        state_extra_callers: sema_effect_state_extra_callers(nodes, table)
+        can_write: if any_module_writes { sema_effect_state_reach(nodes, callers, state_extra_callers, true) } else { [Bool]{} }
+        can_read: if any_module_reads { sema_effect_state_reach(nodes, callers, state_extra_callers, false) } else { [Bool]{} }
         ^state_seen: ([loop _ in nodes { false }])
         ^state_visited: [Int]{}
         loop node_index in 0..<nodes.len() {
@@ -8805,7 +8857,7 @@ sema_effects_check_modules: fn(type_delta: ^[InternerDelta], modules: ^[SemaGrap
             memo_span: nodes[node_index].memo_span
             if !is_pure && memo_span == None { skip }
             if is_pure {
-                if any_module_writes {
+                if any_module_writes && can_write[node_index] {
                     write_path: sema_effect_state_writer_path(nodes, node_index, ^state_seen, ^state_visited)
                     loop row in state_visited { state_seen[row] = false }
                     state_visited.clear()
@@ -8816,7 +8868,7 @@ sema_effects_check_modules: fn(type_delta: ^[InternerDelta], modules: ^[SemaGrap
                         skip
                     }
                 }
-                if any_module_reads {
+                if any_module_reads && can_read[node_index] {
                     read_path: sema_effect_state_reader_path(nodes, node_index, ^state_seen, ^state_visited)
                     loop row in state_visited { state_seen[row] = false }
                     state_visited.clear()
@@ -8829,7 +8881,7 @@ sema_effects_check_modules: fn(type_delta: ^[InternerDelta], modules: ^[SemaGrap
                 skip
             }
             if memo_span == .Val(at_memo) && sema_effect_uncovered(solved[node_index], [String]{}).len() == 0 {
-                if any_module_writes {
+                if any_module_writes && can_write[node_index] {
                     write_path: sema_effect_state_writer_path(nodes, node_index, ^state_seen, ^state_visited)
                     loop row in state_visited { state_seen[row] = false }
                     state_visited.clear()
@@ -8839,7 +8891,7 @@ sema_effects_check_modules: fn(type_delta: ^[InternerDelta], modules: ^[SemaGrap
                         skip
                     }
                 }
-                if any_module_reads {
+                if any_module_reads && can_read[node_index] {
                     read_path: sema_effect_state_reader_path(nodes, node_index, ^state_seen, ^state_visited)
                     loop row in state_visited { state_seen[row] = false }
                     state_visited.clear()

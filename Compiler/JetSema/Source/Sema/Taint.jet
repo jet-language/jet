@@ -352,8 +352,10 @@ SemaTaintWalkFrame: struct {
     module_identity: ModuleID,
     // The flow walk of the taint plane (Flow.jet): the store at the current
     // point, whether the current path has left its block, and the store of
-    // each path that left the innermost loop.
+    // each path that left the innermost loop. `locals` interns this frame's
+    // binding names so the flow store stays sized to the current body.
     flow: SemaFlowWalk<SemaTaintPlane>,
+    locals: NameTable{name_table_sized(16)},
     scope_at: Int{-1},
     diagnostics: [Diagnostic]{[Diagnostic]{}},
     // The `timing: .Fixed` tags the module sees by name (sema_taint_fixed_tags).
@@ -397,8 +399,6 @@ sema_taint_flow_state_new: fn(catalog: ^^SemaTaintCatalog, open_switches: ^^[Spa
 
 SemaTaintFlowState: struct {
     catalog: SemaTaintCatalog,
-    // `locals` interns the binding names; the flow store keys their facts by their ids.
-    locals: NameTable{name_table_sized(64)},
     // The scope (SemaTaintModuleScope) of each module the state walked,
     // built on its first walk and read by every later one: its row by module
     // identity.
@@ -1179,19 +1179,19 @@ sema_taint_validate_type_tags: fn(type_delta: [InternerDelta], graph: SemaRegist
 
 // Whether `name` is a binding on the current path.
 sema_taint_bound: fn(state: SemaTaintFlowState, name: String) -> Bool {
-    id: name_find(state.locals, name) ?? return false
+    id: name_find(state.frames[state.top].locals, name) ?? return false
     sema_flow_fact(state.frames[state.top].flow.current, name_index(id)).held
 }
 
 sema_taint_bind: fn(state: ^SemaTaintFlowState, name: String, tags: [String], type_name_value: String?) {
-    id: name_index(name_intern(^state.locals, name))
+    id: name_index(name_intern(^state.frames[state.top].locals, name))
     sema_flow_put(^state.frames[state.top].flow.current, id, SemaFlowFact{held: true, one: type_name_value ?? "", many: tags.copy()})
 }
 
 // The tags of the binding `name`; none when no binding has that name.
 sema_taint_binding_tags: fn(state: SemaTaintFlowState, name: String) -> [String] {
     if !state.frames[state.top].flow.current.any_many { return [String]{} }
-    id: name_find(state.locals, name) ?? return [String]{}
+    id: name_find(state.frames[state.top].locals, name) ?? return [String]{}
     sema_flow_fact(state.frames[state.top].flow.current, name_index(id)).many
 }
 
@@ -1214,7 +1214,7 @@ sema_taint_name_is_source: fn(catalog: SemaTaintCatalog, name: String) -> Bool {
 
 // The type name of the binding `name`; None when no binding has that name.
 sema_taint_binding_type: fn(state: SemaTaintFlowState, name: String) -> String? {
-    id: name_find(state.locals, name) ?? return None
+    id: name_find(state.frames[state.top].locals, name) ?? return None
     fact: sema_flow_fact(state.frames[state.top].flow.current, name_index(id))
     if fact.one == "" { return None }
     Val(fact.one)
@@ -3995,6 +3995,7 @@ sema_taint_initial_parameter_bindings: fn(type_delta: ^[InternerDelta], graph: S
 // One body's flow from its parameters' tags; its reports, placed in the
 // body's module, join `found` (sema_taint_join_reports settles repeats).
 sema_taint_check_function: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph: SemaRegistrationGraph, state: ^SemaTaintFlowState, module_index: Int, function: Func, owner: String, found: ^[Diagnostic]) {
+    state.frames[state.top].locals = name_table_sized(16)
     state.frames[state.top].flow = sema_taint_flow_start()
     state.frames[state.top].diagnostics = [Diagnostic]{}
     state.frames[state.top].wrapping = false
@@ -4019,6 +4020,7 @@ sema_taint_check_function: fn(type_delta: ^[InternerDelta], tables: ASTTables, g
 }
 
 sema_taint_check_body: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph: SemaRegistrationGraph, state: ^SemaTaintFlowState, module_index: Int, body: [StmtNode], found: ^[Diagnostic]) {
+    state.frames[state.top].locals = name_table_sized(16)
     state.frames[state.top].flow = sema_taint_flow_start()
     state.frames[state.top].diagnostics = [Diagnostic]{}
     state.frames[state.top].wrapping = false
