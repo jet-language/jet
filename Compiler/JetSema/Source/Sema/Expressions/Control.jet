@@ -311,10 +311,8 @@ sema_expression_panic_locals: fn(type_table: Interner, type_delta: ^[InternerDel
 
 sema_expression_failure_carrier: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> TFailureCarrier {
     if types_view(type_table, type_delta, ty) == {
-        // copy: `ok` and `err` are payloads of read parameter `ty`, which keeps the originals; the new TFailureCarrier.Result's fields own `ok` and `err`
-        .Result(ok, err) -> TFailureCarrier.Result{success: ok.copy(), error: err.copy()}
-        // copy: `value` is a payload of read parameter `ty`, which keeps the original; field `value` of the new TFailureCarrier.Optional owns this one
-        .Option(value) -> TFailureCarrier.Optional{value: value.copy()}
+        .Result(ok, err) -> TFailureCarrier.Result{success: ok, error: err}
+        .Option(value) -> TFailureCarrier.Optional{value: value}
         .Never -> TFailureCarrier.Diverges{value: ty}
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> TFailureCarrier.Infallible
     }
@@ -523,12 +521,11 @@ sema_expression_result_call_payload: fn(ast_names: NameTable, tables: ASTTables,
     if argument.convention == AccessConvention.Move && ast_over_expr_kind(tables, check.tables_own, argument.expr) == .Ident {
         if sema_ownership_binding_for_expr(ast_names, tables, check.tables_own, ^check.state, argument.expr, check.scopes) == .Val(root) {
             if !sema_ownership_binding_is_borrowed_param(root) {
-                // copy: `ast_add_expr_place` stores its own `argument.expr`; `argument` is used again below.
-                return ast_add_expr_place(^check.tables_own, argument.expr.copy(), PlaceAccess.Take, argument.span, AST_NODE_GENERATED)
+                return ast_add_expr_place(^check.tables_own, argument.expr, PlaceAccess.Take, argument.span, AST_NODE_GENERATED)
             }
         }
     }
-    argument.expr.copy()
+    argument.expr
 }
 
 // `Ok(...)` / `Err(...)` where no fallible result is expected.
@@ -1956,11 +1953,9 @@ sema_control_value_loop_fallback_stmt: fn(ast_names: NameTable, tables: ASTTable
                 return None
             }
             value_span: ast_over_expr_span(tables, check.tables_own, value)
-            // copy: `root` and `value` belong to read parameters `loop_label` and `fallback`, which keep the originals; the new Stmt.BreakLabelValue owns these
-            return Val(ast_add_stmt_break_label_value(^check.tables_own, root.name.move(), root.span, value.copy(), value_span))
+            return Val(ast_add_stmt_break_label_value(^check.tables_own, root.name.move(), root.span, value, value_span))
         }
-        // copy: `value` is a payload of read parameter `fallback`, which keeps the original; field `value` of the new Stmt.Return owns this one
-        .Return(value, span) -> return Val(ast_add_stmt_return(^check.tables_own, value.copy(), span))
+        .Return(value, span) -> return Val(ast_add_stmt_return(^check.tables_own, value, span))
         .Panic(name_span, args) -> {
             call: Call{name: NAME_PANIC, name_span: name_span, type_args: [Type]{}, args: args}
             panic_call: ast_add_expr_call(^check.tables_own, call, AST_NODE_GENERATED)
@@ -1975,8 +1970,7 @@ sema_control_value_loop_fallback_stmt: fn(ast_names: NameTable, tables: ASTTable
                 check.diagnostics.push(sema_stmt_unknown_loop_label(check.scopes, sema_check_name_text(ast_names, check.context, name), span))
                 return None
             }
-            // copy: `name` is a payload of read parameter `fallback`, which keeps the original; the new Stmt.BreakLabel owns this one
-            return Val(ast_add_stmt_break_label(^check.tables_own, name.copy(), span))
+            return Val(ast_add_stmt_break_label(^check.tables_own, name, span))
         }
         .ContinueLabel(name, span) -> {
             if check.scopes.loop_depth <= 0 {
@@ -1987,8 +1981,7 @@ sema_control_value_loop_fallback_stmt: fn(ast_names: NameTable, tables: ASTTable
                 check.diagnostics.push(sema_stmt_unknown_loop_label(check.scopes, sema_check_name_text(ast_names, check.context, name), span))
                 return None
             }
-            // copy: `name` is a payload of read parameter `fallback`, which keeps the original; the new Stmt.ContinueLabel owns this one
-            return Val(ast_add_stmt_continue_label(^check.tables_own, name.copy(), span))
+            return Val(ast_add_stmt_continue_label(^check.tables_own, name, span))
         }
         .Break(span) | .Continue(span) -> {
             route: if fallback == .Break(_) { "break" } else { "skip" }
@@ -2178,7 +2171,7 @@ sema_expression_or_fallback_checked: fn(type_delta: ^[InternerDelta], tables: AS
     ^failure_only: false
     if fallible_spelled && sema_expression_can_fail(program.registration_graph.interner, type_delta, subject.ty) && types_view(program.registration_graph.interner, type_delta, subject.ty) == .Result(ok, _) && types_view(program.registration_graph.interner, type_delta, ok) == .Option(_) {
         failure_only = true
-        payload = ok.copy()
+        payload = ok
     }
     // `!!` recovers a `T E!` failure; a plain optional takes `??`.
     if fallible_spelled && types_view(program.registration_graph.interner, type_delta, subject.ty) == .Option(_) {
@@ -2369,10 +2362,7 @@ sema_expression_or_fallback_route: fn(type_delta: ^[InternerDelta], tables: ASTT
     // panic nested in any other fallback form (or in the panic message) is not.
     safe_compute_panic: check.context.autodiff_safe_panic_context
     check.context.autodiff_safe_panic_context = false
-    // copy: `outer_return_type` restores scopes.return_type after the fallback frame, which
-    // overwrites it. Jet has no exchange on a field of the write-borrowed `scopes`, so the old
-    // value is copied out before it is overwritten.
-    outer_return_type: check.scopes.return_type.copy()
+    outer_return_type: check.scopes.return_type
     outer_loop_depth: check.scopes.loop_depth
     sema_scope_enter(^check.scopes, ^check.state, "or.fallback@{span.start}")
     ^ambient_err: TLocal?{None}
@@ -2627,11 +2617,10 @@ sema_expression_if_dispatch_subject: fn(tables: ASTTables, own: ASTTables, condi
 
 sema_expression_if_condition_subject: fn(tables: ASTTables, own: ASTTables, condition: ExprNode) -> ExprNode? {
     return if ast_over_expr_kind(tables, own, condition) == {
-        // copy: `subject` is a payload of read parameter `condition`, which keeps the original; the Val carrier owns this one
         .PatternTest -> {
             pattern_test_view: ast_over_expr_pattern_test(tables, own, condition)
             subject: pattern_test_view.subject
-            Val(subject.copy())
+            Val(subject)
         }
         .Binary -> {
             binary_view: ast_over_expr_binary(tables, own, condition)
@@ -2724,8 +2713,7 @@ sema_expression_if_replace_subject: fn(tables: ASTTables, condition: ExprNode, s
             pattern: pattern_test_view.pattern
             span: pattern_test_view.span
             node: pattern_test_view.id
-            // copy: `local` is a read parameter every replaced test reads; this test owns one
-            if ast_over_expr_span(tables, check.tables_own, subject) == subject_span { ast_add_expr_pattern_test(^check.tables_own, local.copy(), pattern.copy(), span, node) } else { condition }
+            if ast_over_expr_span(tables, check.tables_own, subject) == subject_span { ast_add_expr_pattern_test(^check.tables_own, local, pattern, span, node) } else { condition }
         }
         .Binary -> {
             binary_view: ast_over_expr_binary(tables, check.tables_own, condition)
@@ -2740,8 +2728,7 @@ sema_expression_if_replace_subject: fn(tables: ASTTables, condition: ExprNode, s
                     replaced_right: sema_expression_if_replace_subject(tables, right, subject_span, local, ^check)
                     ast_add_expr_binary(^check.tables_own, op, replaced_left, replaced_right, span, node)
                 }
-                // copy: `local` is a read parameter every replaced test reads; this comparison owns one
-                sema_expression_if_dispatch_comparison(op) && ast_over_expr_span(tables, check.tables_own, left) == subject_span -> ast_add_expr_binary(^check.tables_own, op, local.copy(), right, span, node)
+                sema_expression_if_dispatch_comparison(op) && ast_over_expr_span(tables, check.tables_own, left) == subject_span -> ast_add_expr_binary(^check.tables_own, op, local, right, span, node)
                 else -> condition
             }
         }
@@ -2778,10 +2765,7 @@ sema_expression_if_rebind_chain: fn(tables: ASTTables, value: ExprNode, subject_
             span: if_view.span
             node: if_view.id
             subject: sema_expression_if_condition_subject(tables, check.tables_own, condition) ?? return value
-            // copy: the rebound chain is a new owned Expr. When the subject span differs it equals
-            // `value`, the caller's condition (a read parameter), which the caller keeps in its
-            // AST.
-            if ast_over_expr_span(tables, check.tables_own, subject) != subject_span { return value.copy() }
+            if ast_over_expr_span(tables, check.tables_own, subject) != subject_span { return ExprNode{id: value.id} }
             replaced: sema_expression_if_replace_subject(tables, condition, subject_span, local, ^check)
             rebound: sema_expression_if_rebind_chain(tables, else_value, subject_span, local, ^check)
             ast_add_expr_if(^check.tables_own, replaced, then_body, then_value, else_body, rebound, span, node)
@@ -2937,12 +2921,11 @@ sema_expression_window_source: fn(ast_names: NameTable, tables: ASTTables, own: 
             inner: paren_view.value
             sema_expression_window_source(ast_names, tables, own, inner, scopes)
         }
-        // copy: `value` is a payload of read parameter `subject`, which keeps the original; the Val carrier owns this one
         .Place -> {
             place_view: ast_over_expr_place(tables, own, subject)
             value: place_view.value
             access: place_view.access
-            if access == PlaceAccess.Write { Val(value.copy()) } else { None }
+            if access == PlaceAccess.Write { Val(value) } else { None }
         }
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, own, subject)
@@ -2988,8 +2971,7 @@ sema_expression_window_names: fn(ast_names: NameTable, tables: ASTTables, own: A
             binding: present_view.binding
             inner: present_view.inner
             if inner == .Val(nested) { sema_expression_window_names(ast_names, tables, own, nested, ^names) } else {
-                // copy: `names.push` stores its own `binding`; `binding` is used again below.
-                names.push(ast_over_name_text(ast_names, own, binding.copy()))
+                names.push(ast_over_name_text(ast_names, own, binding))
             }
         }
         .Ok -> {
@@ -2997,8 +2979,7 @@ sema_expression_window_names: fn(ast_names: NameTable, tables: ASTTables, own: A
             binding: ok_view.binding
             inner: ok_view.inner
             if inner == .Val(nested) { sema_expression_window_names(ast_names, tables, own, nested, ^names) } else {
-                // copy: `names.push` stores its own `binding`; `binding` is used again below.
-                names.push(ast_over_name_text(ast_names, own, binding.copy()))
+                names.push(ast_over_name_text(ast_names, own, binding))
             }
         }
         .Err -> {
@@ -3006,7 +2987,7 @@ sema_expression_window_names: fn(ast_names: NameTable, tables: ASTTables, own: A
             binding: err_view.binding
             inner: err_view.inner
             if inner == .Val(nested) { sema_expression_window_names(ast_names, tables, own, nested, ^names) } else {
-                names.push(ast_over_name_text(ast_names, own, binding.copy()))
+                names.push(ast_over_name_text(ast_names, own, binding))
             }
         }
         .Variant -> {
@@ -3018,7 +2999,7 @@ sema_expression_window_names: fn(ast_names: NameTable, tables: ASTTables, own: A
             struct_view: ast_over_pattern_struct(tables, own, pattern)
             fields: struct_view.fields
             loop field in fields {
-                if field == .Bind(_, _, local, _) { names.push(ast_over_name_text(ast_names, own, local.copy())) }
+                if field == .Bind(_, _, local, _) { names.push(ast_over_name_text(ast_names, own, local)) }
                 if field == .Nested(_, _, inner) { sema_expression_window_names(ast_names, tables, own, inner, ^names) }
             }
         }
@@ -3028,7 +3009,7 @@ sema_expression_window_names: fn(ast_names: NameTable, tables: ASTTables, own: A
 
 sema_expression_window_slot_names: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, slot: PatSlot, names: ^[String]) {
     if slot == {
-        .Bind(name, _) -> { names.push(ast_over_name_text(ast_names, own, name.copy())) }
+        .Bind(name, _) -> { names.push(ast_over_name_text(ast_names, own, name)) }
         .Nested(nested) -> { sema_expression_window_names(ast_names, tables, own, nested, ^names) }
         .Named(_, _, inner) -> sema_expression_window_slot_names(ast_names, tables, own, inner, ^names)
         .Wildcard | .Range(_, _) | .Rest(_) | .Value(_) -> {}
@@ -3043,7 +3024,7 @@ sema_expression_pattern_binding_sources: fn(type_delta: ^[InternerDelta], shape:
             payload: sema_pattern_payload(^type_delta, subject_ty, variant, environment, program, span, ^check.diagnostics)
             // copy: `source` and `variant` belong to read parameters the caller keeps; the new field read owns these
             interned_name_2980_0: sema_intern_name(program, ^check.context, variant)
-            variant_source: ast_add_expr_field(^check.tables_own, source.copy(), interned_name_2980_0, span, AST_NODE_GENERATED)
+            variant_source: ast_add_expr_field(^check.tables_own, source, interned_name_2980_0, span, AST_NODE_GENERATED)
             loop (index, slot) in slots {
                 ^field: "{index}"
                 if payload.payload == .Val(named_payload) {
@@ -3053,7 +3034,7 @@ sema_expression_pattern_binding_sources: fn(type_delta: ^[InternerDelta], shape:
                 }
                 // copy: `ast_add_expr_field` stores its own `variant_source`; `variant_source` is a field of a borrowed node's view.
                 interned_name_2989_0: sema_intern_name(program, ^check.context, field)
-                projected: ast_add_expr_field(^check.tables_own, variant_source.copy(), interned_name_2989_0, span, AST_NODE_GENERATED)
+                projected: ast_add_expr_field(^check.tables_own, variant_source, interned_name_2989_0, span, AST_NODE_GENERATED)
                 ty: if index < payload.types.len() { payload.types[index] } else { subject_ty }
                 sema_expression_pattern_slot_sources(^type_delta, slot, ty, projected, name, program, environment, ^check, ^sources)
             }
@@ -3066,7 +3047,7 @@ sema_expression_pattern_binding_sources: fn(type_delta: ^[InternerDelta], shape:
                     .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> subject_ty
                 }
                 sema_expression_pattern_binding_sources(^type_delta, nested.shape, ty, source, name, program, environment, ^check, ^sources)
-            } else if binding == name { sources.push(source.copy()) }
+            } else if binding == name { sources.push(source) }
         }
         .Struct(fields, _) -> {
             loop field in fields {
@@ -3075,14 +3056,14 @@ sema_expression_pattern_binding_sources: fn(type_delta: ^[InternerDelta], shape:
                         if local == name {
                             // copy: `source` and `member` belong to read parameters the caller keeps; the new field read owns these
                             interned_name_3010_0: sema_intern_name(program, ^check.context, member)
-                            field_source: ast_add_expr_field(^check.tables_own, source.copy(), interned_name_3010_0, span, AST_NODE_GENERATED)
+                            field_source: ast_add_expr_field(^check.tables_own, source, interned_name_3010_0, span, AST_NODE_GENERATED)
                             sources.push(field_source)
                         }
                     }
                     .Nested(member, nested, span) -> {
                         // copy: `source` and `member` belong to read parameters the caller keeps; the new field read owns these
                         interned_name_3016_0: sema_intern_name(program, ^check.context, member)
-                        projected: ast_add_expr_field(^check.tables_own, source.copy(), interned_name_3016_0, span, AST_NODE_GENERATED)
+                        projected: ast_add_expr_field(^check.tables_own, source, interned_name_3016_0, span, AST_NODE_GENERATED)
                         graph: program.registration_graph
                         row: sema_pattern_nominal_row(^type_delta, graph, environment.module_identity, subject_ty) ?? return
                         nominal: graph.modules[row.module_index].nominals[row.row]
@@ -3107,7 +3088,7 @@ sema_expression_pattern_binding_sources: fn(type_delta: ^[InternerDelta], shape:
         }
         // List/map payload relations conservatively view the entire subject,
         // matching their existing return-provenance convention.
-        .List(_, _, _) | .Map(_, _, _) -> sources.push(source.copy())
+        .List(_, _, _) | .Map(_, _, _) -> sources.push(source)
         .Absent(_) | .Range(_, _, _) | .Text(_, _) | .Binary(_, _) -> {}
     }
 }
@@ -3115,7 +3096,7 @@ sema_expression_pattern_binding_sources: fn(type_delta: ^[InternerDelta], shape:
 sema_expression_pattern_slot_sources: fn(type_delta: ^[InternerDelta], slot: TPatternBinding, ty: TypeID, source: ExprNode, name: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, sources: ^[ExprNode]) {
     if slot == {
         .Bind(binding, _) -> {
-            if binding == name { sources.push(source.copy()) }
+            if binding == name { sources.push(source) }
         }
         .Nested(nested) -> {
             sema_expression_pattern_binding_sources(^type_delta, nested.shape, ty, source, name, program, environment, ^check, ^sources)
@@ -3386,8 +3367,7 @@ sema_expression_or_side_type: fn(type_delta: ^[InternerDelta], tables: ASTTables
     read_name: ast_add_expr_ident(^check.tables_own, interned_name_3314_0, read, AST_NODE_GENERATED)
     then_value: sema_expression_or_binding_val(read_name, side_span, ^check)
     else_value: ast_add_expr_enum_lit(^check.tables_own, name_empty(), NAME_KW_NONE, Val(side_span), [EnumLitArg]{}, false, side_span, AST_NODE_GENERATED)
-    // copy: `ast_add_expr_if` stores its own `side`; the caller keeps `side`.
-    probe: ast_add_expr_if(^check.tables_own, side.copy(), [StmtNode]{}, then_value, [StmtNode]{}, else_value, side_span, AST_NODE_GENERATED)
+    probe: ast_add_expr_if(^check.tables_own, side, [StmtNode]{}, then_value, [StmtNode]{}, else_value, side_span, AST_NODE_GENERATED)
     ^discarded: [Diagnostic]{}
     probed: sema_probe_expression(^type_delta, tables, probe, type_none(), program, environment, ^check, ^discarded) ?? return type_none()
     if types_view(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, probed.ty)) == .Option(payload) { return payload }
@@ -3416,23 +3396,18 @@ sema_expression_or_binding_test: fn(ast_names: NameTable, tables: ASTTables, lef
     right_carrier: sema_expression_or_binding_carrier(ast_names, names, right_names, right_span, ^check)
     right_value: sema_expression_or_binding_val(right_carrier, right_span, ^check)
     none_value: ast_add_expr_enum_lit(^check.tables_own, name_empty(), NAME_KW_NONE, Val(right_span), [EnumLitArg]{}, false, right_span, AST_NODE_GENERATED)
-    // copy: `ast_add_expr_if` stores its own `right`; the caller keeps `right`.
-    right_taken: ast_add_expr_if(^check.tables_own, right.copy(), [StmtNode]{}, right_value, [StmtNode]{}, none_value, right_span, AST_NODE_GENERATED)
-    // copy: `ast_add_expr_if` stores its own `left`; the caller keeps `left`.
-    taken: ast_add_expr_if(^check.tables_own, left.copy(), [StmtNode]{}, left_value, [StmtNode]{}, right_taken, span, AST_NODE_GENERATED)
-    // copy: `sema_expression_or_binding_pattern` stores its own `carrier_name`; `carrier_name` is used again below.
-    carrier_pattern: sema_expression_or_binding_pattern(ast_names, carrier_name.copy(), carrier_span, span, ^check)
+    right_taken: ast_add_expr_if(^check.tables_own, right, [StmtNode]{}, right_value, [StmtNode]{}, none_value, right_span, AST_NODE_GENERATED)
+    taken: ast_add_expr_if(^check.tables_own, left, [StmtNode]{}, left_value, [StmtNode]{}, right_taken, span, AST_NODE_GENERATED)
+    carrier_pattern: sema_expression_or_binding_pattern(ast_names, carrier_name, carrier_span, span, ^check)
     taken_paren: ast_add_expr_paren(^check.tables_own, taken, span, AST_NODE_GENERATED)
     ^test: ast_add_expr_pattern_test(^check.tables_own, taken_paren, carrier_pattern, span, AST_NODE_GENERATED)
     if names.len() == 1 { return test }
     loop name in names {
         // copy: each field's `ast_add_expr_ident` stores its own `carrier_name`; the next pass reads it again.
         carrier: ast_add_expr_ident(^check.tables_own, sema_check_intern_name(ast_names, ^check.context, carrier_name), name.span, AST_NODE_GENERATED)
-        // copy: `ast_add_expr_field` stores its own `name.name`; `name` is used again below.
-        field: ast_add_expr_field(^check.tables_own, carrier, name.name.copy(), name.span, AST_NODE_GENERATED)
+        field: ast_add_expr_field(^check.tables_own, carrier, name.name, name.span, AST_NODE_GENERATED)
         field_value: sema_expression_or_binding_val(field, name.span, ^check)
-        // copy: `sema_expression_or_binding_pattern` stores its own `name.name`; `name` is used again below.
-        field_pattern: sema_expression_or_binding_pattern(ast_names, sema_check_name_text(ast_names, check.context, name.name.copy()), name.span, name.span, ^check)
+        field_pattern: sema_expression_or_binding_pattern(ast_names, sema_check_name_text(ast_names, check.context, name.name), name.span, name.span, ^check)
         unpack: ast_add_expr_pattern_test(^check.tables_own, field_value, field_pattern, name.span, AST_NODE_GENERATED)
         test = ast_add_expr_binary(^check.tables_own, BinOp.And, test.move(), unpack, span, AST_NODE_GENERATED)
     }
@@ -3444,22 +3419,19 @@ sema_expression_or_binding_val: fn(value: ExprNode, span: Span, check: ^SemaBody
     ast_add_expr_enum_lit(^check.tables_own, name_empty(), NAME_VAL, Val(span), [EnumLitArg]{EnumLitArg.Positional{value: value}}, false, span, AST_NODE_GENERATED)
 }
 
-sema_expression_or_binding_pattern: fn(ast_names: NameTable, name: ^^String, name_span: Span, span: Span, check: ^SemaBodyCheck) -> PatternNode {
+sema_expression_or_binding_pattern: fn(ast_names: NameTable, name: String, name_span: Span, span: Span, check: ^SemaBodyCheck) -> PatternNode {
     ast_add_pattern_variant(^check.tables_own, NAME_VAL, [PatSlot]{PatSlot.Bind{name: sema_check_intern_name(ast_names, ^check.context, name), span: name_span}}, true, span)
 }
 
 // The value one side of a binding `||` hands to its success branch: the one
 // name it binds, or a record of all of them, each read where `side` binds it.
 sema_expression_or_binding_carrier: fn(ast_names: NameTable, names: [BindName], side: [BindName], span: Span, check: ^SemaBodyCheck) -> ExprNode {
-    // copy: `ast_add_expr_ident` stores its own `names[0].name`; the caller keeps `names`.
-    if names.len() == 1 { return ast_add_expr_ident(^check.tables_own, names[0].name.copy(), sema_expression_or_binding_span(side, names[0]), AST_NODE_GENERATED) }
+    if names.len() == 1 { return ast_add_expr_ident(^check.tables_own, names[0].name, sema_expression_or_binding_span(side, names[0]), AST_NODE_GENERATED) }
     ^fields: [ExprField]{}
     loop name in names {
         read: sema_expression_or_binding_span(side, name)
-        // copy: `ast_add_expr_ident` stores its own `name.name`; `name` is used again below.
-        value: ast_add_expr_ident(^check.tables_own, name.name.copy(), read, AST_NODE_GENERATED)
-        // copy: the literal holds its own `name.name`; `name` is a loop's read view of its list.
-        fields.push(ExprField{name: name.name.copy(), name_span: read, value: value})
+        value: ast_add_expr_ident(^check.tables_own, name.name, read, AST_NODE_GENERATED)
+        fields.push(ExprField{name: name.name, name_span: read, value: value})
     }
     ast_add_expr_struct_lit(^check.tables_own, name_empty(), [Type]{}, name_empty(), name_empty(), fields, true, span, AST_NODE_GENERATED)
 }
@@ -3618,9 +3590,8 @@ sema_expression_flow_optional_payload: fn(type_table: Interner, type_delta: ^[In
 // The S31 presence test `x == .Val(x)`, whose success branch
 // holds the payload of the Optional `x` under the same name.
 sema_expression_presence_test: fn(name: BindName, span: Span, check: ^SemaBodyCheck) -> ExprNode {
-    // copy: `name` is a read parameter; the subject Ident and the Present pattern each own one
-    subject: ast_add_expr_ident(^check.tables_own, name.name.copy(), name.span, AST_NODE_GENERATED)
-    pattern: ast_add_pattern_present(^check.tables_own, name.name.copy(), name.span, None, span)
+    subject: ast_add_expr_ident(^check.tables_own, name.name, name.span, AST_NODE_GENERATED)
+    pattern: ast_add_pattern_present(^check.tables_own, name.name, name.span, None, span)
     ast_add_expr_pattern_test(^check.tables_own, subject, pattern, span, AST_NODE_GENERATED)
 }
 
@@ -3858,9 +3829,7 @@ sema_expression_negated_binding_operand: fn(ast_names: NameTable, tables: ASTTab
         if op != UnOp.Not { return None }
         ^names: [BindName]{}
         sema_expression_condition_binding_names(ast_names, tables, own, operand, ^names)
-        // copy: `operand` is a payload of read parameter `condition`; the
-        // swapped `if` owns its test.
-        if names.len() > 0 { return Val(operand.copy()) }
+        if names.len() > 0 { return Val(operand) }
     }
     None
 }

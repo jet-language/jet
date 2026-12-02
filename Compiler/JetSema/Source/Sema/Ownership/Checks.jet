@@ -2444,9 +2444,7 @@ sema_ownership_rebase_root: fn(tables: ASTTables, own: ^ASTTables, expr: ExprNod
             inner: paren_view.value
             sema_ownership_rebase_root(tables, ^own, inner, source)
         }
-        // copy: the moved place is a new path built on the binding's recorded
-        // subject, which stays recorded for another `.move()` of the same binding.
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> source.copy()
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> source
     }
 }
 
@@ -3220,7 +3218,7 @@ priv sema_ownership_note_share_found_into: fn(share_found: ^[SemaOwnershipShareS
             return
         }
     }
-    share_found.push(SemaOwnershipShareSite{span: span, ty: ty.copy()})
+    share_found.push(SemaOwnershipShareSite{span: span, ty: ty})
 }
 
 // A share site found on a branch path is found for the
@@ -6073,8 +6071,7 @@ sema_ownership_note_lambda_facts: fn(state: ^SemaOwnershipState, span: Span, fac
 
 // The place type of a field read: the checked field type.
 sema_ownership_note_place_type: fn(type_table: Interner, type_delta: [InternerDelta], state: ^SemaOwnershipState, span: Span, ty: TypeID) {
-    // copy: `ty` stays with the checked field read.
-    state.place_types[sema_ownership_span_key(span)] = types_syntax(type_table, type_delta, ty.copy())
+    state.place_types[sema_ownership_span_key(span)] = types_syntax(type_table, type_delta, ty)
 }
 
 // A checked call publishes its returned-view facts under its call span.
@@ -6227,7 +6224,7 @@ sema_ownership_call_result_views: fn(type_table: Interner, type_delta: ^[Interne
                 found.reverse()
                 loop found.len() > 0 {
                     fact: found.pop() ?? break
-                    sources.push(sema_ownership_call_view_prefixed(fact, [String]{ast_over_name_text(ast_names, own, variant.copy()), slot.copy()}))
+                    sources.push(sema_ownership_call_view_prefixed(fact, [String]{ast_over_name_text(ast_names, own, variant), slot.copy()}))
                 }
             }
             sources
@@ -6489,16 +6486,14 @@ sema_ownership_push_evaluated_access: fn(type_table: Interner, type_delta: ^[Int
             if sema_ownership_place_exact(events[index].place, place) && sema_ownership_place_exact(events[index].capture_place, capture_place) {
                 if access == AccessConvention.Write {
                     events[index].access = AccessConvention.Write
-                    // copy: `expr` is the read parameter naming this access site.
-                    events[index].site = expr.copy()
+                    events[index].site = expr
                 }
                 merged = true
                 break
             }
         }
-        // copy: `expr` is the read parameter naming this access site.
         if !merged {
-            events.push(SemaOwnershipEvaluatedAccess{place: sema_ownership_place_snapshot(place), capture_place: capture_place, capture_ty: if capture_ty == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() }, capture_is_view: is_view, access: access, site: expr.copy(), through_call: false, moves_owner: false})
+            events.push(SemaOwnershipEvaluatedAccess{place: sema_ownership_place_snapshot(place), capture_place: capture_place, capture_ty: if capture_ty == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() }, capture_is_view: is_view, access: access, site: expr, through_call: false, moves_owner: false})
         }
     }
 }
@@ -6510,18 +6505,16 @@ priv sema_ownership_truncate_bound: fn(bound: ^SemaOwnershipBoundNames, mark: In
 sema_ownership_collect_lvalue_access: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ^ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, target: LValue, bound: ^SemaOwnershipBoundNames, nested: Bool, scopes: SemaScopeTable, events: ^[SemaOwnershipEvaluatedAccess], checks: ^[SemaOwnershipNestedCheck]) {
     if target == {
         .Local(name, name_span) -> {
-            // copy: `name` is a payload of read parameter `target`; the query node owns this one
-            local: ast_add_expr_ident(^own, name.copy(), name_span, AST_NODE_GENERATED)
+            local: ast_add_expr_ident(^own, name, name_span, AST_NODE_GENERATED)
             sema_ownership_push_evaluated_access(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, own, state, local, AccessConvention.Write, bound, scopes, ^events)
         }
         .Field(base, field, span) -> {
-            // copy: `base` and `field` are payloads of read parameter `target`; the query node owns these
-            field_place: ast_add_expr_field(^own, base.copy(), field.copy(), span, AST_NODE_GENERATED)
+            field_place: ast_add_expr_field(^own, base, field, span, AST_NODE_GENERATED)
             sema_ownership_push_evaluated_access(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, own, state, field_place, AccessConvention.Write, bound, scopes, ^events)
         }
         .Index(base, index, span, kind) -> {
-            // copy: `base`, `index` and `kind` are payloads of read parameter `target`; the query node owns these
-            index_place: ast_add_expr_index(^own, base.copy(), index.copy(), span, kind.copy(), AST_NODE_GENERATED)
+            // copy: `kind` is a payload of read parameter `target`; the query node owns this one
+            index_place: ast_add_expr_index(^own, base, index, span, kind.copy(), AST_NODE_GENERATED)
             sema_ownership_push_evaluated_access(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, own, state, index_place, AccessConvention.Write, bound, scopes, ^events)
             sema_ownership_collect_evaluated_expr_accesses(^type_delta, tables, ^own, program, environment, ^state, index, SemaOwnershipAccessWalk.EvaluateNow, ^bound, nested, scopes, ^events, ^checks)
         }
@@ -8933,12 +8926,10 @@ sema_ownership_check_binding: fn(type_delta: ^[InternerDelta], tables: ASTTables
 
 sema_ownership_lvalue_expr: fn(own: ^ASTTables, target: LValue) -> ExprNode {
     if target == {
-        // copy: `name` is a payload of read parameter `target`, which keeps the original; the new Expr.Ident owns this one
-        .Local(name, span) -> ast_add_expr_ident(^own, name.copy(), span, AST_NODE_GENERATED)
-        // copy: `base` and `field` are payloads of read parameter `target`, which keeps the originals; the new Expr.Field owns these
-        .Field(base, field, span) -> ast_add_expr_field(^own, base.copy(), field.copy(), span, AST_NODE_GENERATED)
-        // copy: `base`, `index` and `kind` are payloads of read parameter `target`, which keeps the originals; the new Expr.Index's fields own them
-        .Index(base, index, span, kind) -> ast_add_expr_index(^own, base.copy(), index.copy(), span, kind.copy(), AST_NODE_GENERATED)
+        .Local(name, span) -> ast_add_expr_ident(^own, name, span, AST_NODE_GENERATED)
+        .Field(base, field, span) -> ast_add_expr_field(^own, base, field, span, AST_NODE_GENERATED)
+        // copy: `kind` is a payload of read parameter `target`, which keeps the original; the new Expr.Index owns this one
+        .Index(base, index, span, kind) -> ast_add_expr_index(^own, base, index, span, kind.copy(), AST_NODE_GENERATED)
     }
 }
 
@@ -8992,19 +8983,17 @@ sema_ownership_check_lvalue_write: fn(type_delta: ^[InternerDelta], tables: ASTT
 sema_ownership_check_lvalue_write_as: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ^ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, target: LValue, capability: Bool, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) -> Bool {
     if target == {
         .Local(name, span) -> {
-            // copy: `name` is a payload of read parameter `target`; the query node owns this one
-            local: ast_add_expr_ident(^own, name.copy(), span, AST_NODE_GENERATED)
+            local: ast_add_expr_ident(^own, name, span, AST_NODE_GENERATED)
             sema_ownership_check_write_as(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, own, ^state, local, "be assigned", "", None, [SemaCallParam]{}, capability, scopes, ^diagnostics)
         }
         .Field(base, field, span) -> {
-            // copy: `base` and `field` are payloads of read parameter `target`; the query node owns these
-            field_place: ast_add_expr_field(^own, base.copy(), field.copy(), span, AST_NODE_GENERATED)
+            field_place: ast_add_expr_field(^own, base, field, span, AST_NODE_GENERATED)
             sema_ownership_check_write_as(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, own, ^state, field_place, "be assigned", "", None, [SemaCallParam]{}, capability, scopes, ^diagnostics)
         }
         .Index(base, index, span, kind) -> {
             if !sema_ownership_check_expression(^type_delta, tables, ^own, program, environment, ^state, index, scopes, ^diagnostics) { return false }
-            // copy: `base`, `index` and `kind` are payloads of read parameter `target`; the query node owns these
-            index_place: ast_add_expr_index(^own, base.copy(), index.copy(), span, kind.copy(), AST_NODE_GENERATED)
+            // copy: `kind` is a payload of read parameter `target`; the query node owns this one
+            index_place: ast_add_expr_index(^own, base, index, span, kind.copy(), AST_NODE_GENERATED)
             sema_ownership_check_write_as(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, own, ^state, index_place, "be assigned", "", None, [SemaCallParam]{}, capability, scopes, ^diagnostics)
         }
     }

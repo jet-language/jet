@@ -127,8 +127,7 @@ SEMA_SHARED_HOISTED_RHS: "__jet_shared_rhs"
 
 sema_shared_access_inner: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> TypeID {
     if types_view(type_table, type_delta, ty) == {
-        // copy: `inner` is a payload of read parameter `ty`, which keeps the original; the Val carrier owns this one
-        .Shared(inner) -> inner.copy()
+        .Shared(inner) -> inner
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> type_none()
     }
 }
@@ -327,13 +326,19 @@ sema_shared_access_expr_reaches: fn(type_table: Interner, type_delta: ^[Interner
         .Call -> return reach == .Locks || sema_shared_access_expr_call_args_reach(type_table, ^type_delta, ast_names, tables, own, ast_over_expr_call(tables, own, value).call.args, scopes, reach)
         .MethodCall -> {
             method_call: ast_over_expr_method_call(tables, own, value)
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            return reach == .Locks || sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, method_call.receiver, scopes, reach) || sema_shared_access_expr_call_args_reach(type_table, ^type_delta, ast_names, tables, own, method_call.args.copy(), scopes, reach)
+            if reach == .Locks || sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, method_call.receiver, scopes, reach) { return true }
+            loop argument in method_call.args {
+                if sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, argument.expr, scopes, reach) { return true }
+            }
+            return false
         }
         .OptMethodCall -> {
             method_call: ast_over_expr_opt_method_call(tables, own, value)
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            return reach == .Locks || sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, method_call.receiver, scopes, reach) || sema_shared_access_expr_call_args_reach(type_table, ^type_delta, ast_names, tables, own, method_call.args.copy(), scopes, reach)
+            if reach == .Locks || sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, method_call.receiver, scopes, reach) { return true }
+            loop argument in method_call.args {
+                if sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, argument.expr, scopes, reach) { return true }
+            }
+            return false
         }
         .StructLit -> {
             loop field in ast_over_expr_struct_lit(tables, own, value).fields {
@@ -412,8 +417,11 @@ sema_shared_access_expr_reaches: fn(type_table: Interner, type_delta: ^[Interner
         }
         .CallValue -> {
             call_value: ast_over_expr_call_value(tables, own, value)
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            return reach == .Locks || sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, call_value.callee, scopes, reach) || sema_shared_access_expr_call_args_reach(type_table, ^type_delta, ast_names, tables, own, call_value.args.copy(), scopes, reach)
+            if reach == .Locks || sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, call_value.callee, scopes, reach) { return true }
+            loop argument in call_value.args {
+                if sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, argument.expr, scopes, reach) { return true }
+            }
+            return false
         }
         .PtrFromAddr -> {
             from_addr: ast_over_expr_ptr_from_addr(tables, own, value)
@@ -449,7 +457,7 @@ sema_shared_access_payload_name: fn(scopes: SemaScopeTable) -> String {
     "{SEMA_SHARED_PAYLOAD_PARAM}_{depth}"
 }
 
-sema_shared_access_payload: fn(ast_names: NameTable, own: ^ASTTables, context: ^SemaCheckContext, span: Span, name: ^^String) -> ExprNode {
+sema_shared_access_payload: fn(ast_names: NameTable, own: ^ASTTables, context: ^SemaCheckContext, span: Span, name: String) -> ExprNode {
     id: sema_check_intern_name(ast_names, ^context, name)
     sema_sync_own_names_from_context(^own, context)
     ast_add_expr_ident(^own, id, span, AST_NODE_GENERATED)
@@ -470,7 +478,7 @@ sema_shared_access_callback: fn(ast_names: NameTable, own: ^ASTTables, context: 
     ast_add_expr_lambda(^own, lambda, AST_NODE_GENERATED)
 }
 
-sema_shared_access_call: fn(ast_names: NameTable, own: ^ASTTables, context: ^SemaCheckContext, handle: ExprNode, method: ^^String, body: LambdaBody, span: Span, name: String) -> ExprNode {
+sema_shared_access_call: fn(ast_names: NameTable, own: ^ASTTables, context: ^SemaCheckContext, handle: ExprNode, method: String, body: LambdaBody, span: Span, name: String) -> ExprNode {
     callback: sema_shared_access_callback(ast_names, ^own, ^context, body, span, name)
     ^flags: AST_EMPTY_CALL_ARG_FLAGS
     flags.shared_access_desugar = true
@@ -486,13 +494,11 @@ sema_shared_access_call: fn(ast_names: NameTable, own: ^ASTTables, context: ^Sem
 sema_shared_access_desugar_field_read: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, own: ^ASTTables, context: ^SemaCheckContext, handle: ExprNode, field: String, span: Span, receiver_ty: TypeID, scopes: SemaScopeTable) -> ExprNode? {
     if !sema_shared_access_is_shared_type(type_table, type_delta, receiver_ty) { return None }
     name: sema_shared_access_payload_name(scopes)
-    // copy: the callback names its payload parameter `name` too
-    payload: sema_shared_access_payload(ast_names, ^own, ^context, span, name.copy())
-    // copy: `handle` and `field` are read parameters the caller keeps when it reads no shared cell
+    payload: sema_shared_access_payload(ast_names, ^own, ^context, span, name)
     field_name: sema_check_intern_name(ast_names, ^context, field)
     sema_sync_own_names_from_context(^own, context)
     projection: ast_add_expr_field(^own, payload, field_name, span, AST_NODE_GENERATED)
-    Val(sema_shared_access_call(ast_names, ^own, ^context, handle.copy(), "read", LambdaBody.Expr{value: projection}, span, name))
+    Val(sema_shared_access_call(ast_names, ^own, ^context, handle, "read", LambdaBody.Expr{value: projection}, span, name))
 }
 
 // Probe stored place types without checking (and therefore copying) the place.
@@ -579,8 +585,7 @@ sema_shared_access_project_place: fn(type_delta: ^[InternerDelta], tables: ASTTa
     if !type_is_none(ty) && sema_shared_access_is_shared_type(program.registration_graph.interner, type_delta, ty) {
         known: ty
         name: sema_shared_access_payload_name(scopes)
-        // copy: the projected place names the payload `name` the result also carries
-        payload: sema_shared_access_payload(program.registration_graph.interner.names, ^own, ^context, ast_over_expr_span(tables, own, value), name.copy())
+        payload: sema_shared_access_payload(program.registration_graph.interner.names, ^own, ^context, ast_over_expr_span(tables, own, value), name)
         sema_sync_own_names_from_context(^own, context)
         return Val({handle: value, place: payload, name: name})
     }
@@ -660,21 +665,19 @@ sema_shared_access_place_start: fn(tables: ASTTables, own: ASTTables, value: Exp
 }
 
 sema_shared_access_desugar_place_write: fn(ast_names: NameTable, own: ^ASTTables, context: ^SemaCheckContext, handle: ExprNode, place: ExprNode, op: BinOp?, op_span: Span, value: ExprNode, span: Span, name: String) -> ExprNode {
-    // copy: `handle`, `place` and `value` are read parameters the caller keeps
-    assignment: ast_add_stmt_assign(^own, place.copy(), op, op_span, value.copy())
-    sema_shared_access_call(ast_names, ^own, ^context, handle.copy(), "edit", LambdaBody.Block{body: [StmtNode]{assignment}}, span, name)
+    assignment: ast_add_stmt_assign(^own, place, op, op_span, value)
+    sema_shared_access_call(ast_names, ^own, ^context, handle, "edit", LambdaBody.Block{body: [StmtNode]{assignment}}, span, name)
 }
 
 // `handle.place.method(args)` -> the locked-edit callback, so a writing call
 // edits the stored value rather than a read copy of it.
 sema_shared_access_desugar_place_call: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, own: ^ASTTables, context: ^SemaCheckContext, handle: ExprNode, place: ExprNode, place_span: Span, method: String, method_span: Span, owner_type_args: [TypeID], type_args: [TypeID], args: [CallArg], span: Span, name: String) -> ExprNode {
-    // copy: the cell, its place and the call's parts are read parameters the caller keeps
-    receiver: ast_add_expr_place(^own, place.copy(), PlaceAccess.Write, place_span, AST_NODE_GENERATED)
+    receiver: ast_add_expr_place(^own, place, PlaceAccess.Write, place_span, AST_NODE_GENERATED)
     method_name: sema_check_intern_name(ast_names, ^context, method)
     sema_sync_own_names_from_context(^own, context)
-    // copy: `ast_add_expr_method_call` stores its own `method`; the caller keeps `method`; `ast_add_expr_method_call` stores its own `owner_type_args`; the caller keeps `owner_type_args`; `ast_add_expr_method_call` stores its own `type_args`; the caller keeps `type_args`; `ast_add_expr_method_call` stores its own `args`; the caller keeps `args`.
-    call: ast_add_expr_method_call(^own, receiver, method_name, method_span, [loop each_type in owner_type_args.copy() { types_syntax(type_table, type_delta, each_type) }], [loop each_type in type_args.copy() { types_syntax(type_table, type_delta, each_type) }], args.copy(), AST_NODE_GENERATED)
-    sema_shared_access_call(ast_names, ^own, ^context, handle.copy(), "edit", LambdaBody.Expr{value: call}, span, name)
+    // copy: `ast_add_expr_method_call` stores its own `args`; the caller keeps `args`.
+    call: ast_add_expr_method_call(^own, receiver, method_name, method_span, [loop each_type in owner_type_args { types_syntax(type_table, type_delta, each_type) }], [loop each_type in type_args { types_syntax(type_table, type_delta, each_type) }], args.copy(), AST_NODE_GENERATED)
+    sema_shared_access_call(ast_names, ^own, ^context, handle, "edit", LambdaBody.Expr{value: call}, span, name)
 }
 
 // The shared cell a writing call `place.method(…)` edits: the cell handle,
@@ -872,8 +875,7 @@ sema_shared_access_place_call_bound: fn(type_delta: ^[InternerDelta], tables: AS
             start = found.span.start
         } else {
             if sema_receiver_mark_place_root(program.registration_graph.interner.names, tables, check.tables_own, receiver) == None { return None }
-            // copy: the call's own receiver stays read below; the write place owns this one
-            place: ast_add_expr_place(^check.tables_own, receiver.copy(), PlaceAccess.Write, ast_over_expr_span(tables, check.tables_own, receiver), AST_NODE_GENERATED)
+            place: ast_add_expr_place(^check.tables_own, receiver, PlaceAccess.Write, ast_over_expr_span(tables, check.tables_own, receiver), AST_NODE_GENERATED)
             found: sema_shared_access_call_place(^type_delta, tables, place, method_span, program, environment, ^check) ?? return None
             type_args_id: [loop each_type in type_args { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
             owner_type_args_id: [loop each_type in owner_type_args { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
@@ -980,11 +982,10 @@ sema_shared_access_note_field_read: fn(type_table: Interner, type_delta: ^[Inter
 
 sema_shared_access_without_parens_name: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, value: ExprNode) -> String? {
     if ast_over_expr_kind(tables, own, value) == {
-        // copy: `name` is a payload of read parameter `value`; the Val carrier owns this one
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, own, value)
             name: ident_view.name
-            Val(ast_over_name_text(ast_names, own, name.copy()))
+            Val(ast_over_name_text(ast_names, own, name))
         }
         .Paren -> {
             paren_view: ast_over_expr_paren(tables, own, value)
