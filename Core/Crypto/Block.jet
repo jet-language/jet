@@ -17,6 +17,7 @@ use {
     cipher: __core_crypto_cipher
     ctime: __core_crypto_ctime
     des: __core_crypto_des
+    crypto_rt: jet.runtime.crypto
 }
 
 /// Why an ARIA or Camellia operation failed.
@@ -73,13 +74,9 @@ sbox: fn(packed: [U64], x: U32, shift: Int) -> U32 {
     wrapping(U32{ctime.table_entry(packed, 3, U64{(x >> shift) & U32{255}})})
 }
 
-wipe_u32s: fn(w: ^[U32]) {
-    loop i in 0..<w.len() { w[i] = U32{0} }
-}
+wipe_u32s: fn(w: ^[U32]) { crypto_rt.wipe_u32(^w) }
 
-wipe_bytes: fn(b: ^[U8]) {
-    loop i in 0..<b.len() { b[i] = U8{0} }
-}
+wipe_bytes: fn(b: ^[U8]) { crypto_rt.wipe(^b) }
 
 // ---------------------------------------------------------------------------
 // ARIA (aria.c).
@@ -94,7 +91,7 @@ ARIAKey: struct {
     impl Close {
         close: fn(^^self) {
             ^rk: self.rk.move()
-            loop i in 0..<rk.len() { rk[i] = U32{0} }
+            crypto_rt.wipe_u32(^rk)
         }
     }
 
@@ -312,7 +309,7 @@ CamelliaKey: struct {
     impl Close {
         close: fn(^^self) {
             ^rk: self.rk.move()
-            loop i in 0..<rk.len() { rk[i] = U32{0} }
+            crypto_rt.wipe_u32(^rk)
         }
     }
 
@@ -1229,33 +1226,33 @@ CAMELLIA_SIGMA: [U8]{
     ^two: plain.copy()
     loop b in key { two.push(b) }
     ^iv: c_key.copy()
-    sealed: block_crypt_cbc(c_enc, .Encrypt, iv, two) !! panic("cbc")
+    sealed: block_crypt_cbc(c_enc, .Encrypt, ^iv, two) !! panic("cbc")
     ^iv2: c_key.copy()
-    assert((block_crypt_cbc(c_dec, .Decrypt, iv2, sealed) !! panic("cbc")) == two)
+    assert((block_crypt_cbc(c_dec, .Decrypt, ^iv2, sealed) !! panic("cbc")) == two)
     assert(iv == iv2)
-    assert(block_crypt_cbc(a_enc, .Encrypt, iv, [U8]{1, 2, 3}) == .Err(.InvalidInputLength))
+    assert(block_crypt_cbc(a_enc, .Encrypt, ^iv, [U8]{1, 2, 3}) == .Err(.InvalidInputLength))
     ^off: 0
     ^civ: c_key.copy()
-    head: block_crypt_cfb128(a_enc, .Encrypt, off, civ, cipher.bytes_of(two, 0, 5)) !! panic("cfb")
-    tail: block_crypt_cfb128(a_enc, .Encrypt, off, civ, cipher.bytes_of(two, 5, two.len() - 5)) !! panic("cfb")
+    head: block_crypt_cfb128(a_enc, .Encrypt, ^off, ^civ, cipher.bytes_of(two, 0, 5)) !! panic("cfb")
+    tail: block_crypt_cfb128(a_enc, .Encrypt, ^off, ^civ, cipher.bytes_of(two, 5, two.len() - 5)) !! panic("cfb")
     assert(off == (two.len() %% 16))
     ^whole: head.copy()
     loop b in tail { whole.push(b) }
     ^doff: 0
     ^div: c_key.copy()
-    assert((block_crypt_cfb128(a_enc, .Decrypt, doff, div, whole) !! panic("cfb")) == two)
+    assert((block_crypt_cfb128(a_enc, .Decrypt, ^doff, ^div, whole) !! panic("cfb")) == two)
     ^bad: 16
-    assert(block_crypt_cfb128(a_enc, .Encrypt, bad, div, two) == .Err(.BadInputData))
+    assert(block_crypt_cfb128(a_enc, .Encrypt, ^bad, ^div, two) == .Err(.BadInputData))
     ^n: 0
     ^ctr: cipher.zero_bytes(16)
     ^stream: cipher.zero_bytes(16)
-    first: block_crypt_ctr(c_enc, n, ctr, stream, cipher.bytes_of(two, 0, 7)) !! panic("ctr")
-    rest: block_crypt_ctr(c_enc, n, ctr, stream, cipher.bytes_of(two, 7, two.len() - 7)) !! panic("ctr")
+    first: block_crypt_ctr(c_enc, ^n, ^ctr, ^stream, cipher.bytes_of(two, 0, 7)) !! panic("ctr")
+    rest: block_crypt_ctr(c_enc, ^n, ^ctr, ^stream, cipher.bytes_of(two, 7, two.len() - 7)) !! panic("ctr")
     ^joined: first.copy()
     loop b in rest { joined.push(b) }
     ^n2: 0
     ^ctr2: cipher.zero_bytes(16)
     ^stream2: cipher.zero_bytes(16)
-    assert((block_crypt_ctr(c_enc, n2, ctr2, stream2, joined) !! panic("ctr")) == two)
+    assert((block_crypt_ctr(c_enc, ^n2, ^ctr2, ^stream2, joined) !! panic("ctr")) == two)
     assert(camellia_setkey_enc([U8]{1, 2, 3}) == .Err(.BadInputData))
 }
