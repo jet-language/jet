@@ -35,7 +35,7 @@ use {
         TLetTy,
         Type,
         AST_EMPTY_CALL_ARG_FLAGS,
-        ast_lambda_single_expr_span,
+        ast_over_lambda_single_expr_span,
         ast_visit_expr,
         ast_visit_statement,
         checked_symbol_local,
@@ -152,10 +152,10 @@ sema_call_box_as_trait: fn(type_delta: ^[InternerDelta], required: TypeID, offer
     if compatible { required_resolved } else { type_none() }
 }
 
-sema_call_registration_defaults: fn(graph: SemaRegistrationGraph, binding: SemaCallBinding) -> [SemaCallDefaultValue]? {
+sema_call_registration_defaults: fn(graph: SemaRegistrationGraph, binding: SemaCallBinding, own: ^ASTTables) -> [SemaCallDefaultValue]? {
     ^defaults: [SemaCallDefaultValue]{}
     loop reference in binding.default_refs {
-        defaults.push(sema_registration_resolve_default(graph, reference) ?? return None)
+        defaults.push(sema_registration_resolve_default_into(graph, reference, ^own) ?? return None)
     }
     Val(defaults)
 }
@@ -960,7 +960,7 @@ sema_call_typecheck_bound_arguments: fn(type_delta: ^[InternerDelta], tables: AS
         // names (sema_default_owner_scope), as a fresh value of its own. A
         // `#run` default's staged value is computed in the calling body, so
         // it checks there, as a `#run` `#Pre` clause does.
-        owner_scope: if is_default && !run_default { sema_call_default_owner_scope(binding.sources[index], parameter, args[index].expr, program, environment, check) } else { None }
+        owner_scope: if is_default && !run_default { sema_call_default_owner_scope(tables, binding.sources[index], parameter, args[index].expr, program, environment, check) } else { None }
         default_in_owner: owner_scope != None
         // A taken argument out of pinned storage is the move E0219, reported
         // before checking the argument reads it beside the pin (E0220). A
@@ -1631,7 +1631,7 @@ sema_call_argument_drop_mismatch: fn(tables: ASTTables, own: ASTTables, value: E
 sema_call_argument_replace_mismatch: fn(type_delta: ^[InternerDelta], tables: ASTTables, callee: String, index: Int, required: TypeID, required_alias: String?, value: ExprNode, lambda_escapes: Bool?, diagnostic_start: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
     value_span: ast_over_expr_span(tables, check.tables_own, value)
     ^found: sema_value_mismatch_index(check.diagnostics, diagnostic_start, value_span)
-    if found == None && ast_over_expr_kind(tables, check.tables_own, value) == .Lambda && ast_lambda_single_expr_span(tables, ast_over_expr_lambda(tables, check.tables_own, value).lambda.body) == .Val(body_span) {
+    if found == None && ast_over_expr_kind(tables, check.tables_own, value) == .Lambda && ast_over_lambda_single_expr_span(tables, check.tables_own, ast_over_expr_lambda(tables, check.tables_own, value).lambda.body) == .Val(body_span) {
         found = sema_value_mismatch_index(check.diagnostics, diagnostic_start, body_span)
     }
     mismatch_index: found ?? return
@@ -1656,7 +1656,7 @@ sema_call_argument_replace_mismatch: fn(type_delta: ^[InternerDelta], tables: AS
     // A lambda's span ends where its expression body's span ends (a call's
     // span is its name).
     ^shown_span: value_span
-    if ast_over_expr_kind(tables, check.tables_own, value) == .Lambda && ast_lambda_single_expr_span(tables, ast_over_expr_lambda(tables, check.tables_own, value).lambda.body) == .Val(shown_body_span) {
+    if ast_over_expr_kind(tables, check.tables_own, value) == .Lambda && ast_over_lambda_single_expr_span(tables, check.tables_own, ast_over_expr_lambda(tables, check.tables_own, value).lambda.body) == .Val(shown_body_span) {
         shown_span = Span{start: value_span.start, end: shown_body_span.end}
     }
     check.diagnostics[mismatch_index] = sema_call_argument_mismatch(^type_delta, tables, check.tables_own, callee, index, required, required_alias, offered_ty, value, shown_span, program)
@@ -1771,8 +1771,7 @@ sema_call_run_default_function: fn(type_delta: ^[InternerDelta], tables: ASTTabl
 // default is a `#run` default of the same source text.
 sema_call_run_default_refused: fn(tables: ASTTables, argument: ExprNode, reference: FunctionDefaultRef, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     graph: program.registration_graph
-    callee: sema_registration_resolve_default(graph, reference) ?? return false
-    if !callee.run { return false }
+    if !sema_registration_default_is_run(graph, reference) { return false }
     if ast_over_expr_kind(tables, check.tables_own, argument) == .Ident {
         ident_view: ast_over_expr_ident(tables, check.tables_own, argument)
         name: ident_view.name
@@ -1813,14 +1812,14 @@ sema_call_default_ref_text: fn(program: SemaProgramTables, reference: FunctionDe
 
 // The declaring module's scope for a default argument this call takes, when
 // the default is written in another module (sema_default_owner_scope).
-sema_call_default_owner_scope: fn(source: SemaCallArgSource, parameter: SemaCallParam, expression: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> SemaDefaultOwnerScope? {
+sema_call_default_owner_scope: fn(tables: ASTTables, source: SemaCallArgSource, parameter: SemaCallParam, expression: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> SemaDefaultOwnerScope? {
     if source == {
         .Default(_) -> {}
         .Written(_) -> return None
     }
     reference: parameter.default_ref ?? return None
     owner_module: sema_call_default_ref_module(program, reference) ?? return None
-    sema_default_owner_scope(program, environment, check, owner_module, expression)
+    sema_default_owner_scope(tables, program, environment, check, owner_module, expression)
 }
 
 // The module that declares the callable a default belongs to.
@@ -1844,21 +1843,19 @@ sema_call_check_owner_default: fn(type_delta: ^[InternerDelta], tables: ASTTable
     if argument.flags.binder_refs.len() > 0 {
         binder_keys = sema_call_enter_binder_refs(^type_delta, tables, check.tables_own, argument.flags.binder_refs, argument.flags.binder_site ?? call_span.start, environment, program, ^scope.scopes, ^scope.state, ^check.context, argument.expr)
     }
-    // The default checks on a record of its own, in the owner module's
-    // environment and holding the owner scope's state and table, lent this
-    // record's context and tail store for the check.
-    ^owner_check: sema_body_check_init(program.registration_graph.modules[scope.environment.module_row].program.tables)
-    sema_body_check_set_program_marks(^owner_check, program)
-    sema_body_check_swap_state(^owner_check, ^scope.state)
-    sema_body_check_swap_scopes(^owner_check, ^scope.scopes)
-    sema_body_check_swap_context(^owner_check, ^check.context)
-    sema_body_check_swap_tail_store(^owner_check, ^check.tail_store)
-    // The default is checked in the owner module's environment, whose row
-    // names the tables its nodes index.
-    checked: if apply_lambda_escape_override { sema_check_expression_with_lambda_escapes(^type_delta, program.registration_graph.modules[scope.environment.module_row].program.tables, argument.expr, expected, program, scope.environment, ^owner_check, sema_call_lambda_escape_policy(program.registration_graph.interner, type_delta, parameter, abi)) } else { sema_check_expression(^type_delta, program.registration_graph.modules[scope.environment.module_row].program.tables, argument.expr, expected, program, scope.environment, ^owner_check) }
-    sema_body_check_swap_tail_store(^owner_check, ^check.tail_store)
-    sema_body_check_swap_context(^owner_check, ^check.context)
-    loop diagnostic in owner_check.diagnostics {
+    // The default checks in the owner module's environment on this record,
+    // keeping its context, tail store, and overlay tables while swapping in
+    // the owner scope's state, table, and a scratch findings list.
+    ^owner_diagnostics: [Diagnostic]{}
+    sema_body_check_swap_state(^check, ^scope.state)
+    sema_body_check_swap_scopes(^check, ^scope.scopes)
+    sema_body_check_swap_diagnostics(^check, ^owner_diagnostics)
+    // The default was copied into the caller's overlay over `tables`.
+    checked: if apply_lambda_escape_override { sema_check_expression_with_lambda_escapes(^type_delta, tables, argument.expr, expected, program, scope.environment, ^check, sema_call_lambda_escape_policy(program.registration_graph.interner, type_delta, parameter, abi)) } else { sema_check_expression(^type_delta, tables, argument.expr, expected, program, scope.environment, ^check) }
+    sema_body_check_swap_diagnostics(^check, ^owner_diagnostics)
+    sema_body_check_swap_scopes(^check, ^scope.scopes)
+    sema_body_check_swap_state(^check, ^scope.state)
+    loop diagnostic in owner_diagnostics {
         check.diagnostics.push(sema_default_use_site_diagnostic(diagnostic, call_span))
     }
     checked

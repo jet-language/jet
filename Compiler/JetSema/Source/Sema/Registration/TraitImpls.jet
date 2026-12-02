@@ -10,7 +10,7 @@
 // prepared (sema_trait_impls_foreign).
 use {
     jet_lexer.[lex_generated, lexed_sweep_names]
-    jet_foundation.[ASTTables, AST_EMPTY_CALL_ARG_FLAGS, AST_NODE_GENERATED, CallArg, Func, Item, ModuleTable, NAME_SELF, NameTable, Span, StmtNode, TraitImplBlock, TraitMethodSig, Type, TypeID, ast_add_expr_field, ast_add_expr_ident, ast_add_expr_method_call, ast_add_stmt_expr, ast_func, ast_merge_late_names, ast_name_text, import_walk_bindings, module_index, module_is_core, module_text, name_count, name_empty, name_find, name_index, name_intern, name_pair_find_slot, name_pair_slot, name_table, name_table_merge_resolved, name_table_resolve, name_table_sized, owned_trait, type_name]
+    jet_foundation.[ASTTables, AST_EMPTY_CALL_ARG_FLAGS, AST_NODE_GENERATED, CallArg, Func, Item, ModuleTable, NAME_SELF, NameTable, Span, StmtNode, TraitImplBlock, TraitMethodSig, Type, TypeID, ast_add_expr_field, ast_add_expr_ident, ast_add_expr_method_call, ast_add_stmt_expr, ast_copy_func, ast_func, ast_merge_late_names, ast_name_text, ast_tables, import_walk_bindings, module_index, module_is_core, module_text, name_count, name_empty, name_find, name_index, name_intern, name_pair_find_slot, name_pair_slot, name_table, name_table_merge_resolved, name_table_resolve, name_table_sized, owned_trait, type_name]
     jet_parser.[parse_generated_source, parse_lexed_with_source, parser_line_starts]
 }
 
@@ -127,7 +127,7 @@ sema_trait_impl_filled_blocks: fn(ast_names: ^NameTable, tables: ^ASTTables, ite
 // `at`, None when it gains none; a delegation's bodies are built in `tables`.
 sema_trait_impl_filled_methods: fn(ast_names: ^NameTable, tables: ^ASTTables, items: [Item], type_name_value: String, trait_name: String, at: Span, methods: [Func], delegation: String?, known: SemaTraitImplNames, unread: ^[SemaTraitDefaultsUnread]) -> {methods: [Func], replace: Bool}? {
     declared: sema_trait_impl_declared(known, trait_name) ?? {
-        extras: sema_trait_impl_owned_defaults(^ast_names, trait_name, at, methods, delegation, ^unread) ?? return None
+        extras: sema_trait_impl_owned_defaults(^ast_names, ^tables, trait_name, at, methods, delegation, ^unread) ?? return None
         return Val({methods: extras, replace: false})
     }
     if items[declared] == .Trait(definition) {
@@ -248,6 +248,13 @@ sema_trait_impls_has_defaults: fn(sigs: [TraitMethodSig]) -> Bool {
     false
 }
 
+SemaTraitImplForeignGain: struct {
+    item: Int,
+    block: Int,
+    source_position: Int,
+    methods: [Func],
+}
+
 sema_trait_impls_foreign: fn(ast_names: NameTable, inputs: ^[SemaRegistrationModuleInput], edges: [SemaRegistrationImportEdge], table: ModuleTable) {
     ^default_traits: name_table()
     loop input in inputs {
@@ -275,42 +282,60 @@ sema_trait_impls_foreign: fn(ast_names: NameTable, inputs: ^[SemaRegistrationMod
         }
     }
     loop position in 0..<inputs.len() {
-        ^gains: [SemaTraitImplGain]{}
+        ^foreign_gains: [SemaTraitImplForeignGain]{}
         loop (index, item) in inputs[position].program.items {
             if item == {
                 .Impl(definition) -> {
                     trait_name: (if definition.trait_name != name_empty() { ast_name_text(ast_names, definition.trait_name) } else { skip })
                     if definition.delegation_field != name_empty() { skip }
-                    methods: sema_trait_impls_foreign_methods(ast_names, inputs, position, edges, edges_by_source, positions, default_traits, table, trait_name, definition.methods) ?? skip
-                    gains.push(SemaTraitImplGain{item: index, block: -1, methods: methods, replace: false})
+                    {source_position, methods}: sema_trait_impls_foreign_methods(ast_names, inputs, position, edges, edges_by_source, positions, default_traits, table, trait_name, definition.methods) ?? skip
+                    foreign_gains.push(SemaTraitImplForeignGain{item: index, block: -1, source_position: source_position, methods: methods.move()})
                 }
                 .Struct(definition) -> {
-                    sema_trait_impls_foreign_blocks(ast_names, inputs, position, edges, edges_by_source, positions, default_traits, table, index, definition.trait_impls, ^gains)
+                    sema_trait_impls_foreign_blocks(ast_names, inputs, position, edges, edges_by_source, positions, default_traits, table, index, definition.trait_impls, ^foreign_gains)
                 }
                 .Enum(definition) -> {
-                    sema_trait_impls_foreign_blocks(ast_names, inputs, position, edges, edges_by_source, positions, default_traits, table, index, definition.trait_impls, ^gains)
+                    sema_trait_impls_foreign_blocks(ast_names, inputs, position, edges, edges_by_source, positions, default_traits, table, index, definition.trait_impls, ^foreign_gains)
                 }
                 .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
             }
         }
-        if gains.len() > 0 { sema_trait_impls_fill(^inputs[position].program.items, gains.move()) }
+        if foreign_gains.len() > 0 {
+            ^gain_tables: ast_tables()
+            ^staged: [SemaTraitImplGain]{}
+            loop fg in foreign_gains.move() {
+                item_idx: fg.item
+                block_idx: fg.block
+                src_pos: fg.source_position
+                copied: [loop method in fg.methods.move() { ast_copy_func(inputs[src_pos].program.tables, inputs[src_pos].program.tables, method, ^gain_tables) }]
+                staged.push(SemaTraitImplGain{item: item_idx, block: block_idx, methods: copied.move(), replace: false})
+            }
+            ^gains: [SemaTraitImplGain]{}
+            loop st in staged.move() {
+                item_idx: st.item
+                block_idx: st.block
+                copied: [loop method in st.methods.move() { ast_copy_func(gain_tables, gain_tables, method, ^inputs[position].program.tables) }]
+                gains.push(SemaTraitImplGain{item: item_idx, block: block_idx, methods: copied.move(), replace: false})
+            }
+            sema_trait_impls_fill(^inputs[position].program.items, gains.move())
+        }
     }
 }
 
 // The gains of the `impl Trait` blocks of the type body at item `item` of
 // input `position` from traits other modules declare.
-sema_trait_impls_foreign_blocks: fn(ast_names: NameTable, inputs: [SemaRegistrationModuleInput], position: Int, edges: [SemaRegistrationImportEdge], edges_by_source: [Int:[Int]], positions: [Int:Int], default_traits: NameTable, table: ModuleTable, item: Int, blocks: [TraitImplBlock], gains: ^[SemaTraitImplGain]) {
+sema_trait_impls_foreign_blocks: fn(ast_names: NameTable, inputs: [SemaRegistrationModuleInput], position: Int, edges: [SemaRegistrationImportEdge], edges_by_source: [Int:[Int]], positions: [Int:Int], default_traits: NameTable, table: ModuleTable, item: Int, blocks: [TraitImplBlock], gains: ^[SemaTraitImplForeignGain]) {
     loop (block, written) in blocks {
         if written.delegation_field != name_empty() { skip }
-        methods: sema_trait_impls_foreign_methods(ast_names, inputs, position, edges, edges_by_source, positions, default_traits, table, ast_name_text(ast_names, written.trait_name), written.methods) ?? skip
-        gains.push(SemaTraitImplGain{item: item, block: block, methods: methods, replace: false})
+        {source_position, methods}: sema_trait_impls_foreign_methods(ast_names, inputs, position, edges, edges_by_source, positions, default_traits, table, ast_name_text(ast_names, written.trait_name), written.methods) ?? skip
+        gains.push(SemaTraitImplForeignGain{item: item, block: block, source_position: source_position, methods: methods.move()})
     }
 }
 
 // The default methods an impl in input `position` that writes `methods` and
 // names `trait_name` gains from the trait another module declares; None when
 // it gains none.
-sema_trait_impls_foreign_methods: fn(ast_names: NameTable, inputs: [SemaRegistrationModuleInput], position: Int, edges: [SemaRegistrationImportEdge], edges_by_source: [Int:[Int]], positions: [Int:Int], default_traits: NameTable, table: ModuleTable, trait_name: String, methods: [Func]) -> [Func]? {
+sema_trait_impls_foreign_methods: fn(ast_names: NameTable, inputs: [SemaRegistrationModuleInput], position: Int, edges: [SemaRegistrationImportEdge], edges_by_source: [Int:[Int]], positions: [Int:Int], default_traits: NameTable, table: ModuleTable, trait_name: String, methods: [Func]) -> {source_position: Int, methods: [Func]}? {
     leaf: if trait_name.split_once(".") == .Val(parts) { parts.after } else { trait_name }
     if name_find(default_traits, leaf) == None { return None }
     if owned_trait(trait_name) != None || sema_trait_impls_declared(ast_names, inputs[position].program.items, trait_name) != None {
@@ -320,7 +345,7 @@ sema_trait_impls_foreign_methods: fn(ast_names: NameTable, inputs: [SemaRegistra
     if inputs[found.position].program.items[found.item] == .Trait(definition) {
         extras: sema_trait_impl_defaults(ast_names, definition.methods, methods, module_text(table, inputs[found.position].module_identity))
         if extras.len() == 0 { return None }
-        return Val(extras)
+        return Val({source_position: found.position, methods: extras})
     }
     None
 }
@@ -430,7 +455,7 @@ sema_trait_impls_declared: fn(ast_names: NameTable, items: [Item], name: String)
 // sits at `at`, so a report about the method itself names the impl. Defaults
 // that do not parse are jet's own defect: the impl gains none, and the trait
 // is a row of `unread`, once.
-sema_trait_impl_owned_defaults: fn(ast_names: ^NameTable, trait_name: String, at: Span, methods: [Func], delegation: String?, unread: ^[SemaTraitDefaultsUnread]) -> [Func]? {
+sema_trait_impl_owned_defaults: fn(ast_names: ^NameTable, tables: ^ASTTables, trait_name: String, at: Span, methods: [Func], delegation: String?, unread: ^[SemaTraitDefaultsUnread]) -> [Func]? {
     if delegation != None { return None }
     owned: owned_trait(trait_name) ?? return None
     ^declarations: ""
@@ -476,7 +501,7 @@ sema_trait_impl_owned_defaults: fn(ast_names: ^NameTable, trait_name: String, at
                     function.body = body.move()
                     function.span = at
                     function.name_span = at
-                    extras.push(function)
+                    extras.push(ast_copy_func(program.tables, program.tables, function, ^tables))
                 }
             }
         }

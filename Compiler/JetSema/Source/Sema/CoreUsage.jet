@@ -118,7 +118,6 @@ use jet_foundation.[
     ast_stmt_val,
     ast_stmt_while,
     ast_stmt_yield,
-    ast_tables_over,
     atomic_carrier_named,
     boundary_head_owner_module,
     core_input_method_module,
@@ -127,7 +126,6 @@ use jet_foundation.[
     core_path_parts,
     core_type_modules,
     expr_binary_operands,
-    expr_optional_method_call_as_call,
     jet_ring_classify_prelude_closure,
     jet_ring_closure_rows_layer,
     jet_ring_prelude_closure_layer,
@@ -1255,6 +1253,107 @@ sema_core_collect_typed_literal_body: fn(type_table: Interner, type_delta: ^[Int
     }
 }
 
+sema_core_collect_method_call: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, receiver: ExprNode, method: Name, method_span: Span, type_args: View<Type>, args: View<CallArg>, tables: ASTTables, imports: [SemaCoreImport], registered: NameTable, used: ^[String], spans: ^[SemaCoreUsageSpan], callbacks: ^[String]) {
+    if method == NAME_NEW {
+        constructor_name: sema_core_generated_receiver_key(ast_names, tables, receiver)
+        if !sema_core_generated_shadowed(registered, constructor_name) && sema_core_generated_constructor_marked(registered, constructor_name) {
+            sema_core_note_usage(^used, ^spans, "core.mem.pool_shared", None)
+        }
+    }
+    ^recv_name: ""
+    if ast_expr_kind(tables, receiver) == .Ident {
+        ident_view_4: ast_expr_ident(tables, receiver)
+        name: ident_view_4.name
+        recv_name = ast_name_text(ast_names, name)
+        if ast_name_is(ast_names, name, "Path") {
+            sema_core_note_usage(^used, ^spans, "core.files.__pathapi__", Val(method_span))
+        }
+        sema_core_note_builtin_math_type(ast_name_text(ast_names, name), registered, ^used, ^spans, Val(method_span))
+    }
+    loop ty in type_args {
+        ty_id2: types_intern_syntax(type_table, ^type_delta, ty)
+        sema_core_collect_type(type_table, type_delta, ty_id2, registered, ^used, ^spans, Val(method_span))
+    }
+    if ast_name_text(ast_names, method) == {
+        "trim_start" | "trim_end" | "pad_start" | "pad_end" | "is_alphabetic" | "is_numeric" | "is_whitespace" | "is_ascii" | "to_title" | "is_lower" | "is_upper" | "capitalize" | "swapcase" | "normalize" | "last_index_of" | "remove_prefix" | "remove_suffix" -> {
+            sema_core_note_usage(^used, ^spans, "core.text.__string_surface__", Val(method_span))
+        }
+        else -> {}
+    }
+    if ast_name_is(ast_names, method, "cmd") && (recv_name == "" || recv_name == "UIShortcut") {
+        sema_core_note_usage(^used, ^spans, "core.ui.host.shortcut", Val(method_span))
+    }
+    if recv_name != "" {
+        if sema_core_is_internal_task_key(recv_name, "") {
+            sema_core_note_usage(^used, ^spans, "core.concurrency.task", Val(method_span))
+        }
+        if sema_core_is_http_nominal(recv_name) {
+            sema_core_note_usage(^used, ^spans, "core.http.__nominal__", Val(method_span))
+        }
+        // A receiver naming a Core type (`Duration.seconds(5)`) is
+        // that type's use.
+        sema_core_note_type_modules(recv_name, registered, ^used, ^spans, Val(method_span))
+        // `input.csv<Row>()` and its kin call the Core function
+        // filling their role (sema_call_try_ambient_input_method).
+        if recv_name == "input" {
+            if core_input_method_module(ast_name_text(ast_names, method)) == .Val(owner) {
+                sema_core_note_usage(^used, ^spans, "{owner}.input.{ast_name_text(ast_names, method)}", Val(method_span))
+            }
+        }
+        if imports.len() > 0 {
+            dotted_len: recv_name.count_bytes() + 1 + ast_name_text(ast_names, method).count_bytes()
+            ^dotted_row: SemaCoreImport?{None}
+            ^plain_row: SemaCoreImport?{None}
+            loop candidate in imports {
+                if dotted_row == None && candidate.alias.count_bytes() == dotted_len && candidate.alias.starts_with(recv_name) && candidate.alias.ends_with(ast_name_text(ast_names, method)) && candidate.alias == ("{recv_name}.{ast_name_text(ast_names, method)}") {
+                    dotted_row = Val(candidate)
+                    break
+                }
+                if plain_row == None && candidate.alias == recv_name {
+                    plain_row = Val(candidate)
+                }
+            }
+            matched_row: if dotted_row != None { dotted_row } else { plain_row }
+            if matched_row == .Val(imported) {
+                if sema_core_import_is_core(imported.module_name) && sema_core_import_usage_is_known(imported, ast_name_text(ast_names, method)) {
+                    sema_core_note_usage(^used, ^spans, sema_core_import_usage(imported, ast_name_text(ast_names, method)), Val(method_span))
+                }
+            }
+        }
+    }
+    if ast_expr_kind(tables, receiver) == {
+        .Field -> {
+            field_view_2: ast_expr_field(tables, receiver)
+            base: field_view_2.base
+            leaf: field_view_2.member
+            if ast_expr_kind(tables, base) == {
+                .Ident -> {
+                    ident_view_3: ast_expr_ident(tables, base)
+                    alias: ident_view_3.name
+                    row: sema_core_import_find(imports, ast_name_text(ast_names, alias))
+                    if row != None {
+                        imported: row
+                        submodule: "{imported.module_name}.{ast_name_text(ast_names, leaf)}"
+                        if sema_core_import_is_core(imported.module_name) && sema_core_generated_module_member(submodule, ast_name_text(ast_names, method)) {
+                            sema_core_note_usage(^used, ^spans, "{submodule}.{ast_name_text(ast_names, method)}", Val(method_span))
+                        }
+                        if sema_core_import_is_core(imported.module_name) && sema_core_generated_type(imported.module_name, ast_name_text(ast_names, leaf)) {
+                            sema_core_note_usage(^used, ^spans, "{imported.module_name}.{ast_name_text(ast_names, leaf)}.{ast_name_text(ast_names, method)}", Val(method_span))
+                        }
+                    }
+                }
+                .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
+            }
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
+    }
+    sema_core_collect_expr(type_table, ^type_delta, ast_names, receiver, tables, imports, registered, ^used, ^spans, ^callbacks)
+    loop arg in args {
+        sema_core_note_callback(^callbacks, arg.flags.c_callback_function_key)
+        sema_core_collect_expr(type_table, ^type_delta, ast_names, arg.expr, tables, imports, registered, ^used, ^spans, ^callbacks)
+    }
+}
+
 sema_core_collect_expr: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, expr: ExprNode, tables: ASTTables, imports: [SemaCoreImport], registered: NameTable, used: ^[String], spans: ^[SemaCoreUsageSpan], callbacks: ^[String]) {
     if ast_expr_kind(tables, expr) == {
         .Call -> {
@@ -1315,114 +1414,11 @@ sema_core_collect_expr: fn(type_table: Interner, type_delta: ^[InternerDelta], a
         }
         .MethodCall -> {
             method_call_view: ast_expr_method_call(tables, expr)
-            receiver: method_call_view.receiver
-            method: method_call_view.method
-            method_span: method_call_view.method_span
-            owner_type_args: method_call_view.owner_type_args
-            type_args: method_call_view.type_args
-            args: method_call_view.args
-            if method == NAME_NEW {
-                constructor_name: sema_core_generated_receiver_key(ast_names, tables, receiver)
-                if !sema_core_generated_shadowed(registered, constructor_name) && sema_core_generated_constructor_marked(registered, constructor_name) {
-                    sema_core_note_usage(^used, ^spans, "core.mem.pool_shared", None)
-                }
-            }
-            ^recv_name: ""
-            if ast_expr_kind(tables, receiver) == .Ident {
-                ident_view_4: ast_expr_ident(tables, receiver)
-                name: ident_view_4.name
-                recv_name = ast_name_text(ast_names, name)
-                if ast_name_is(ast_names, name, "Path") {
-                    sema_core_note_usage(^used, ^spans, "core.files.__pathapi__", Val(method_span))
-                }
-                sema_core_note_builtin_math_type(ast_name_text(ast_names, name), registered, ^used, ^spans, Val(method_span))
-            }
-            loop ty in owner_type_args {
+            loop ty in method_call_view.owner_type_args {
                 ty_id: types_intern_syntax(type_table, ^type_delta, ty)
-                sema_core_collect_type(type_table, type_delta, ty_id, registered, ^used, ^spans, Val(method_span))
+                sema_core_collect_type(type_table, type_delta, ty_id, registered, ^used, ^spans, Val(method_call_view.method_span))
             }
-            loop ty in type_args {
-                ty_id2: types_intern_syntax(type_table, ^type_delta, ty)
-                sema_core_collect_type(type_table, type_delta, ty_id2, registered, ^used, ^spans, Val(method_span))
-            }
-            if ast_name_text(ast_names, method) == {
-                "trim_start" | "trim_end" | "pad_start" | "pad_end" | "is_alphabetic" | "is_numeric" | "is_whitespace" | "is_ascii" | "to_title" | "is_lower" | "is_upper" | "capitalize" | "swapcase" | "normalize" | "last_index_of" | "remove_prefix" | "remove_suffix" -> {
-                    sema_core_note_usage(^used, ^spans, "core.text.__string_surface__", Val(method_span))
-                }
-                else -> {}
-            }
-            if ast_name_is(ast_names, method, "cmd") && (recv_name == "" || recv_name == "UIShortcut") {
-                sema_core_note_usage(^used, ^spans, "core.ui.host.shortcut", Val(method_span))
-            }
-            if recv_name != "" {
-                if sema_core_is_internal_task_key(recv_name, "") {
-                    sema_core_note_usage(^used, ^spans, "core.concurrency.task", Val(method_span))
-                }
-                if sema_core_is_http_nominal(recv_name) {
-                    sema_core_note_usage(^used, ^spans, "core.http.__nominal__", Val(method_span))
-                }
-                // A receiver naming a Core type (`Duration.seconds(5)`) is
-                // that type's use.
-                sema_core_note_type_modules(recv_name, registered, ^used, ^spans, Val(method_span))
-                // `input.csv<Row>()` and its kin call the Core function
-                // filling their role (sema_call_try_ambient_input_method).
-                if recv_name == "input" {
-                    if core_input_method_module(ast_name_text(ast_names, method)) == .Val(owner) {
-                        sema_core_note_usage(^used, ^spans, "{owner}.input.{ast_name_text(ast_names, method)}", Val(method_span))
-                    }
-                }
-                if imports.len() > 0 {
-                    dotted_len: recv_name.count_bytes() + 1 + ast_name_text(ast_names, method).count_bytes()
-                    ^dotted_row: SemaCoreImport?{None}
-                    ^plain_row: SemaCoreImport?{None}
-                    loop candidate in imports {
-                        if dotted_row == None && candidate.alias.count_bytes() == dotted_len && candidate.alias.starts_with(recv_name) && candidate.alias.ends_with(ast_name_text(ast_names, method)) && candidate.alias == ("{recv_name}.{ast_name_text(ast_names, method)}") {
-                            dotted_row = Val(candidate)
-                            break
-                        }
-                        if plain_row == None && candidate.alias == recv_name {
-                            plain_row = Val(candidate)
-                        }
-                    }
-                    matched_row: if dotted_row != None { dotted_row } else { plain_row }
-                    if matched_row == .Val(imported) {
-                        if sema_core_import_is_core(imported.module_name) && sema_core_import_usage_is_known(imported, ast_name_text(ast_names, method)) {
-                            sema_core_note_usage(^used, ^spans, sema_core_import_usage(imported, ast_name_text(ast_names, method)), Val(method_span))
-                        }
-                    }
-                }
-            }
-            if ast_expr_kind(tables, receiver) == {
-                .Field -> {
-                    field_view_2: ast_expr_field(tables, receiver)
-                    base: field_view_2.base
-                    leaf: field_view_2.member
-                    if ast_expr_kind(tables, base) == {
-                        .Ident -> {
-                            ident_view_3: ast_expr_ident(tables, base)
-                            alias: ident_view_3.name
-                            row: sema_core_import_find(imports, ast_name_text(ast_names, alias))
-                            if row != None {
-                                imported: row
-                                submodule: "{imported.module_name}.{ast_name_text(ast_names, leaf)}"
-                                if sema_core_import_is_core(imported.module_name) && sema_core_generated_module_member(submodule, ast_name_text(ast_names, method)) {
-                                    sema_core_note_usage(^used, ^spans, "{submodule}.{ast_name_text(ast_names, method)}", Val(method_span))
-                                }
-                                if sema_core_import_is_core(imported.module_name) && sema_core_generated_type(imported.module_name, ast_name_text(ast_names, leaf)) {
-                                    sema_core_note_usage(^used, ^spans, "{imported.module_name}.{ast_name_text(ast_names, leaf)}.{ast_name_text(ast_names, method)}", Val(method_span))
-                                }
-                            }
-                        }
-                        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
-                    }
-                }
-                .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
-            }
-            sema_core_collect_expr(type_table, ^type_delta, ast_names, receiver, tables, imports, registered, ^used, ^spans, ^callbacks)
-            loop arg in args {
-                sema_core_note_callback(^callbacks, arg.flags.c_callback_function_key)
-                sema_core_collect_expr(type_table, ^type_delta, ast_names, arg.expr, tables, imports, registered, ^used, ^spans, ^callbacks)
-            }
+            sema_core_collect_method_call(type_table, ^type_delta, ast_names, method_call_view.receiver, method_call_view.method, method_call_view.method_span, method_call_view.type_args, method_call_view.args, tables, imports, registered, ^used, ^spans, ^callbacks)
         }
         .PtrFromAddr -> {
             ptr_from_addr_view: ast_expr_ptr_from_addr(tables, expr)
@@ -1466,15 +1462,7 @@ sema_core_collect_expr: fn(type_table: Interner, type_delta: ^[InternerDelta], a
         }
         .OptMethodCall -> {
             opt_method_call_view: ast_expr_opt_method_call(tables, expr)
-            receiver: opt_method_call_view.receiver
-            method: opt_method_call_view.method
-            method_span: opt_method_call_view.method_span
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            type_args: ast_view_owned(opt_method_call_view.type_args)
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            args: ast_view_owned(opt_method_call_view.args)
-            ^own: ast_tables_over(tables)
-            sema_core_collect_expr(type_table, ^type_delta, ast_names, expr_optional_method_call_as_call(^own, receiver, method, method_span, type_args, args), tables, imports, registered, ^used, ^spans, ^callbacks)
+            sema_core_collect_method_call(type_table, ^type_delta, ast_names, opt_method_call_view.receiver, opt_method_call_view.method, opt_method_call_view.method_span, opt_method_call_view.type_args, opt_method_call_view.args, tables, imports, registered, ^used, ^spans, ^callbacks)
         }
         .Unary -> {
             unary_view: ast_expr_unary(tables, expr)

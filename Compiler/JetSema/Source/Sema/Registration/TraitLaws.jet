@@ -12,7 +12,7 @@
 use {
     jet_lexer.[lex_generated, lexed_sweep_names]
     core.collections.[Row, Rows]
-    jet_foundation.[ASTTables, Func, Item, MARKER_WAIVE, Marker, NameTable, OWNED_TRAITS, Span, TestDef, TraitImplBlock, Type, ast_expr_ident, ast_expr_kind, ast_expr_str, checked_test_artifact_key, foundation_byte_text, module_is_core, module_text, name_find, name_index, name_intern, name_table, owned_trait, symbol_intern, type_name, TypeID, Interner, InternerDelta, interner, type_is_none, TypeView, type_none, types_intern_syntax, types_syntax, types_view, name_empty, ast_name_text, name_table_compilation, name_table_resolve, name_table_merge_resolved, ast_merge_late_names]
+    jet_foundation.[ASTTables, Func, Item, MARKER_WAIVE, Marker, NameTable, OWNED_TRAITS, Span, TestDef, TraitImplBlock, Type, ast_copy_test_def, ast_expr_ident, ast_expr_kind, ast_expr_str, ast_tables, checked_test_artifact_key, foundation_byte_text, module_is_core, module_text, name_find, name_index, name_intern, name_table, owned_trait, symbol_intern, type_name, TypeID, Interner, InternerDelta, interner, type_is_none, TypeView, type_none, types_intern_syntax, types_syntax, types_view, name_empty, ast_name_text, name_table_compilation, name_table_resolve, name_table_merge_resolved, ast_merge_late_names]
     jet_parser.[parse_generated_source, parse_lexed_with_source, parser_line_starts]
 }
 
@@ -185,24 +185,24 @@ sema_trait_law_test: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrationGr
     trait_name: sema_trait_law_leaf(written.trait_name)
     name: "{trait_name}.{law.name} for {written.type_name}"
     if sema_trait_law_waiver(graph.interner.names, graph.modules[module_index].program.tables, written.markers, law.name) == .Val(reason) {
-        return sema_trait_law_skipped(^graph.interner.names, offset, "{name}, waived: {reason}", ^faults)
+        return sema_trait_law_skipped(^graph.interner.names, ^graph.modules[module_index].program.tables, offset, "{name}, waived: {reason}", ^faults)
     }
     if !type_is_none(written.rhs) {
         rhs: written.rhs
         if types_view(graph.interner, type_delta, rhs) != TypeView.Named{name: written.type_name} {
-            return sema_trait_law_skipped(^graph.interner.names, offset, "{name}, not checked: the impl compares with `{type_name(types_syntax(graph.interner, type_delta, rhs))}`", ^faults)
+            return sema_trait_law_skipped(^graph.interner.names, ^graph.modules[module_index].program.tables, offset, "{name}, not checked: the impl compares with `{type_name(types_syntax(graph.interner, type_delta, rhs))}`", ^faults)
         }
     }
     // The law already parsed in its trait, and `Self` becomes a type name:
     // text that does not parse now is the compiler's fault, not the law's.
-    ^test: sema_trait_law_parse(^graph.interner.names, offset, sema_trait_law_self(law.source, written.type_name)) !! {
-        return sema_trait_law_stopped(^graph.interner.names, offset, name, "the law `{law.name}` of `{trait_name}` for `{written.type_name}` does not reparse: {err.message}", ^faults)
+    ^test: sema_trait_law_parse(^graph.interner.names, ^graph.modules[module_index].program.tables, offset, sema_trait_law_self(law.source, written.type_name)) !! {
+        return sema_trait_law_stopped(^graph.interner.names, ^graph.modules[module_index].program.tables, offset, name, "the law `{law.name}` of `{trait_name}` for `{written.type_name}` does not reparse: {err.message}", ^faults)
     }
     loop parameter in test.params {
         ^seen: [Int]{}
         ty_id: types_intern_syntax(graph.interner, ^type_delta, parameter.ty)
         reason: sema_property_param_ungeneratable(^type_delta, graph, module_index, ty_id, ^seen) ?? skip
-        return sema_trait_law_skipped(^graph.interner.names, offset, "{name}, not checked: {reason}", ^faults)
+        return sema_trait_law_skipped(^graph.interner.names, ^graph.modules[module_index].program.tables, offset, "{name}, not checked: {reason}", ^faults)
     }
     test.name = name_intern(^graph.interner.names, name)
     faults.push(None)
@@ -236,9 +236,9 @@ sema_trait_law_waiver: fn(ast_names: NameTable, tables: ASTTables, markers: [Mar
 SEMA_TRAIT_LAW_SKIP: "#Test(\"law\") {{\n    .skip {{}}\n}}\n"
 
 // A test named `name` that runs no case: the runner lists it as skipped.
-sema_trait_law_skipped: fn(ast_names: ^NameTable, offset: Int, name: String, faults: ^[String?]) -> TestDef {
-    ^test: sema_trait_law_parse(^ast_names, offset, SEMA_TRAIT_LAW_SKIP) !! {
-        return sema_trait_law_stopped(^ast_names, offset, name, "the skipped law test `{name}` does not reparse: {err.message}", ^faults)
+sema_trait_law_skipped: fn(ast_names: ^NameTable, tables: ^ASTTables, offset: Int, name: String, faults: ^[String?]) -> TestDef {
+    ^test: sema_trait_law_parse(^ast_names, ^tables, offset, SEMA_TRAIT_LAW_SKIP) !! {
+        return sema_trait_law_stopped(^ast_names, ^tables, offset, name, "the skipped law test `{name}` does not reparse: {err.message}", ^faults)
     }
     test.name = name_intern(^ast_names, name)
     test.name_expr = None
@@ -250,9 +250,9 @@ sema_trait_law_skipped: fn(ast_names: ^NameTable, offset: Int, name: String, fau
 // saying why: it stops with an internal-compiler-error report naming the
 // fault, which `faults` records. `jet test` runs every other test, then ends
 // as an internal compiler error (exit 101).
-sema_trait_law_stopped: fn(ast_names: ^NameTable, offset: Int, name: String, fault: String, faults: ^[String?]) -> TestDef {
+sema_trait_law_stopped: fn(ast_names: ^NameTable, tables: ^ASTTables, offset: Int, name: String, fault: String, faults: ^[String?]) -> TestDef {
     report: sema_trait_law_literal("internal compiler error: {fault}")
-    ^test: sema_trait_law_parse(^ast_names, offset, "#Test(\"law\") {{\n    panic(\"{report}\")\n}}\n") !! sema_trait_law_empty(offset)
+    ^test: sema_trait_law_parse(^ast_names, ^tables, offset, "#Test(\"law\") {{\n    panic(\"{report}\")\n}}\n") !! sema_trait_law_empty(offset)
     test.name = name_intern(^ast_names, name)
     test.name_expr = None
     faults.push(Val(fault))
@@ -293,7 +293,7 @@ sema_trait_law_literal: fn(text: String) -> String {
 
 // The one test `source` declares, parsed as if it began at byte `offset`;
 // else what the parser found instead.
-sema_trait_law_parse: fn(ast_names: ^NameTable, offset: Int, source: String) -> TestDef Err! {
+sema_trait_law_parse: fn(ast_names: ^NameTable, tables: ^ASTTables, offset: Int, source: String) -> TestDef Err! {
     ^bytes: [U8]{}
     loop _ in 0..<offset { bytes.push(32) }
     loop byte in source.bytes() { bytes.push(byte) }
@@ -308,7 +308,9 @@ sema_trait_law_parse: fn(ast_names: ^NameTable, offset: Int, source: String) -> 
     }
     ^program: parsed.program.move()
     item: program.items.pop() ?? return Err("it declares no test")
-    if item.move() == .Test(test) { return Ok(test) }
+    if item.move() == .Test(test) {
+        return Ok(ast_copy_test_def(program.tables, program.tables, test, ^tables))
+    }
     Err("it declares no test")
 }
 
@@ -341,14 +343,15 @@ sema_trait_law_name_byte: fn(byte: U8) -> Bool {
 
 #Test("every Core law and the skipped law's test reparse as one test") {
     ^test_names: name_table_compilation()
+    ^tables: ast_tables()
     loop owned in OWNED_TRAITS {
         loop law in owned.laws {
-            test: sema_trait_law_parse(^test_names, 7, sema_trait_law_self(law.source, "Price")) !! panic("{owned.name}.{law.name}: {err.message}")
+            test: sema_trait_law_parse(^test_names, ^tables, 7, sema_trait_law_self(law.source, "Price")) !! panic("{owned.name}.{law.name}: {err.message}")
             assert(test.params.len() > 0)
         }
     }
     ^faults: [String?]{}
-    skipped: sema_trait_law_skipped(^test_names, 7, "Equatable.reflexive for Ledger, not checked: `Ledger.entries`", ^faults)
+    skipped: sema_trait_law_skipped(^test_names, ^tables, 7, "Equatable.reflexive for Ledger, not checked: `Ledger.entries`", ^faults)
     assert_eq(ast_name_text(test_names, skipped.name), "Equatable.reflexive for Ledger, not checked: `Ledger.entries`")
     assert_eq(skipped.body.len(), 1)
     assert_eq(faults, [String?]{None})
@@ -358,12 +361,13 @@ sema_trait_law_name_byte: fn(byte: U8) -> Bool {
     // The first law is broken text; the second is whole.
     laws: ["#Test broken: fn(a: Price) {{\n    assert(a ==)\n}}\n", "#Test kept: fn(a: Price) {{\n    assert(a == a)\n}}\n"]
     ^test_names: name_table_compilation()
+    ^tables: ast_tables()
     ^faults: [String?]{}
     ^tests: [TestDef]{}
     loop (index, source) in laws {
         name: "Equatable.law{index} for Price"
-        ^test: sema_trait_law_parse(^test_names, index + 3, source) !! {
-            tests.push(sema_trait_law_stopped(^test_names, index + 3, name, "the law `law{index}` of `Equatable` for `Price` does not reparse: {err.message} \"{{\\\n", ^faults))
+        ^test: sema_trait_law_parse(^test_names, ^tables, index + 3, source) !! {
+            tests.push(sema_trait_law_stopped(^test_names, ^tables, index + 3, name, "the law `law{index}` of `Equatable` for `Price` does not reparse: {err.message} \"{{\\\n", ^faults))
             skip
         }
         test.name = name_intern(^test_names, name)

@@ -27,6 +27,9 @@ use {
         types_syntax,
         name_table_resolve,
         name_table_merge_resolved,
+        ASTTables,
+        ast_copy_func,
+        ast_copy_item,
         ast_merge_late_names,
     ]
     jet_parser.[
@@ -39,7 +42,7 @@ use {
 SEMA_PATCHABLE_BASE_METHODS: "__JetPatchableMethods"
 
 // The generated `T.Patch` items join the module after its declarations.
-sema_patchable_expand: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, items: ^[Item]) {
+sema_patchable_expand: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, items: ^[Item]) {
     ^generated: [Item]{}
     loop index in 0..<items.len() {
         if items[index].in_place() == .Struct(definition) {
@@ -58,7 +61,9 @@ sema_patchable_expand: fn(type_table: Interner, type_delta: ^[InternerDelta], as
                     ^patch: source_fragment.move()
                     sema_patchable_mark(^patch.methods, definition)
                     if ast_name_text(ast_names, patch.name) == SEMA_PATCHABLE_BASE_METHODS {
-                        definition.methods.extend(patch.methods.move())
+                        loop method in patch.methods.move() {
+                            definition.methods.push(ast_copy_func(program.tables, program.tables, method, ^tables))
+                        }
                     } else {
                         interned_name_45_0: name_intern(^ast_names, "{ast_name_text(ast_names, definition.name)}.Patch")
                         patch.name = interned_name_45_0
@@ -72,7 +77,7 @@ sema_patchable_expand: fn(type_table: Interner, type_delta: ^[InternerDelta], as
                         loop (position, field_index) in stored_indices {
                             sema_patchable_field_apply(type_table, ^type_delta, ^patch.fields[position], definition.fields[field_index])
                         }
-                        generated.push(Item.Struct{value: patch})
+                        generated.push(ast_copy_item(program.tables, program.tables, Item.Struct{value: patch}, ^tables))
                     }
                 }
             }

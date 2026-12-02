@@ -1791,7 +1791,7 @@ sema_call_http_mux_source_call: fn(type_delta: ^[InternerDelta], tables: ASTTabl
     }
     loop index in filled.len()..<params.len() {
         reference: params[index].default_ref ?? return sema_call_http_mux_unavailable(^check.context, "`{owner}.{method}` parameter `{params[index].name}` has no default")
-        declared: (sema_registration_resolve_default(graph, reference) ?? return sema_call_http_mux_unavailable(^check.context, "`{owner}.{method}` parameter `{params[index].name}` lost its default")).expression
+        declared: (sema_registration_resolve_default_into(graph, reference, ^check.tables_own) ?? return sema_call_http_mux_unavailable(^check.context, "`{owner}.{method}` parameter `{params[index].name}` lost its default")).expression
         if !sema_site_is_caller(program.registration_graph.interner.names, tables, check.tables_own, declared) {
             return sema_call_http_mux_unavailable(^check.context, "`{owner}.{method}` parameter `{params[index].name}` has a default other than `#caller`")
         }
@@ -2029,14 +2029,15 @@ sema_http_route_constant_string: fn(type_delta: ^[InternerDelta], tables: ASTTab
     }
 }
 
-sema_http_route_module_constant: fn(tables: ASTTables, own: ASTTables, graph: SemaRegistrationGraph, module_index: Int, constant_index: Int, depth: Int) -> String? {
+sema_http_route_module_constant: fn(_tables: ASTTables, _own: ASTTables, graph: SemaRegistrationGraph, module_index: Int, constant_index: Int, depth: Int) -> String? {
     if depth > 32 { return None }
     if graph.modules[module_index].constants[constant_index].declaration.mutable { return None }
     if graph.modules[module_index].constants[constant_index].declaration.ct == .Val(ct_value) {
         if ct_value == .Str(text) { return Val(text) }
         return None
     }
-    sema_http_route_constant_fold(tables, own, graph, module_index, graph.modules[module_index].constants[constant_index].declaration.value, depth + 1)
+    const_tables: graph.modules[module_index].program.tables
+    sema_http_route_constant_fold(const_tables, const_tables, graph, module_index, graph.modules[module_index].constants[constant_index].declaration.value, depth + 1)
 }
 
 sema_http_route_constant_fold: fn(tables: ASTTables, own: ASTTables, graph: SemaRegistrationGraph, module_index: Int, expression: ExprNode, depth: Int) -> String? {

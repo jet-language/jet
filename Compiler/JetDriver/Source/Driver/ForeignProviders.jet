@@ -37,6 +37,10 @@ use {
         diagnostic_with_source_path,
         module_intern,
         source_file_id,
+        ASTTables,
+        ast_copy_extern_fn,
+        ast_copy_func,
+        ast_tables,
         target_os_parse,
         StmtNode,
 ]
@@ -113,6 +117,7 @@ JetDriverForeignCanonicalAssembly: struct {
     source: String,
     overlay_functions: [ExternFn],
     adapter_functions: [Func],
+    tables: ASTTables,
     source_segments: [SemaSourceSegment],
     generated_source_files: [SourceFile],
 }
@@ -1251,6 +1256,7 @@ jet_driver_foreign_canonical_assembly: fn(load: ^JetDriverLoadResult, surface: J
         adapter_bases.push(base)
         adapter_sources.push(source)
     }
+    ^canonical_tables: ast_tables()
     ^canonical_overlays: [ExternFn]{}
     loop overlay_index in 0..<overlay_paths.len() {
         overlay_path: overlay_paths[overlay_index]
@@ -1269,14 +1275,20 @@ jet_driver_foreign_canonical_assembly: fn(load: ^JetDriverLoadResult, surface: J
         if !already_errored {
             loop diagnostic in overlay_diagnostics.move() { diagnostics.push(diagnostic) }
         }
-        jet_driver_foreign_collect_canonical_overlay_items(load.compilation_names, parsed_overlay.items, overlay_bases, overlay_ends, surface.library, ^canonical_overlays)
+        ^overlay_batch: [ExternFn]{}
+        jet_driver_foreign_collect_canonical_overlay_items(load.compilation_names, parsed_overlay.items, overlay_bases, overlay_ends, surface.library, ^overlay_batch)
+        loop overlay_fn in overlay_batch {
+            canonical_overlays.push(ast_copy_extern_fn(parsed_overlay.tables, parsed_overlay.tables, overlay_fn, ^canonical_tables))
+        }
     }
     ^canonical_adapters: [Func]{}
     loop adapter_index in 0..<adapters.len() {
         adapter_path: jet_driver_foreign_adapter_path(surface, adapter_index)
         parsed_adapter: jet_driver_foreign_parse_shifted(^load.compilation_names, adapter_path, adapter_sources[adapter_index], adapter_bases[adapter_index], ^diagnostics) ?? return None
         loop item in parsed_adapter.items {
-            if item == .Func(value) { canonical_adapters.push(value) }
+            if item == .Func(value) {
+                canonical_adapters.push(ast_copy_func(parsed_adapter.tables, parsed_adapter.tables, value, ^canonical_tables))
+            }
         }
     }
     if canonical_overlays.len() != surface.overlay_functions.len() || canonical_adapters.len() != adapters.len() {
@@ -1310,7 +1322,7 @@ jet_driver_foreign_canonical_assembly: fn(load: ^JetDriverLoadResult, surface: J
         adapter_path: jet_driver_foreign_adapter_path(surface, adapter_index)
         generated_source_files.push(SourceFile{id: source_file_id(adapter_path), path: adapter_path, source: adapter_sources[adapter_index]})
     }
-    Val(JetDriverForeignCanonicalAssembly{source: canonical, overlay_functions: canonical_overlays, adapter_functions: canonical_adapters, source_segments: source_segments, generated_source_files: generated_source_files})
+    Val(JetDriverForeignCanonicalAssembly{source: canonical, overlay_functions: canonical_overlays, adapter_functions: canonical_adapters, tables: canonical_tables, source_segments: source_segments, generated_source_files: generated_source_files})
 }
 
 JetDriverForeignRewrittenModule: struct {
@@ -1337,7 +1349,7 @@ jet_driver_foreign_cache_imports_own_abi: fn(ast_names: NameTable, imports: [Imp
 
 jet_driver_foreign_rewrite_module: fn(load: ^JetDriverLoadResult, surface: JetDriverForeignSurface, merged_functions: [ExternFn], adapters: [SemaForeignCloseAdapterInput], adapter_functions: [Func], diagnostics: ^[Diagnostic]) -> JetDriverForeignRewrittenModule? {
     cached: surface.cache_program
-    program: cached ?? jet_driver_foreign_empty_program()
+    ^program: cached ?? jet_driver_foreign_empty_program()
     cache_path: jet_driver_foreign_generated_path(surface)
     cache_source: jet_driver_foreign_generated_source(surface)
     aggregate_path: jet_driver_foreign_aggregate_path(surface)
@@ -1348,7 +1360,7 @@ jet_driver_foreign_rewrite_module: fn(load: ^JetDriverLoadResult, surface: JetDr
         if !function.generated {
             loop overlay in canonical.overlay_functions {
                 if overlay.name == function.name {
-                    ^canonical_function: overlay
+                    ^canonical_function: ast_copy_extern_fn(canonical.tables, canonical.tables, overlay, ^program.tables)
                     canonical_function.generated = function.generated
                     canonical_function.effect_root = function.effect_root
                     canonical_function.callback_transport = function.callback_transport
@@ -1411,10 +1423,13 @@ jet_driver_foreign_rewrite_module: fn(load: ^JetDriverLoadResult, surface: JetDr
         abi_identity: module_intern(^load.module_table, if core_provider { abi_aggregate_path } else { jet_driver_module_identity(package, abi_aggregate_path) })
         abi_source_identity: jet_driver_source_identity(package, abi_aggregate_path)
         jet_driver_add_source_file(^load.generated_source_files, SourceFile{id: source_file_id(abi_aggregate_path), path: abi_aggregate_path, source: canonical.source}, ^diagnostics)
-        ^abi_items: [Item]{}
-        loop adapter in rewritten_adapters { abi_items.push(Item.Func{value: adapter}) }
-        abi_items.push(Item.CModule{value: CModule{kind: CModuleKind.Extern, lib: name_intern(^load.compilation_names, surface.module_library), path_span: span, functions: rewritten_functions, span: span}})
         ^abi_program: jet_driver_foreign_empty_program()
+        ^abi_items: [Item]{}
+        loop adapter in rewritten_adapters {
+            abi_items.push(Item.Func{value: ast_copy_func(canonical.tables, canonical.tables, adapter, ^abi_program.tables)})
+        }
+        abi_functions: [loop fn_row in rewritten_functions { ast_copy_extern_fn(program.tables, program.tables, fn_row, ^abi_program.tables) }]
+        abi_items.push(Item.CModule{value: CModule{kind: CModuleKind.Extern, lib: name_intern(^load.compilation_names, surface.module_library), path_span: span, functions: abi_functions, span: span}})
         abi_program.items = abi_items.move()
         abi_unit_index: load.source_units.len()
         abi_module_name: "__c_{surface.module_library}"
@@ -1430,7 +1445,7 @@ jet_driver_foreign_rewrite_module: fn(load: ^JetDriverLoadResult, surface: JetDr
                 load.imports.push(SemaRegistrationImportEdge{source_module_identity: user_identity, target_module_identity: abi_identity, target_package_identity: package, foreign_binding: Val(SemaForeignImportBinding{scope: None, alias: ast_name_text(load.compilation_names, declaration.alias)}), declaration: declaration})
             }
         }
-        wrapper_program: Program{imports: program.imports, items: synthetic_items, script_body: program.script_body, block_spans: program.block_spans, fenced_statements: program.fenced_statements, web_target_ceiling: program.web_target_ceiling, no_prelude: program.no_prelude, default_target: program.default_target, html_path: program.html_path, policy_declarations: program.policy_declarations, user_policy_declarations: program.user_policy_declarations, applied_rules: program.applied_rules, rule_facts: program.rule_facts}
+        wrapper_program: Program{imports: program.imports, items: synthetic_items, script_body: program.script_body, block_spans: program.block_spans, fenced_statements: program.fenced_statements, web_target_ceiling: program.web_target_ceiling, no_prelude: program.no_prelude, default_target: program.default_target, html_path: program.html_path, policy_declarations: program.policy_declarations, user_policy_declarations: program.user_policy_declarations, applied_rules: program.applied_rules, rule_facts: program.rule_facts, tables: program.tables}
         user_unit_index: load.source_units.len()
         user_module_name: "__foreign_{surface.language}_{surface.library}"
         load.source_units.push(JetDriverSourceUnit{root_index: surface.root_index, file_index: -1, root_identity: root_identity, package_identity: package, module_name: user_module_name, path: aggregate_path, relative_path: aggregate_path, source_segments: canonical.source_segments, source_origin: SemaSourceOrigin.CompilerGenerated, in_namespace: false, embedded: core_provider && surface.root_index < 0, allow_reserved_identifiers: true})
@@ -1440,11 +1455,13 @@ jet_driver_foreign_rewrite_module: fn(load: ^JetDriverLoadResult, surface: JetDr
     }
     module_identity: module_intern(^load.module_table, if core_provider { package } else { jet_driver_module_identity(package, aggregate_path) })
     source_identity: jet_driver_source_identity(package, aggregate_path)
-    loop adapter in rewritten_adapters { synthetic_items.push(Item.Func{value: adapter}) }
+    loop adapter in rewritten_adapters {
+        synthetic_items.push(Item.Func{value: ast_copy_func(canonical.tables, canonical.tables, adapter, ^program.tables)})
+    }
     if rewritten_functions.len() > 0 || surface.language == "c" || surface.language == "cpp" {
         synthetic_items.push(Item.CModule{value: CModule{kind: CModuleKind.Extern, lib: name_intern(^load.compilation_names, surface.module_library), path_span: span, functions: rewritten_functions, span: span}})
     }
-    rewritten: Program{imports: program.imports, items: synthetic_items, script_body: program.script_body, block_spans: program.block_spans, fenced_statements: program.fenced_statements, web_target_ceiling: program.web_target_ceiling, no_prelude: program.no_prelude, default_target: program.default_target, html_path: program.html_path, policy_declarations: program.policy_declarations, user_policy_declarations: program.user_policy_declarations, applied_rules: program.applied_rules, rule_facts: program.rule_facts}
+    rewritten: Program{imports: program.imports, items: synthetic_items, script_body: program.script_body, block_spans: program.block_spans, fenced_statements: program.fenced_statements, web_target_ceiling: program.web_target_ceiling, no_prelude: program.no_prelude, default_target: program.default_target, html_path: program.html_path, policy_declarations: program.policy_declarations, user_policy_declarations: program.user_policy_declarations, applied_rules: program.applied_rules, rule_facts: program.rule_facts, tables: program.tables}
     source_unit_index: load.source_units.len()
     synthetic_name: jet_driver_foreign_synthetic_name(surface.language, surface.module_library)
     load.source_units.push(JetDriverSourceUnit{root_index: surface.root_index, file_index: -1, root_identity: root_identity, package_identity: package, module_name: synthetic_name, path: aggregate_path, relative_path: aggregate_path, source_segments: canonical.source_segments, source_origin: SemaSourceOrigin.CompilerGenerated, in_namespace: false, embedded: core_provider && surface.root_index < 0, allow_reserved_identifiers: true})

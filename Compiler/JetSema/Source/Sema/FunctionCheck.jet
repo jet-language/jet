@@ -44,6 +44,8 @@ use {
         ast_expr_kind,
         ast_expr_span,
         ast_name_text,
+        ast_over_expr_ident,
+        ast_over_expr_kind,
         ast_over_expr_span,
         ast_over_stmt_expr,
         ast_over_stmt_kind,
@@ -885,7 +887,7 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
     if function_kind == .TopLevel && !module_is_core(module_identity) && !sema_module_no_prelude(updated, program) {
         sema_function_header_lint_prelude_shadow(func, check_func_name, ^check.diagnostics)
     }
-    if !sema_function_header_check_variadic_bound_shape(^type_delta, tables, func, updated, program, ^check.diagnostics) {
+    if !has_initial_own && !sema_function_header_check_variadic_bound_shape(^type_delta, tables, func, updated, program, ^check.diagnostics) {
         complete = false
     }
     // copy: a shared-facts handle and its frontier, not the facts.
@@ -893,7 +895,7 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
     sema_comptime_body_work_count(check.context.comptime_body_values, SemaComptimeBodyWorkOperation.ContextAttached)
     ^unsafe_gate_valid: true
     if func.is_unsafe {
-        unsafe_source: sema_effect_source_from_function_key(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, func, owner_key)
+        unsafe_source: if has_initial_own { sema_effect_source_from_header(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, func, owner_key, SemaEffectBodyFacts{}) } else { sema_effect_source_from_function_key(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, func, owner_key) }
         unsafe_gate_valid = sema_effect_check_unsafe_function(unsafe_source, ^check.diagnostics)
         if !unsafe_gate_valid { complete = false }
     }
@@ -984,9 +986,9 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
             default_fork: sema_ownership_fork(^check.state)
             // A `#caller` default checks as the location literal each call
             // gets; a `#here` default is E2428.
-            sema_site_here_default_check(program.registration_graph.interner.names, tables, declared_default, ^check.diagnostics)
-            caller_default: if ast_expr_kind(tables, declared_default) == .Ident && sema_site_is_caller(program.registration_graph.interner.names, tables, tables, declared_default) { Val(sema_site_location_expr("", updated, program, ast_expr_ident(tables, declared_default).span, ^check)) } else { ExprNode?{None} }
+            sema_site_here_default_check(program.registration_graph.interner.names, tables, check.tables_own, declared_default, ^check.diagnostics)
             sema_body_check_swap_context(^check, ^default_context)
+            caller_default: if ast_over_expr_kind(tables, check.tables_own, declared_default) == .Ident && sema_site_is_caller(program.registration_graph.interner.names, tables, check.tables_own, declared_default) { Val(sema_site_location_expr("", updated, program, ast_over_expr_ident(tables, check.tables_own, declared_default).span, ^check)) } else { ExprNode?{None} }
             parameter_ty_id4: if Val(parameter_ty) == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
             checked_default: sema_check_expression(^type_delta, tables, caller_default ?? declared_default, parameter_ty_id4, program, updated, ^check)
             sema_body_check_swap_context(^check, ^default_context)

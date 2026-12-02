@@ -1,9 +1,14 @@
 // Checked package settings become ordinary wrapper
 // functions and the existing TFnValueKind.Policy carrier. No backend policy.
-use jet_foundation.[ASTTables, AccessConvention, Call, Diagnostic, ExprNode, Func, Item, MARKER_ALLOW, MARKER_CONTEXT_KEY, MARKER_HTML, MARKER_NO_PRELUDE, MARKER_POLICY, MARKER_STEP_LIMIT, MARKER_TARGET, NameTable, NamedSpan, Param, ParamZone, Program, RuleSite, Span, SymbolID, SymbolKind, TCapture, Type, UserPolicyDecl, ast_expr_call, ast_expr_ident, ast_expr_kind, ast_func, ast_visit_statement, name_column, name_column_get, name_column_set, name_column_table, name_find, name_intern, symbol_key_text, ast_over_expr_call, ast_over_expr_ident, ast_over_expr_kind, TypeID, Interner, InternerDelta, interner, type_is_none, types_syntax, ast_name_text, NAME_MARKER_POLICY, NAME_MARKER_TARGET,
+use jet_foundation.[ASTTables, AccessConvention, Call, Diagnostic, ExprNode, Func, Item, MARKER_ALLOW, MARKER_CONTEXT_KEY, MARKER_HTML, MARKER_NO_PRELUDE, MARKER_POLICY, MARKER_STEP_LIMIT, MARKER_TARGET, NameTable, NamedSpan, Param, ParamZone, Program, RuleSite, Span, SymbolID, SymbolKind, TCapture, Type, UserPolicyDecl, ast_copy_user_policy_decl, ast_expr_call, ast_expr_ident, ast_expr_kind, ast_func, ast_tables, ast_visit_statement, name_column, name_column_get, name_column_set, name_column_table, name_find, name_intern, symbol_key_text, ast_over_expr_call, ast_over_expr_ident, ast_over_expr_kind, TypeID, Interner, InternerDelta, interner, type_is_none, types_syntax, ast_name_text, NAME_MARKER_POLICY, NAME_MARKER_TARGET,
     ast_over_name_text,
     Name,
 ]
+
+SemaPackagePolicies: struct {
+    declarations: [UserPolicyDecl],
+    tables: ASTTables,
+}
 
 sema_policy_builtin: fn(name: String) -> Bool {
     name == "cache" || name == "retry" || name == "trace" || name == "registration" || name == "route"
@@ -75,13 +80,13 @@ sema_policy_note_use: fn(uses: ^SemaPolicyUses, target: String, name: Name, span
 
 // Registration runs this after inline-module lifting, before signature and
 // body passes, so generated wrappers receive exactly the ordinary checks.
-sema_policy_materialize: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, program: ^Program, declarations: [UserPolicyDecl], module_identity: String, source_file: String, origin: SemaSourceOrigin, segments: [SemaSourceSegment], diagnostics: ^[Diagnostic]) {
-    generated: sema_policy_wrappers(type_table, ^type_delta, ^ast_names, program.tables, program.items, declarations, module_identity, source_file, origin, segments, ^diagnostics)
+sema_policy_materialize: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, program: ^Program, declarations: [UserPolicyDecl], policy_tables: ASTTables, module_identity: String, source_file: String, origin: SemaSourceOrigin, segments: [SemaSourceSegment], diagnostics: ^[Diagnostic]) {
+    generated: sema_policy_wrappers(type_table, ^type_delta, ^ast_names, ^program.tables, program.items, declarations, policy_tables, module_identity, source_file, origin, segments, ^diagnostics)
     loop item in generated { program.items.push(item) }
 }
 
 // The policy wrappers `items` call for; each item is read in place.
-sema_policy_wrappers: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ASTTables, items: [Item], declarations: [UserPolicyDecl], module_identity: String, source_file: String, origin: SemaSourceOrigin, segments: [SemaSourceSegment], diagnostics: ^[Diagnostic]) -> [Item] {
+sema_policy_wrappers: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, items: [Item], declarations: [UserPolicyDecl], policy_tables: ASTTables, module_identity: String, source_file: String, origin: SemaSourceOrigin, segments: [SemaSourceSegment], diagnostics: ^[Diagnostic]) -> [Item] {
     ^uses: SemaPolicyUses{}
     loop item in items {
         if item == .Func(function) {
@@ -107,10 +112,11 @@ sema_policy_wrappers: fn(type_table: Interner, type_delta: ^[InternerDelta], ast
                         break
                     }
                 }
-                policy: declaration ?? {
+                raw_policy: declaration ?? {
                     diagnostics.push(sema_error("E0355", used.span, "unknown callable policy setting `{ast_name_text(ast_names, name)}`", "a callable policy name must be a compiler-owned setting or a public policy declared in this package", "declare `policy {ast_name_text(ast_names, name)}(...) {{ wrap(call) {{ … }} }}`"))
                     skip
                 }
+                policy: ast_copy_user_policy_decl(policy_tables, policy_tables, raw_policy, ^tables)
                 ^wrapper: ast_func(name_intern(^ast_names, sema_policy_wrapper_name(ast_name_text(ast_names, name), ast_name_text(ast_names, target.name))), policy.name_span, policy.span)
                 wrapper.params = policy.params
                 wrapper.params.push(Param{convention: AccessConvention.Read, root: false, name: name_intern(^ast_names, "call"), name_span: policy.name_span, public_label: None, zone: ParamZone.Either, ty: types_syntax(type_table, type_delta, signature.copy()), ty_span: policy.name_span, default: None, variadic: false, variadic_bound_list: None, declared_view_from_names: None, declared_footprint: None})
@@ -150,16 +156,17 @@ sema_policy_declarations_checked: fn(ast_names: NameTable, input: [UserPolicyDec
     declarations
 }
 
-sema_policy_package_declarations: fn(ast_names: NameTable, inputs: [SemaRegistrationModuleInput], package: String, diagnostics: ^[Diagnostic]) -> [UserPolicyDecl] {
+sema_policy_package_declarations: fn(ast_names: NameTable, inputs: [SemaRegistrationModuleInput], package: String, diagnostics: ^[Diagnostic]) -> SemaPackagePolicies {
     ^declarations: [UserPolicyDecl]{}
+    ^tables: ast_tables()
     loop input in inputs {
         if input.package_identity == package {
             loop declaration in input.program.user_policy_declarations {
-                declarations.push(declaration.copy())
+                declarations.push(ast_copy_user_policy_decl(input.program.tables, input.program.tables, declaration, ^tables))
             }
         }
     }
-    sema_policy_declarations_checked(ast_names, declarations, ^diagnostics)
+    SemaPackagePolicies{declarations: sema_policy_declarations_checked(ast_names, declarations, ^diagnostics), tables: tables}
 }
 
 // Settings use the same default/label/variadic binder as every ordinary call.
@@ -174,7 +181,7 @@ sema_policy_wrap: fn(type_delta: ^[InternerDelta], tables: ASTTables, callee: TE
     ^binding: sema_call_bind_args(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, tables, check.tables_own, sema_name_text(program, check.context, policy.name), params, ^arguments, policy.name_span, ^check.diagnostics) ?? return None
     if binding.default_refs.len() > 0 {
         // Snapshot: a lone program's defaults are its own declarations'.
-        defaults: if program.registration_graph.mode == .Snapshot { sema_call_local_default_values(tables, wrapper, binding, program, environment, ^check) ?? return None } else { sema_call_registration_defaults(program.registration_graph, binding) ?? return None }
+        defaults: if program.registration_graph.mode == .Snapshot { sema_call_local_default_values(tables, wrapper, binding, program, environment, ^check) ?? return None } else { sema_call_registration_defaults(program.registration_graph, binding, ^check.tables_own) ?? return None }
         binding = sema_call_materialize_defaults(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, params, binding, ^arguments, defaults, policy.name_span, ^check.diagnostics) ?? return None
     }
     {lowered, pins}: sema_call_check_bound_arguments_owned(^type_delta, tables, program, environment, ^check, sema_name_text(program, check.context, policy.name), params, None, true, binding, ^arguments, policy.name_span) ?? return None

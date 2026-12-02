@@ -45,6 +45,7 @@ use {
     ast_name_text,
         name_table_resolve,
         name_table_merge_resolved,
+        ast_copy_func,
         ast_merge_late_names,
     ]
     jet_parser.[
@@ -54,7 +55,7 @@ use {
     ]
 }
 
-sema_enum_numbers_expand: fn(ast_names: ^NameTable, tables: ASTTables, items: ^[Item], source: String, diagnostics: ^[Diagnostic]) {
+sema_enum_numbers_expand: fn(ast_names: ^NameTable, tables: ^ASTTables, items: ^[Item], source: String, diagnostics: ^[Diagnostic]) {
     ^reversed: [Item]{}
     loop items.len() > 0 {
         if items.pop() == .Val(item) { reversed.push(item) }
@@ -75,7 +76,7 @@ sema_enum_numbers_expand: fn(ast_names: ^NameTable, tables: ASTTables, items: ^[
                 // The backing is the `#Layout` marker's argument, so the marker is there.
                 if sema_enum_numbers_marker(ast_names, definition.type_markers, "Layout") == .Val(layout_index) {
                     if sema_enum_numbers_checked(ast_names, tables, definition, definition.type_markers[layout_index], backing, source, ^diagnostics) == .Val(numbers) {
-                        generated_methods = sema_enum_numbers_methods(^ast_names, definition, backing, numbers, ^diagnostics)
+                        generated_methods = sema_enum_numbers_methods(^ast_names, ^tables, definition, backing, numbers, ^diagnostics)
                     }
                 }
             }
@@ -273,7 +274,7 @@ sema_enum_numbers_literal: fn(tables: ASTTables, expression: ExprNode) -> Int? {
 // itself. `to_int` writes no failure contract, so it can't fail. `from_int`
 // tells a number the backing type can't hold apart from a number it holds
 // that no case has.
-sema_enum_numbers_methods: fn(ast_names: ^NameTable, definition: EnumDef, backing: String, numbers: [Int], diagnostics: ^[Diagnostic]) -> [Func]? {
+sema_enum_numbers_methods: fn(ast_names: ^NameTable, tables: ^ASTTables, definition: EnumDef, backing: String, numbers: [Int], diagnostics: ^[Diagnostic]) -> [Func]? {
     has_to_int: loop method in definition.methods {
         if ast_name_is(ast_names, method.name, "to_int") {
             break true
@@ -323,7 +324,7 @@ sema_enum_numbers_methods: fn(ast_names: ^NameTable, definition: EnumDef, backin
         return None
     }
     if parsed.program.items[0] == {
-        .Impl(block) -> Val(block.methods)
+        .Impl(block) -> Val([loop method in block.methods { ast_copy_func(parsed.program.tables, parsed.program.tables, method, ^tables) }])
         .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> None
     }
 }

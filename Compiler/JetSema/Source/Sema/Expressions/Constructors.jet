@@ -645,23 +645,29 @@ sema_expression_struct_field_inferred: fn(type_delta: ^[InternerDelta], tables: 
 // that module's names (sema_default_owner_scope); a problem it reports there is
 // anchored at this literal.
 sema_expression_struct_field_default: fn(type_delta: ^[InternerDelta], tables: ASTTables, field: Field, default_value: ExprNode, literal_span: Span, owner: Symbol, names: [String], args: [TypeID], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStructFieldValue? {
-    owner_scope: sema_default_owner_scope(program, environment, check, owner.module_identity, default_value)
-    ^scope: owner_scope.move() ?? {
-        return sema_expression_struct_field_value(^type_delta, tables, field, default_value, field.name_span, false, owner, names, args, program, environment, ^check)
+    ^copied_default: default_value
+    if program.registration_graph.mode != .Snapshot {
+        graph: program.registration_graph
+        if sema_registration_module_index(graph, owner.module_identity) == .Val(owner_row) {
+            copied_default = ast_copy_expr(graph.modules[owner_row].program.tables, graph.modules[owner_row].program.tables, default_value, ^check.tables_own)
+        }
     }
-    // The default checks on a record of its own, in the owner module's
-    // environment and holding the owner scope's state and table, lent this
-    // record's context and tail store for the check.
-    ^owner_check: sema_body_check_init(program.registration_graph.modules[scope.environment.module_row].program.tables)
-    sema_body_check_set_program_marks(^owner_check, program)
-    sema_body_check_swap_state(^owner_check, ^scope.state)
-    sema_body_check_swap_scopes(^owner_check, ^scope.scopes)
-    sema_body_check_swap_context(^owner_check, ^check.context)
-    sema_body_check_swap_tail_store(^owner_check, ^check.tail_store)
-    checked: sema_expression_struct_field_value(^type_delta, program.registration_graph.modules[scope.environment.module_row].program.tables, field, default_value, field.name_span, false, owner, names, args, program, scope.environment, ^owner_check)
-    sema_body_check_swap_tail_store(^owner_check, ^check.tail_store)
-    sema_body_check_swap_context(^owner_check, ^check.context)
-    loop diagnostic in owner_check.diagnostics {
+    owner_scope: sema_default_owner_scope(tables, program, environment, check, owner.module_identity, copied_default)
+    ^scope: owner_scope.move() ?? {
+        return sema_expression_struct_field_value(^type_delta, tables, field, copied_default, field.name_span, false, owner, names, args, program, environment, ^check)
+    }
+    // The default checks in the owner module's environment on this record,
+    // keeping its context, tail store, and overlay tables while swapping in
+    // the owner scope's state, table, and a scratch findings list.
+    ^owner_diagnostics: [Diagnostic]{}
+    sema_body_check_swap_state(^check, ^scope.state)
+    sema_body_check_swap_scopes(^check, ^scope.scopes)
+    sema_body_check_swap_diagnostics(^check, ^owner_diagnostics)
+    checked: sema_expression_struct_field_value(^type_delta, tables, field, copied_default, field.name_span, false, owner, names, args, program, scope.environment, ^check)
+    sema_body_check_swap_diagnostics(^check, ^owner_diagnostics)
+    sema_body_check_swap_scopes(^check, ^scope.scopes)
+    sema_body_check_swap_state(^check, ^scope.state)
+    loop diagnostic in owner_diagnostics {
         check.diagnostics.push(sema_default_use_site_diagnostic(diagnostic, literal_span))
     }
     checked

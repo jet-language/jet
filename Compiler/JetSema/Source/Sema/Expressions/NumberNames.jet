@@ -42,6 +42,7 @@ use jet_foundation.[
     ExprNode,
     ast_add_expr_binary,
     ast_add_expr_unary,
+    ast_copy_expr,
     ast_over_expr_binary,
     ast_over_expr_float,
     ast_over_expr_ident,
@@ -257,26 +258,31 @@ sema_expr_number_constant_reread: fn(type_delta: ^[InternerDelta], tables: ASTTa
 // no written type and is neither mutable, `#Persist` nor comptime. The row's
 // `typed`, not its declaration's type, tells a written type: the compile-time
 // run types every constant's declaration with its staged value's type.
-sema_expr_number_constant_literal: fn(tables: ASTTables, symbol: Symbol, program: SemaProgramTables, check: ^SemaBodyCheck) -> ExprNode? {
+sema_expr_number_constant_literal: fn(_tables: ASTTables, symbol: Symbol, program: SemaProgramTables, check: ^SemaBodyCheck) -> ExprNode? {
     graph: program.registration_graph
     module_index: sema_registration_module_index(graph, symbol.module_identity) ?? return None
+    const_tables: graph.modules[module_index].program.tables
     loop constant in graph.modules[module_index].constants {
         if constant.symbol.id != symbol.id { skip }
         if !sema_expr_number_constant_plain(constant) { return None }
-        // A constant's value names no local, so no body scope is consulted.
-        return sema_expr_number_literal_init(program.registration_graph.interner.names, tables, constant.declaration.value, sema_scope_init(module_none()), ^check.tables_own)
+        // A constant's value names no local, so no body scope is consulted;
+        // materialize it into the check's overlay so it is valid even when
+        // checking a standalone comptime expression with its own ASTTables.
+        if !sema_expr_number_literal_constant(const_tables, const_tables, constant.declaration.value) { return None }
+        return Val(ast_copy_expr(const_tables, const_tables, constant.declaration.value, ^check.tables_own))
     }
     None
 }
 
 // Whether the module constant `symbol` is bound to a number literal
 // (sema_expr_number_constant_literal), asked without building it.
-sema_expr_number_constant_folds: fn(tables: ASTTables, own: ASTTables, symbol: Symbol, program: SemaProgramTables) -> Bool {
+sema_expr_number_constant_folds: fn(_tables: ASTTables, _own: ASTTables, symbol: Symbol, program: SemaProgramTables) -> Bool {
     graph: program.registration_graph
     module_index: sema_registration_module_index(graph, symbol.module_identity) ?? return false
+    const_tables: graph.modules[module_index].program.tables
     loop constant in graph.modules[module_index].constants {
         if constant.symbol.id != symbol.id { skip }
-        return sema_expr_number_constant_plain(constant) && sema_expr_number_literal_constant(tables, own, constant.declaration.value)
+        return sema_expr_number_constant_plain(constant) && sema_expr_number_literal_constant(const_tables, const_tables, constant.declaration.value)
     }
     false
 }

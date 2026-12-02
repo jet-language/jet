@@ -1,7 +1,7 @@
 // Replay the loader's immutable source closure through the
 // ordinary parser; sema's resolver binds each member in its declaring module.
 use {
-    jet_foundation.[ast_merge_late_names, ast_name_text, name_table_merge_resolved, name_table_resolve, CompilerTraceSink, Diagnostic, ImportDecl, Item, ModuleID, NameTable, SourceFile, Marker, diagnostic_with_source_path, name_column, name_column_get, name_column_set, name_column_set_first, name_column_table, sema_casing_marker_qualifier]
+    jet_foundation.[ASTTables, ast_copy_item, ast_merge_late_names, ast_name_text, name_table_merge_resolved, name_table_resolve, CompilerTraceSink, Diagnostic, ImportDecl, Item, ModuleID, NameTable, SourceFile, Marker, diagnostic_with_source_path, name_column, name_column_get, name_column_set, name_column_set_first, name_column_table, sema_casing_marker_qualifier]
     jet_lexer.[lexed_sweep_names, lex, lex_generated]
     jet_parser.[NamedMarkerGroupTokens, named_marker_groups, expand_named_marker_groups_with_uses, parse_lexed_with_source, parser_line_starts]
     jet_sema.[SemaRegistrationImportEdge, SemaMarkerModuleResolution, SemaMarkerModuleBinding, sema_marker_module_target_in_scope, sema_marker_module_resolve_items, sema_marker_module_declarations, sema_marker_module_declaration_by_span, sema_marker_module_bind_program]
@@ -130,23 +130,26 @@ jet_driver_marker_group_imports: fn(existing: [ImportDecl], parsed: [ImportDecl]
     imports
 }
 
-jet_driver_marker_group_replay_item: fn(ast_names: NameTable, existing: Item, parsed: Item) -> Item {
-    if existing == .CodeModule(old) && parsed == .CodeModule(value) {
+jet_driver_marker_group_replay_item: fn(ast_names: NameTable, existing_tables: ASTTables, dst_tables: ^ASTTables, existing: Item, parsed: Item, from_existing: Bool) -> Item {
+    if !from_existing && existing == .CodeModule(old) && parsed == .CodeModule(value) {
         ^module_value: value
         module_value.instance_identity = old.instance_identity
         module_value.imports = jet_driver_marker_group_imports(old.imports, module_value.imports)
         if old.body == .Val(before) && module_value.body == .Val(after) {
-            module_value.body = Val(jet_driver_marker_group_items(ast_names, before, after))
+            module_value.body = Val(jet_driver_marker_group_items(ast_names, existing_tables, ^dst_tables, before, after))
         }
         return Item.CodeModule{value: module_value}
     }
-    if existing == .GenericModule(old) && parsed == .GenericModule(value) {
+    if !from_existing && existing == .GenericModule(old) && parsed == .GenericModule(value) {
         ^module_value: value
         module_value.imports = jet_driver_marker_group_imports(old.imports, module_value.imports)
-        module_value.body = jet_driver_marker_group_items(ast_names, old.body, module_value.body)
+        module_value.body = jet_driver_marker_group_items(ast_names, existing_tables, ^dst_tables, old.body, module_value.body)
         return Item.GenericModule{value: module_value}
     }
-    // copy: `parsed` is a view into the parsed item list (or the existing item list) of
+    if from_existing {
+        return ast_copy_item(existing_tables, existing_tables, existing, ^dst_tables)
+    }
+    // copy: `parsed` is a view into the parsed item list of
     // jet_driver_marker_group_items. The rebuilt item list owns its own items.
     parsed.copy()
 }
@@ -155,7 +158,7 @@ jet_driver_marker_group_replay_item: fn(ast_names: NameTable, existing: Item, pa
 // replay authored declarations, including visibility changed by file groups.
 // An item key's id in `keys` binds the row of the last parsed item with that
 // key in `rows`.
-jet_driver_marker_group_items: fn(ast_names: NameTable, existing: [Item], parsed: [Item]) -> [Item] {
+jet_driver_marker_group_items: fn(ast_names: NameTable, existing_tables: ASTTables, dst_tables: ^ASTTables, existing: [Item], parsed: [Item]) -> [Item] {
     ^keys: name_column_table(parsed.len())
     ^rows: name_column(parsed.len())
     loop (row, item) in parsed {
@@ -165,8 +168,11 @@ jet_driver_marker_group_items: fn(ast_names: NameTable, existing: [Item], parsed
     ^items: [Item]{}
     loop item in existing {
         key: jet_driver_marker_group_item_key(ast_names, item)
-        replacement: if name_column_get(keys, rows, key) == .Val(row) { parsed[row] } else { item }
-        items.push(jet_driver_marker_group_replay_item(ast_names, item, replacement))
+        if name_column_get(keys, rows, key) == .Val(row) {
+            items.push(jet_driver_marker_group_replay_item(ast_names, existing_tables, ^dst_tables, item, parsed[row], false))
+        } else {
+            items.push(jet_driver_marker_group_replay_item(ast_names, existing_tables, ^dst_tables, item, item, true))
+        }
     }
     items
 }
@@ -349,7 +355,7 @@ jet_driver_expand_imported_marker_groups: fn(compilation_names: ^NameTable, modu
             skip
         }
         ^program: parsed.program
-        program.items = jet_driver_marker_group_items(compilation_names, modules[module_index].program.items, program.items)
+        program.items = jet_driver_marker_group_items(compilation_names, modules[module_index].program.tables, ^program.tables, modules[module_index].program.items, program.items)
         // Every loader-synthesized import and its exact edge remains authoritative.
         program.imports = jet_driver_marker_group_imports(modules[module_index].program.imports, program.imports)
         loop used in used_names {

@@ -7,6 +7,7 @@ use {
     unicode: core.text
     jet_foundation.[
         ASTTables,
+        ast_copy_expr,
         AccessConvention,
         CModule,
         CODABLE_TAG,
@@ -114,6 +115,7 @@ use {
         ast_over_expr_str,
         ast_over_name_text,
         ast_program,
+        ast_tables,
         builtin_codec_trait_ref,
         checked_test_artifact_key,
         codable_form,
@@ -4311,7 +4313,7 @@ sema_registration_foreign_handle_close_key: fn(ast_names: NameTable, module_row:
 // `settings` are its package's declared settings (sema_build_facts_settings_at),
 // which module arguments may read. `codecs` are the codecs the graph gives the
 // types its declarations hold (sema_derive_foreign_codecs).
-sema_registration_prepare_module_row: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, input: ^^SemaRegistrationModuleInput, module_text_value: String, symbols: ^SymbolTable, templates: [SemaGenericModuleImport], policies: [UserPolicyDecl], settings: [SemaBuildSetting], codecs: SemaCodecNames, reported: ^[Diagnostic]) -> SemaRegistrationModule {
+sema_registration_prepare_module_row: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, input: ^^SemaRegistrationModuleInput, module_text_value: String, symbols: ^SymbolTable, templates: [SemaGenericModuleImport], policies: SemaPackagePolicies, settings: [SemaBuildSetting], codecs: SemaCodecNames, reported: ^[Diagnostic]) -> SemaRegistrationModule {
     ^diagnostics: [Diagnostic]{}
     ^owned: input.move()
     ^module_row: SemaRegistrationModule{
@@ -4405,7 +4407,7 @@ sema_registration_prepare_module_row: fn(type_table: Interner, type_delta: ^[Int
     module_row.inline_bindings = sema_inline_modules_lower(^ast_names, ^module_row.program, ^diagnostics)
     // Trait-bounded variadics become one closed function per called arity.
     sema_variadic_bounds_expand(type_table, ^type_delta, ^ast_names, ^module_row.program)
-    sema_policy_materialize(type_table, ^type_delta, ^ast_names, ^module_row.program, policies, module_text_value, module_row.source_file, module_row.source_origin, module_row.source_segments, ^diagnostics)
+    sema_policy_materialize(type_table, ^type_delta, ^ast_names, ^module_row.program, policies.declarations, policies.tables, module_text_value, module_row.source_file, module_row.source_origin, module_row.source_segments, ^diagnostics)
     // Every `#Allow` names its reason (L3103) and never `allow_reason`
     // (E0355), as check_program does for one file.
     sema_marker_rules_validate_allow(ast_names, module_row.program, ^diagnostics)
@@ -4424,7 +4426,7 @@ sema_registration_prepare_module_row: fn(type_table: Interner, type_delta: ^[Int
     module_row.program.items = sema_derive_expand_family_impls(type_table, ^type_delta, ^ast_names, ^module_row.program.tables, module_row.program.items.move(), module_row.program.imports, ^diagnostics)
     // Each `protocol` becomes its generated `.Client`/`.Server` handle types
     // and transition methods before any declaration is registered.
-    sema_protocols_expand(type_table, ^type_delta, ^ast_names, ^module_row.program.items, ^diagnostics)
+    sema_protocols_expand(type_table, ^type_delta, ^ast_names, ^module_row.program.tables, ^module_row.program.items, ^diagnostics)
     // External `Type.method: fn` headers become one-method impls
     // (FunctionHeaders.jet sema_function_header_normalize_external_methods).
     sema_function_header_normalize_external_methods(ast_names, ^module_row.program, sema_registration_package_is_namespace(module_row.package_identity), ^diagnostics)
@@ -4438,13 +4440,13 @@ sema_registration_prepare_module_row: fn(type_table: Interner, type_delta: ^[Int
     }
     // Each `#Patchable` struct gains its generated `T.Patch` and
     // apply/diff/merge methods (Patchable.jet).
-    sema_patchable_expand(type_table, ^type_delta, ^ast_names, ^module_row.program.items)
+    sema_patchable_expand(type_table, ^type_delta, ^ast_names, ^module_row.program.tables, ^module_row.program.items)
     // Each struct's `validate { … }` block becomes its
     // generated `T.validate(value)` before any declaration is registered.
     sema_validate_blocks(type_table, ^type_delta, ^ast_names, ^module_row.program.tables, ^module_row.program.items, ^diagnostics)
     // A `#Layout(U8)` enum gains its `to_int` and `from_int` methods
     // (EnumNumbers.jet).
-    sema_enum_numbers_expand(^ast_names, module_row.program.tables, ^module_row.program.items, module_row.source, ^diagnostics)
+    sema_enum_numbers_expand(^ast_names, ^module_row.program.tables, ^module_row.program.items, module_row.source, ^diagnostics)
     // `#As` sits on one stored field of a struct (E1129, E1131), read
     // before the computed fields become getters.
     sema_registration_as_fields(ast_names, module_row.program.items, ^diagnostics)
@@ -4837,7 +4839,7 @@ SemaRegistrationPrepareJob: struct {
     // into.
     symbols: SymbolKeys,
     templates: [SemaGenericModuleImport],
-    policies: [UserPolicyDecl],
+    policies: SemaPackagePolicies,
     settings: [SemaBuildSetting],
     codecs: SemaCodecNames,
 }
@@ -6945,13 +6947,13 @@ sema_registration_prepare_graph_with_hooks: fn(inputs: ^^[SemaRegistrationModule
     // Each package identity in `policy_packages`, its policies at its id once
     // `policy_ready` marks them read.
     ^policy_packages: name_table_sized(16)
-    ^package_policies: [[UserPolicyDecl]]{}
+    ^package_policies: [SemaPackagePolicies]{}
     ^policy_ready: [Bool]{}
     ^imported_templates: [[SemaGenericModuleImport]]{}
     loop index in 0..<prepared_inputs.len() {
         policy_id: name_index(name_intern(^policy_packages, prepared_inputs[index].package_identity))
         loop package_policies.len() <= policy_id {
-            package_policies.push([UserPolicyDecl]{})
+            package_policies.push(SemaPackagePolicies{declarations: [UserPolicyDecl]{}, tables: ast_tables()})
             policy_ready.push(false)
         }
         if !policy_ready[policy_id] {
@@ -7007,7 +7009,7 @@ sema_registration_prepare_graph_with_hooks: fn(inputs: ^^[SemaRegistrationModule
         templates: imported_templates.pop() ?? break
         module_codecs: codecs.pop() ?? break
         // Every input's package identity was interned above.
-        policies: if name_find(policy_packages, input.package_identity) == .Val(policy_name) { package_policies[name_index(policy_name)] } else { [UserPolicyDecl]{} }
+        policies: if name_find(policy_packages, input.package_identity) == .Val(policy_name) { package_policies[name_index(policy_name)] } else { SemaPackagePolicies{declarations: [UserPolicyDecl]{}, tables: ast_tables()} }
         input_text: module_text(table, input.module_identity)
         settings_row: if name_find(settings_names, input.package_identity) == .Val(found) { settings_rows[name_index(found)] } else { -1 }
         settings: sema_build_facts_settings_at(build_facts, settings_row)
@@ -7767,10 +7769,43 @@ sema_registration_core_unit_index: fn(graph: SemaRegistrationGraph, module_name:
     None
 }
 
-// The default `reference` names. Its owner is one keyed callable lookup;
-// trait method declarations, which are not callable rows, are searched only
-// when the owner is not one.
-sema_registration_resolve_default: fn(graph: SemaRegistrationGraph, reference: FunctionDefaultRef) -> SemaCallDefaultValue? {
+// Whether the default `reference` names is a `#run` default.
+sema_registration_default_is_run: fn(graph: SemaRegistrationGraph, reference: FunctionDefaultRef) -> Bool {
+    if sema_registration_callable_row(graph, reference.owner_key) == .Val(row) {
+        if row == {
+            .Function(module_index, index) -> {
+                if reference.source_file != "" {
+                    source: sema_source_file_at(graph.modules[module_index].source_segments, graph.modules[module_index].source_file, graph.modules[module_index].source_origin, reference.span)
+                    if source != reference.source_file { return false }
+                }
+                return sema_registration_parameter_default_is_run(graph.modules[module_index].functions[index].parameters, reference)
+            }
+            .NominalMethod(module_index, owner, index) -> return sema_registration_parameter_default_is_run(graph.modules[module_index].nominals[owner].methods[index].parameters, reference)
+            .ImplMethod(module_index, owner, index) -> return sema_registration_parameter_default_is_run(graph.modules[module_index].impls[owner].methods[index].parameters, reference)
+            .Foreign(_, _) -> {}
+        }
+    }
+    owner: symbol_find(graph.symbols, reference.owner_key) ?? return false
+    loop module_row_index in 0..<graph.modules.len() {
+        loop nominal_index in 0..<graph.modules[module_row_index].nominals.len() {
+            loop method_index in 0..<graph.modules[module_row_index].nominals[nominal_index].trait_methods.len() {
+                if graph.modules[module_row_index].nominals[nominal_index].trait_methods[method_index].symbol.id == owner {
+                    return sema_registration_parameter_default_is_run(graph.modules[module_row_index].nominals[nominal_index].trait_methods[method_index].parameters, reference)
+                }
+            }
+        }
+    }
+    false
+}
+
+sema_registration_parameter_default_is_run: fn(parameters: [SemaRegistrationParameter], reference: FunctionDefaultRef) -> Bool {
+    if reference.parameter_index < 0 || reference.parameter_index >= parameters.len() { return false }
+    if parameters[reference.parameter_index].default_ref != reference { return false }
+    if parameters[reference.parameter_index].default == None { return false }
+    parameters[reference.parameter_index].default_run
+}
+
+sema_registration_resolve_default_into: fn(graph: SemaRegistrationGraph, reference: FunctionDefaultRef, dst: ^ASTTables) -> SemaCallDefaultValue? {
     if sema_registration_callable_row(graph, reference.owner_key) == .Val(row) {
         if row == {
             .Function(module_index, index) -> {
@@ -7778,10 +7813,10 @@ sema_registration_resolve_default: fn(graph: SemaRegistrationGraph, reference: F
                     source: sema_source_file_at(graph.modules[module_index].source_segments, graph.modules[module_index].source_file, graph.modules[module_index].source_origin, reference.span)
                     if source != reference.source_file { return None }
                 }
-                return sema_registration_parameter_default(graph.modules[module_index].functions[index].parameters, reference)
+                return sema_registration_parameter_default_into(graph.modules[module_index].program.tables, graph.modules[module_index].functions[index].parameters, reference, ^dst)
             }
-            .NominalMethod(module_index, owner, index) -> return sema_registration_parameter_default(graph.modules[module_index].nominals[owner].methods[index].parameters, reference)
-            .ImplMethod(module_index, owner, index) -> return sema_registration_parameter_default(graph.modules[module_index].impls[owner].methods[index].parameters, reference)
+            .NominalMethod(module_index, owner, index) -> return sema_registration_parameter_default_into(graph.modules[module_index].program.tables, graph.modules[module_index].nominals[owner].methods[index].parameters, reference, ^dst)
+            .ImplMethod(module_index, owner, index) -> return sema_registration_parameter_default_into(graph.modules[module_index].program.tables, graph.modules[module_index].impls[owner].methods[index].parameters, reference, ^dst)
             .Foreign(_, _) -> {}
         }
     }
@@ -7790,7 +7825,7 @@ sema_registration_resolve_default: fn(graph: SemaRegistrationGraph, reference: F
         loop nominal_index in 0..<graph.modules[module_row_index].nominals.len() {
             loop method_index in 0..<graph.modules[module_row_index].nominals[nominal_index].trait_methods.len() {
                 if graph.modules[module_row_index].nominals[nominal_index].trait_methods[method_index].symbol.id == owner {
-                    return sema_registration_parameter_default(graph.modules[module_row_index].nominals[nominal_index].trait_methods[method_index].parameters, reference)
+                    return sema_registration_parameter_default_into(graph.modules[module_row_index].program.tables, graph.modules[module_row_index].nominals[nominal_index].trait_methods[method_index].parameters, reference, ^dst)
                 }
             }
         }
@@ -7798,12 +7833,11 @@ sema_registration_resolve_default: fn(graph: SemaRegistrationGraph, reference: F
     None
 }
 
-sema_registration_parameter_default: fn(parameters: [SemaRegistrationParameter], reference: FunctionDefaultRef) -> SemaCallDefaultValue? {
+sema_registration_parameter_default_into: fn(src: ASTTables, parameters: [SemaRegistrationParameter], reference: FunctionDefaultRef, dst: ^ASTTables) -> SemaCallDefaultValue? {
     if reference.parameter_index < 0 || reference.parameter_index >= parameters.len() { return None }
-    parameter: parameters[reference.parameter_index]
-    if parameter.default_ref != reference { return None }
-    expression: parameter.default ?? return None
-    Val(SemaCallDefaultValue{reference: reference, expression: expression, run: parameter.default_run})
+    if parameters[reference.parameter_index].default_ref != reference { return None }
+    expression: parameters[reference.parameter_index].default ?? return None
+    Val(SemaCallDefaultValue{reference: reference, expression: ast_copy_expr(src, src, expression, ^dst), run: parameters[reference.parameter_index].default_run})
 }
 
 sema_registration_apply_graph_module: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, scopes: ^SemaScopeTable, diagnostics: ^[Diagnostic]) -> Bool {

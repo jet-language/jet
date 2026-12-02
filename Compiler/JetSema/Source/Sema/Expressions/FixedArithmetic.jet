@@ -370,34 +370,34 @@ sema_expr_numeric_swizzle_lane_target: fn(type_table: Interner, type_delta: [Int
 
 // Compile-time integer expression for a numeric `.swizzle` index: literals,
 // unary negation, `+`/`-`/`*`, and immutable top-level constants.
-sema_expr_swizzle_const_int: fn(tables: ASTTables, expr: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, depth: Int) -> Int? {
+sema_expr_swizzle_const_int: fn(tables: ASTTables, own: ASTTables, expr: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, depth: Int) -> Int? {
     if depth <= 0 { return None }
-    if ast_over_expr_kind(tables, check.tables_own, expr) == {
+    if ast_over_expr_kind(tables, own, expr) == {
         .Int -> {
-            int_view: ast_over_expr_int(tables, check.tables_own, expr)
+            int_view: ast_over_expr_int(tables, own, expr)
             value: int_view.value
             Val(value)
         }
         .Paren -> {
-            paren_view: ast_over_expr_paren(tables, check.tables_own, expr)
+            paren_view: ast_over_expr_paren(tables, own, expr)
             inner: paren_view.value
-            sema_expr_swizzle_const_int(tables, inner, program, environment, check, depth - 1)
+            sema_expr_swizzle_const_int(tables, own, inner, program, environment, check, depth - 1)
         }
         .Unary -> {
-            unary_view: ast_over_expr_unary(tables, check.tables_own, expr)
+            unary_view: ast_over_expr_unary(tables, own, expr)
             op: unary_view.op
             operand: unary_view.operand
             if op != UnOp.Neg { return None }
-            number: sema_expr_swizzle_const_int(tables, operand, program, environment, check, depth - 1) ?? return None
+            number: sema_expr_swizzle_const_int(tables, own, operand, program, environment, check, depth - 1) ?? return None
             Val(-number)
         }
         .Binary -> {
-            binary_view: ast_over_expr_binary(tables, check.tables_own, expr)
+            binary_view: ast_over_expr_binary(tables, own, expr)
             op: binary_view.op
             left: binary_view.left
             right: binary_view.right
-            lhs: sema_expr_swizzle_const_int(tables, left, program, environment, check, depth - 1) ?? return None
-            rhs: sema_expr_swizzle_const_int(tables, right, program, environment, check, depth - 1) ?? return None
+            lhs: sema_expr_swizzle_const_int(tables, own, left, program, environment, check, depth - 1) ?? return None
+            rhs: sema_expr_swizzle_const_int(tables, own, right, program, environment, check, depth - 1) ?? return None
             if op == {
                 .Add -> Val(lhs + rhs)
                 .Sub -> Val(lhs - rhs)
@@ -406,30 +406,34 @@ sema_expr_swizzle_const_int: fn(tables: ASTTables, expr: ExprNode, program: Sema
             }
         }
         .ComptimeName -> {
-            comptime_name_view: ast_over_expr_comptime_name(tables, check.tables_own, expr)
+            comptime_name_view: ast_over_expr_comptime_name(tables, own, expr)
             value: comptime_name_view.value
             if value == .Val(inner) && inner == .Int(number) { Val(number) } else { None }
         }
         .Ident -> {
-            ident_view: ast_over_expr_ident(tables, check.tables_own, expr)
+            ident_view: ast_over_expr_ident(tables, own, expr)
             name: ident_view.name
             index: sema_scope_resolve_index(check.scopes, sema_name_text(program, check.context, name)) ?? return None
             symbol: check.scopes.bindings[index].symbol
             if symbol.kind != SymbolKind.Constant { return None }
+            graph: program.registration_graph
+            if graph.mode != .Snapshot {
+                if sema_registration_module_index(graph, symbol.module_identity) == .Val(module_index) {
+                    const_tables: graph.modules[module_index].program.tables
+                    loop row in graph.modules[module_index].constants {
+                        if row.symbol.id != symbol.id { skip }
+                        if row.declaration.mutable { return None }
+                        if row.declaration.ct == .Val(inner) && inner == .Int(number) { return Val(number) }
+                        return sema_expr_swizzle_const_int(const_tables, const_tables, row.declaration.value, program, environment, check, depth - 1)
+                    }
+                }
+            }
             if sema_scope_resolve_declaration(environment, program, symbol.id) == .Val(declaration) {
                 if declaration == .Const(definition) {
                     if definition.mutable { return None }
                     if definition.ct == .Val(inner) && inner == .Int(number) { return Val(number) }
-                    return sema_expr_swizzle_const_int(tables, definition.value, program, environment, check, depth - 1)
+                    return sema_expr_swizzle_const_int(tables, own, definition.value, program, environment, check, depth - 1)
                 }
-            }
-            graph: program.registration_graph
-            module_index: sema_registration_module_index(graph, symbol.module_identity) ?? return None
-            loop row in graph.modules[module_index].constants {
-                if row.symbol.id != symbol.id { skip }
-                if row.declaration.mutable { return None }
-                if row.declaration.ct == .Val(inner) && inner == .Int(number) { return Val(number) }
-                return sema_expr_swizzle_const_int(tables, row.declaration.value, program, environment, check, depth - 1)
             }
             None
         }
@@ -466,7 +470,7 @@ sema_expr_try_numeric_swizzle: fn(type_delta: ^[InternerDelta], tables: ASTTable
             valid = false
             skip
         }
-        ^folded: sema_expr_swizzle_const_int(tables, arg.expr, program, environment, check, 16)
+        ^folded: sema_expr_swizzle_const_int(tables, check.tables_own, arg.expr, program, environment, check, 16)
         if folded == None { folded = sema_call_memory_compiletime_int(tables, arg.expr, checked_arg, program, environment, check) }
         if folded == None { folded = tree_expr_fold_int(checked_arg) }
         idx: folded ?? {

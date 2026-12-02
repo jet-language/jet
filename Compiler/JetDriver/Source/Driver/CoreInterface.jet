@@ -76,6 +76,10 @@ use {
         name_table_compilation,
         name_table_sized,
         ASTTables,
+        ast_copy_applied_rule,
+        ast_copy_func,
+        ast_copy_item,
+        ast_copy_trait_method_sig,
         ast_expr_enum_lit,
         ast_expr_kind,
         ast_stmt_expr,
@@ -92,7 +96,7 @@ use {
 // "JTCI" in little-endian byte order.
 JET_DRIVER_CORE_INTERFACE_MAGIC: 0x4943544A
 
-JET_DRIVER_CORE_INTERFACE_VERSION: 6
+JET_DRIVER_CORE_INTERFACE_VERSION: 7
 
 JET_DRIVER_NAME_CHECK: #run { name_find(name_table_compilation(), "check") ?? name_empty() }
 
@@ -451,7 +455,10 @@ jet_driver_core_ready_write: fn(codec_out: ^BodyCodecOut, whole_names: ^^NameTab
         if end == 0 && ends.len() > 0 {
             return Err(JetDriverCoreInterfaceError{message: "an item of the Core unit {row.path} has no span, though its heads cut regions"})
         }
-        parts[jet_driver_core_region(ends, end - 1)].items.push(item)
+        region: jet_driver_core_region(ends, end - 1)
+        if has_body[region] {
+            parts[region].items.push(ast_copy_item(whole.program.tables, whole.program.tables, item, ^parts[region].tables))
+        }
     }
     loop span in whole.program.block_spans {
         parts[jet_driver_core_region(ends, span.start)].block_spans.push(span)
@@ -473,13 +480,23 @@ jet_driver_core_ready_write: fn(codec_out: ^BodyCodecOut, whole_names: ^^NameTab
     }
     loop rule in whole.program.applied_rules {
         if rule.target == .Val(target) {
-            parts[jet_driver_core_region(ends, target.start)].applied_rules.push(rule)
-        } else if ends.len() == 0 { parts[0].applied_rules.push(rule) }
+            region: jet_driver_core_region(ends, target.start)
+            if has_body[region] {
+                parts[region].applied_rules.push(ast_copy_applied_rule(whole.program.tables, whole.program.tables, rule, ^parts[region].tables))
+            }
+        } else if ends.len() == 0 && has_body[0] {
+            parts[0].applied_rules.push(ast_copy_applied_rule(whole.program.tables, whole.program.tables, rule, ^parts[0].tables))
+        }
     }
     loop fact in whole.program.rule_facts {
         if fact.target == .Val(target) {
-            parts[jet_driver_core_region(ends, target.start)].rule_facts.push(fact)
-        } else if ends.len() == 0 { parts[0].rule_facts.push(fact) }
+            region: jet_driver_core_region(ends, target.start)
+            if has_body[region] {
+                parts[region].rule_facts.push(ast_copy_applied_rule(whole.program.tables, whole.program.tables, fact, ^parts[region].tables))
+            }
+        } else if ends.len() == 0 && has_body[0] {
+            parts[0].rule_facts.push(ast_copy_applied_rule(whole.program.tables, whole.program.tables, fact, ^parts[0].tables))
+        }
     }
     ^write: JetDriverCoreReadyWrite{regions: [JetDriverCoreFragment]{}, held: [JetDriverCoreFragment]{}, bytes: [U8]{}, used_import_names: whole.program.used_import_names.move()}
     codec_out.names = whole_names.move()
@@ -496,7 +513,9 @@ jet_driver_core_ready_write: fn(codec_out: ^BodyCodecOut, whole_names: ^^NameTab
         ^part: ast_program()
         loop item in open.program.items {
             end: jet_driver_core_item_end(item) ?? skip
-            if end > declaration.span.start && end <= declaration.span.end { part.items.push(item) }
+            if end > declaration.span.start && end <= declaration.span.end {
+                part.items.push(ast_copy_item(open.program.tables, open.program.tables, item, ^part.tables))
+            }
         }
         if part.items.len() != 1 {
             return Err(JetDriverCoreInterfaceError{message: "the held declaration `{declaration.name}` of the Core unit {row.path} parses as {part.items.len()} items"})
@@ -1575,7 +1594,7 @@ jet_driver_core_restore_bodies: fn(ast_names: NameTable, request: JetDriverCompi
         items: fresh.items.move()
         fresh.items = [Item]{}
         loop item in items.move() { jet_driver_core_restore_index(fresh.tables, item, ^funcs, ^sigs) }
-        done.bodies += jet_driver_core_restore_items(^modules[row.loaded].program, funcs, sigs)
+        done.bodies += jet_driver_core_restore_items(^modules[row.loaded].program, fresh.tables, funcs, sigs)
         done.problem = jet_driver_core_restore_check(ast_names, modules[row.loaded], plan.wanted_ends)
         if done.problem != None { return done }
         if {
@@ -1613,7 +1632,7 @@ jet_driver_core_restore_missing: fn(ast_names: NameTable, done: JetDriverCoreRes
 // parse, to `fresh`, but for the rows inside a body of `stripped` (the
 // interiors of the bodies the module doesn't keep, in text order).
 jet_driver_core_restore_join: fn(fresh: ^Program, part: ^^Program, stripped: [Span]) {
-    loop item in part.items.move() { fresh.items.push(item) }
+    loop item in part.items.move() { fresh.items.push(ast_copy_item(part.tables, part.tables, item, ^fresh.tables)) }
     loop span in part.block_spans {
         if !jet_driver_core_stripped(stripped, span.start) { fresh.block_spans.push(span) }
     }
@@ -1638,11 +1657,11 @@ jet_driver_core_restore_join: fn(fresh: ^Program, part: ^^Program, stripped: [Sp
     }
     loop rule in part.applied_rules {
         if rule.target == .Val(target) && jet_driver_core_stripped(stripped, target.start) { skip }
-        fresh.applied_rules.push(rule)
+        fresh.applied_rules.push(ast_copy_applied_rule(part.tables, part.tables, rule, ^fresh.tables))
     }
     loop fact in part.rule_facts {
         if fact.target == .Val(target) && jet_driver_core_stripped(stripped, target.start) { skip }
-        fresh.rule_facts.push(fact)
+        fresh.rule_facts.push(ast_copy_applied_rule(part.tables, part.tables, fact, ^fresh.tables))
     }
 }
 
@@ -1752,14 +1771,14 @@ jet_driver_core_restore_whole: fn(program: ^Program, fresh: ^^Program, row: JetD
     kept_sites.reverse()
     compiler_transfer_rows<DebugTraceSite>(^sites, ^kept_sites)
     program.debug_sites = sites.move()
+    program.applied_rules = [loop rule in fresh.applied_rules.move() { ast_copy_applied_rule(fresh.tables, fresh.tables, rule, ^program.tables) }]
+    program.rule_facts = [loop fact in fresh.rule_facts.move() { ast_copy_applied_rule(fresh.tables, fresh.tables, fact, ^program.tables) }]
     ^closes: fresh.tables.call_closes.move()
     loop index in row.call_closes..<program.tables.call_closes.len() {
         closes.push(program.tables.call_closes[index])
     }
     program.tables.call_closes = closes.move()
     program.fenced_statements = fresh.fenced_statements.move()
-    program.applied_rules = fresh.applied_rules.move()
-    program.rule_facts = fresh.rule_facts.move()
     program.policy_declarations = fresh.policy_declarations.move()
 }
 
@@ -1827,13 +1846,13 @@ jet_driver_core_restore_regions: fn(program: ^Program, fresh: ^^Program, row: Je
     }
     program.policy_declarations = policies.move()
 
-    program.applied_rules = jet_driver_core_restore_rules(program.applied_rules, fresh.applied_rules.move(), ends, restored)
-    program.rule_facts = jet_driver_core_restore_rules(program.rule_facts, fresh.rule_facts.move(), ends, restored)
+    program.applied_rules = jet_driver_core_restore_rules(fresh.tables, ^program.tables, program.applied_rules, fresh.applied_rules.move(), ends, restored)
+    program.rule_facts = jet_driver_core_restore_rules(fresh.tables, ^program.tables, program.rule_facts, fresh.rule_facts.move(), ends, restored)
 }
 
 // jet_driver_core_side_order over rule applications, each by its
 // target's region; the restoring parse's rules with no target leave.
-jet_driver_core_restore_rules: fn(own: [AppliedRuleApplication], fresh: ^^[AppliedRuleApplication], ends: [Int], restored: [Bool]) -> [AppliedRuleApplication] {
+jet_driver_core_restore_rules: fn(fresh_tables: ASTTables, dst_tables: ^ASTTables, own: [AppliedRuleApplication], fresh: ^^[AppliedRuleApplication], ends: [Int], restored: [Bool]) -> [AppliedRuleApplication] {
     own_regions: [loop rule in own { if rule.target == .Val(target) { jet_driver_core_region(ends, target.start) } else { -1 } }]
     ^fresh_rows: [AppliedRuleApplication]{}
     ^fresh_regions: [Int]{}
@@ -1843,7 +1862,7 @@ jet_driver_core_restore_rules: fn(own: [AppliedRuleApplication], fresh: ^^[Appli
             fresh_rows.push(rule)
         }
     }
-    rules: [loop pick in jet_driver_core_side_order(own_regions, restored, fresh_regions) { if pick >= 0 { own[pick] } else { fresh_rows[-pick - 1] } }]
+    rules: [loop pick in jet_driver_core_side_order(own_regions, restored, fresh_regions) { if pick >= 0 { own[pick] } else { ast_copy_applied_rule(fresh_tables, fresh_tables, fresh_rows[-pick - 1], ^dst_tables) } }]
     rules
 }
 
@@ -1932,29 +1951,29 @@ jet_driver_core_restore_index_methods: fn(tables: ASTTables, methods: [Func], bl
 // Puts the parse in `funcs` or `sigs` (jet_driver_core_restore_index) of
 // each function and trait method of `program` with a blank body
 // (jet_driver_core_body_blank) in its place. Returns how many it put.
-jet_driver_core_restore_items: fn(program: ^Program, funcs: [Int:Func], sigs: [Int:TraitMethodSig]) -> Int {
+jet_driver_core_restore_items: fn(program: ^Program, fresh_tables: ASTTables, funcs: [Int:Func], sigs: [Int:TraitMethodSig]) -> Int {
     ^restored: 0
     loop position in 0..<program.items.len() {
         if program.items[position] == .Func(value) {
             if !jet_driver_core_body_blank(program.tables, value) { skip }
             found: funcs.get(value.span.start) ?? skip
-            program.items[position] = Item.Func{value: found}
+            program.items[position] = Item.Func{value: ast_copy_func(fresh_tables, fresh_tables, found, ^program.tables)}
             restored += 1
         } else if program.items[position] == .Struct(value) {
             if !jet_driver_core_restorable(program.tables, value.methods, value.trait_impls, funcs) { skip }
             ^updated: value
-            restored += jet_driver_core_restore_methods(program.tables, ^updated.methods, ^updated.trait_impls, funcs)
+            restored += jet_driver_core_restore_methods(^program.tables, fresh_tables, ^updated.methods, ^updated.trait_impls, funcs)
             program.items[position] = Item.Struct{value: updated}
         } else if program.items[position] == .Enum(value) {
             if !jet_driver_core_restorable(program.tables, value.methods, value.trait_impls, funcs) { skip }
             ^updated: value
-            restored += jet_driver_core_restore_methods(program.tables, ^updated.methods, ^updated.trait_impls, funcs)
+            restored += jet_driver_core_restore_methods(^program.tables, fresh_tables, ^updated.methods, ^updated.trait_impls, funcs)
             program.items[position] = Item.Enum{value: updated}
         } else if program.items[position] == .Impl(value) {
             if !jet_driver_core_restorable(program.tables, value.methods, [TraitImplBlock]{}, funcs) { skip }
             ^updated: value
             ^blocks: [TraitImplBlock]{}
-            restored += jet_driver_core_restore_methods(program.tables, ^updated.methods, ^blocks, funcs)
+            restored += jet_driver_core_restore_methods(^program.tables, fresh_tables, ^updated.methods, ^blocks, funcs)
             program.items[position] = Item.Impl{value: updated}
         } else if program.items[position] == .Trait(value) {
             ^restorable: false
@@ -1968,7 +1987,7 @@ jet_driver_core_restore_items: fn(program: ^Program, funcs: [Int:Func], sigs: [I
             loop index in 0..<updated.methods.len() {
                 if updated.methods[index].default_body == .Val(body) && body.len() > 0 { skip }
                 found: sigs.get(updated.methods[index].span.start) ?? skip
-                updated.methods[index] = found
+                updated.methods[index] = ast_copy_trait_method_sig(fresh_tables, fresh_tables, found, ^program.tables)
                 restored += 1
             }
             program.items[position] = Item.Trait{value: updated}
@@ -1996,19 +2015,19 @@ jet_driver_core_restorable: fn(tables: ASTTables, methods: [Func], blocks: [Trai
 // Puts the parse in `funcs` of each method of `methods` and `blocks` with a
 // blank body (jet_driver_core_body_blank) in its place. Returns how many it
 // put.
-jet_driver_core_restore_methods: fn(tables: ASTTables, methods: ^[Func], blocks: ^[TraitImplBlock], funcs: [Int:Func]) -> Int {
+jet_driver_core_restore_methods: fn(tables: ^ASTTables, fresh_tables: ASTTables, methods: ^[Func], blocks: ^[TraitImplBlock], funcs: [Int:Func]) -> Int {
     ^restored: 0
     loop index in 0..<methods.len() {
         if !jet_driver_core_body_blank(tables, methods[index]) { skip }
         found: funcs.get(methods[index].span.start) ?? skip
-        methods[index] = found
+        methods[index] = ast_copy_func(fresh_tables, fresh_tables, found, ^tables)
         restored += 1
     }
     loop block in 0..<blocks.len() {
         loop index in 0..<blocks[block].methods.len() {
             if !jet_driver_core_body_blank(tables, blocks[block].methods[index]) { skip }
             found: funcs.get(blocks[block].methods[index].span.start) ?? skip
-            blocks[block].methods[index] = found
+            blocks[block].methods[index] = ast_copy_func(fresh_tables, fresh_tables, found, ^tables)
             restored += 1
         }
     }

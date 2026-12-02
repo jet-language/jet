@@ -60,6 +60,7 @@ use {
         types_intern_syntax,
         types_syntax,
         types_view,
+        ast_copy_item,
         ast_merge_late_names,
         ast_view_owned,
 ]
@@ -222,16 +223,17 @@ sema_cli_entry_expand_into: fn(type_table: Interner, type_delta: ^[InternerDelta
     }
     loop declaration in parsed.program.imports { program.imports.push(declaration) }
     loop item in parsed.program.items {
+        copied: ast_copy_item(parsed.program.tables, parsed.program.tables, item, ^program.tables)
         // `impl T.__jet_cli_args.CLIDecode` and `T.merge` are the compiler's:
         // their spans index this fragment, not the user's file, so they are no
         // journey site (JetIR ir_generated_fragment_function).
-        if item == .Func(function) && function.external_type != None {
+        if copied == .Func(function) && function.external_type != None {
             ^projection: function.copy()
             projection.compiler_generated = true
             program.items.push(Item.Func{value: projection})
             skip
         }
-        if item == .Impl(implementation) {
+        if copied == .Impl(implementation) {
             ^generated_impl: implementation
             ^generated_methods: [Func]{}
             loop method in generated_impl.methods {
@@ -243,7 +245,7 @@ sema_cli_entry_expand_into: fn(type_table: Interner, type_delta: ^[InternerDelta
             program.items.push(Item.Impl{value: generated_impl})
             skip
         }
-        program.items.push(item)
+        program.items.push(copied)
     }
     loop name in parsed.program.used_import_names { program.used_import_names.push(name) }
     // A wrapper added after loading uses these aliases.
@@ -291,7 +293,7 @@ sema_cli_entry_expand_imported: fn(type_table: Interner, type_delta: ^[InternerD
         lexed_sweep_names(^lexed, resolved.remap)
         parsed: ast_merge_late_names(^names, parse_lexed_with_source(lexed.move(), entry_source, parser_line_starts(entry_source)))
         if parsed.diagnostics.len() > 0 { skip }
-        loop item in parsed.program.items { program.items.push(item) }
+        loop item in parsed.program.items { program.items.push(ast_copy_item(parsed.program.tables, parsed.program.tables, item, ^program.tables)) }
     }
 }
 
