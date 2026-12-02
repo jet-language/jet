@@ -30,7 +30,7 @@ use core: core
 // JPEG encodes here too: baseline, at libjpeg quality 90 with the standard
 // tables (core.web's image variants pick their own quality), 4:4:4 YCbCr (or
 // one gray component when every pixel is gray), through libjpeg's integer
-// forward DCT and color conversion. Alpha is dropped.
+// forward DCT and color conversion. Non-opaque RGBA is `ImageError.Unsupported`.
 //
 // `resize` scales by nearest pixel or by area average, alpha-weighted.
 
@@ -39,6 +39,7 @@ ImageError: enum {
     Malformed,
     Unsupported,
     TooLarge,
+    Limit,
 
     impl Describe {
         public: fn(self) -> String {
@@ -46,6 +47,7 @@ ImageError: enum {
                 .Malformed -> "Invalid image data."
                 .Unsupported -> "Unsupported image format."
                 .TooLarge -> "Image exceeds size limits."
+                .Limit -> "Image decompressed output exceeds limit."
             }
         }
 
@@ -54,6 +56,7 @@ ImageError: enum {
                 .Malformed -> "image decode failed: malformed image bytes"
                 .Unsupported -> "image decode failed: unsupported format or color type"
                 .TooLarge -> "image decode failed: dimensions or bytes exceed limit"
+                .Limit -> "image decode failed: decompressed stream exceeds limit"
             }
         }
     }
@@ -276,6 +279,30 @@ priv png_channels: fn(color_type: Int, depth: Int) -> Int {
     }
 }
 
+// Exact inflated byte length of a PNG's filtered scanlines (non-interlaced or
+// Adam7), or None if the length exceeds the 64 MiB inflate cap.
+priv png_scanline_bytes: fn(header: PNGHeader) -> Int? {
+    width: header.width
+    height: header.height
+    bits: header.channels * header.depth
+    passes: if header.interlace == 1 { 7 } else { 1 }
+    ^total: 0
+    loop index in 0..<passes {
+        origin_x: if header.interlace == 1 { C_ADAM7_X[index] } else { 0 }
+        origin_y: if header.interlace == 1 { C_ADAM7_Y[index] } else { 0 }
+        step_x: if header.interlace == 1 { C_ADAM7_DX[index] } else { 1 }
+        step_y: if header.interlace == 1 { C_ADAM7_DY[index] } else { 1 }
+        pass_width: if width > origin_x { (width - origin_x + step_x - 1) /% step_x } else { 0 }
+        pass_height: if height > origin_y { (height - origin_y + step_y - 1) /% step_y } else { 0 }
+        if pass_width == 0 || pass_height == 0 { skip }
+        row_bytes: (pass_width * bits + 7) /% 8
+        stride: 1 + row_bytes
+        if pass_height > (67108864 - total) /% stride { return None }
+        total += pass_height * stride
+    }
+    Val(total)
+}
+
 // The pixels of a PNG whose IHDR `header` has passed png_header: the chunks
 // after it, the inflated scanlines unfiltered pass by pass, each sample
 // expanded to RGBA.
@@ -312,7 +339,13 @@ priv png_decode: fn(data: [U8], header: PNGHeader) -> Image ImageError! {
     if header.color_type == 3 && (palette.len() == 0 || palette.len() % 3 != 0) {
         return Err(.Malformed)
     }
-    raw: core.archive.decompress(compressed) !! return Err(.Malformed)
+    expected: png_scanline_bytes(header) ?? return Err(.Limit)
+    raw: if core.archive.decompress_bounded(compressed, expected) == {
+        .Ok(bytes) -> bytes
+        .Err(.Limit) -> return Err(.Limit)
+        .Err(.Unsupported) -> return Err(.Unsupported)
+        .Err(.Malformed) | .Err(.Checksum) | .Err(.NotFound) -> return Err(.Malformed)
+    }
     width: header.width
     height: header.height
     ^pixels: [U8]{}
@@ -1594,15 +1627,16 @@ priv push_marker: fn(out: ^[U8], marker: Int, body: [U8]) {
 priv at_most: fn(value: Int, last: Int) -> Int { if value > last { last } else { value } }
 
 // A baseline JPEG of `image` at `quality`, which `encode_quality` has
-// checked.
+// checked. JPEG has no alpha channel, so any non-opaque pixel is refused
+// before allocating conversion or output buffers.
 priv jpeg_encode: fn(image: Image, quality: Int, limits: Limits) -> [U8] ImageError! {
     if image.width > 65535 || image.height > 65535 { return Err(.Unsupported) }
     ^gray: true
     ^at: 0
     loop at < image.pixels.len() {
-        if image.pixels[at] != image.pixels[at + 1] || image.pixels[at] != image.pixels[at + 2] {
+        if image.pixels[at + 3] != U8{255} { return Err(.Unsupported) }
+        if gray && (image.pixels[at] != image.pixels[at + 1] || image.pixels[at] != image.pixels[at + 2]) {
             gray = false
-            break
         }
         at += 4
     }
@@ -1854,6 +1888,40 @@ priv decode_error: fn(data: [U8], limits: Limits) -> ImageError {
     assert(decode_error(big, Limits{max_input_bytes: 8, max_pixels: 1000, max_output_bytes: 4000}) == .TooLarge)
     assert(decode_error(big, Limits{max_input_bytes: 4096, max_pixels: 1000, max_output_bytes: 100}) == .TooLarge)
     assert(decode_error(big, Limits{max_input_bytes: 4096, max_pixels: 0, max_output_bytes: 4000}) == .TooLarge)
+    // Valid RGBA8 (8x8 = 256 decoded bytes, 264 filtered scanline bytes) and
+    // 1x1 RGBA8 (4 decoded bytes, 5 scanline bytes) decode at exact max_output_bytes.
+    ^rows_8x8: [U8]{}
+    loop _ in 0..<8 {
+        rows_8x8.push(U8{0})
+        loop _ in 0..<8 {
+            rows_8x8.push(U8{10})
+            rows_8x8.push(U8{20})
+            rows_8x8.push(U8{30})
+            rows_8x8.push(U8{255})
+        }
+    }
+    png_8x8: png_bytes(8, 8, 8, 6, 0, [U8]{}, [U8]{}, rows_8x8)
+    img_8x8: decode(png_8x8, Limits{max_input_bytes: 4096, max_pixels: 64, max_output_bytes: 256}) !! panic("8x8 RGBA8 at exact budget")
+    assert(img_8x8.width == 8 && img_8x8.height == 8)
+    png_1x1: png_bytes(1, 1, 8, 6, 0, [U8]{}, [U8]{}, [U8]{0, 7, 8, 9, 255})
+    img_1x1: decode(png_1x1, Limits{max_input_bytes: 4096, max_pixels: 1, max_output_bytes: 4}) !! panic("1x1 RGBA8 at exact budget")
+    assert(img_1x1.width == 1 && img_1x1.height == 1)
+    // Valid 6x6 16-bit RGBA (144 decoded RGBA8 bytes <= 256, 294 filtered scanline bytes).
+    ^rows_6x6_16: [U8]{}
+    loop _ in 0..<6 {
+        rows_6x6_16.push(U8{0})
+        loop _ in 0..<6 {
+            loop _ in 0..<8 { rows_6x6_16.push(U8{128}) }
+        }
+    }
+    png_6x6_16: png_bytes(6, 6, 16, 6, 0, [U8]{}, [U8]{}, rows_6x6_16)
+    img_6x6_16: decode(png_6x6_16, Limits{max_input_bytes: 4096, max_pixels: 64, max_output_bytes: 256}) !! panic("6x6 RGBA16 at tight budget")
+    assert(img_6x6_16.width == 6 && img_6x6_16.height == 6)
+    // PNG whose IDAT inflates past its exact scanline length fails with Limit.
+    ^bomb_scan: [U8]{}
+    loop _ in 0..<64 { bomb_scan.push(U8{0}) }
+    png_over: png_bytes(1, 1, 8, 6, 0, [U8]{}, [U8]{}, bomb_scan)
+    assert(decode_error(png_over, Limits{max_input_bytes: 4096, max_pixels: 64, max_output_bytes: 4096}) == .Limit)
 }
 
 priv C_TEST_JPEG_LIMITS: Limits{max_input_bytes: 8192, max_pixels: 256, max_output_bytes: 1024}
@@ -3916,15 +3984,14 @@ priv encode_error: fn(image: Image, format: ImageFormat, limits: Limits) -> Imag
     assert(encode_error(test_image(5, 3, 255), .GIF, C_TEST_LIMITS) == .Unsupported)
 }
 
-// A smooth `width` x `height` image with half-transparent alpha, gray when
-// `gray` is 1.
-priv smooth_image: fn(width: Int, height: Int, gray: Int) -> Image {
+// A smooth `width` x `height` image with alpha `alpha`, gray when `gray` is 1.
+priv smooth_image: fn(width: Int, height: Int, gray: Int, alpha: Int{255}) -> Image {
     ^pixels: [U8]{}
     loop y in 0..<height {
         loop x in 0..<width {
             red: (x * 9 + y * 3) % 256
             loop value in
-                ([Int]{red, if gray == 1 { red } else { (y * 11) % 256 }, if gray == 1 { red } else { ((x + y) * 5) % 256 }, 128}) {
+                ([Int]{red, if gray == 1 { red } else { (y * 11) % 256 }, if gray == 1 { red } else { ((x + y) * 5) % 256 }, alpha}) {
                 pixels.push(U8{value})
             }
         }
@@ -3959,6 +4026,8 @@ priv squared_error: fn(left: Image, right: Image) -> Int {
         // JPEG has no alpha: the decoded pixels are opaque.
         assert_eq(back.pixels[3], U8{255})
     }
+    assert(encode_error(smooth_image(21, 13, 0, alpha: 128), .JPEG, limits) == .Unsupported)
+    assert(encode_error(smooth_image(21, 13, 0, alpha: 0), .JPEG, Limits{max_input_bytes: 8192, max_pixels: 1024, max_output_bytes: 1}) == .Unsupported)
     assert(encode_error(smooth_image(21, 13, 0), .JPEG, Limits{max_input_bytes: 8192, max_pixels: 1024, max_output_bytes: 300}) == .TooLarge)
 }
 

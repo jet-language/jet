@@ -1,0 +1,140 @@
+// Bounded zlib decompression checks the caller's output ceiling before every
+// output byte across stored, fixed Huffman, and dynamic Huffman blocks, and
+// core.image.decode enforces its PNG scanline ceiling as ImageError.Limit.
+use {
+    archive: core.archive
+    image: core.image
+}
+
+show_bound: fn(label: String, data: [U8], limit: Int) {
+    if archive.decompress_bounded(data, limit) == {
+        .Ok(bytes) -> print("{label}: ok {bytes.len()}")
+        .Err(.Limit) -> print("{label}: Limit")
+        .Err(.Malformed) -> print("{label}: Malformed")
+        .Err(.Checksum) -> print("{label}: Checksum")
+        .Err(.Unsupported) -> print("{label}: Unsupported")
+        .Err(.NotFound) -> print("{label}: NotFound")
+    }
+}
+
+push_be32: fn(out: ^[U8], value: Int) {
+    out.push(U8{(value >> 24) & 255})
+    out.push(U8{(value >> 16) & 255})
+    out.push(U8{(value >> 8) & 255})
+    out.push(U8{value & 255})
+}
+
+push_png_chunk: fn(out: ^[U8], kind: [U8], body: [U8]) {
+    push_be32(^out, body.len())
+    ^framed: [U8]{}
+    loop b in kind {
+        out.push(b)
+        framed.push(b)
+    }
+    loop b in body {
+        out.push(b)
+        framed.push(b)
+    }
+    push_be32(^out, archive.crc32(framed))
+}
+
+build_png: fn(width: Int, height: Int, depth: Int, color_type: Int, idat: [U8]) -> [U8] {
+    ^out: [U8]{137, 80, 78, 71, 13, 10, 26, 10}
+    ^ihdr: [U8]{}
+    push_be32(^ihdr, width)
+    push_be32(^ihdr, height)
+    ihdr.push(U8{depth})
+    ihdr.push(U8{color_type})
+    ihdr.push(U8{0})
+    ihdr.push(U8{0})
+    ihdr.push(U8{0})
+    push_png_chunk(^out, "IHDR".bytes(), ihdr)
+    push_png_chunk(^out, "IDAT".bytes(), idat)
+    push_png_chunk(^out, "IEND".bytes(), [U8]{})
+    out
+}
+
+show_image: fn(label: String, data: [U8], limits: image.Limits) {
+    if image.decode(data, limits) == {
+        .Ok(img) -> print("{label}: ok {img.width}x{img.height}")
+        .Err(.Limit) -> print("{label}: Limit")
+        .Err(.TooLarge) -> print("{label}: TooLarge")
+        .Err(.Malformed) -> print("{label}: Malformed")
+        .Err(.Unsupported) -> print("{label}: Unsupported")
+    }
+}
+
+run: fn() {
+    // 1. Empty stream succeeds under any positive limit; invalid limits fail with Limit.
+    empty: archive.compress([U8]{}) !! panic("compress empty")
+    show_bound("empty_ok", empty, 1)
+    show_bound("limit_zero", empty, 0)
+    show_bound("limit_neg", empty, -5)
+    show_bound("limit_over_cap", empty, 67108865)
+
+    // 2. Stored block (btype = 0): 13 bytes.
+    stored: archive.compress("hello bounded".bytes()) !! panic("compress stored")
+    show_bound("stored_exact", stored, 13)
+    show_bound("stored_over", stored, 12)
+
+    // 3. Fixed Huffman block (btype = 1): 80 bytes ("AB" * 40).
+    fixed: [U8]{120, 1, 115, 116, 114, 164, 42, 4, 0, 61, 101, 20, 121}
+    show_bound("fixed_exact", fixed, 80)
+    show_bound("fixed_over", fixed, 79)
+    show_bound("fixed_tiny", fixed, 1)
+
+    // 4. Dynamic Huffman block (btype = 2): 131,072 zero bytes compressed to 149 bytes.
+    ^dynamic: [U8]{120, 218, 237, 193, 49, 1, 0, 0, 0, 194, 160, 245, 79, 237, 97, 13, 160}
+    loop _ in 0..<127 { dynamic.push(U8{0}) }
+    loop tail in ([U8]{110, 0, 30, 0, 1}) { dynamic.push(tail) }
+    show_bound("dynamic_exact", dynamic, 131072)
+    show_bound("dynamic_over", dynamic, 131071)
+    show_bound("dynamic_tiny", dynamic, 16)
+
+    // 5. Distinct errors: malformed stream, bad Adler-32, preset dictionary.
+    show_bound("malformed", [U8]{120, 156, 255}, 64)
+    ^bad_adler: stored.copy()
+    bad_adler[bad_adler.len() - 1] = bad_adler[bad_adler.len() - 1] ~ U8{1}
+    show_bound("bad_checksum", bad_adler, 64)
+    // Zlib header with FDICT bit set (0x78, 0xBB -> (0x78<<8)+0xBB % 31 == 0).
+    show_bound("preset_dict", [U8]{120, 187, 0, 0, 0, 0, 1, 0, 0, 255, 255, 0, 0, 0, 1}, 64)
+
+    // 6. core.image.decode reports ImageError.Limit on a PNG bomb whose IDAT
+    //    inflates past the exact PNG scanline length (1x1 RGB = 4 scanline bytes).
+    limits: image.Limits{max_input_bytes: 1048576, max_pixels: 65536, max_output_bytes: 1048576}
+    png_bomb: build_png(1, 1, 8, 2, dynamic)
+    show_image("png_bomb", png_bomb, limits)
+
+    // Valid PNGs at tight max_output_bytes (decoded RGBA8 bytes, smaller than
+    // filtered scanline length for 8-bit RGBA and 16-bit RGBA) still decode,
+    // while a smaller decoded-byte ceiling fails with TooLarge.
+    valid_idat: archive.compress([U8]{0, 12, 34, 56}) !! panic("compress valid idat")
+    valid_png: build_png(1, 1, 8, 2, valid_idat)
+    show_image("png_valid", valid_png, image.Limits{max_input_bytes: 4096, max_pixels: 16, max_output_bytes: 4})
+    show_image("png_too_small", valid_png, image.Limits{max_input_bytes: 4096, max_pixels: 16, max_output_bytes: 3})
+
+    ^rgba_rows: [U8]{}
+    loop _ in 0..<8 {
+        rgba_rows.push(U8{0})
+        loop _ in 0..<8 {
+            rgba_rows.push(U8{10})
+            rgba_rows.push(U8{20})
+            rgba_rows.push(U8{30})
+            rgba_rows.push(U8{255})
+        }
+    }
+    rgba_idat: archive.compress(rgba_rows) !! panic("compress rgba8")
+    rgba_png: build_png(8, 8, 8, 6, rgba_idat)
+    show_image("png_rgba_exact", rgba_png, image.Limits{max_input_bytes: 4096, max_pixels: 64, max_output_bytes: 256})
+
+    ^rgba16_rows: [U8]{}
+    loop _ in 0..<6 {
+        rgba16_rows.push(U8{0})
+        loop _ in 0..<6 {
+            loop _ in 0..<8 { rgba16_rows.push(U8{128}) }
+        }
+    }
+    rgba16_idat: archive.compress(rgba16_rows) !! panic("compress rgba16")
+    rgba16_png: build_png(6, 6, 16, 6, rgba16_idat)
+    show_image("png_rgba16_tight", rgba16_png, image.Limits{max_input_bytes: 4096, max_pixels: 64, max_output_bytes: 256})
+}

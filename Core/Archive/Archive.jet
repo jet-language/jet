@@ -28,6 +28,7 @@ ArchiveError: enum {
     Unsupported,
     Checksum,
     NotFound,
+    Limit,
 
     impl Describe {
         public: fn(self) -> String {
@@ -36,6 +37,7 @@ ArchiveError: enum {
                 .Unsupported -> "Unsupported archive format."
                 .Checksum -> "Archive integrity check failed."
                 .NotFound -> "Archive entry not found."
+                .Limit -> "Archive output exceeds limit."
             }
         }
 
@@ -45,6 +47,7 @@ ArchiveError: enum {
                 .Unsupported -> "archive format or compression unsupported"
                 .Checksum -> "archive checksum mismatch"
                 .NotFound -> "archive entry not found"
+                .Limit -> "archive output exceeds limit"
             }
         }
     }
@@ -71,6 +74,7 @@ priv zlib_error: fn(status: Int) -> ArchiveError {
     if {
         status == zlib.C_INFLATE_UNSUPPORTED -> ArchiveError.Unsupported
         status == zlib.C_ZLIB_CHECKSUM -> ArchiveError.Checksum
+        status == zlib.C_INFLATE_LIMIT -> ArchiveError.Limit
         else -> ArchiveError.Malformed
     }
 }
@@ -134,6 +138,20 @@ compress: fn(data: [U8]) -> [U8] ArchiveError! {
 decompress: fn(data: [U8]) -> [U8] ArchiveError! {
     ^out: [U8]{}
     status: zlib.decompress_into(data, ^out)
+    if status != zlib.C_INFLATE_OK { return Err(zlib_error(status)) }
+    Ok(out)
+}
+
+/// RFC 1950 zlib decompress with an explicit output ceiling in `1..=67108864`,
+/// checked before every output byte across stored, fixed, and dynamic blocks.
+/// Zero, negative, or above-cap limits and output overruns return
+/// `ArchiveError.Limit`.
+decompress_bounded: fn(data: [U8], max_output_bytes: Int) -> [U8] ArchiveError! {
+    if max_output_bytes < 1 || max_output_bytes > C_MAX_OUTPUT {
+        return Err(ArchiveError.Limit)
+    }
+    ^out: [U8]{}
+    status: zlib.decompress_into_bounded(data, ^out, max_output_bytes)
     if status != zlib.C_INFLATE_OK { return Err(zlib_error(status)) }
     Ok(out)
 }

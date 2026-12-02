@@ -21,6 +21,8 @@ C_INFLATE_UNSUPPORTED: 2
 
 C_ZLIB_CHECKSUM: 3
 
+C_INFLATE_LIMIT: 4
+
 // CRC-32 of each byte value: entry n is n run through eight steps of the
 // reflected polynomial 0xEDB88320, so one lookup takes a whole byte.
 C_CRC_TABLE: [Int]{
@@ -334,12 +336,16 @@ fault: fn(status: Int) -> String {
     if {
         status == C_INFLATE_UNSUPPORTED -> "Unsupported"
         status == C_ZLIB_CHECKSUM -> "Checksum"
+        status == C_INFLATE_LIMIT -> "Limit"
         else -> "Malformed"
     }
 }
 
-/// RFC 1951 inflate of `data` into the empty `out`; a status.
-inflate_into: fn(data: [U8], out: ^[U8]) -> Int {
+/// RFC 1951 inflate of `data` into the empty `out` with an explicit ceiling
+/// `max_output_bytes` in `1..=C_MAX_OUTPUT`, checked before every output byte
+/// across stored, fixed, and dynamic blocks.
+inflate_into_bounded: fn(data: [U8], out: ^[U8], max_output_bytes: Int) -> Int {
+    if max_output_bytes < 1 || max_output_bytes > C_MAX_OUTPUT { return C_INFLATE_LIMIT }
     ^r: BitReader{data: data, i: 0, bit: 0, bad: false}
     ^finished: false
     loop {
@@ -358,7 +364,7 @@ inflate_into: fn(data: [U8], out: ^[U8]) -> Int {
                 nhi: r.take_u8()
                 nlen: (u8_int(nlo)) | (u8_int(nhi) << 8)
                 if ((ln) ~ nlen) != 65535 || r.i + ln > r.data.len() { return C_INFLATE_MALFORMED }
-                if ln > C_MAX_OUTPUT - out.len() { return C_INFLATE_UNSUPPORTED }
+                if ln > max_output_bytes - out.len() { return C_INFLATE_LIMIT }
                 ^k: 0
                 loop k < ln {
                     byte: r.take_u8()
@@ -367,11 +373,11 @@ inflate_into: fn(data: [U8], out: ^[U8]) -> Int {
                 }
             }
             btype == 1 -> {
-                status: inflate_fixed(^r, ^out)
+                status: inflate_fixed(^r, ^out, max_output_bytes)
                 if status != C_INFLATE_OK { return status }
             }
             btype == 2 -> {
-                status: inflate_dynamic(^r, ^out)
+                status: inflate_dynamic(^r, ^out, max_output_bytes)
                 if status != C_INFLATE_OK { return status }
             }
             else -> { return C_INFLATE_UNSUPPORTED }
@@ -392,8 +398,19 @@ inflate_into: fn(data: [U8], out: ^[U8]) -> Int {
     C_INFLATE_OK
 }
 
-/// Python `zlib.decompress` of `data` into the empty `out`; a status.
-decompress_into: fn(data: [U8], out: ^[U8]) -> Int {
+/// RFC 1951 inflate of `data` into the empty `out` under the 64 MiB default
+/// budget; overruns keep `C_INFLATE_UNSUPPORTED`.
+inflate_into: fn(data: [U8], out: ^[U8]) -> Int {
+    status: inflate_into_bounded(data, ^out, C_MAX_OUTPUT)
+    if status == C_INFLATE_LIMIT { return C_INFLATE_UNSUPPORTED }
+    status
+}
+
+/// RFC 1950 zlib decompress of `data` into the empty `out` with an explicit
+/// output ceiling in `1..=C_MAX_OUTPUT`; returns `C_INFLATE_LIMIT` on invalid
+/// limits or output overruns.
+decompress_into_bounded: fn(data: [U8], out: ^[U8], max_output_bytes: Int) -> Int {
+    if max_output_bytes < 1 || max_output_bytes > C_MAX_OUTPUT { return C_INFLATE_LIMIT }
     if data.len() < 6 { return C_INFLATE_MALFORMED }
     cmf: u8_int(data[0])
     flg: u8_int(data[1])
@@ -401,10 +418,18 @@ decompress_into: fn(data: [U8], out: ^[U8]) -> Int {
         return C_INFLATE_MALFORMED
     }
     if ((flg) & 32) != 0 { return C_INFLATE_UNSUPPORTED }
-    status: inflate_into(slice_u8(data, 2, data.len() - 4), ^out)
+    status: inflate_into_bounded(slice_u8(data, 2, data.len() - 4), ^out, max_output_bytes)
     if status != C_INFLATE_OK { return status }
     if adler32(out) != read_u32be(data, data.len() - 4) { return C_ZLIB_CHECKSUM }
     C_INFLATE_OK
+}
+
+/// RFC 1950 zlib decompress of `data` into the empty `out` under the 64 MiB
+/// default budget; overruns keep `C_INFLATE_UNSUPPORTED`.
+decompress_into: fn(data: [U8], out: ^[U8]) -> Int {
+    status: decompress_into_bounded(data, ^out, C_MAX_OUTPUT)
+    if status == C_INFLATE_LIMIT { return C_INFLATE_UNSUPPORTED }
+    status
 }
 
 slice_u8: fn(data: [U8], start: Int, end: Int) -> [U8] {
@@ -473,7 +498,7 @@ BitReader: struct {
     }
 }
 
-inflate_fixed: fn(r: ^BitReader, out: ^[U8]) -> Int {
+inflate_fixed: fn(r: ^BitReader, out: ^[U8], max_output_bytes: Int) -> Int {
     loop {
         ^code: 0
         ^n: 0
@@ -503,7 +528,7 @@ inflate_fixed: fn(r: ^BitReader, out: ^[U8]) -> Int {
         if r.bad { return C_INFLATE_MALFORMED }
         if {
             sym < 256 -> {
-                if out.len() >= C_MAX_OUTPUT { return C_INFLATE_UNSUPPORTED }
+                if out.len() >= max_output_bytes { return C_INFLATE_LIMIT }
                 out.push(wrapping(U8{sym}))
             }
             sym == 256 -> { return C_INFLATE_OK }
@@ -536,7 +561,7 @@ inflate_fixed: fn(r: ^BitReader, out: ^[U8]) -> Int {
                 if r.bad { return C_INFLATE_MALFORMED }
                 dist: C_DIST_BASE[dcode] + dadd
                 if dist <= 0 || dist > out.len() { return C_INFLATE_MALFORMED }
-                if length > C_MAX_OUTPUT - out.len() { return C_INFLATE_UNSUPPORTED }
+                if length > max_output_bytes - out.len() { return C_INFLATE_LIMIT }
                 loop _ in 0..<length { out.push(out[out.len() - dist]) }
             }
             else -> { return C_INFLATE_MALFORMED }
@@ -610,7 +635,7 @@ huff_sym: fn(lengths: [Int], codes: [Int], acc: Int, len: Int) -> Int {
     -1
 }
 
-inflate_dynamic: fn(r: ^BitReader, out: ^[U8]) -> Int {
+inflate_dynamic: fn(r: ^BitReader, out: ^[U8], max_output_bytes: Int) -> Int {
     ^tmp: BitReader{data: r.data, i: r.i, bit: r.bit, bad: false}
     hlit: (tmp.get_bits_lsb(5) + 257)
     hdist: (tmp.get_bits_lsb(5) + 1)
@@ -724,11 +749,11 @@ inflate_dynamic: fn(r: ^BitReader, out: ^[U8]) -> Int {
         }
         if {
             sym < 256 -> {
-                if out.len() >= C_MAX_OUTPUT {
+                if out.len() >= max_output_bytes {
                     r.i = tmp.i
                     r.bit = tmp.bit
                     r.bad = false
-                    return C_INFLATE_UNSUPPORTED
+                    return C_INFLATE_LIMIT
                 }
                 out.push(wrapping(U8{sym}))
             }
@@ -778,11 +803,11 @@ inflate_dynamic: fn(r: ^BitReader, out: ^[U8]) -> Int {
                     r.bad = false
                     return C_INFLATE_MALFORMED
                 }
-                if length > C_MAX_OUTPUT - out.len() {
+                if length > max_output_bytes - out.len() {
                     r.i = tmp.i
                     r.bit = tmp.bit
                     r.bad = false
-                    return C_INFLATE_UNSUPPORTED
+                    return C_INFLATE_LIMIT
                 } else {
                     loop _ in 0..<length { out.push(out[out.len() - dist]) }
                 }
