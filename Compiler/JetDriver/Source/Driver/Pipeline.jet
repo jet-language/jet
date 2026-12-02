@@ -646,8 +646,8 @@ priv jet_driver_is_import_cascade_code: fn(code: String) -> Bool {
     code == "E0107" || code == "E0102" || code == "E0119" || code == "E0603" || code == "E0605" || code == "E0629"
 }
 
-priv jet_driver_link_import_cascades: fn(load: JetDriverLoadResult, diagnostics: ^[Diagnostic]) {
-    if diagnostics.len() < 2 { return }
+priv jet_driver_link_import_cascades: fn(load: JetDriverLoadResult, ast_names: NameTable, diagnostics: ^[Diagnostic]) {
+    if diagnostics.len() < 2 || ast_names.texts.len() <= 1 { return }
     ^error_indices: [Int]{}
     loop idx in 0..<diagnostics.len() {
         if diagnostics[idx].severity == DIAGNOSTIC_ERROR { error_indices.push(idx) }
@@ -674,7 +674,7 @@ priv jet_driver_link_import_cascades: fn(load: JetDriverLoadResult, diagnostics:
             if root_index < 0 { skip }
             root: diagnostics[root_index]
             ^names: [String]{}
-            ^wildcard: jet_driver_import_failed_names(load.compilation_names, declaration, ^names)
+            ^wildcard: jet_driver_import_failed_names(ast_names, declaration, ^names)
             if root.code == "E0612" { wildcard = true }
             if names.len() == 0 && !wildcard { skip }
             loop idx in 0..<diagnostics.len() {
@@ -909,10 +909,46 @@ jet_driver_compile_result: fn(
     complete: Bool,
     trace: JetDriverCompileTrace,
 ) -> JetDriverCompileResult {
+    ^raw_diagnostics: compiler_take_rows<Diagnostic>(^load.diagnostics)
+    jet_driver_link_import_cascades(load, load.compilation_names, ^raw_diagnostics)
+    jet_driver_compile_result_finish(^load, raw_diagnostics.move(), failed_stage, complete, trace)
+}
+
+priv jet_driver_compile_result_from_graph: fn(
+    load: ^JetDriverLoadResult,
+    graph: SemaRegistrationGraph?,
+    failed_stage: JetDriverStage?,
+    complete: Bool,
+    trace: JetDriverCompileTrace,
+) -> JetDriverCompileResult {
+    if graph == .Val(g) {
+        return jet_driver_compile_result_with_names(^load, g.interner.names, failed_stage, complete, trace)
+    }
+    jet_driver_compile_result(^load, failed_stage, complete, trace)
+}
+
+priv jet_driver_compile_result_with_names: fn(
+    load: ^JetDriverLoadResult,
+    ast_names: NameTable,
+    failed_stage: JetDriverStage?,
+    complete: Bool,
+    trace: JetDriverCompileTrace,
+) -> JetDriverCompileResult {
+    ^raw_diagnostics: compiler_take_rows<Diagnostic>(^load.diagnostics)
+    jet_driver_link_import_cascades(load, ast_names, ^raw_diagnostics)
+    jet_driver_compile_result_finish(^load, raw_diagnostics.move(), failed_stage, complete, trace)
+}
+
+priv jet_driver_compile_result_finish: fn(
+    load: ^JetDriverLoadResult,
+    owned_diagnostics: ^^[Diagnostic],
+    failed_stage: JetDriverStage?,
+    complete: Bool,
+    trace: JetDriverCompileTrace,
+) -> JetDriverCompileResult {
     // Advice leaves the diagnostic stream for `jet lint <file>`; a lint the
     // entry package denies is an E1293 error by now and stays.
-    ^raw_diagnostics: compiler_take_rows<Diagnostic>(^load.diagnostics)
-    jet_driver_link_import_cascades(load, ^raw_diagnostics)
+    ^raw_diagnostics: owned_diagnostics.move()
     jet_driver_link_declaration_cascades(load, ^raw_diagnostics)
     summarized: jet_driver_summarize_dependency_reports(load, raw_diagnostics.move())
     ^shown: [Diagnostic]{}
@@ -1402,7 +1438,7 @@ jet_driver_entry_selection: fn(load: JetDriverLoadResult) -> JetDriverPackageEnt
 // manifest `entry:` binding, else of the entry module's `run: fn` when it
 // takes no parameter or one `#CLI` record. None when the program has no
 // executable entry (a diagnostic says why when a binding fails).
-jet_driver_resolve_entry_key: fn(load: JetDriverLoadResult, table: ModuleTable, semantic_graph: SemaGraphResult, functions: [FnBody], modules: [SemaGraphModuleResult], diagnostics: ^[Diagnostic]) -> String? {
+jet_driver_resolve_entry_key: fn(load: JetDriverLoadResult, ast_names: NameTable, table: ModuleTable, semantic_graph: SemaGraphResult, functions: [FnBody], modules: [SemaGraphModuleResult], diagnostics: ^[Diagnostic]) -> String? {
     // One or two keys are read: each is counted over the rows, never a
     // whole-program count map (a Map filled in row order costs O(N^2) moves).
     loop source_module in semantic_graph.modules {
@@ -1437,7 +1473,7 @@ jet_driver_resolve_entry_key: fn(load: JetDriverLoadResult, table: ModuleTable, 
         alias: entry.module_alias ?? return None
         ^target: ModuleID?{None}
         loop import in load.imports {
-            if import.source_module_identity != load.entry_module_identity || ast_name_text(load.compilation_names, import.declaration.alias) != alias || !jet_driver_import_is_module_edge(import.declaration.kind) {
+            if import.source_module_identity != load.entry_module_identity || ast_name_text(ast_names, import.declaration.alias) != alias || !jet_driver_import_is_module_edge(import.declaration.kind) {
                 skip
             }
             if target != None {
@@ -8061,7 +8097,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
             }
         }
         had_errors: jet_driver_has_errors(load.diagnostics)
-        ^result: jet_driver_compile_result(^load, Val(JetDriverStage.Check), false, trace)
+        ^result: jet_driver_compile_result_from_graph(^load, comptime_stage.graph, Val(JetDriverStage.Check), false, trace)
         if !had_errors {
             result.internal_problem = Val(jet_driver_totality_problem("semantic declaration checking did not return a complete resolved package graph ({comptime_stage.modules.len()} of {registration_module_count} modules checked)", "sema.check", comptime_stage.modules, load.module_table))
         }
@@ -8108,7 +8144,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
     if loop_probe {
         loop_interner: if comptime_run.graph == .Val(cg) { cg.interner } else { interner() }
         sema_derive_template_loop_landed(loop_interner, [InternerDelta]{}, ^probe_waits, load.module_table, comptime_stage.sources, comptime_run.values)
-        ^probed: jet_driver_compile_result(^load, None, false, trace)
+        ^probed: jet_driver_compile_result_with_names(^load, loop_interner.names, None, false, trace)
         probed.root_loop_values = Val(probe_waits.move())
         return probed
     }
@@ -8118,7 +8154,8 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
         jet_driver_comptime_diagnostics_add(^load.diagnostics, comptime_stage.diagnostics)
     }
     if comptime_run.soft_stop {
-        return jet_driver_compile_result(^load, None, false, trace)
+        if comptime_run.graph != None { return jet_driver_compile_result_from_graph(^load, comptime_run.graph, None, false, trace) }
+        return jet_driver_compile_result_from_graph(^load, comptime_run.partial_graph, None, false, trace)
     }
     if kg.enabled {
         jet_driver_keep_going_diagnostics(^kg, "comptime", load.diagnostics)
@@ -8129,7 +8166,11 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
     }
     if !comptime_run.complete && !kg.enabled {
         had_errors: jet_driver_has_errors(load.diagnostics)
-        ^result: jet_driver_compile_result(^load, Val(JetDriverStage.Comptime), false, trace)
+        ^result: if comptime_run.graph != None {
+            jet_driver_compile_result_from_graph(^load, comptime_run.graph, Val(JetDriverStage.Comptime), false, trace)
+        } else {
+            jet_driver_compile_result_from_graph(^load, comptime_run.partial_graph, Val(JetDriverStage.Comptime), false, trace)
+        }
         if {
             comptime_run.internal_problem != None -> {
                 result.internal_problem = comptime_run.internal_problem
@@ -8222,7 +8263,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
     if checked_graph.modules.len() != registration_module_count {
         loop diagnostic in checked_graph.diagnostics { load.diagnostics.push(diagnostic) }
         had_errors: jet_driver_has_errors(load.diagnostics)
-        ^result: jet_driver_compile_result(^load, Val(JetDriverStage.Check), false, trace)
+        ^result: jet_driver_compile_result_with_names(^load, finalized.graph.interner.names, Val(JetDriverStage.Check), false, trace)
         if !had_errors {
             result.internal_problem = Val("semantic finalization did not return every registered module")
         }
@@ -8285,7 +8326,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
     body_run.registration = None
     registration_graph = returned_registration.move() ?? return jet_driver_compile_internal_result(^load, trace, "comptime body rechecking lost the registration graph")
     if body_run.soft_stop {
-        return jet_driver_compile_result(^load, None, false, trace)
+        return jet_driver_compile_result_with_names(^load, registration_graph.interner.names, None, false, trace)
     }
     if kg.enabled {
         jet_driver_keep_going_diagnostics(^kg, "comptime.bodies", load.diagnostics)
@@ -8297,7 +8338,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
     }
     if !body_run.complete && !kg.enabled {
         had_errors: jet_driver_has_errors(load.diagnostics)
-        ^result: jet_driver_compile_result(^load, Val(JetDriverStage.Check), false, trace)
+        ^result: jet_driver_compile_result_with_names(^load, registration_graph.interner.names, Val(JetDriverStage.Check), false, trace)
         if {
             body_run.internal_problem != None -> {
                 result.internal_problem = body_run.internal_problem
@@ -8336,7 +8377,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
     registration_graph = validated_registration.move() ?? return jet_driver_compile_internal_result(^load, trace, "checked text validation lost the registration graph")
     trace = validation.trace
     if validation.soft_stop {
-        return jet_driver_compile_result(^load, None, false, trace)
+        return jet_driver_compile_result_with_names(^load, registration_graph.interner.names, None, false, trace)
     }
     if kg.enabled {
         jet_driver_keep_going_diagnostics(^kg, "comptime.validate", load.diagnostics)
@@ -8350,7 +8391,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
     }
     if !validation.complete && !kg.enabled {
         had_errors: jet_driver_has_errors(load.diagnostics)
-        ^result: jet_driver_compile_result(^load, Val(JetDriverStage.Comptime), false, trace)
+        ^result: jet_driver_compile_result_with_names(^load, registration_graph.interner.names, Val(JetDriverStage.Comptime), false, trace)
         result.internal_problem = validation.internal_problem
         if result.internal_problem == None && !had_errors {
             result.internal_problem = Val("checked text evaluation did not return a complete validation or diagnostic")
@@ -8399,7 +8440,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
     if request.mode == JetDriverCompileMode.Comptime {
         ^failed: JetDriverStage?{None}
         if jet_driver_has_errors(load.diagnostics) { failed = Val(JetDriverStage.Check) }
-        ^result: jet_driver_compile_result(^load, failed, failed == None, trace)
+        ^result: jet_driver_compile_result_with_names(^load, registration_graph.interner.names, failed, failed == None, trace)
         result.comptime_values = comptime_values
         result.doc_interner = Val(registration_graph.interner.move())
         return result
@@ -8499,7 +8540,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
             }
             .Missing(fact) -> {
                 if (!registration_graph.complete || !graph_complete) && jet_driver_has_errors(load.diagnostics) {
-                    return jet_driver_compile_result(^load, Val(JetDriverStage.Check), false, trace)
+                    return jet_driver_compile_result_with_names(^load, registration_graph.interner.names, Val(JetDriverStage.Check), false, trace)
                 }
                 return jet_driver_compile_internal_result(^load, trace, "the checked build program reflection snapshot is incomplete: {fact}")
             }
@@ -8616,7 +8657,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
         failed_stage = jet_driver_set_failed_stage(failed_stage, JetDriverStage.Check)
     }
     if failed_stage != None && !kg.enabled {
-        return jet_driver_doc_failure(jet_driver_compile_result(^load, failed_stage, false, trace), request.mode, Val(checked_graph.names.structure_facts))
+        return jet_driver_doc_failure(jet_driver_compile_result_with_names(^load, registration_graph.interner.names, failed_stage, false, trace), request.mode, Val(checked_graph.names.structure_facts))
     }
     // A check and a program compile list the tidy errors the driver finds
     // over the checked functions: `jet check` and `jet build` fail on them,
@@ -8639,23 +8680,23 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
     if request.mode == JetDriverCompileMode.Check {
         // Keep-going has no lowering to keep going into here.
         if failed_stage != None {
-            return jet_driver_compile_result(^load, failed_stage, false, trace)
+            return jet_driver_compile_result_with_names(^load, registration_graph.interner.names, failed_stage, false, trace)
         }
         jet_driver_trace_step_begin(request.trace_sink, "driver.check.entry")
         ^entry_diagnostics: load.diagnostics
         load.diagnostics = [Diagnostic]{}
         // Each root resolves its own entry (a workspace check's other root
         // as the root of `load`, jet_driver_swap_root).
-        ^check_entries: [String?]{jet_driver_resolve_entry_key(load, registration_graph.module_table, checked_graph, checked_functions, runtime_semantic_modules, ^entry_diagnostics)}
+        ^check_entries: [String?]{jet_driver_resolve_entry_key(load, registration_graph.interner.names, registration_graph.module_table, checked_graph, checked_functions, runtime_semantic_modules, ^entry_diagnostics)}
         loop at in 0..<load.co_roots.len() {
             jet_driver_swap_root(^load, at)
-            check_entries.push(jet_driver_resolve_entry_key(load, registration_graph.module_table, checked_graph, checked_functions, runtime_semantic_modules, ^entry_diagnostics))
+            check_entries.push(jet_driver_resolve_entry_key(load, registration_graph.interner.names, registration_graph.module_table, checked_graph, checked_functions, runtime_semantic_modules, ^entry_diagnostics))
             jet_driver_swap_root(^load, at)
         }
         load.diagnostics = entry_diagnostics
         jet_driver_trace_step_end(request.trace_sink, "driver.check.entry", -1)
         if jet_driver_has_errors(load.diagnostics) {
-            return jet_driver_compile_result(^load, Val(JetDriverStage.Assemble), false, trace)
+            return jet_driver_compile_result_with_names(^load, registration_graph.interner.names, Val(JetDriverStage.Assemble), false, trace)
         }
         // Each root that opts in spends its own package effect budget.
         ^budgets: [[Diagnostic]]{}
@@ -8674,7 +8715,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
             budgets.push(budget.move())
         }
         if budget_failed {
-            return jet_driver_effect_budget_failure(^load, budgets.move(), trace)
+            return jet_driver_effect_budget_failure(^load, registration_graph.interner.names, budgets.move(), trace)
         }
         // The entry's own, row 0, which a captured check lowers from.
         check_entry: check_entries.remove(0, .Slot) ?? None
@@ -8685,7 +8726,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
                 }
                 .Err(error) -> {
                     loop diagnostic in error.diagnostics.move() { load.diagnostics.push(diagnostic) }
-                    return jet_driver_compile_result(^load, Val(JetDriverStage.Check), false, trace)
+                    return jet_driver_compile_result_with_names(^load, registration_graph.interner.names, Val(JetDriverStage.Check), false, trace)
                 }
             }
             capture.budget_facts = jet_driver_budget_facts(load, registration_graph, checked_functions)
@@ -8705,7 +8746,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
             }
             if cost_cover.gaps.len() > 0 {
                 jet_driver_trace_step_end(request.trace_sink, "driver.check.cost", cost_cover.covered.len())
-                return jet_driver_compile_result(^load, Val(JetDriverStage.Check), false, trace)
+                return jet_driver_compile_result_with_names(^load, registration_graph.interner.names, Val(JetDriverStage.Check), false, trace)
             }
             ^report: jet_driver_cost_report(checked_functions, cost_cover.covered, cost_callees, registration_graph.interner)
             jet_driver_cost_place(load, ^report)
@@ -8714,7 +8755,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
             jet_driver_trace_step_end(request.trace_sink, "driver.check.cost", cost_cover.covered.len())
         }
         jet_driver_trace_step_begin(request.trace_sink, "driver.check.facts")
-        ^result: jet_driver_compile_result(^load, None, true, trace)
+        ^result: jet_driver_compile_result_with_names(^load, registration_graph.interner.names, None, true, trace)
         result.eval_answers = compiler_take_rows<SemaEvalProbeAnswer>(^checked_graph.eval_answers)
         result.cost_report = cost_report.move()
         result.rust_foreign = if jet_driver_rust_foreign_present(registration_graph) { jet_driver_rust_foreign_facts(registration_graph) } else { jet_driver_rust_foreign_empty() }
@@ -8823,7 +8864,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
     if request.mode == JetDriverCompileMode.Program && request.lower_reached_only {
         entry_modules: jet_driver_prunable_entry_modules(load, runtime_semantic_modules)
         ^unreported: [Diagnostic]{}
-        entry_roots = jet_driver_entry_root_keys(registration_graph, entry_modules, checked_graph, load.entry_module_identity, jet_driver_resolve_entry_key(load, registration_graph.module_table, checked_graph, checked_functions, runtime_semantic_modules, ^unreported))
+        entry_roots = jet_driver_entry_root_keys(registration_graph, entry_modules, checked_graph, load.entry_module_identity, jet_driver_resolve_entry_key(load, registration_graph.interner.names, registration_graph.module_table, checked_graph, checked_functions, runtime_semantic_modules, ^unreported))
         loop identity in entry_modules { prunable_modules.push(identity) }
     }
     if request.core_tests != "" {
@@ -8894,7 +8935,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
             entry_diagnostics.push(jet_driver_diagnostic_without_span("E0003", "the evaluation entry `{selected_name}` has no checked function", "evaluation executes the selected checked function", "declare the selected entry in the evaluation module"))
         }
     } else {
-        entry_key = jet_driver_resolve_entry_key(load, registration_graph.module_table, checked_graph, sema_functions, runtime_semantic_modules, ^entry_diagnostics)
+        entry_key = jet_driver_resolve_entry_key(load, interner.names, registration_graph.module_table, checked_graph, sema_functions, runtime_semantic_modules, ^entry_diagnostics)
     }
     load.diagnostics = entry_diagnostics
     jet_driver_trace_step_end(request.trace_sink, "driver.preassemble.entry", -1)
@@ -8904,7 +8945,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
     if request.trace_sink == .Val(sink) { sink.begin("driver.result", "", -1, -1) }
     if kg.enabled { jet_driver_keep_going_diagnostics(^kg, "assemble", load.diagnostics) }
     if jet_driver_has_errors(load.diagnostics) && !kg.enabled {
-        return jet_driver_compile_result(^load, Val(JetDriverStage.Assemble), false, trace)
+        return jet_driver_compile_result_with_names(^load, interner.names, Val(JetDriverStage.Assemble), false, trace)
     }
     // A test run or an evaluation runs no package entry, so only a build or
     // a run spends the package effect budget, and only their rows are the
@@ -8941,7 +8982,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
                 if jet_driver_has_errors(budget) {
                     if !kg.enabled {
                         jet_driver_trace_step_end(request.trace_sink, "driver.result.budget", -1)
-                        return jet_driver_effect_budget_failure(^load, [[Diagnostic]]{budget.move()}, trace)
+                        return jet_driver_effect_budget_failure(^load, interner.names, [[Diagnostic]]{budget.move()}, trace)
                     }
                     load.diagnostics.extend(budget.move())
                 }
@@ -8960,7 +9001,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
                     if jet_driver_has_errors(budget) {
                         if !kg.enabled {
                             jet_driver_trace_step_end(request.trace_sink, "driver.result.budget", -1)
-                            return jet_driver_effect_budget_failure(^load, [[Diagnostic]]{budget.move()}, trace)
+                            return jet_driver_effect_budget_failure(^load, interner.names, [[Diagnostic]]{budget.move()}, trace)
                         }
                         load.diagnostics.extend(budget.move())
                     }
@@ -8980,6 +9021,9 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
         rust_foreign = if jet_driver_rust_foreign_present(registration_graph) { jet_driver_rust_foreign_facts(registration_graph) } else { jet_driver_rust_foreign_empty() }
     }
     // A doc compile's checked bodies (doc_modules) name TypeIDs of this interner.
+    jet_driver_trace_step_begin(request.trace_sink, "driver.result.compile")
+    ^result: jet_driver_compile_result_with_names(^load, interner.names, failed_stage, failed_stage == None, trace)
+    jet_driver_trace_step_end(request.trace_sink, "driver.result.compile", -1)
     ^doc_interner: Interner?{None}
     if capture.stop_before_lowering {
         jet_driver_trace_step_begin(request.trace_sink, "driver.result.capture")
@@ -8987,8 +9031,6 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
         capture.lowering_inputs = Val(JetDriverLoweringInputs{functions: sema_functions.move(), modules: runtime_semantic_modules.move(), decls: decls.move(), symbols: symbols.move(), interner: interner.move(), sources: sources.move(), entry_module_identity: load.entry_module_identity, canonical_effect_module_identity: canonical_effect_module_identity, module_table: load.module_table, entry_key: entry_key, tests: tests.move(), output_checks: output_checks.move(), c_exports: c_export_rows.move(), jobs: job_rows.move(), deep_checks: deep_kept.selected.move(), type_reflections: compiler_take_rows<TConstantDef>(^checked_graph.type_reflections), pool_pins: compiler_take_rows<IRPoolMark>(^trace.pool_pins)})
         jet_driver_trace_step_end(request.trace_sink, "driver.result.capture", -1)
     } else { doc_interner = Val(interner.move()) }
-    jet_driver_trace_step_begin(request.trace_sink, "driver.result.compile")
-    ^result: jet_driver_compile_result(^load, failed_stage, failed_stage == None, trace)
     result.entry_effects = entry_effects.move()
     result.package_effects = package_effects.move()
     result.rust_foreign = rust_foreign.move()
@@ -8996,7 +9038,6 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
     result.command_record = command_record
     result.eval_answers = compiler_take_rows<SemaEvalProbeAnswer>(^checked_graph.eval_answers)
     result.doc_interner = doc_interner.move()
-    jet_driver_trace_step_end(request.trace_sink, "driver.result.compile", -1)
     jet_driver_trace_result_built(request.trace_sink, result.diagnostics.len())
     if request.release_state_aside {
         jet_driver_release_aside(
@@ -10204,8 +10245,8 @@ jet_driver_effect_budget_diagnostics: fn(load: JetDriverLoadResult, rows: JetDri
 // root's own E0749 follows the same path. `budgets` holds a row per root:
 // the entry package's, then each of `load.co_roots`, whose row joins its
 // report displayed from its own root (jet_driver_root_displayed).
-jet_driver_effect_budget_failure: fn(load: ^JetDriverLoadResult, budgets: ^^[[Diagnostic]], trace: JetDriverCompileTrace) -> JetDriverCompileResult {
-    ^result: jet_driver_compile_result(^load, Val(JetDriverStage.Assemble), false, trace)
+jet_driver_effect_budget_failure: fn(load: ^JetDriverLoadResult, ast_names: NameTable, budgets: ^^[[Diagnostic]], trace: JetDriverCompileTrace) -> JetDriverCompileResult {
+    ^result: jet_driver_compile_result_with_names(^load, ast_names, Val(JetDriverStage.Assemble), false, trace)
     entry_index: jet_driver_entry_package_index(load) ?? -1
     entry_root: if entry_index >= 0 { load.packages[entry_index].root_path } else { "" }
     loop (row, budget) in budgets.move() {
