@@ -1315,7 +1315,7 @@ priv patch_step: fn(doc: Dyn, op: PatchOp) -> Dyn EncodingError! {
 
 // ---------------------------------------------------------------------------
 // RFC 7386 JSON Merge Patch, RFC 6902 Diff, Merge Diff, Selection, Update,
-// and Top-Level Exclusion (c22-c28).
+// and Top-Level Exclusion.
 
 priv transform_validate_limits: fn(limits: EncodingLimits) EncodingError! {
     if limits.buffer_bytes < 4096 || limits.buffer_bytes > 16777216 {
@@ -1715,6 +1715,9 @@ priv select_project: fn(tree: Dyn, paths: [[String]], depth: Int, prefix: String
                 return Err(value_error(EncodingErrorKind.Unsupported, child_path, "array-element projection is not supported at `{child_path}`"))
             }
             if select_whole {
+                if child_paths.len() > 0 && pair.value == .Object(_) {
+                    _: select_project(pair.value, child_paths, depth + 1, child_path) !! return Err(err)
+                }
                 out.push({key: pair.key.copy(), value: pair.value.copy()})
                 skip
             }
@@ -2214,6 +2217,29 @@ to_string_excluding: fn<T: Encode>(value: T, fields: [String]) -> String Encodin
         .Err(error) -> {
             assert_eq(error.kind, EncodingErrorKind.Unsupported)
             assert_eq(error.path, "/roles")
+        }
+    }
+    nested_org: parse("{{\"org\":{{\"roles\":[\"admin\"]}}}}") !! Dyn.Null
+    if to_string_selected(nested_org, [String]{"org", "org.roles.0"}) == {
+        .Ok(_) -> assert(false)
+        .Err(error) -> {
+            assert_eq(error.kind, EncodingErrorKind.Unsupported)
+            assert_eq(error.path, "/org/roles")
+        }
+    }
+    if to_string_selected(nested_org, [String]{"org.roles.0", "org"}) == {
+        .Ok(_) -> assert(false)
+        .Err(error) -> {
+            assert_eq(error.kind, EncodingErrorKind.Unsupported)
+            assert_eq(error.path, "/org/roles")
+        }
+    }
+    nested_empty: parse("{{\"org\":{{\"roles\":[]}}}}") !! Dyn.Null
+    if to_string_selected(nested_empty, [String]{"org", "org.roles.0"}) == {
+        .Ok(_) -> assert(false)
+        .Err(error) -> {
+            assert_eq(error.kind, EncodingErrorKind.Unsupported)
+            assert_eq(error.path, "/org/roles")
         }
     }
     excl_dyn: exclude(doc, [String]{"name", "address", "roles"}) !! Dyn.Null
