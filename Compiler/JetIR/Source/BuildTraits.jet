@@ -4,7 +4,7 @@
 // unknown key stops at jet_rt_unreachable. A copy is one more owner of the
 // same box, and the last owner drops the payload and frees the box
 // (ir_trait_drop_body).
-use jet_foundation.[Interner, Span, SymbolID, BodyCallArg, BodyPatternBinding, BodyTree, COMPTIME_SITE_TRAIT, FnBody, NameTable, NodeKind, TAssociatedTypeValue, TComptimeField, TComptimeValue, TConstantDef, TImplDef, TMethodRef, TTraitConstantValue, TTryConvert, TTypeDef, TYPE_ID_TRAIT, TYPE_REFLECTION_TRAIT, Type, body_type, comptime_site_constant_key, interner_empty, module_none, name_column_value, name_count, name_find, name_index, name_intern, name_table_sized, sha256_bytes, symbol_table, type_carrier_identity, type_id_constant_key, type_reflection_constant_key, type_structural_family, type_structural_head_names]
+use jet_foundation.[Interner, Span, SymbolID, BodyCallArg, BodyPatternBinding, BodyTree, COMPTIME_SITE_TRAIT, FnBody, NameTable, NodeKind, TAssociatedTypeValue, TComptimeField, TComptimeValue, TConstantDef, TImplDef, TMethodRef, TTraitConstantValue, TTryConvert, TTypeDef, TYPE_ID_TRAIT, TYPE_REFLECTION_TRAIT, Type, body_type, comptime_site_constant_key, interner, interner_empty, module_none, name_column_value, name_count, name_find, name_index, name_intern, name_table_sized, sha256_bytes, symbol_table, type_carrier_identity, type_id_constant_key, type_reflection_constant_key, type_structural_family, type_structural_head_names, TYPE_ID_BOOL, TYPE_ID_UNIT, TypeID, TypeView, TYPE_ID_INT, type_is_none, type_none, type_or, type_syntax, type_view, TYPE_ID_STRING]
 
 // The payload key of concrete type `ty`: the key the program gave its
 // identity (IRProgram.trait_keys), or, for a type no implementation is
@@ -12,8 +12,8 @@ use jet_foundation.[Interner, Span, SymbolID, BodyCallArg, BodyPatternBinding, B
 // (ir_trait_key_free). Either depends on the program's implementations and
 // the identity alone, so every part of a build gives a type the same key
 // whatever order it met the types in, and no implementer shares its key.
-ir_trait_key: fn(p: IRProgram, ty: Type) -> Int {
-    identity: ir_trait_identity(p, ty)
+ir_trait_key: fn(m: IRModule, p: IRProgram, ty: TypeID) -> Int {
+    identity: ir_trait_identity(m, p, ty)
     ir_trait_keys_get(p.trait_keys, identity) ?? ir_trait_key_free(p.trait_keys, identity, ir_trait_key_hash(identity, 0))
 }
 
@@ -98,43 +98,44 @@ ir_trait_row: fn(m: IRModule, row: Int) -> Bool { ir_name(m, m.types[row].clone)
 // program boxes as the trait's values (p.trait_boxed), which a generic
 // owner's implementation serves. A dynamic call selects among the same
 // owners.
-ir_trait_implementers: fn(p: IRProgram, bound: String) -> [Type] {
+ir_trait_implementers: fn(p: IRProgram, bound: String) -> [TypeID] {
     short: ir_short_name(bound)
     ^seen: name_table_sized(8)
-    ^owners: [Type]{}
+    ^owners: [TypeID]{}
     loop function in p.functions {
         if function.generic_params.len() > 0 { skip }
-        ^owner: Type?{None}
+        ^owner: type_none()
         if function.kind == {
             .TraitMethod(_, _, owner_type, trait_name, _) -> {
                 if ir_short_name(ir_symbol_key(p, trait_name)) == short {
-                    owner = Val(owner_type.copy())
+                    owner = owner_type
                 }
             }
             .Method(_, owner_type) -> {
-                owner_key: ir_render_type_key(p.type_rows_keys, p.type_rows, p.types, owner_type)
+                owner_key: ir_render_type_key_in(p.interner, p.type_rows_keys, p.type_rows, p.types, owner_type)
                 slot: name_column_value(p.impl_slots_keys, p.impl_slots, "{function.module_identity.id}|{owner_key}|{function.name}") ?? -1
                 if slot >= 0 {
                     loop trait_short in p.impl_traits[slot] {
-                        if trait_short == short { owner = Val(owner_type.copy()) }
+                        if trait_short == short { owner = owner_type }
                     }
                 }
             }
             .TopLevel -> {}
         }
-        concrete: owner ?? skip
+        if type_is_none(owner) { skip }
+        concrete: owner
         if ir_owner_generic(p, concrete) { skip }
-        if !ir_trait_first(^seen, ir_trait_identity(p, concrete)) { skip }
+        if !ir_trait_first(^seen, ir_trait_identity_in(p, concrete)) { skip }
         owners.push(concrete)
     }
     loop declared in p.empty_impls {
         if declared.trait_short != short || ir_owner_generic(p, declared.owner) { skip }
-        if !ir_trait_first(^seen, ir_trait_identity(p, declared.owner)) { skip }
+        if !ir_trait_first(^seen, ir_trait_identity_in(p, declared.owner)) { skip }
         owners.push(declared.owner.copy())
     }
     instances: ir_trait_boxed_of(p.trait_boxed, short)
     loop instance in instances.move() {
-        if !ir_trait_first(^seen, ir_trait_identity(p, instance)) { skip }
+        if !ir_trait_first(^seen, ir_trait_identity_in(p, instance)) { skip }
         owners.push(instance)
     }
     owners
@@ -152,13 +153,13 @@ ir_trait_first: fn(seen: ^NameTable, text: String) -> Bool {
 // instances by its id there.
 IRTraitBoxed: struct {
     traits: NameTable{name_table_sized(2)},
-    instances: [[Type]]{[[Type]]{[Type]{}}},
+    instances: [[TypeID]]{[[TypeID]]{[TypeID]{}}},
 }
 
 // The instances `boxed` holds of the trait of short name `short`.
-ir_trait_boxed_of: fn(boxed: IRTraitBoxed, short: String) -> [Type] {
-    id: name_find(boxed.traits, short) ?? return [Type]{}
-    boxed.instances[name_index(id)]
+ir_trait_boxed_of: fn(boxed: IRTraitBoxed, short: String) -> [TypeID] {
+    id: name_find(boxed.traits, short) ?? return [TypeID]{}
+    boxed.instances[name_index(id)].copy()
 }
 
 // IRProgram.trait_boxed of `p`'s functions: each generic instance a body
@@ -166,7 +167,7 @@ ir_trait_boxed_of: fn(boxed: IRTraitBoxed, short: String) -> [Type] {
 // coercion, a call argument's), once per identity, by the trait's short
 // name. Sema checked that each one implements the trait. A generic body's
 // boxed types name its parameters, so only non-generic bodies are read.
-ir_trait_boxed: fn(p: IRProgram) -> IRTraitBoxed {
+ir_trait_boxed: fn(m: IRModule, p: IRProgram) -> IRTraitBoxed {
     ^boxed: IRTraitBoxed{}
     ^seen: name_table_sized(8)
     loop function in p.functions {
@@ -174,17 +175,18 @@ ir_trait_boxed: fn(p: IRProgram) -> IRTraitBoxed {
         loop node in function.tree.nodes {
             if node.kind == {
                 .TraitBox(value, target) -> {
-                    ir_trait_boxed_put(p, ^boxed, ^seen, body_type(p.interner, function.tree, value), target)
+                    ir_trait_boxed_put(m, p, ^boxed, ^seen, body_type(p.interner, function.tree, value), target)
                 }
                 .List(values, coercion) -> {
-                    if coercion == .Val(target) {
+                    if !type_is_none(coercion) {
+                        target: coercion
                         loop value in values {
-                            ir_trait_boxed_put(p, ^boxed, ^seen, body_type(p.interner, function.tree, value), target)
+                            ir_trait_boxed_put(m, p, ^boxed, ^seen, body_type(p.interner, function.tree, value), target)
                         }
                     }
                 }
                 .Call(_, _, args) | .IndirectCall(_, _, args, _) | .MethodCall(_, _, _, args) | .StaticCall(_, _, _, _, args) | .AllocNew(_, args) -> {
-                    ir_trait_boxed_args(p, ^boxed, ^seen, function.tree, args)
+                    ir_trait_boxed_args(m, p, ^boxed, ^seen, function.tree, args)
                 }
                 .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .NumberParam(_) | .CopyPhase(_, _, _, _) | .GlobalShared(_, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) -> {}
             }
@@ -195,10 +197,11 @@ ir_trait_boxed: fn(p: IRProgram) -> IRTraitBoxed {
 
 // The call arguments of `args` boxed as trait values (box_as_trait), into
 // ir_trait_boxed's `boxed`.
-ir_trait_boxed_args: fn(p: IRProgram, boxed: ^IRTraitBoxed, seen: ^NameTable, tree: BodyTree, args: [BodyCallArg]) {
+ir_trait_boxed_args: fn(m: IRModule, p: IRProgram, boxed: ^IRTraitBoxed, seen: ^NameTable, tree: BodyTree, args: [BodyCallArg]) {
     loop arg in args {
-        if arg.box_as_trait == .Val(target) {
-            ir_trait_boxed_put(p, ^boxed, ^seen, body_type(p.interner, tree, arg.value), target)
+        if !type_is_none(arg.box_as_trait) {
+            target: arg.box_as_trait
+            ir_trait_boxed_put(m, p, ^boxed, ^seen, body_type(p.interner, tree, arg.value), target)
         }
     }
 }
@@ -209,7 +212,7 @@ IRBodyScanSpawn: struct {
 }
 
 IRBodyScanBoxed: struct {
-    concrete: Type,
+    concrete: TypeID,
     short: String,
 }
 
@@ -227,7 +230,7 @@ IRPrintStyle: struct {
 // type of the print-style guard `site` locates.
 IRPrintStyleKey: struct {
     word: Int,
-    ty: Type,
+    ty: TypeID,
 }
 
 ir_print_style_key: fn(p: IRProgram, site: IRPrintStyle) -> IRPrintStyleKey? {
@@ -249,8 +252,8 @@ ir_scan_function_nodes: fn(fn_row: Int, function: FnBody, check_boxed: Bool, int
                 if print_value == None && guard.field == "print" && guard.key != "" {
                     print_value = Val(IRPrintStyle{fn_row: fn_row, stmt: stmt, guard: at})
                 }
-                if check_boxed && guard.effect_trait != "" && guard.borrowed && guard.concrete_type != None {
-                    ir_trait_boxed_candidate(body_type(interner, function.tree, guard.value), Type.TraitObject{bounds: [String]{ir_short_name(guard.effect_trait)}}, ^boxed)
+                if check_boxed && guard.effect_trait != "" && guard.borrowed && !type_is_none(guard.concrete_type) {
+                    ir_trait_boxed_candidate_short(interner, body_type(interner, function.tree, guard.value), ir_short_name(guard.effect_trait), ^boxed)
                 }
             }
         }
@@ -264,14 +267,15 @@ ir_scan_function_nodes: fn(fn_row: Int, function: FnBody, check_boxed: Bool, int
             }
             .TraitBox(value, target) -> {
                 if check_boxed {
-                    ir_trait_boxed_candidate(body_type(interner, function.tree, value), target, ^boxed)
+                    ir_trait_boxed_candidate(interner, body_type(interner, function.tree, value), target, ^boxed)
                 }
             }
             .List(values, coercion) -> {
                 if check_boxed {
-                    if coercion == .Val(target) {
+                    if !type_is_none(coercion) {
+                        target: coercion
                         loop value in values {
-                            ir_trait_boxed_candidate(body_type(interner, function.tree, value), target, ^boxed)
+                            ir_trait_boxed_candidate(interner, body_type(interner, function.tree, value), target, ^boxed)
                         }
                     }
                 }
@@ -279,8 +283,9 @@ ir_scan_function_nodes: fn(fn_row: Int, function: FnBody, check_boxed: Bool, int
             .Call(_, _, args) | .IndirectCall(_, _, args, _) | .MethodCall(_, _, _, args) | .StaticCall(_, _, _, _, args) | .AllocNew(_, args) -> {
                 if check_boxed {
                     loop arg in args {
-                        if arg.box_as_trait == .Val(target) {
-                            ir_trait_boxed_candidate(body_type(interner, function.tree, arg.value), target, ^boxed)
+                        if !type_is_none(arg.box_as_trait) {
+                            target: arg.box_as_trait
+                            ir_trait_boxed_candidate(interner, body_type(interner, function.tree, arg.value), target, ^boxed)
                         }
                     }
                 }
@@ -290,35 +295,39 @@ ir_scan_function_nodes: fn(fn_row: Int, function: FnBody, check_boxed: Bool, int
     }
 }
 
-ir_trait_boxed_candidate: fn(concrete: ^^Type, target: Type, out: ^[IRBodyScanBoxed]) {
-    if ir_type_args(concrete).len() == 0 && type_structural_family(ir_untag(concrete)) == None {
+ir_trait_boxed_candidate_short: fn(table: Interner, concrete: TypeID, short: String, out: ^[IRBodyScanBoxed]) {
+    if ir_interner_type_args(table, concrete).len() == 0 && type_structural_family(type_syntax(table, ir_interner_untag(table, concrete))) == None {
         return
     }
-    bounds: if ir_untag(target) == .TraitObject(names) { names } else {
+    out.push(IRBodyScanBoxed{concrete: concrete, short: short})
+}
+
+ir_trait_boxed_candidate: fn(table: Interner, concrete: TypeID, target: TypeID, out: ^[IRBodyScanBoxed]) {
+    bounds: if type_view(table, ir_interner_untag(table, target)) == .TraitObject(names) { names } else {
         return
     }
     if bounds.len() != 1 {
         return
     }
-    out.push(IRBodyScanBoxed{concrete: concrete, short: ir_short_name(bounds[0])})
+    ir_trait_boxed_candidate_short(table, concrete, ir_short_name(bounds[0]), ^out)
 }
 
-ir_trait_boxed_put_short: fn(p: IRProgram, boxed: ^IRTraitBoxed, seen: ^NameTable, concrete: ^^Type, short: String) {
-    if !ir_trait_first(^seen, "{short}|{ir_trait_identity(p, concrete)}") {
+ir_trait_boxed_put_short: fn(p: IRProgram, boxed: ^IRTraitBoxed, seen: ^NameTable, concrete: ^^TypeID, short: String) {
+    if !ir_trait_first(^seen, "{short}|{ir_trait_identity_in(p, concrete)}") {
         return
     }
     row: name_index(name_intern(^boxed.traits, short))
-    if row == boxed.instances.len() { boxed.instances.push([Type]{}) }
+    if row == boxed.instances.len() { boxed.instances.push([TypeID]{}) }
     boxed.instances[row].push(concrete)
 }
 
 // `concrete` boxed as a value of `target`, into ir_trait_boxed's `boxed`
 // when it is a generic instance and `target` a single trait.
-ir_trait_boxed_put: fn(p: IRProgram, boxed: ^IRTraitBoxed, seen: ^NameTable, concrete: ^^Type, target: Type) {
-    if ir_type_args(concrete).len() == 0 && type_structural_family(ir_untag(concrete)) == None {
+ir_trait_boxed_put: fn(m: IRModule, p: IRProgram, boxed: ^IRTraitBoxed, seen: ^NameTable, concrete: ^^TypeID, target: TypeID) {
+    if ir_type_args(m, p, concrete).len() == 0 && type_structural_family(ir_tid_syntax(m, p, ir_untag(m, p, concrete))) == None {
         return
     }
-    bounds: if ir_untag(target) == .TraitObject(names) { names } else {
+    bounds: if ir_type_view(m, p, ir_untag(m, p, target)) == .TraitObject(names) { names } else {
         return
     }
     if bounds.len() != 1 {
@@ -330,10 +339,10 @@ ir_trait_boxed_put: fn(p: IRProgram, boxed: ^IRTraitBoxed, seen: ^NameTable, con
 
 // Whether a value of trait `bound` may hold `concrete`
 // (ir_trait_implementers).
-ir_trait_holds: fn(p: IRProgram, bound: String, concrete: Type) -> Bool {
-    identity: ir_trait_identity(p, concrete)
+ir_trait_holds: fn(m: ^IRModule, p: IRProgram, bound: String, concrete: TypeID) -> Bool {
+    identity: ir_trait_identity(m, p, concrete)
     loop implementer in ir_trait_implementers(p, bound) {
-        if ir_trait_identity(p, implementer) == identity { return true }
+        if ir_trait_identity(m, p, implementer) == identity { return true }
     }
     false
 }
@@ -341,12 +350,13 @@ ir_trait_holds: fn(p: IRProgram, bound: String, concrete: Type) -> Bool {
 // Whether `owner` spells a parameter of its generic type declaration
 // (`impl<T> Box<T>`), as ir_owner_binders reads an owner pattern, or is a
 // structural impl's head (`impl [T].Trait`).
-ir_owner_generic: fn(p: IRProgram, owner: Type) -> Bool {
-    if type_structural_head_names(ir_untag(owner)) != None { return true }
-    if ir_untag(owner) == .Apply(name, args) {
+ir_owner_generic: fn(p: IRProgram, owner: TypeID) -> Bool {
+    untagged: ir_interner_untag(p.interner, owner)
+    if type_structural_head_names(type_syntax(p.interner, untagged)) != None { return true }
+    if type_view(p.interner, untagged) == .Apply(name, args) {
         row: ir_type_def(p, name) ?? return false
         loop arg in args {
-            parameter: ir_type_parameter_name(arg) ?? skip
+            parameter: ir_type_parameter_name(p, arg) ?? skip
             if ir_declares(p.types[row].generic_params, parameter) { return true }
         }
     }
@@ -357,9 +367,9 @@ ir_owner_generic: fn(p: IRProgram, owner: Type) -> Bool {
 // box holds nothing; the last owner calls the row's one last-owner routine
 // (ir_trait_last_helper).
 ir_trait_drop_body: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, at: Int) {
-    present: ir_option_is_some(^m, ^b, at)
+    present: ir_option_is_some(p, ^m, ^b, at)
     ir_open_if(^b.f, present, b.line)
-    bool_row: ir_type_row(^m, Type.Bool) ?? 0
+    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
     last: ir_runtime(^m, ^b, "jet_rt_block_release", [Int]{at}, bool_row)
     ir_open_if(^b.f, last, b.line)
     helper: ir_trait_last_helper(^m, p, ^b, row)
@@ -381,16 +391,17 @@ ir_trait_last_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int) ->
     ^a: ir_builder_new(ir_hashed_function(^m, IR_LAST_OWNER, helper_key, "jet_ir_last_", "", 0))
     at: ir_new_slot(^a, row, IRSlotKind.Param, ir_intern_name(^m, "value"))
     ^owners: [Type]{}
-    if ir_untag(ir_row_ty(m, p, row)) == .TraitObject(bounds) {
-        if bounds.len() == 1 { owners = ir_trait_implementers(p, bounds[0]) }
+    if ir_type_view(m, p, ir_untag(m, p, ir_row_ty(m, p, row))) == .TraitObject(bounds) {
+        if bounds.len() == 1 { owners = [loop each_type in ir_trait_implementers(p, bounds[0]) { ir_tid_syntax(m, p, each_type) }] }
     }
-    key: ir_load_word(^m, ^a, at, 0)
+    key: ir_load_word(p, ^m, ^a, at, 0)
     loop concrete in owners {
         ^payload_row: -1
-        if !ir_unit_type(concrete) { payload_row = ir_value_type(^m, p, concrete) ?? skip }
-        payload_key: ir_trait_key(p, concrete)
+        concrete_id: ir_intern_tid(^m, p, concrete)
+        if !ir_unit_type(m, p, ir_intern_tid(^m, p, concrete)) { payload_row = ir_value_type(^m, p, concrete_id) ?? skip }
+        payload_key: ir_trait_key(m, p, ir_intern_tid(^m, p, concrete))
         expected: ir_word_const(^m, ^a, payload_key)
-        selected: ir_bool_op(^m, ^a, IROp.Eq, key, expected)
+        selected: ir_bool_op(p, ^m, ^a, IROp.Eq, key, expected)
         ir_open_if(^a.f, selected, a.line)
         if payload_row >= 0 && ir_glue_drops(m, payload_row) {
             payload: ir_load_at(m, ^a, at, 8, payload_row)
@@ -398,7 +409,7 @@ ir_trait_last_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int) ->
         }
         box_bytes: ir_trait_box_bytes(m, payload_row)
         bytes: ir_word_const(^m, ^a, box_bytes)
-        ir_free(^m, ^a, at, bytes)
+        ir_free(p, ^m, ^a, at, bytes)
         ir_end(^a.f, a.line)
     }
     ir_last_helper_finish(^m, ^b, a, id, helper_key)
@@ -417,20 +428,21 @@ ir_trait_box_bytes: fn(m: IRModule, payload_row: Int) -> Int {
 // values shows each value. A key of no implementer adds nothing.
 ir_render_trait: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, builder: Int, slot: Int, mode: IRRender, member: Bool, span: Span) {
     ^owners: [Type]{}
-    if ir_untag(ir_row_ty(m, p, b.f.slot_type[slot])) == .TraitObject(bounds) {
-        if bounds.len() == 1 { owners = ir_trait_implementers(p, bounds[0]) }
+    if ir_type_view(m, p, ir_untag(m, p, ir_row_ty(m, p, b.f.slot_type[slot]))) == .TraitObject(bounds) {
+        if bounds.len() == 1 { owners = [loop each_type in ir_trait_implementers(p, bounds[0]) { ir_tid_syntax(m, p, each_type) }] }
     }
-    key: ir_load_word(^m, ^b, slot, 0)
+    key: ir_load_word(p, ^m, ^b, slot, 0)
     loop concrete in owners {
         ^payload_row: -1
-        if !ir_unit_type(concrete) {
-            payload_row = ir_value_type(^m, p, concrete) ?? return ir_fail(^b, span, "display of {ir_type_name(concrete)}")
+        if !ir_unit_type(m, p, ir_intern_tid(^m, p, concrete)) {
+            concrete_id: ir_intern_tid(^m, p, concrete)
+            payload_row = ir_value_type(^m, p, concrete_id) ?? return ir_fail(^b, span, "display of {ir_type_name(m, p, ir_intern_tid(^m, p, concrete))}")
         }
-        payload_key: ir_trait_key(p, concrete)
+        payload_key: ir_trait_key(m, p, ir_intern_tid(^m, p, concrete))
         expected: ir_word_const(^m, ^b, payload_key)
-        selected: ir_bool_op(^m, ^b, IROp.Eq, key, expected)
+        selected: ir_bool_op(p, ^m, ^b, IROp.Eq, key, expected)
         ir_open_if(^b.f, selected, b.line)
-        if payload_row < 0 { ir_push_static(^m, ^b, builder, "()") } else {
+        if payload_row < 0 { ir_push_static(p, ^m, ^b, builder, "()") } else {
             payload: ir_load_at(m, ^b, slot, 8, payload_row)
             b.fresh[payload] = false
             ir_render_push(^m, p, ^b, builder, payload, mode, member, span)
@@ -452,20 +464,20 @@ ir_render_trait: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, builder: Int, slo
 // own type.
 ir_trait_reflect_text: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, args: [Int], names: Int, part: Int) -> Int {
     count: ir_reflect_count(p, b, args[names + 2])
-    builder: ir_text_builder(^m, ^b)
-    key: ir_load_word(^m, ^b, slot, 0)
+    builder: ir_text_builder(p, ^m, ^b)
+    key: ir_load_word(p, ^m, ^b, slot, 0)
     loop index in 0..<count {
         entry: names + 3 + index * 3
-        payload_key: ir_trait_key(p, Type.Named{name: ir_reflect_literal(p, b, args[entry])})
+        payload_key: ir_trait_key(m, p, ir_type_make(^m, p, TypeView.Named{name: ir_reflect_literal(p, b, args[entry])}))
         expected: ir_word_const(^m, ^b, payload_key)
-        selected: ir_bool_op(^m, ^b, IROp.Eq, key, expected)
+        selected: ir_bool_op(p, ^m, ^b, IROp.Eq, key, expected)
         ir_open_if(^b.f, selected, b.line)
         text: ir_reflect_literal(p, b, args[entry + 1 + part])
-        ir_push_static(^m, ^b, builder, text)
+        ir_push_static(p, ^m, ^b, builder, text)
         ir_else(^b.f, b.line)
     }
     fallback: ir_reflect_literal(p, b, args[names + part])
-    ir_push_static(^m, ^b, builder, fallback)
+    ir_push_static(p, ^m, ^b, builder, fallback)
     loop _ in 0..<count { ir_end(^b.f, b.line) }
     string_row: ir_string_row(^m)
     ir_runtime(^m, ^b, "jet_rt_string_builder_finish_into", [Int]{builder}, string_row)
@@ -474,14 +486,18 @@ ir_trait_reflect_text: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, 
 // A concrete receiver type's identity, the same however the checked type
 // spells the name: a boxed value's type is module-qualified, an
 // implementation's owner type is the name its body wrote.
-ir_trait_identity: fn(p: IRProgram, ty: Type) -> String {
-    ir_type_identity(p.type_rows_keys, p.type_rows, p.types, ty)
+ir_trait_identity_in: fn(p: IRProgram, ty: TypeID) -> String {
+    ir_type_identity_in(p.interner, p.type_rows_keys, p.type_rows, p.types, ty)
+}
+
+ir_trait_identity: fn(m: IRModule, p: IRProgram, ty: TypeID) -> String {
+    ir_type_identity(m, p, p.type_rows_keys, p.type_rows, p.types, ty)
 }
 
 // Whether `receiver` is a trait value whose `method` dispatches dynamically.
-ir_trait_receiver: fn(m: IRModule, p: IRProgram, receiver: Type, method: TMethodRef) -> Bool {
+ir_trait_receiver: fn(m: IRModule, p: IRProgram, receiver: TypeID, method: TMethodRef) -> Bool {
     if method.trait_owner == None { return false }
-    ir_untag(receiver) == .TraitObject(_)
+    ir_type_view(m, p, ir_untag(m, p, receiver)) == .TraitObject(_)
 }
 
 // The function a method call names: its own checked row, else the trait
@@ -489,20 +505,22 @@ ir_trait_receiver: fn(m: IRModule, p: IRProgram, receiver: Type, method: TMethod
 // concrete per instance). An implementation for the receiver's exact type
 // wins; else the generic owner's (`impl Point2.Trait` for a `Point2<Float, W>`
 // receiver), whose instance the call builds from the receiver's arguments.
-ir_method_key: fn(m: IRModule, p: IRProgram, receiver: Type, method: TMethodRef) -> String {
+ir_method_key: fn(m: IRModule, p: IRProgram, receiver: TypeID, method: TMethodRef) -> String {
     method_key: ir_symbol_key(p, method.symbol)
     if ir_function_row(p, method_key) != None { return method_key }
     owner: method.trait_owner ?? return method_key
-    concrete: ir_trait_identity(p, receiver)
+    concrete: ir_trait_identity(m, p, receiver)
     candidates: p.trait_methods.rows[ir_trait_method_slot(p.trait_methods, ir_short_name(ir_symbol_key(p, owner)), method.name)]
     loop row in candidates {
-        implementer: ir_trait_implementer(p, row, owner) ?? skip
-        if ir_trait_identity(p, implementer) == concrete { return p.functions[row].key.copy() }
+        implementer: ir_trait_implementer(p, row, owner)
+        if type_is_none(implementer) { skip }
+        if ir_trait_identity(m, p, implementer) == concrete { return p.functions[row].key.copy() }
     }
-    head: ir_trait_head_identity(p, receiver) ?? return method_key
+    head: ir_trait_head_identity(m, p, receiver) ?? return method_key
     loop row in candidates {
-        implementer: ir_trait_implementer(p, row, owner) ?? skip
-        implementer_head: ir_trait_implementer_head(p, implementer)
+        implementer: ir_trait_implementer(p, row, owner)
+        if type_is_none(implementer) { skip }
+        implementer_head: ir_trait_implementer_head(m, p, implementer)
         if implementer_head == head { return p.functions[row].key.copy() }
     }
     method_key
@@ -511,21 +529,26 @@ ir_method_key: fn(m: IRModule, p: IRProgram, receiver: Type, method: TMethodRef)
 // The identity of generic application `ty`'s nominal head, or of the shape
 // family a list, fixed array, optional or map shares with its structural
 // impl heads (`impl [T].Trait`); None for any other type.
-ir_trait_head_identity: fn(p: IRProgram, ty: Type) -> String? {
-    if ir_untag(ty) == .Apply(name, _) {
-        return Val(ir_trait_identity(p, Type.Named{name: name}))
+ir_trait_head_identity: fn(m: IRModule, p: IRProgram, ty: TypeID) -> String? {
+    untagged: ir_untag(m, p, ty)
+    if ir_type_view(m, p, untagged) == .Apply(name, _) {
+        if name_column_value(p.type_rows_keys, p.type_rows, name) == .Val(row) {
+            return Val("decl:{p.types[row].key}")
+        }
+        return Val(name)
     }
-    if type_structural_family(ir_untag(ty)) == .Val(family) { return Val("shape {family}") }
+    if type_structural_family(ir_tid_syntax(m, p, untagged)) == .Val(family) { return Val("shape {family}") }
     None
 }
 
 // The head an implementer serves: a concrete shape (`impl Bytes.Decode`)
 // serves only its own type, while a structural head serves its family.
-ir_trait_implementer_head: fn(p: IRProgram, implementer: Type) -> String {
-    if type_structural_family(ir_untag(implementer)) != None && type_structural_head_names(ir_untag(implementer)) == None {
-        return ir_trait_identity(p, implementer)
+ir_trait_implementer_head: fn(m: IRModule, p: IRProgram, implementer: TypeID) -> String {
+    untagged: ir_untag(m, p, implementer)
+    if type_structural_family(ir_tid_syntax(m, p, untagged)) != None && type_structural_head_names(ir_tid_syntax(m, p, untagged)) == None {
+        return ir_trait_identity(m, p, implementer)
     }
-    ir_trait_head_identity(p, implementer) ?? ir_trait_identity(p, implementer)
+    ir_trait_head_identity(m, p, implementer) ?? ir_trait_identity(m, p, implementer)
 }
 
 // The constant key of trait constant `name` of the implementation of trait
@@ -538,27 +561,27 @@ ir_trait_constant_key: fn(trait_short: String, owner: String, name: String) -> S
 // `trait_short` the instance's concrete `owner` has; an implementation for
 // the exact type wins, else the generic owner's (`impl Box.Shape` for a
 // `Box<Int>`).
-ir_trait_constant: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, owner: Type, trait_short: String, name: String, span: Span) -> Int {
-    concrete: ir_fact(p, ^b, owner, span)
+ir_trait_constant: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, owner: TypeID, trait_short: String, name: String, span: Span) -> Int {
+    concrete: ir_fact(^m, p, ^b, owner, span)
     // `T.reflect()`: the program's TypeInfo row for this instance's `T`.
     if trait_short == TYPE_REFLECTION_TRAIT {
-        return ir_constant(^m, p, ^b, ty, type_reflection_constant_key(ir_untag(concrete)), span)
+        return ir_constant(^m, p, ^b, ty, type_reflection_constant_key(p.interner, m.type_delta, ir_untag(m, p, concrete)), span)
     }
     // `TypeId{T}`: the program's TypeId row for this instance's `T`.
     if trait_short == TYPE_ID_TRAIT {
-        return ir_constant(^m, p, ^b, ty, type_id_constant_key(ir_untag(concrete)), span)
+        return ir_constant(^m, p, ^b, ty, type_id_constant_key(p.interner, m.type_delta, ir_untag(m, p, concrete)), span)
     }
     // A compile-time site of a generic body: the program's row of the value
     // it takes at this instance.
     if trait_short == COMPTIME_SITE_TRAIT {
-        return ir_constant(^m, p, ^b, ty, comptime_site_constant_key(name, ir_untag(concrete)), span)
+        return ir_constant(^m, p, ^b, ty, comptime_site_constant_key(p.interner, m.type_delta, name, ir_untag(m, p, concrete)), span)
     }
     if trait_short == "Decode" && name == IR_DECODE_ENV_NAMES {
         return ir_decode_env_names(^m, p, ^b, ty, concrete, span)
     }
-    exact: ir_trait_constant_key(trait_short, ir_trait_identity(p, concrete), name)
+    exact: ir_trait_constant_key(trait_short, ir_trait_identity(m, p, concrete), name)
     if ir_constant_row(p, exact) != None { return ir_constant(^m, p, ^b, ty, exact, span) }
-    head: ir_trait_head_identity(p, concrete) ?? return ir_fail_slot(^b, span, "no `{trait_short}` constant `{name}` for {ir_type_name(concrete)}")
+    head: ir_trait_head_identity(m, p, concrete) ?? return ir_fail_slot(^b, span, "no `{trait_short}` constant `{name}` for {ir_type_name(m, p, concrete)}")
     ir_constant(^m, p, ^b, ty, ir_trait_constant_key(trait_short, head, name), span)
 }
 
@@ -571,9 +594,9 @@ IR_DECODE_ENV_NAMES: "__env_names"
 // stored, non-skipped field of the record, as JetSema's Registration/Checked
 // sema_checked_field_shape_names gave them. A T that is no record has
 // none. Built as a literal is (NodeKind.CtLit).
-ir_decode_env_names: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, owner: Type, span: Span) -> Int {
+ir_decode_env_names: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, owner: TypeID, span: Span) -> Int {
     ^rows: [TComptimeValue]{}
-    if ir_nominal_name(ir_untag(owner)) == .Val(nominal) {
+    if ir_nominal_name(m, p, ir_untag(m, p, owner)) == .Val(nominal) {
         if ir_type_def(p, nominal) == .Val(row) {
             if p.types[row].kind == .Struct(fields, _) {
                 loop field in fields {
@@ -586,7 +609,7 @@ ir_decode_env_names: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, own
         }
     }
     value: TComptimeValue.List{values: rows}
-    if !ir_host_value_held(p, ty) {
+    if !ir_host_value_held(m, p, ty) {
         borrowed: ir_static_literal_read(^m, p, ^b, ty, value)
         if borrowed >= 0 { return borrowed }
     }
@@ -597,19 +620,19 @@ ir_decode_env_names: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, own
 // trait `owner` (p.trait_methods lists it under the trait's name): a
 // TraitMethod of that very trait, or a plain Method of an implementation
 // declared outside the trait's module.
-ir_trait_implementer: fn(p: IRProgram, row: Int, owner: SymbolID) -> Type? {
+ir_trait_implementer: fn(p: IRProgram, row: Int, owner: SymbolID) -> TypeID {
     if p.functions[row].kind == {
-        .Method(_, owner_type) -> return Val(owner_type.copy())
+        .Method(_, owner_type) -> return owner_type
         .TraitMethod(_, _, owner_type, trait_name, _) -> {
-            if trait_name == owner { return Val(owner_type.copy()) }
+            if trait_name == owner { return owner_type }
         }
         .TopLevel -> {}
     }
-    None
+    type_none()
 }
 
 // The list literal values boxed as trait values of `target`.
-ir_trait_boxes: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, values: [Int], target: Type) -> [Int] {
+ir_trait_boxes: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, values: [Int], target: TypeID) -> [Int] {
     ^boxed: [Int]{}
     loop value in values {
         value_span: ir_body_node(p, b, value).span
@@ -624,33 +647,33 @@ ir_trait_boxes: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, values: [Int], tar
 // except that a read call argument (`lend`) another holder keeps is lent: its
 // bits go into the box with no new owner, as ir_union_lend lends a union's,
 // and `lends` gets the box, which ir_box_lends_end ends after the call.
-ir_trait_box: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, value: Int, written: Type, lend: Bool, lends: ^[IRBoxLend], span: Span) -> Int {
-    target: ir_fact(p, ^b, written, span)
+ir_trait_box: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, value: Int, written: TypeID, lend: Bool, lends: ^[IRBoxLend], span: Span) -> Int {
+    target: ir_fact(^m, p, ^b, written, span)
     if ir_failed(b) { return -1 }
-    bounds: if ir_untag(target) == .TraitObject(names) { names } else {
-        return ir_fail_slot(^b, span, "trait boxing target {ir_type_name(target)} is not a single checked trait")
+    bounds: if ir_type_view(m, p, ir_untag(m, p, target)) == .TraitObject(names) { names } else {
+        return ir_fail_slot(^b, span, "trait boxing target {ir_type_name(m, p, target)} is not a single checked trait")
     }
     if bounds.len() != 1 {
-        return ir_fail_slot(^b, span, "trait boxing target {ir_type_name(target)} is not a single checked trait")
+        return ir_fail_slot(^b, span, "trait boxing target {ir_type_name(m, p, target)} is not a single checked trait")
     }
-    concrete: ir_ty(m, p, b, value)
-    if ir_untag(concrete) == .TraitObject(_) { return ir_expr(^m, p, ^b, value) }
+    concrete: ir_ty(^m, p, b, value)
+    if ir_type_view(m, p, ir_untag(m, p, concrete)) == .TraitObject(_) { return ir_expr(^m, p, ^b, value) }
     // A dynamic call selects among the generic instances non-generic bodies
     // box (p.trait_boxed): one only an instance of a generic body boxes has
     // no implementation a call could select.
-    if b.instance.names.len() > 0 && ir_type_args(concrete).len() > 0 && !ir_trait_holds(p, bounds[0], concrete) {
-        return ir_fail_slot(^b, span, "{ir_type_name(concrete)} is boxed as a trait value only in a generic body, which no dynamic call selects among")
+    if b.instance.names.len() > 0 && ir_type_args(m, p, concrete).len() > 0 && !ir_trait_holds(^m, p, bounds[0], concrete) {
+        return ir_fail_slot(^b, span, "{ir_type_name(m, p, concrete)} is boxed as a trait value only in a generic body, which no dynamic call selects among")
     }
-    row: ir_value_type(^m, p, target) ?? return ir_type_fail(^b, span, target)
+    row: ir_value_type(^m, p, target) ?? return ir_type_fail(m, p, ^b, span, target)
     ^payload_row: -1
-    if !ir_unit_type(concrete) {
-        payload_row = ir_value_type(^m, p, concrete) ?? return ir_type_fail(^b, span, concrete)
+    if !ir_unit_type(m, p, concrete) {
+        payload_row = ir_value_type(^m, p, concrete) ?? return ir_type_fail(m, p, ^b, span, concrete)
     }
     slot: ir_expr(^m, p, ^b, value)
     if ir_failed(b) { return -1 }
-    payload_key: ir_trait_key(p, concrete)
+    payload_key: ir_trait_key(m, p, concrete)
     box_bytes: ir_trait_box_bytes(m, payload_row)
-    boxed: ir_box_alloc(^m, ^b, box_bytes, row)
+    boxed: ir_box_alloc(p, ^m, ^b, box_bytes, row)
     key: ir_word_const(^m, ^b, payload_key)
     ir_emit(^b.f, IROp.Store, -1, boxed, 0, key, b.line)
     if lend && slot >= 0 && payload_row >= 0 && !b.fresh[slot] && ir_has_drop(m, b, slot) {
@@ -675,25 +698,25 @@ ir_trait_box: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, value: Int, written:
 // is built at (none for an implementation of the exact type).
 IRTraitTarget: struct {
     key: String,
-    concrete: Type,
+    concrete: TypeID,
     access: String,
-    args: [Type],
+    args: [TypeID],
 }
 
 IRTraitDispatchTargets: struct {
     targets: [IRTraitTarget],
-    returned: Type,
+    returned: TypeID,
     lent: Bool,
 }
 
-ir_trait_collect_targets: fn(p: IRProgram, b: ^IRBuilder, owner: SymbolID, method_name: String, span: Span) -> IRTraitDispatchTargets {
+ir_trait_collect_targets: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, owner: SymbolID, method_name: String, span: Span) -> IRTraitDispatchTargets {
     short: ir_short_name(ir_symbol_key(p, owner))
     candidates: p.trait_methods.rows[ir_trait_method_slot(p.trait_methods, short, method_name)]
-    ir_trait_collect_targets_in(p, ^b, candidates, short, Val(owner), "", span)
+    ir_trait_collect_targets_in(^m, p, ^b, candidates, short, Val(owner), "", span)
 }
 
-ir_trait_collect_emit_targets: fn(p: IRProgram, b: ^IRBuilder, concrete_elem: Type, span: Span) -> IRTraitDispatchTargets {
-    elem_name: ir_type_name(ir_untag(concrete_elem))
+ir_trait_collect_emit_targets: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, concrete_elem: TypeID, span: Span) -> IRTraitDispatchTargets {
+    elem_name: ir_type_name(m, p, ir_untag(m, p, concrete_elem))
     short_exact: "Emit<{elem_name}>"
     leaf_name: ir_short_name(elem_name)
     short_leaf: "Emit<{leaf_name}>"
@@ -708,15 +731,15 @@ ir_trait_collect_emit_targets: fn(p: IRProgram, b: ^IRBuilder, concrete_elem: Ty
             loop idx in p.trait_methods.rows[leaf_slot] { candidates.push(idx) }
         }
     }
-    ir_trait_collect_targets_in(p, ^b, candidates, short_exact, None, elem_name, span)
+    ir_trait_collect_targets_in(^m, p, ^b, candidates, short_exact, None, elem_name, span)
 }
 
-ir_trait_collect_targets_in: fn(p: IRProgram, b: ^IRBuilder, candidates: [Int], short: String, owner_filter: SymbolID?, emit_elem_name: String, span: Span) -> IRTraitDispatchTargets {
+ir_trait_collect_targets_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, candidates: [Int], short: String, owner_filter: SymbolID?, emit_elem_name: String, span: Span) -> IRTraitDispatchTargets {
     ^targets: [IRTraitTarget]{}
-    ^returned: Type.Named{name: "Unit"}
+    ^returned: TYPE_ID_UNIT
     ^seen: name_table_sized(8)
     ^lent: false
-    ^picks: [{row: Int, concrete: Type, args: [Type]}]{}
+    ^picks: [{row: Int, concrete: TypeID, args: [TypeID]}]{}
     ^generic: [Int]{}
     loop index in candidates {
         func: p.functions[index]
@@ -724,40 +747,42 @@ ir_trait_collect_targets_in: fn(p: IRProgram, b: ^IRBuilder, candidates: [Int], 
         if ir_function_row(p, func.key) != Val(index) { skip }
         if emit_elem_name != "" {
             if func.name != "emit" || func.params.len() != 1 { skip }
-            if ir_type_name(ir_untag(func.params[0].ty)) != emit_elem_name { skip }
+            if ir_type_name(m, p, ir_untag(m, p, func.params[0].ty)) != emit_elem_name { skip }
         }
         implementer: if owner_filter == .Val(owner) {
             ir_trait_implementer(p, index, owner)
         } else {
             ir_trait_any_implementer(p, index)
-        } ?? skip
+        }
+        if type_is_none(implementer) { skip }
         if ir_owner_generic(p, implementer) {
             generic.push(index)
             skip
         }
-        picks.push({row: index, concrete: implementer, args: [Type]{}})
+        picks.push({row: index, concrete: implementer, args: [TypeID]{}})
     }
     loop index in generic {
         implementer: if owner_filter == .Val(owner) {
             ir_trait_implementer(p, index, owner)
         } else {
             ir_trait_any_implementer(p, index)
-        } ?? skip
-        head: ir_trait_head_identity(p, implementer) ?? skip
+        }
+        if type_is_none(implementer) { skip }
+        head: ir_trait_head_identity(m, p, implementer) ?? skip
         instances: ir_trait_boxed_of(p.trait_boxed, short)
         loop instance in instances.move() {
-            instance_head: ir_trait_head_identity(p, instance) ?? skip
+            instance_head: ir_trait_head_identity(m, p, instance) ?? skip
             if instance_head != head { skip }
-            instance_args: ir_owner_args(p, p.functions[index], instance) ?? skip
+            instance_args: ir_owner_args(^m, p, p.functions[index], instance) ?? skip
             picks.push({row: index, concrete: instance, args: instance_args})
         }
     }
     loop pick in picks.move() {
         // One implementation per concrete type: its payload key selects it.
-        if !ir_trait_first(^seen, ir_trait_identity(p, pick.concrete)) { skip }
+        if !ir_trait_first(^seen, ir_trait_identity(m, p, pick.concrete)) { skip }
         if targets.len() == 0 {
-            declared: ir_executable_return(p.functions[pick.row]) ?? Type.Named{name: "Unit"}
-            returned = ir_callee_fact(p, b, pick.row, pick.args, declared, span)
+            declared: type_or(ir_executable_return(m, p, p.functions[pick.row]), TYPE_ID_UNIT)
+            returned = ir_callee_fact(^m, p, b, pick.row, pick.args, declared, span)
         }
         if p.functions[pick.row].return_view_provenance != None { lent = true }
         targets.push(IRTraitTarget{key: p.functions[pick.row].key.copy(), concrete: pick.concrete, access: ir_receiver_access(p.functions[pick.row].kind), args: pick.args})
@@ -765,12 +790,12 @@ ir_trait_collect_targets_in: fn(p: IRProgram, b: ^IRBuilder, candidates: [Int], 
     IRTraitDispatchTargets{targets: targets, returned: returned, lent: lent}
 }
 
-ir_trait_any_implementer: fn(p: IRProgram, row: Int) -> Type? {
+ir_trait_any_implementer: fn(p: IRProgram, row: Int) -> TypeID {
     if p.functions[row].kind == {
-        .Method(_, owner_type) | .TraitMethod(_, _, owner_type, _, _) -> return Val(owner_type)
+        .Method(_, owner_type) | .TraitMethod(_, _, owner_type, _, _) -> return owner_type
         .TopLevel -> {}
     }
-    None
+    type_none()
 }
 
 // `receiver.method(args)` on a trait value: the payload key selects the
@@ -783,12 +808,12 @@ ir_trait_any_implementer: fn(p: IRProgram, row: Int) -> Type? {
 // implementation of a method the trait value is only read for gets a copy of
 // the payload, which the box keeps. No implementation, or an unknown key,
 // stops at jet_rt_unreachable; `ty` is the call's checked type.
-ir_trait_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, method: TMethodRef, type_args: [Type], args: [BodyCallArg], ty: Type, span: Span) -> Int {
+ir_trait_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, method: TMethodRef, type_args: [TypeID], args: [BodyCallArg], ty: TypeID, span: Span) -> Int {
     if type_args.len() > 0 {
         return ir_fail_slot(^b, span, "generic dynamic trait receivers are not object-safe")
     }
     owner: method.trait_owner ?? return ir_fail_slot(^b, span, "trait call has no trait owner")
-    collected: ir_trait_collect_targets(p, ^b, owner, method.name, span)
+    collected: ir_trait_collect_targets(^m, p, ^b, owner, method.name, span)
     targets: collected.targets
     returned: collected.returned
     lent: collected.lent
@@ -805,15 +830,15 @@ ir_trait_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, meth
     if ir_failed(b) { return -1 }
     if targets.len() == 0 {
         ir_release(m, ^b, boxed)
-        ir_trait_unreachable(^m, ^b)
+        ir_trait_unreachable(p, ^m, ^b)
         return ir_unreachable_value(^m, p, ^b, ty)
     }
     ^result: -1
-    if !ir_unit_type(returned) {
-        result_row: ir_value_type(^m, p, returned) ?? return ir_type_fail(^b, span, returned)
+    if !ir_unit_type(m, p, returned) {
+        result_row: ir_value_type(^m, p, returned) ?? return ir_type_fail(m, p, ^b, span, returned)
         result = ir_temp(m, ^b, result_row)
     }
-    key: ir_load_word(^m, ^b, boxed, 0)
+    key: ir_load_word(p, ^m, ^b, boxed, 0)
     // Each implementation's path builds the arguments again, from the
     // ownership before the dispatch; the paths meet innermost first as their
     // Ifs close (ir_close_arms), and the unknown-key path stops.
@@ -822,14 +847,14 @@ ir_trait_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, meth
     ^arm_states: [[IROwnState]]{}
     ^arm_leaves: [Bool]{}
     loop target in targets {
-        target_key: ir_trait_key(p, target.concrete)
+        target_key: ir_trait_key(m, p, target.concrete)
         expected: ir_word_const(^m, ^b, target_key)
-        selected: ir_bool_op(^m, ^b, IROp.Eq, key, expected)
+        selected: ir_bool_op(p, ^m, ^b, IROp.Eq, key, expected)
         ir_open_if(^b.f, selected, b.line)
-        if ir_unit_type(target.concrete) {
+        if ir_unit_type(m, p, target.concrete) {
             return ir_fail_slot(^b, span, "dynamic trait method lacks a receiver")
         }
-        concrete_row: ir_value_type(^m, p, target.concrete) ?? return ir_type_fail(^b, span, target.concrete)
+        concrete_row: ir_value_type(^m, p, target.concrete) ?? return ir_type_fail(m, p, ^b, span, target.concrete)
         inline: m.types[concrete_row].kind == .Aggregate
         ^self_slot: -1
         if consumes {
@@ -860,8 +885,8 @@ ir_trait_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, meth
         ir_else(^b.f, b.line)
         ir_set_own_states(^b, before)
     }
-    ir_trait_unreachable(^m, ^b)
-    ir_close_arms(^m, ^b, tests, arm_states, arm_leaves, true)
+    ir_trait_unreachable(p, ^m, ^b)
+    ir_close_arms(p, ^m, ^b, tests, arm_states, arm_leaves, true)
     // A consumed box went to the implementation; any other fresh one ends here.
     if consumes { b.fresh[boxed] = false } else { ir_release(m, ^b, boxed) }
     // A result an implementation lends (`-> T from self`) closes nothing, as a
@@ -884,26 +909,26 @@ ir_trait_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, meth
 // `#Context` handler is installed and the `#Effect` trait names a `default:`
 // provider struct, dispatches to a stack-allocated default instance of that
 // provider.
-ir_effect_default_target: fn(targets: [IRTraitTarget], default_provider: String) -> Int {
+ir_effect_default_target: fn(m: IRModule, p: IRProgram, targets: [IRTraitTarget], default_provider: String) -> Int {
     if default_provider == "" { return -1 }
     short: ir_short_name(default_provider)
     loop (idx, target) in targets {
-        name: ir_type_name(target.concrete)
+        name: ir_type_name(m, p, target.concrete)
         if name == default_provider || ir_short_name(name) == short { return idx }
     }
     -1
 }
 
-ir_effect_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, effect_key: String, trait_name: String, default_provider: String, method: TMethodRef, type_args: [Type], args: [BodyCallArg], ty: Type, span: Span) -> Int {
+ir_effect_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, effect_key: String, trait_name: String, default_provider: String, method: TMethodRef, type_args: [TypeID], args: [BodyCallArg], ty: TypeID, span: Span) -> Int {
     is_prelude_emit: effect_key.starts_with("effect:core.prelude.Emit<") && method.name == "emit" && args.len() == 1
     ^actual_effect_key: effect_key
     ^actual_trait_name: trait_name
-    ^concrete_elem: Type.Named{name: "Unit"}
+    ^concrete_elem: TYPE_ID_UNIT
     if is_prelude_emit {
         if type_args.len() == 1 {
-            concrete_elem = ir_untag(ir_fact(p, ^b, type_args[0], span))
+            concrete_elem = ir_untag(m, p, ir_fact(^m, p, ^b, type_args[0], span))
             if ir_failed(b) { return -1 }
-            elem_name: ir_type_name(concrete_elem)
+            elem_name: ir_type_name(m, p, concrete_elem)
             actual_effect_key = "effect:core.prelude.Emit<{elem_name}>"
             actual_trait_name = "Emit<{elem_name}>"
         } else if type_args.len() > 1 {
@@ -913,28 +938,28 @@ ir_effect_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, effect_key: String
         return ir_fail_slot(^b, span, "generic dynamic effect trait methods are not supported yet")
     }
     collected: if is_prelude_emit {
-        ir_trait_collect_emit_targets(p, ^b, concrete_elem, span)
+        ir_trait_collect_emit_targets(^m, p, ^b, concrete_elem, span)
     } else {
         owner: method.trait_owner ?? return ir_fail_slot(^b, span, "effect trait call has no trait owner")
-        ir_trait_collect_targets(p, ^b, owner, method.name, span)
+        ir_trait_collect_targets(^m, p, ^b, owner, method.name, span)
     }
     targets: collected.targets
     returned: collected.returned
     lent: collected.lent
     if !is_prelude_emit && targets.len() == 0 {
-        ir_effect_missing_unreachable(^m, ^b, actual_trait_name)
+        ir_effect_missing_unreachable(p, ^m, ^b, actual_trait_name)
         return ir_unreachable_value(^m, p, ^b, ty)
     }
-    default_index: ir_effect_default_target(targets, default_provider)
+    default_index: ir_effect_default_target(m, p, targets, default_provider)
     pointer_row: ir_pointer_row(^m)
     word_row: ir_word_row(^m)
     key_word: ir_word_const(^m, ^b, ir_context_key_word(actual_effect_key))
     node: ir_runtime(^m, ^b, "jet_ctx_value_find", [Int]{key_word}, pointer_row)
     zero: ir_word_const(^m, ^b, 0)
-    missing: ir_bool_op(^m, ^b, IROp.Eq, node, zero)
+    missing: ir_bool_op(p, ^m, ^b, IROp.Eq, node, zero)
     ^result: -1
-    if !ir_unit_type(returned) {
-        result_row: ir_value_type(^m, p, returned) ?? return ir_type_fail(^b, span, returned)
+    if !ir_unit_type(m, p, returned) {
+        result_row: ir_value_type(^m, p, returned) ?? return ir_type_fail(m, p, ^b, span, returned)
         result = ir_temp(m, ^b, result_row)
     }
     outer_before: ir_own_states(b, b.bindings.len())
@@ -943,7 +968,7 @@ ir_effect_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, effect_key: String
     if default_index >= 0 {
         default_target: targets[default_index]
         ir_open_if(^b.f, missing, b.line)
-        default_row: ir_value_type(^m, p, default_target.concrete) ?? return ir_type_fail(^b, span, default_target.concrete)
+        default_row: ir_value_type(^m, p, default_target.concrete) ?? return ir_type_fail(m, p, ^b, span, default_target.concrete)
         default_self: ir_temp(m, ^b, default_row)
         ir_emit(^b.f, IROp.StackAddress, default_self, m.types[default_row].size, 8, -1, b.line)
         default_val: ir_call(^m, p, ^b, default_target.key, default_target.args, default_self, [IRWriteBack]{}, args, span)
@@ -962,24 +987,24 @@ ir_effect_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, effect_key: String
         ir_set_own_states(^b, outer_before)
     } else {
         ir_open_if(^b.f, missing, b.line)
-        ir_effect_missing_unreachable(^m, ^b, actual_trait_name)
+        ir_effect_missing_unreachable(p, ^m, ^b, actual_trait_name)
         ir_end(^b.f, b.line)
     }
-    tag: ir_load_word(^m, ^b, node, 40)
+    tag: ir_load_word(p, ^m, ^b, node, 40)
     before: ir_own_states(b, b.bindings.len())
     ^tests: [Int]{}
     ^arm_states: [[IROwnState]]{}
     ^arm_leaves: [Bool]{}
     if is_prelude_emit {
         two: ir_word_const(^m, ^b, 2)
-        is_generator: ir_bool_op(^m, ^b, IROp.Eq, tag, two)
+        is_generator: ir_bool_op(p, ^m, ^b, IROp.Eq, tag, two)
         ir_open_if(^b.f, is_generator, b.line)
         gen_state: ir_temp(m, ^b, pointer_row)
         ir_emit(^b.f, IROp.Load, gen_state, node, 48, -1, b.line)
         _: ir_generator_yield_with_state(^m, p, ^b, gen_state, args[0].value, span)
         if ir_failed(b) { return -1 }
         if result >= 0 {
-            if ir_untag(returned) == .Result(ok, _) && ir_unit_type(ir_untag(ok)) {
+            if ir_type_view(m, p, ir_untag(m, p, returned)) == .Result(ok, _) && ir_unit_type(m, p, ir_untag(m, p, ok)) {
                 ok_box: ir_result_box(^m, p, ^b, returned, true, -1)
                 ir_emit(^b.f, IROp.Copy, result, ok_box, -1, -1, b.line)
                 b.fresh[ok_box] = false
@@ -991,40 +1016,40 @@ ir_effect_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, effect_key: String
         ir_else(^b.f, b.line)
         ir_set_own_states(^b, before)
         if targets.len() == 0 {
-            ir_effect_missing_unreachable(^m, ^b, actual_trait_name)
-            ir_close_arms(^m, ^b, tests, arm_states, arm_leaves, true)
+            ir_effect_missing_unreachable(p, ^m, ^b, actual_trait_name)
+            ir_close_arms(p, ^m, ^b, tests, arm_states, arm_leaves, true)
             if default_index >= 0 {
                 outer_states.push(ir_own_states(b, outer_before.len()))
                 outer_leaves.push(false)
-                ir_close_arms(^m, ^b, [Int]{missing}, outer_states, outer_leaves, false)
+                ir_close_arms(p, ^m, ^b, [Int]{missing}, outer_states, outer_leaves, false)
             }
             return result
         }
     }
-    borrowed_cond: ir_bool_op(^m, ^b, IROp.Ne, tag, zero)
+    borrowed_cond: ir_bool_op(p, ^m, ^b, IROp.Ne, tag, zero)
     key_slot: ir_temp(m, ^b, word_row)
     addr_slot: ir_temp(m, ^b, pointer_row)
     ir_open_if(^b.f, borrowed_cond, b.line)
-    borrowed_key: ir_load_word(^m, ^b, node, 48)
-    borrowed_addr: ir_load_word(^m, ^b, node, 56)
+    borrowed_key: ir_load_word(p, ^m, ^b, node, 48)
+    borrowed_addr: ir_load_word(p, ^m, ^b, node, 56)
     ir_emit(^b.f, IROp.Copy, key_slot, borrowed_key, -1, -1, b.line)
     ir_emit(^b.f, IROp.Copy, addr_slot, borrowed_addr, -1, -1, b.line)
     ir_else(^b.f, b.line)
-    boxed: ir_load_word(^m, ^b, node, 48)
-    owned_key: ir_load_word(^m, ^b, boxed, 0)
+    boxed: ir_load_word(p, ^m, ^b, node, 48)
+    owned_key: ir_load_word(p, ^m, ^b, boxed, 0)
     owned_addr: ir_address_at(^m, ^b, boxed, 8)
     ir_emit(^b.f, IROp.Copy, key_slot, owned_key, -1, -1, b.line)
     ir_emit(^b.f, IROp.Copy, addr_slot, owned_addr, -1, -1, b.line)
     ir_end(^b.f, b.line)
     loop target in targets {
-        target_key: ir_trait_key(p, target.concrete)
+        target_key: ir_trait_key(m, p, target.concrete)
         expected: ir_word_const(^m, ^b, target_key)
-        selected: ir_bool_op(^m, ^b, IROp.Eq, key_slot, expected)
+        selected: ir_bool_op(p, ^m, ^b, IROp.Eq, key_slot, expected)
         ir_open_if(^b.f, selected, b.line)
-        if ir_unit_type(target.concrete) {
+        if ir_unit_type(m, p, target.concrete) {
             return ir_fail_slot(^b, span, "dynamic effect trait method lacks a receiver")
         }
-        concrete_row: ir_value_type(^m, p, target.concrete) ?? return ir_type_fail(^b, span, target.concrete)
+        concrete_row: ir_value_type(^m, p, target.concrete) ?? return ir_type_fail(m, p, ^b, span, target.concrete)
         inline: m.types[concrete_row].kind == .Aggregate
         ^self_slot: -1
         if target.access == "write" && !inline {
@@ -1051,25 +1076,25 @@ ir_effect_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, effect_key: String
         ir_else(^b.f, b.line)
         ir_set_own_states(^b, before)
     }
-    ir_trait_unreachable(^m, ^b)
-    ir_close_arms(^m, ^b, tests, arm_states, arm_leaves, true)
+    ir_trait_unreachable(p, ^m, ^b)
+    ir_close_arms(p, ^m, ^b, tests, arm_states, arm_leaves, true)
     if default_index >= 0 {
         outer_states.push(ir_own_states(b, outer_before.len()))
         outer_leaves.push(false)
-        ir_close_arms(^m, ^b, [Int]{missing}, outer_states, outer_leaves, false)
+        ir_close_arms(p, ^m, ^b, [Int]{missing}, outer_states, outer_leaves, false)
     }
     if result >= 0 {
         b.fresh[result] = ir_has_drop(m, b, result)
         if lent { b.lent[result] = true }
     }
-    if is_prelude_emit && result >= 0 && ir_untag(returned) == .Result(_, _) && !(ir_untag(ty) == .Result(_, _)) {
+    if is_prelude_emit && result >= 0 && ir_type_view(m, p, ir_untag(m, p, returned)) == .Result(_, _) && !(ir_type_view(m, p, ir_untag(m, p, ty)) == .Result(_, _)) {
         return ir_try_slot(^m, p, ^b, result, returned, TTryConvert.NoConversion, None, span)
     }
     ir_trait_propagate(^m, p, ^b, method, result, ty, span)
 }
 
-ir_effect_missing_unreachable: fn(m: ^IRModule, b: ^IRBuilder, trait_name: String) {
-    message: ir_static_text(^m, ^b, "no active #Context handler for effect {trait_name}")
+ir_effect_missing_unreachable: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, trait_name: String) {
+    message: ir_static_text(p, ^m, ^b, "no active #Context handler for effect {trait_name}")
     _: ir_runtime(^m, ^b, "jet_rt_unreachable", message, -1)
     _: ir_emit(^b.f, IROp.Unreachable, -1, -1, -1, -1, b.line)
 }
@@ -1080,21 +1105,21 @@ ir_effect_missing_unreachable: fn(m: ^IRModule, b: ^IRBuilder, trait_name: Strin
 // carrier is propagated at the call. A `T? Never!` method's call keeps its
 // `Result<T?, Never>` carrier, whose success is the optional itself: the
 // implementation's optional is that value, not a carrier to unwrap.
-ir_trait_propagate: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, method: TMethodRef, slot: Int, checked: Type, span: Span) -> Int {
+ir_trait_propagate: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, method: TMethodRef, slot: Int, checked: TypeID, span: Span) -> Int {
     if method.trait_owner == None || slot < 0 || ir_failed(b) { return slot }
     returned: ir_row_ty(m, p, b.f.slot_type[slot])
-    checked_success: ir_untag(ir_never_carrier_success(checked) ?? checked)
-    carried: if ir_untag(returned) == {
-        .Result(_, _) -> !(ir_untag(checked) == .Result(_, _))
-        .Option(_) -> !(checked_success == .Option(_))
+    checked_success: ir_untag(m, p, type_or(ir_never_carrier_success(m, p, checked), checked))
+    carried: if ir_type_view(m, p, ir_untag(m, p, returned)) == {
+        .Result(_, _) -> !(ir_type_view(m, p, ir_untag(m, p, checked)) == .Result(_, _))
+        .Option(_) -> !(ir_type_view(m, p, checked_success) == .Option(_))
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
     if !carried { return slot }
     ir_try_slot(^m, p, ^b, slot, returned, TTryConvert.NoConversion, None, span)
 }
 
-ir_trait_unreachable: fn(m: ^IRModule, b: ^IRBuilder) {
-    message: ir_static_text(^m, ^b, "unknown native trait method key")
+ir_trait_unreachable: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder) {
+    message: ir_static_text(p, ^m, ^b, "unknown native trait method key")
     _: ir_runtime(^m, ^b, "jet_rt_unreachable", message, -1)
     _: ir_emit(^b.f, IROp.Unreachable, -1, -1, -1, -1, b.line)
 }
@@ -1106,28 +1131,34 @@ ir_trait_unreachable: fn(m: ^IRModule, b: ^IRBuilder) {
 // its carrier identity. A name binds the payload at 8 in place, a read of
 // the box the trait value keeps; a nested pattern tests it there.
 ir_trait_arm_test: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, subject: Int, identity: String, bindings: [BodyPatternBinding], span: Span) -> Int {
-    written: Type.Named{name: identity}
-    wanted: ir_trait_identity(p, written)
+    written: ir_type_make(^m, p, TypeView.Named{name: identity})
+    wanted: ir_trait_identity(m, p, written)
     ^held: Type?{None}
-    if ir_untag(ir_row_ty(m, p, b.f.slot_type[subject])) == .TraitObject(bounds) {
+    if ir_type_view(m, p, ir_untag(m, p, ir_row_ty(m, p, b.f.slot_type[subject]))) == .TraitObject(bounds) {
         if bounds.len() == 1 {
             loop implementer in ir_trait_implementers(p, bounds[0]) {
-                if ir_trait_identity(p, implementer) == wanted || type_carrier_identity(ir_untag(implementer)) == identity || ir_trait_arm_instance(p, implementer) == identity {
-                    held = Val(implementer)
+                if ir_trait_identity(m, p, implementer) == wanted || type_carrier_identity(ir_tid_syntax(m, p, ir_untag(m, p, implementer))) == identity || ir_trait_arm_instance(m, p, implementer) == identity {
+                    held = Val(ir_tid_syntax(m, p, implementer))
                 }
             }
         }
     }
-    key: ir_load_word(^m, ^b, subject, 0)
-    expected: ir_word_const(^m, ^b, if held == .Val(concrete) { ir_trait_key(p, concrete) } else { ir_trait_key(p, written) })
-    result: ir_bool_op(^m, ^b, IROp.Eq, key, expected)
+    key: ir_load_word(p, ^m, ^b, subject, 0)
+    expected_key: if held == .Val(concrete) {
+        cid: ir_intern_tid(^m, p, concrete)
+        ir_trait_key(m, p, cid)
+    } else { ir_trait_key(m, p, written) }
+    expected: ir_word_const(^m, ^b, expected_key)
+    result: ir_bool_op(p, ^m, ^b, IROp.Eq, key, expected)
     if bindings.len() > 1 {
         return ir_fail_slot(^b, span, "trait arm {identity} with more than one binding")
     }
     if bindings.len() == 0 || bindings[0] == .Wildcard { return result }
     concrete: held ?? return ir_fail_slot(^b, span, "trait arm {identity} binds a type no implementation of the trait holds")
-    if ir_unit_type(concrete) { return result }
-    payload_row: ir_value_type(^m, p, concrete) ?? return ir_type_fail(^b, span, concrete)
+    if ir_unit_type(m, p, ir_intern_tid(^m, p, concrete)) { return result }
+    concrete_id: ir_intern_tid(^m, p, concrete)
+    concrete_id2: ir_intern_tid(^m, p, concrete)
+    payload_row: ir_value_type(^m, p, concrete_id) ?? return ir_type_fail(m, p, ^b, span, concrete_id2)
     if bindings[0] == .Bind(name, _) {
         if name != "_" {
             slot: ir_new_slot(^b, payload_row, IRSlotKind.Local, ir_intern_name(^m, name))
@@ -1142,16 +1173,16 @@ ir_trait_arm_test: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, subject: Int, i
     test: ir_binding_test(^m, p, ^b, payload, bindings[0], span)
     if ir_failed(b) { return -1 }
     ir_emit(^b.f, IROp.Copy, result, test, -1, -1, b.line)
-    ir_end_tested(^m, ^b, before)
+    ir_end_tested(p, ^m, ^b, before)
     result
 }
 
 // A generic instance's identity as a type arm spells it (sema_pattern_trait_arm):
 // its declaration's key with its arguments' identities, however the boxed
 // type spells the name; "" for any other type.
-ir_trait_arm_instance: fn(p: IRProgram, ty: Type) -> String {
-    if ir_untag(ty) == .Apply(name, args) {
-        spelled: [loop arg in args { type_carrier_identity(arg) }]
+ir_trait_arm_instance: fn(m: IRModule, p: IRProgram, ty: TypeID) -> String {
+    if ir_type_view(m, p, ir_untag(m, p, ty)) == .Apply(name, args) {
+        spelled: [loop arg in args { type_carrier_identity(ir_tid_syntax(m, p, arg)) }]
         return "{ir_nominal_key(p, name)}<{spelled.join(", ")}>"
     }
     ""
@@ -1177,16 +1208,16 @@ ir_trait_arm_instance: fn(p: IRProgram, ty: Type) -> String {
 }
 
 // `impl <owner>.Bare {}`: an implementation that declares no method.
-ir_test_empty_impl: fn(owner: Type) -> TImplDef {
-    TImplDef{module_identity: module_none(), key: "", span: Span{start: 0, end: 0}, self_type: owner, trait_name: Val("main.Bare"), trait_ref: None, associated_types: [TAssociatedTypeValue]{}, constants: [TTraitConstantValue]{}, methods: [String]{}, delegation_field: None, compiler_generated: false, serde: None, operator_rhs: None, operator_marker: None, target_os: None}
+ir_test_empty_impl: fn(owner: TypeID) -> TImplDef {
+    TImplDef{module_identity: module_none(), key: "", span: Span{start: 0, end: 0}, self_type: owner, trait_name: Val("main.Bare"), trait_ref: None, associated_types: [TAssociatedTypeValue]{}, constants: [TTraitConstantValue]{}, methods: [String]{}, delegation_field: None, compiler_generated: false, serde: None, operator_rhs: type_none(), operator_marker: None, target_os: None}
 }
 
 #Test("an implementation that declares no method makes its owner an implementer of its trait, once") {
-    impls: [TImplDef]{ir_test_empty_impl(Type.Int), ir_test_empty_impl(Type.String), ir_test_empty_impl(Type.Int)}
-    p: ir_program_declared([TTypeDef]{}, impls, [TConstantDef]{}, [FnBody]{}, symbol_table(), interner_empty())
+    impls: [TImplDef]{ir_test_empty_impl(TYPE_ID_INT), ir_test_empty_impl(TYPE_ID_STRING), ir_test_empty_impl(TYPE_ID_INT)}
+    p: ir_program_declared([TTypeDef]{}, impls, [TConstantDef]{}, [FnBody]{}, symbol_table(), interner())
     owners: ir_trait_implementers(p, "main.Bare")
     assert(owners.len() == 2)
-    assert(owners[0] == Type.Int)
-    assert(owners[1] == Type.String)
+    assert(owners[0] == TYPE_ID_INT)
+    assert(owners[1] == TYPE_ID_STRING)
     assert(ir_trait_implementers(p, "main.Shown").len() == 0)
 }

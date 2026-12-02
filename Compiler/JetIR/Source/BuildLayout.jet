@@ -5,10 +5,10 @@
 // and a Constraint its constraint shell; every producer borrows its inputs and
 // returns an owned shell, except a strength, which consumes the constraint and
 // hands back the same shell.
-use jet_foundation.[Span, BodyHandleOp, BinOp, TLocal, Type]
+use jet_foundation.[Span, BodyHandleOp, BinOp, TLocal, Type, TYPE_ID_FLOAT, TypeID, TypeView]
 
-ir_layout_value_type: fn(ty: Type) -> Bool {
-    if ir_untag(ty) == .Named(name) {
+ir_layout_value_type: fn(m: IRModule, p: IRProgram, ty: TypeID) -> Bool {
+    if ir_type_view(m, p, ir_untag(m, p, ty)) == .Named(name) {
         return name == "HVar" || name == "VVar" || name == "LengthVar"
     }
     false
@@ -16,9 +16,9 @@ ir_layout_value_type: fn(ty: Type) -> Bool {
 
 // The statement: the handle, named after the binding, then the body.
 ir_layout_statement: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, handle: TLocal, label: String, body: [Int], span: Span) {
-    layout_ty: Type.Named{name: IR_CORE_LAYOUT}
+    layout_ty: ir_type_make(^m, p, TypeView.Named{name: IR_CORE_LAYOUT})
     row: ir_value_type(^m, p, layout_ty) ?? {
-        _: ir_type_fail(^b, span, layout_ty)
+        _: ir_type_fail(m, p, ^b, span, layout_ty)
         return
     }
     string_row: ir_string_row(^m)
@@ -32,12 +32,12 @@ ir_layout_statement: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, handle: TLoca
 }
 
 // A plain number in a layout expression: a constant LinExpr.
-ir_layout_literal: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, value: Int, span: Span) -> Int {
-    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(^b, span, ty)
+ir_layout_literal: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, value: Int, span: Span) -> Int {
+    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
     ^number: ir_expr(^m, p, ^b, value)
     if ir_failed(b) || number < 0 { return -1 }
-    if ir_untag(ir_ty(m, p, b, value)) == .Int {
-        float_row: ir_value_type(^m, p, Type.Float) ?? return ir_type_fail(^b, span, Type.Float)
+    if ir_type_view(m, p, ir_untag(m, p, ir_ty(^m, p, b, value))) == .Int {
+        float_row: ir_value_type(^m, p, TYPE_ID_FLOAT) ?? return ir_type_fail(m, p, ^b, span, TYPE_ID_FLOAT)
         converted: ir_runtime(^m, ^b, "jet_int_owned_to_f64", [Int]{number}, float_row)
         ir_release(m, ^b, number)
         number = converted
@@ -48,14 +48,14 @@ ir_layout_literal: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, value
 }
 
 // `a + b` / `a - b` over layout values.
-ir_layout_binary: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, op: BinOp, lhs: Int, rhs: Int, span: Span) -> Int {
+ir_layout_binary: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, op: BinOp, lhs: Int, rhs: Int, span: Span) -> Int {
     ^export: ""
     if op == {
         .Add -> export = "jet_rt_layout_add"
         .Sub -> export = "jet_rt_layout_sub"
         .Mul | .Div | .FloorDiv | .Mod | .Rem | .Pow | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Gt | .Le | .Ge | .Compare | .And | .Or -> return ir_fail_slot(^b, span, "layout operator other than + and -")
     }
-    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(^b, span, ty)
+    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
     left: ir_expr(^m, p, ^b, lhs)
     right: ir_expr(^m, p, ^b, rhs)
     if ir_failed(b) || left < 0 || right < 0 { return -1 }
@@ -68,7 +68,7 @@ ir_layout_binary: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, op: Bi
 
 // `a <= b` / `a >= b` / `a == b`: the Constraint (Le0/Ge1/Eq2), registered
 // with the layout its variables belong to.
-ir_layout_compare: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, op: BinOp, lhs: Int, rhs: Int, span: Span) -> Int {
+ir_layout_compare: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, op: BinOp, lhs: Int, rhs: Int, span: Span) -> Int {
     ^code: 0
     if op == {
         .Le -> code = 0
@@ -76,7 +76,7 @@ ir_layout_compare: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, op: B
         .Eq -> code = 2
         .Add | .Sub | .Mul | .Div | .FloorDiv | .Mod | .Rem | .Pow | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Ne | .Lt | .Gt | .Compare | .And | .Or -> return ir_fail_slot(^b, span, "layout comparison other than <=, >= and ==")
     }
-    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(^b, span, ty)
+    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
     left: ir_expr(^m, p, ^b, lhs)
     right: ir_expr(^m, p, ^b, rhs)
     if ir_failed(b) || left < 0 || right < 0 { return -1 }
@@ -89,7 +89,7 @@ ir_layout_compare: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, op: B
 }
 
 // The Layout and Constraint methods (Handle / Constraint).
-ir_layout_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, receiver: Int, operation: BodyHandleOp, args: [Int], span: Span) -> Int? {
+ir_layout_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, operation: BodyHandleOp, args: [Int], span: Span) -> Int? {
     ^method: ""
     if operation == {
         .LayoutMethod(name) -> method = name
@@ -123,7 +123,7 @@ ir_layout_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, receiv
     ^result: -1
     if method == "suggest" { _: ir_runtime(^m, ^b, export, call_args, -1) } else {
         if method == "conflict" { result = ir_layout_conflict(^m, p, ^b, ty, call_args, span) } else {
-            row: ir_value_type(^m, p, ty) ?? return Val(ir_type_fail(^b, span, ty))
+            row: ir_value_type(^m, p, ty) ?? return Val(ir_type_fail(m, p, ^b, span, ty))
             result = ir_runtime(^m, ^b, export, call_args, row)
             b.fresh[result] = m.types[row].drop.id != U32{0}
         }
@@ -134,24 +134,24 @@ ir_layout_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, receiv
 
 // `layout.conflict()`: the runtime hands over the [String] buffer and its
 // length (jet_rt_layout_conflict_into), which the List header here owns.
-ir_layout_conflict: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, call_args: [Int], span: Span) -> Int {
-    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(^b, span, ty)
-    out: ir_out_slot(^m, ^b, 1)
+ir_layout_conflict: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, call_args: [Int], span: Span) -> Int {
+    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
+    out: ir_out_slot(p, ^m, ^b, 1)
     ^args: call_args
     args.push(out)
     word_row: ir_word_row(^m)
     length: ir_runtime(^m, ^b, "jet_rt_layout_conflict_into", args, word_row)
     storage: ir_fresh_temp(m, ^b, row)
     ir_emit(^b.f, IROp.StackAddress, storage, 24, 8, -1, b.line)
-    data: ir_load_word(^m, ^b, out, 0)
+    data: ir_load_word(p, ^m, ^b, out, 0)
     ir_route_list_header(m, ^b, storage, 0, data, length)
     storage
 }
 
 // `.required()` / `.strong()` / `.medium()` / `.weak()`: the runtime takes
 // the constraint and returns the same shell, so a kept one is cloned first.
-ir_layout_strength: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, receiver: Int, strength: Int, span: Span) -> Int {
-    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(^b, span, ty)
+ir_layout_strength: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, strength: Int, span: Span) -> Int {
+    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
     ^constraint: ir_expr(^m, p, ^b, receiver)
     if ir_failed(b) || constraint < 0 { return -1 }
     if b.fresh[constraint] { b.fresh[constraint] = false } else {

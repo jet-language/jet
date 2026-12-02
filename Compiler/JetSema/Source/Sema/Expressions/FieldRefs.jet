@@ -60,6 +60,21 @@ use jet_foundation.[
     ast_over_expr_source_start,
     ast_over_expr_span,
     ast_over_lvalue,
+    TYPE_ID_STRING,
+    TYPE_ID_UNIT,
+    TypeID,
+    Interner,
+    InternerDelta,
+    interner,
+    type_is_none,
+    type_none,
+    type_syntax,
+    type_view,
+    TYPE_ID_INT,
+    TypeView,
+    types_make,
+    types_syntax,
+    types_view,
 ]
 
 SemaFieldChainStep: struct {
@@ -71,47 +86,47 @@ SemaFieldChainResolved: struct {
     segments: [String],
     steps: [SemaStructFieldFact],
     spans: [Span],
-    leaf_type: Type,
+    leaf_type: TypeID,
 }
 
 // Whether `wanted` is the prelude's `FieldRef<M, T>` or `KeyPath<T, V>` as
 // resolved: a resolved Core nominal is spelled `<module>.<leaf>`.
-sema_field_ref_resolved: fn(wanted: Type) -> Bool {
-    if wanted == .Apply(written, args) {
+sema_field_ref_resolved: fn(type_table: Interner, type_delta: [InternerDelta], wanted: TypeID) -> Bool {
+    if types_view(type_table, type_delta, wanted) == .Apply(written, args) {
         return args.len() == 2 && (sema_field_ref_name(written) || sema_key_path_name(written))
     }
     false
 }
 
-sema_key_path_resolved: fn(wanted: Type) -> Bool {
-    if wanted == .Apply(written, args) { return args.len() == 2 && sema_key_path_name(written) }
+sema_key_path_resolved: fn(type_table: Interner, type_delta: [InternerDelta], wanted: TypeID) -> Bool {
+    if types_view(type_table, type_delta, wanted) == .Apply(written, args) { return args.len() == 2 && sema_key_path_name(written) }
     false
 }
 
 // The prelude's `FieldRef<M, T>` or `KeyPath<T, V>`, resolved, when `wanted`
 // is written unresolved; None when it is neither or already resolved. Only a
 // name ending in the leaf is resolved, keeping the test off every other type.
-sema_field_ref_resolve: fn(wanted: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Type? {
-    if wanted == .Apply(written, args) && args.len() == 2 {
+sema_field_ref_resolve: fn(type_delta: ^[InternerDelta], wanted: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TypeID {
+    if types_view(program.registration_graph.interner, type_delta, wanted) == .Apply(written, args) && args.len() == 2 {
         if written.ends_with("FieldRef") && !sema_field_ref_name(written) {
-            resolved: sema_expr_expected_type(wanted, environment, program)
-            if resolved == .Apply(name, _) && sema_field_ref_name(name) { return Val(resolved) }
+            resolved: sema_expr_expected_type(^type_delta, wanted, environment, program)
+            if types_view(program.registration_graph.interner, type_delta, resolved) == .Apply(name, _) && sema_field_ref_name(name) { return resolved }
         }
         if written.ends_with("KeyPath") && !sema_key_path_name(written) {
-            resolved: sema_expr_expected_type(wanted, environment, program)
-            if resolved == .Apply(name, _) && sema_key_path_name(name) { return Val(resolved) }
+            resolved: sema_expr_expected_type(^type_delta, wanted, environment, program)
+            if types_view(program.registration_graph.interner, type_delta, resolved) == .Apply(name, _) && sema_key_path_name(name) { return resolved }
         }
     }
-    None
+    type_none()
 }
 
-sema_key_path_resolve: fn(wanted: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Type? {
-    if sema_key_path_resolved(wanted) { return Val(wanted) }
-    if wanted == .Apply(written, args) && args.len() == 2 && written.ends_with("KeyPath") {
-        resolved: sema_expr_expected_type(wanted, environment, program)
-        if resolved == .Apply(name, _) && sema_key_path_name(name) { return Val(resolved) }
+sema_key_path_resolve: fn(type_delta: ^[InternerDelta], wanted: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TypeID {
+    if sema_key_path_resolved(program.registration_graph.interner, type_delta, wanted) { return TypeID{id: wanted.id} }
+    if types_view(program.registration_graph.interner, type_delta, wanted) == .Apply(written, args) && args.len() == 2 && written.ends_with("KeyPath") {
+        resolved: sema_expr_expected_type(^type_delta, wanted, environment, program)
+        if types_view(program.registration_graph.interner, type_delta, resolved) == .Apply(name, _) && sema_key_path_name(name) { return resolved }
     }
-    None
+    type_none()
 }
 
 sema_field_ref_name: fn(name: String) -> Bool {
@@ -122,8 +137,8 @@ sema_key_path_name: fn(name: String) -> Bool {
     name.ends_with(".KeyPath") && core_identity_in_module(name, "core.prelude")
 }
 
-sema_field_ref_is_key_path: fn(ref_type: Type) -> Bool {
-    if ref_type == .Apply(name, _) { return sema_key_path_name(name) }
+sema_field_ref_is_key_path: fn(type_table: Interner, type_delta: [InternerDelta], ref_type: TypeID) -> Bool {
+    if types_view(type_table, type_delta, ref_type) == .Apply(name, _) { return sema_key_path_name(name) }
     false
 }
 
@@ -158,71 +173,77 @@ sema_field_ref_selector: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -
 
 // The type a selector `expr` has where `ref_type` (a resolved `FieldRef<M, T>`
 // or `KeyPath<T, V>`) is expected. None after a diagnostic in `diagnostics`.
-sema_field_ref_probe: fn(tables: ASTTables, own: ASTTables, expr: ExprNode, ref_type: Type, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, context: ^SemaCheckContext, diagnostics: ^[Diagnostic]) -> Type? {
-    if sema_field_ref_is_key_path(ref_type) {
-        chain: sema_field_ref_chain(tables, own, expr, ref_type, environment, program, ^scopes, ^context, ^diagnostics) ?? return None
-        return sema_field_ref_value_type(ref_type, chain.leaf_type)
+sema_field_ref_probe: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, expr: ExprNode, ref_type: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, context: ^SemaCheckContext, diagnostics: ^[Diagnostic]) -> TypeID {
+    if sema_field_ref_is_key_path(program.registration_graph.interner, type_delta, ref_type) {
+        chain: sema_field_ref_chain(^type_delta, tables, own, expr, ref_type, environment, program, ^scopes, ^context, ^diagnostics) ?? return type_none()
+        return sema_field_ref_value_type(program.registration_graph.interner, ^type_delta, ref_type, chain.leaf_type)
     }
-    fact: sema_field_ref_field(tables, own, expr, ref_type, environment, program, ^scopes, ^context, ^diagnostics) ?? return None
-    sema_field_ref_value_type(ref_type, fact.field_ty)
+    fact: sema_field_ref_field(^type_delta, tables, own, expr, ref_type, environment, program, ^scopes, ^context, ^diagnostics) ?? return type_none()
+    sema_field_ref_value_type(program.registration_graph.interner, ^type_delta, ref_type, fact.field_ty)
 }
 
 // `FieldRef<M, field_ty>` or `KeyPath<M, field_ty>` from a resolved type.
-sema_field_ref_value_type: fn(ref_type: Type, field_ty: Type) -> Type? {
-    if ref_type == .Apply(name, args) {
-        return Val(Type.Apply{name: name, args: [Type]{args[0].copy(), field_ty}})
+sema_field_ref_value_type: fn(type_table: Interner, type_delta: ^[InternerDelta], ref_type: TypeID, field_ty: TypeID) -> TypeID {
+    if types_view(type_table, type_delta, ref_type) == .Apply(name, args) {
+        return types_make(type_table, ^type_delta, TypeView.Apply{name: name, args: [TypeID]{args[0].copy(), field_ty}})
     }
-    None
+    type_none()
 }
 
 // A selector where a `FieldRef<M, T>` or `KeyPath<T, V>` is expected: checked
 // against `expected`. Unhandled for any other expression or expectation.
-sema_field_ref_check: fn(tables: ASTTables, expr: ExprNode, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
-    wanted: expected ?? return SemaDirectSpecialCheck{handled: false, value: None}
+sema_field_ref_check: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr: ExprNode, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
+    wanted: TypeID{id: expected.id}
+    if type_is_none(wanted) { return SemaDirectSpecialCheck{handled: false, value: None} }
     if !sema_field_ref_selector(tables, check.tables_own, expr) { return SemaDirectSpecialCheck{handled: false, value: None} }
-    if sema_field_ref_resolved(wanted) {
-        return sema_field_ref_check_as(tables, expr, wanted, expected, program, environment, ^check)
+    if sema_field_ref_resolved(program.registration_graph.interner, type_delta, wanted) {
+        return sema_field_ref_check_as(^type_delta, tables, expr, wanted, expected, program, environment, ^check)
     }
-    ref_type: sema_field_ref_resolve(wanted, program, environment, check) ?? return SemaDirectSpecialCheck{handled: false, value: None}
-    sema_field_ref_check_as(tables, expr, ref_type, expected, program, environment, ^check)
+    ref_type: sema_field_ref_resolve(^type_delta, wanted, program, environment, check)
+    if type_is_none(ref_type) { return SemaDirectSpecialCheck{handled: false, value: None} }
+    sema_field_ref_check_as(^type_delta, tables, expr, ref_type, expected, program, environment, ^check)
 }
 
 // Explicit `KeyPath<T, V>{.field.sub}` typed literal: checks the selector
 // body where `KeyPath<T, V>` is expected. Any other body (such as
 // `KeyPath<T, V>{path_name: "x", ...}`) falls through to normal struct literal
 // checking, which refuses access to the private fields (`E0605`).
-sema_key_path_literal: fn(tables: ASTTables, head: Type?, body: TypedLitBody, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
-    written_head: head ?? return SemaDirectSpecialCheck{handled: false, value: None}
-    kp_type: sema_key_path_resolve(written_head, program, environment, check) ?? return SemaDirectSpecialCheck{handled: false, value: None}
+sema_key_path_literal: fn(type_delta: ^[InternerDelta], tables: ASTTables, head: TypeID, body: TypedLitBody, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
+    written_head: TypeID{id: head.id}
+    if type_is_none(written_head) { return SemaDirectSpecialCheck{handled: false, value: None} }
+    kp_type: sema_key_path_resolve(^type_delta, written_head, program, environment, check)
+    if type_is_none(kp_type) { return SemaDirectSpecialCheck{handled: false, value: None} }
     if body == .Value(selector) && sema_field_ref_selector(tables, check.tables_own, selector) {
-        built: sema_field_ref_check_as(tables, selector, kp_type, Val(kp_type), program, environment, ^check)
+        built: sema_field_ref_check_as(^type_delta, tables, selector, kp_type, kp_type, program, environment, ^check)
         if !built.handled { return built }
         checked: built.value.move() ?? return SemaDirectSpecialCheck{handled: true, value: None}
-        return SemaDirectSpecialCheck{handled: true, value: sema_expr_expected_owned(checked, expected, environment, program, ^check.diagnostics)}
+        return SemaDirectSpecialCheck{handled: true, value: sema_expr_expected_owned(^type_delta, checked, expected, environment, program, ^check.diagnostics)}
     }
     SemaDirectSpecialCheck{handled: false, value: None}
 }
 
 // The selector `expr` checked as the resolved `FieldRef<M, T>` or
 // `KeyPath<T, V>` `ref_type`.
-sema_field_ref_check_as: fn(tables: ASTTables, expr: ExprNode, ref_type: Type, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
+sema_field_ref_check_as: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr: ExprNode, ref_type: TypeID, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
     member_span: ast_over_expr_span(tables, check.tables_own, expr)
-    if sema_field_ref_is_key_path(ref_type) {
-        chain: sema_field_ref_chain(tables, check.tables_own, expr, ref_type, environment, program, ^check.scopes, ^check.context, ^check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
-        value_type: sema_field_ref_value_type(ref_type, chain.leaf_type) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    if sema_field_ref_is_key_path(program.registration_graph.interner, type_delta, ref_type) {
+        chain: sema_field_ref_chain(^type_delta, tables, check.tables_own, expr, ref_type, environment, program, ^check.scopes, ^check.context, ^check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+        value_type: sema_field_ref_value_type(program.registration_graph.interner, ^type_delta, ref_type, chain.leaf_type)
+        if type_is_none(value_type) { return SemaDirectSpecialCheck{handled: true, value: None} }
         loop index in 0..<chain.steps.len() {
             check.context.name_references.push(sema_name_reference(chain.spans[index], chain.steps[index].symbol, Val(SymbolKind.Field)))
         }
-        value: sema_key_path_value(tables, value_type, chain.segments, member_span, program, environment, ^check)
+        value: sema_key_path_value(^type_delta, tables, value_type, chain.segments, member_span, program, environment, ^check)
         checked: value ?? return SemaDirectSpecialCheck{handled: true, value: None}
-        return SemaDirectSpecialCheck{handled: true, value: sema_expr_expected_owned(checked, expected, environment, program, ^check.diagnostics)}
+        return SemaDirectSpecialCheck{handled: true, value: sema_expr_expected_owned(^type_delta, checked, expected, environment, program, ^check.diagnostics)}
     }
-    fact: sema_field_ref_field(tables, check.tables_own, expr, ref_type, environment, program, ^check.scopes, ^check.context, ^check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
-    value_type: sema_field_ref_value_type(ref_type, fact.field_ty) ?? return SemaDirectSpecialCheck{handled: true, value: None}
-    value: sema_field_ref_value(value_type, fact.symbol.name, member_span, program, environment, ^check)
+    fact: sema_field_ref_field(^type_delta, tables, check.tables_own, expr, ref_type, environment, program, ^check.scopes, ^check.context, ^check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    value_type: sema_field_ref_value_type(program.registration_graph.interner, ^type_delta, ref_type, fact.field_ty)
+    if type_is_none(value_type) { return SemaDirectSpecialCheck{handled: true, value: None} }
+    value: sema_field_ref_value(^type_delta, value_type, fact.symbol.name, member_span, program, environment, ^check)
     check.context.name_references.push(sema_name_reference(member_span, fact.symbol, Val(SymbolKind.Field)))
     checked: value ?? return SemaDirectSpecialCheck{handled: true, value: None}
-    SemaDirectSpecialCheck{handled: true, value: sema_expr_expected_owned(checked, expected, environment, program, ^check.diagnostics)}
+    SemaDirectSpecialCheck{handled: true, value: sema_expr_expected_owned(^type_delta, checked, expected, environment, program, ^check.diagnostics)}
 }
 
 // Extract `.a.b.c` into ordered steps `[(a, span_a), (b, span_b), (c, span_c)]`.
@@ -247,17 +268,17 @@ sema_field_ref_extract_chain: fn(tables: ASTTables, own: ASTTables, expr: ExprNo
 }
 
 // Resolve a full stored-field chain for `KeyPath<T, V>`.
-sema_field_ref_chain: fn(tables: ASTTables, own: ASTTables, expr: ExprNode, ref_type: Type, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, context: ^SemaCheckContext, diagnostics: ^[Diagnostic]) -> SemaFieldChainResolved? {
-    if ref_type == .Apply(_, ref_args) && ref_args.len() == 2 {
+sema_field_ref_chain: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, expr: ExprNode, ref_type: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, context: ^SemaCheckContext, diagnostics: ^[Diagnostic]) -> SemaFieldChainResolved? {
+    if types_view(program.registration_graph.interner, type_delta, ref_type) == .Apply(_, ref_args) && ref_args.len() == 2 {
         model: ref_args[0]
         span: Span{start: ast_over_expr_source_start(tables, own, expr), end: ast_over_expr_span(tables, own, expr).end}
         chain_text: if sema_field_ref_layout_selector_name(tables, own, expr) == .Val(sel_name) { ".{sel_name}" } else if ast_over_expr_kind(tables, own, expr) == .EnumLit { ".{ast_over_expr_enum_lit(tables, own, expr).variant}" } else { sema_expr_bare_member_chain_text(tables, own, expr) }
         if context.implicit_loop_subject_depth > 0 && sema_expr_is_bare_member_chain(tables, own, expr) {
-            diagnostics.push(sema_error("E-SUBJECT-CALL", span, "`{chain_text}` reads the loop's item `it` here, not a key path on `{type_name(model)}`", "inside a loop with no binding a bare `.name` is `it{chain_text}`, a value of the item, before any expected type makes it a key path", "name the loop's binding (`loop item in …`) so `{chain_text}` names the key path, or write the item's field as `it{chain_text}`"))
+            diagnostics.push(sema_error("E-SUBJECT-CALL", span, "`{chain_text}` reads the loop's item `it` here, not a key path on `{type_name(types_syntax(program.registration_graph.interner, type_delta, model))}`", "inside a loop with no binding a bare `.name` is `it{chain_text}`, a value of the item, before any expected type makes it a key path", "name the loop's binding (`loop item in …`) so `{chain_text}` names the key path, or write the item's field as `it{chain_text}`"))
             return None
         }
         parsed: sema_field_ref_extract_chain(tables, own, expr) ?? {
-            sema_field_ref_reject_non_chain(tables, own, expr, model, chain_text, span, true, environment, program, ^scopes, ^context, ^diagnostics)
+            sema_field_ref_reject_non_chain(^type_delta, tables, own, expr, model, chain_text, span, true, environment, program, ^scopes, ^context, ^diagnostics)
             return None
         }
         ^current: model
@@ -265,7 +286,7 @@ sema_field_ref_chain: fn(tables: ASTTables, own: ASTTables, expr: ExprNode, ref_
         ^steps: [SemaStructFieldFact]{}
         ^spans: [Span]{}
         loop step in parsed {
-            fact: sema_field_ref_resolve_step(current, step.name, step.span, chain_text, span, true, environment, program, ^scopes, ^context, ^diagnostics) ?? return None
+            fact: sema_field_ref_resolve_step(^type_delta, current, step.name, step.span, chain_text, span, true, environment, program, ^scopes, ^context, ^diagnostics) ?? return None
             segments.push(fact.symbol.name)
             next_ty: fact.field_ty
             steps.push(fact)
@@ -279,20 +300,20 @@ sema_field_ref_chain: fn(tables: ASTTables, own: ASTTables, expr: ExprNode, ref_
 
 // `M`'s single stored field the selector `expr` names, `M` being `ref_type`'s
 // model. None after a diagnostic at the selector.
-sema_field_ref_field: fn(tables: ASTTables, own: ASTTables, expr: ExprNode, ref_type: Type, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, context: ^SemaCheckContext, diagnostics: ^[Diagnostic]) -> SemaStructFieldFact? {
-    if ref_type == .Apply(_, ref_args) && ref_args.len() == 2 {
+sema_field_ref_field: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, expr: ExprNode, ref_type: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, context: ^SemaCheckContext, diagnostics: ^[Diagnostic]) -> SemaStructFieldFact? {
+    if types_view(program.registration_graph.interner, type_delta, ref_type) == .Apply(_, ref_args) && ref_args.len() == 2 {
         model: ref_args[0]
         span: Span{start: ast_over_expr_source_start(tables, own, expr), end: ast_over_expr_span(tables, own, expr).end}
         chain: if ast_over_expr_kind(tables, own, expr) == .EnumLit { ".{ast_over_expr_enum_lit(tables, own, expr).variant}" } else { sema_expr_bare_member_chain_text(tables, own, expr) }
         if context.implicit_loop_subject_depth > 0 && sema_expr_is_bare_member_chain(tables, own, expr) {
-            diagnostics.push(sema_error("E-SUBJECT-CALL", span, "`{chain}` reads the loop's item `it` here, not a field of `{type_name(model)}`", "inside a loop with no binding a bare `.name` is `it{chain}`, a value of the item, before any expected type makes it a field reference", "name the loop's binding (`loop item in …`) so `{chain}` names the field, or write the item's field as `it{chain}`"))
+            diagnostics.push(sema_error("E-SUBJECT-CALL", span, "`{chain}` reads the loop's item `it` here, not a field of `{type_name(types_syntax(program.registration_graph.interner, type_delta, model))}`", "inside a loop with no binding a bare `.name` is `it{chain}`, a value of the item, before any expected type makes it a field reference", "name the loop's binding (`loop item in …`) so `{chain}` names the field, or write the item's field as `it{chain}`"))
             return None
         }
         if ast_over_expr_kind(tables, own, expr) == .Field && sema_expr_is_bare_subject(tables, own, ast_over_expr_field(tables, own, expr).base) {
             field_view: ast_over_expr_field(tables, own, expr)
-            return sema_field_ref_resolve_step(model, field_view.member, field_view.span, chain, span, false, environment, program, ^scopes, ^context, ^diagnostics)
+            return sema_field_ref_resolve_step(^type_delta, model, field_view.member, field_view.span, chain, span, false, environment, program, ^scopes, ^context, ^diagnostics)
         }
-        sema_field_ref_reject_non_chain(tables, own, expr, model, chain, span, false, environment, program, ^scopes, ^context, ^diagnostics)
+        sema_field_ref_reject_non_chain(^type_delta, tables, own, expr, model, chain, span, false, environment, program, ^scopes, ^context, ^diagnostics)
     }
     None
 }
@@ -300,7 +321,8 @@ sema_field_ref_field: fn(tables: ASTTables, own: ASTTables, expr: ExprNode, ref_
 // Resolve a single field segment `member` on `model` (struct, or enum with
 // shared fields when `is_key_path` is true).
 sema_field_ref_resolve_step: fn(
-    model: Type,
+    type_delta: ^[InternerDelta],
+    model: TypeID,
     member: String,
     member_span: Span,
     chain: String,
@@ -312,51 +334,52 @@ sema_field_ref_resolve_step: fn(
     context: ^SemaCheckContext,
     diagnostics: ^[Diagnostic],
 ) -> SemaStructFieldFact? {
-    normalized: sema_expr_expected_type(sema_expr_unwrap_tag(model), environment, program)
-    owner_name: if normalized == {
+    normalized: sema_expr_expected_type(^type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, model), environment, program)
+    owner_name: if types_view(program.registration_graph.interner, type_delta, normalized) == {
         .Never -> "Never"
         .Named(name) -> name
         .Apply(name, _) -> name
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ""
     }
-    owner_args: if normalized == {
+    owner_args: if types_view(program.registration_graph.interner, type_delta, normalized) == {
         .Apply(_, args) -> args
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> [Type]{}
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> [TypeID]{}
     }
     if owner_name == "" || sema_type_name_is_generic(environment.generic_params, owner_name) {
-        diagnostics.push(sema_field_ref_no_struct(chain, model, full_span, is_key_path))
+        diagnostics.push(sema_field_ref_no_struct(program.registration_graph.interner, type_delta, chain, model, full_span, is_key_path))
         return None
     }
-    owner_symbol: sema_expression_type_symbol(^scopes, environment, program, owner_name) ?? {
-        diagnostics.push(sema_field_ref_no_struct(chain, model, full_span, is_key_path))
+    owner_symbol: sema_expression_type_symbol(^type_delta, ^scopes, environment, program, owner_name) ?? {
+        diagnostics.push(sema_field_ref_no_struct(program.registration_graph.interner, type_delta, chain, model, full_span, is_key_path))
         return None
     }
     shown: owner_symbol.name
     sees_private: sema_expr_sees_private_fields(context)
     if sema_scope_declaration_struct(environment, program, owner_symbol.id) == .Val(struct_def) {
         names: [loop param in struct_def.type_params { param.name }]
-        return sema_field_ref_find_in_fields(struct_def.fields, struct_def.inline_module, owner_symbol, shown, names, owner_args, member, member_span, chain, full_span, is_key_path, sees_private, environment, program, ^context, ^diagnostics)
+        return sema_field_ref_find_in_fields(^type_delta, struct_def.fields, struct_def.inline_module, owner_symbol, shown, names, owner_args, member, member_span, chain, full_span, is_key_path, sees_private, environment, program, ^context, ^diagnostics)
     }
     if is_key_path {
         if sema_scope_declaration_enum_env(environment, program, owner_symbol.id) == .Val(enum_def) {
             if enum_def.fields.len() > 0 {
                 names: [loop param in enum_def.type_params { param.name }]
-                return sema_field_ref_find_in_fields(enum_def.fields, None, owner_symbol, shown, names, owner_args, member, member_span, chain, full_span, true, sees_private, environment, program, ^context, ^diagnostics)
+                return sema_field_ref_find_in_fields(^type_delta, enum_def.fields, None, owner_symbol, shown, names, owner_args, member, member_span, chain, full_span, true, sees_private, environment, program, ^context, ^diagnostics)
             }
         }
     }
-    diagnostics.push(sema_field_ref_no_struct(chain, model, full_span, is_key_path))
+    diagnostics.push(sema_field_ref_no_struct(program.registration_graph.interner, type_delta, chain, model, full_span, is_key_path))
     None
 }
 
 // Shared stored-field lookup across struct fields and enum shared fields.
 sema_field_ref_find_in_fields: fn(
+    type_delta: ^[InternerDelta],
     fields: [Field],
     inline_module: Span?,
     owner_symbol: Symbol,
     shown: String,
     type_param_names: [String],
-    owner_args: [Type],
+    owner_args: [TypeID],
     member: String,
     member_span: Span,
     chain: String,
@@ -386,7 +409,7 @@ sema_field_ref_find_in_fields: fn(
             diagnostics.push(sema_expression_private_field_error(member, member_span))
             return None
         }
-        return Val(sema_expression_struct_field_fact(field, owner_symbol, type_param_names, owner_args, environment, program, ^context))
+        return Val(sema_expression_struct_field_fact(^type_delta, field, owner_symbol, type_param_names, owner_args, environment, program, ^context))
     }
     nearest: sema_field_ref_nearest(member, fields, visible)
     fix: if nearest == .Val(row) { "did you mean `.{fields[row].name}`?" } else { "name one of `{shown}`'s fields: {sema_field_ref_list(fields, visible)}" }
@@ -399,9 +422,9 @@ sema_field_ref_find_in_fields: fn(
 
 // Reject a selector that is not a valid field chain (uppercase `.Case`, call
 // `.field()`, or multi-segment chain on single-field `FieldRef`).
-sema_field_ref_reject_non_chain: fn(tables: ASTTables, own: ASTTables, 
+sema_field_ref_reject_non_chain: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, 
     expr: ExprNode,
-    model: Type,
+    model: TypeID,
     chain: String,
     span: Span,
     is_key_path: Bool,
@@ -411,19 +434,19 @@ sema_field_ref_reject_non_chain: fn(tables: ASTTables, own: ASTTables,
     context: ^SemaCheckContext,
     diagnostics: ^[Diagnostic],
 ) {
-    normalized: sema_expr_expected_type(sema_expr_unwrap_tag(model), environment, program)
-    owner_name: if normalized == {
+    normalized: sema_expr_expected_type(^type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, model), environment, program)
+    owner_name: if types_view(program.registration_graph.interner, type_delta, normalized) == {
         .Never -> "Never"
         .Named(name) -> name
         .Apply(name, _) -> name
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ""
     }
     if owner_name == "" || sema_type_name_is_generic(environment.generic_params, owner_name) {
-        diagnostics.push(sema_field_ref_no_struct(chain, model, span, is_key_path))
+        diagnostics.push(sema_field_ref_no_struct(program.registration_graph.interner, type_delta, chain, model, span, is_key_path))
         return
     }
-    owner_symbol: sema_expression_type_symbol(^scopes, environment, program, owner_name) ?? {
-        diagnostics.push(sema_field_ref_no_struct(chain, model, span, is_key_path))
+    owner_symbol: sema_expression_type_symbol(^type_delta, ^scopes, environment, program, owner_name) ?? {
+        diagnostics.push(sema_field_ref_no_struct(program.registration_graph.interner, type_delta, chain, model, span, is_key_path))
         return
     }
     sees_private: sema_expr_sees_private_fields(context)
@@ -453,7 +476,7 @@ sema_field_ref_reject_non_chain: fn(tables: ASTTables, own: ASTTables,
             }
         }
     }
-    diagnostics.push(sema_field_ref_no_struct(chain, model, span, is_key_path))
+    diagnostics.push(sema_field_ref_no_struct(program.registration_graph.interner, type_delta, chain, model, span, is_key_path))
 }
 
 // The row in `visible` of the field of `fields` nearest `name`, as
@@ -482,11 +505,11 @@ sema_field_ref_nearest: fn(name: String, fields: [Field], visible: [Int]) -> Int
 
 // A selector whose `FieldRef` or `KeyPath` names a model with no addressable
 // fields: a type parameter, or a type declaring no stored fields.
-sema_field_ref_no_struct: fn(chain: String, model: Type, span: Span, is_key_path: Bool) -> Diagnostic {
+sema_field_ref_no_struct: fn(type_table: Interner, type_delta: [InternerDelta], chain: String, model: TypeID, span: Span, is_key_path: Bool) -> Diagnostic {
     if is_key_path {
-        return sema_error("E0302", span, "`{chain}` names no field: `{type_name(model)}` has no stored fields this code knows", "a key path names a stored field of a struct (or a shared field of an enum), so the root must be a concrete type with stored fields, not a type parameter", "take the `KeyPath` as a parameter from a caller that names the concrete type")
+        return sema_error("E0302", span, "`{chain}` names no field: `{type_name(types_syntax(type_table, type_delta, model))}` has no stored fields this code knows", "a key path names a stored field of a struct (or a shared field of an enum), so the root must be a concrete type with stored fields, not a type parameter", "take the `KeyPath` as a parameter from a caller that names the concrete type")
     }
-    sema_error("E0302", span, "`{chain}` names no field: `{type_name(model)}` is no struct this code knows", "a field reference names a stored field of its `FieldRef`'s model, so the model must be a struct named here, not a type parameter", "take the `FieldRef` as a parameter from a caller that names the struct")
+    sema_error("E0302", span, "`{chain}` names no field: `{type_name(types_syntax(type_table, type_delta, model))}` is no struct this code knows", "a field reference names a stored field of its `FieldRef`'s model, so the model must be a struct named here, not a type parameter", "take the `FieldRef` as a parameter from a caller that names the struct")
 }
 
 // A selector that names no valid field or chain: a call, an upper-case or
@@ -522,18 +545,18 @@ sema_field_ref_list: fn(fields: [Field], visible: [Int]) -> String {
 }
 
 // The `FieldRef` value naming field `name`, typed `value_type`.
-sema_field_ref_value: fn(value_type: Type, name: String, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    if value_type == .Apply(ref_name, ref_args) {
-        if sema_expression_type_symbol(^check.scopes, environment, program, ref_name) == .Val(owner) {
+sema_field_ref_value: fn(type_delta: ^[InternerDelta], value_type: TypeID, name: String, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    if types_view(program.registration_graph.interner, type_delta, value_type) == .Apply(ref_name, ref_args) {
+        if sema_expression_type_symbol(^type_delta, ^check.scopes, environment, program, ref_name) == .Val(owner) {
             if sema_scope_declaration_struct(environment, program, owner.id) == .Val(shape) {
                 names: [loop param in shape.type_params { param.name }]
                 loop field in shape.fields {
                     if field.name != "name" || field.computed != None { skip }
-                    text: sema_tree_node(Type.String, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Literal{text: name}}}, span)
-                    fact: sema_expression_struct_field_fact(field, owner, names, ref_args, environment, program, ^check.context)
-                    ^reference: sema_expression_field_ref(fact.symbol, Val(owner.id), fact.field_ty)
+                    text: sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_STRING, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Literal{text: name}}}, span)
+                    fact: sema_expression_struct_field_fact(^type_delta, field, owner, names, ref_args, environment, program, ^check.context)
+                    ^reference: sema_expression_field_ref(program.registration_graph.interner, ^type_delta, fact.symbol, Val(owner.id), fact.field_ty)
                     reference.boxed = fact.boxed
-                    return Val(sema_tree_node(value_type, TExprKind.StructLit{fields: [TStructFieldValue]{TStructFieldValue{field: reference, value: text, boxed: fact.boxed}}}, span))
+                    return Val(sema_tree_node(program.registration_graph.interner, type_delta, value_type, TExprKind.StructLit{fields: [TStructFieldValue]{TStructFieldValue{field: reference, value: text, boxed: fact.boxed}}}, span))
                 }
             }
         }
@@ -554,18 +577,18 @@ sema_key_path_chain_expr: fn(root_expr: ExprNode, segments: [String], span: Span
 }
 
 sema_key_path_tcall_arg: fn(value: TExpr) -> TCallArg {
-    TCallArg{value: value, template_items: [SymbolID]{}, borrow: false, mut_borrow: false, fn_coerce: None, widen_to_vec: false, widen_to_union: None, box_as_trait: None, label: None, spread: false}
+    TCallArg{value: value, template_items: [SymbolID]{}, borrow: false, mut_borrow: false, fn_coerce: None, widen_to_vec: false, widen_to_union: type_none(), box_as_trait: type_none(), label: None, spread: false}
 }
 
 // Construct a `KeyPath<T, V>` value for `segments` by typechecking compiler-
 // synthesized `reader`, `writer`, and `modifier` lambdas through standard Sema
 // and wrapping them in a Shared cell holding `KeyPathOps<T, V>`.
-sema_key_path_value: fn(tables: ASTTables, value_type: Type, segments: [String], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_key_path_value: fn(type_delta: ^[InternerDelta], tables: ASTTables, value_type: TypeID, segments: [String], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     path_text: segments.join(".")
-    if value_type == .Apply(kp_name, kp_args) && kp_args.len() == 2 {
+    if types_view(program.registration_graph.interner, type_delta, value_type) == .Apply(kp_name, kp_args) && kp_args.len() == 2 {
         root_ty: kp_args[0]
         leaf_ty: kp_args[1]
-        owner: sema_expression_type_symbol(^check.scopes, environment, program, kp_name) ?? {
+        owner: sema_expression_type_symbol(^type_delta, ^check.scopes, environment, program, kp_name) ?? {
             sema_check_unsupported(^check.context, "the key path `{path_text}` has no `KeyPath` declaration in scope")
             return None
         }
@@ -579,9 +602,9 @@ sema_key_path_value: fn(tables: ASTTables, value_type: Type, segments: [String],
         loop field in shape.fields {
             if field.computed != None { skip }
             if field.name == "path_name" {
-                name_field_fact = Val(sema_expression_struct_field_fact(field, owner, kp_param_names, kp_args, environment, program, ^check.context))
+                name_field_fact = Val(sema_expression_struct_field_fact(^type_delta, field, owner, kp_param_names, kp_args, environment, program, ^check.context))
             } else if field.name == "ops" {
-                ops_field_fact = Val(sema_expression_struct_field_fact(field, owner, kp_param_names, kp_args, environment, program, ^check.context))
+                ops_field_fact = Val(sema_expression_struct_field_fact(^type_delta, field, owner, kp_param_names, kp_args, environment, program, ^check.context))
             }
         }
         name_fact: name_field_fact ?? {
@@ -592,12 +615,12 @@ sema_key_path_value: fn(tables: ASTTables, value_type: Type, segments: [String],
             sema_check_unsupported(^check.context, "the prelude `KeyPath` declares no `ops` field")
             return None
         }
-        ops_ty: if ops_fact.field_ty == .Shared(inner) { inner } else {
+        ops_ty: if types_view(program.registration_graph.interner, type_delta, ops_fact.field_ty) == .Shared(inner) { inner } else {
             sema_check_unsupported(^check.context, "the prelude `KeyPath.ops` field is not `Shared<KeyPathOps<T, V>>`")
             return None
         }
         graph: program.registration_graph
-        resolved_ops: sema_type_graph_lookup_symbol(graph, owner.module_identity, "KeyPathOps") ?? {
+        resolved_ops: sema_type_graph_lookup_symbol(^type_delta, graph, owner.module_identity, "KeyPathOps") ?? {
             sema_check_unsupported(^check.context, "the prelude `KeyPathOps` struct was not found")
             return None
         }
@@ -613,11 +636,11 @@ sema_key_path_value: fn(tables: ASTTables, value_type: Type, segments: [String],
         loop field in ops_shape.fields {
             if field.computed != None { skip }
             if field.name == "reader" {
-                reader_fact_opt = Val(sema_expression_struct_field_fact(field, ops_owner, ops_param_names, kp_args, environment, program, ^check.context))
+                reader_fact_opt = Val(sema_expression_struct_field_fact(^type_delta, field, ops_owner, ops_param_names, kp_args, environment, program, ^check.context))
             } else if field.name == "writer" {
-                writer_fact_opt = Val(sema_expression_struct_field_fact(field, ops_owner, ops_param_names, kp_args, environment, program, ^check.context))
+                writer_fact_opt = Val(sema_expression_struct_field_fact(^type_delta, field, ops_owner, ops_param_names, kp_args, environment, program, ^check.context))
             } else if field.name == "modifier" {
-                modifier_fact_opt = Val(sema_expression_struct_field_fact(field, ops_owner, ops_param_names, kp_args, environment, program, ^check.context))
+                modifier_fact_opt = Val(sema_expression_struct_field_fact(^type_delta, field, ops_owner, ops_param_names, kp_args, environment, program, ^check.context))
             }
         }
         reader_fact: reader_fact_opt ?? return None
@@ -627,10 +650,10 @@ sema_key_path_value: fn(tables: ASTTables, value_type: Type, segments: [String],
         // 1. Reader: `fn(__kp_root: T) -> V Never! { __kp_root.a.b }` (copied when non-Copy)
         read_root: ast_add_expr_ident(^check.tables_own, "__kp_root", span, AST_NODE_GENERATED)
         read_chain: sema_key_path_chain_expr(read_root, segments, span, ^check)
-        read_body: if sema_ownership_type_is_copy(leaf_ty) { read_chain } else { ast_add_expr_copy(^check.tables_own, read_chain, span, AST_NODE_GENERATED) }
+        read_body: if sema_ownership_type_is_copy(program.registration_graph.interner, ^type_delta, leaf_ty) { read_chain } else { ast_add_expr_copy(^check.tables_own, read_chain, span, AST_NODE_GENERATED) }
         reader_lambda: Lambda{
             take_names: [NamedSpan]{},
-            params: [LambdaParam]{LambdaParam{name: "__kp_root", name_span: span, ty: Val(root_ty), ty_span: None, convention: AccessConvention.Read}},
+            params: [LambdaParam]{LambdaParam{name: "__kp_root", name_span: span, ty: Val(types_syntax(program.registration_graph.interner, type_delta, root_ty)), ty_span: None, convention: AccessConvention.Read}},
             effects: None,
             body: LambdaBody.Expr{value: read_body},
             span: span,
@@ -638,7 +661,7 @@ sema_key_path_value: fn(tables: ASTTables, value_type: Type, segments: [String],
             result: None,
         }
         reader_ast: ast_add_expr_lambda(^check.tables_own, reader_lambda, AST_NODE_GENERATED)
-        reader_val: sema_check_expression(tables, reader_ast, Val(reader_fact.field_ty), program, environment, ^check) ?? return None
+        reader_val: sema_check_expression(^type_delta, tables, reader_ast, reader_fact.field_ty, program, environment, ^check) ?? return None
 
         // 2. Writer: `fn(__kp_root: ^T, __kp_val: ^^V) Never! { __kp_root.a.b = __kp_val.move() }`
         write_root: ast_add_expr_ident(^check.tables_own, "__kp_root", span, AST_NODE_GENERATED)
@@ -649,8 +672,8 @@ sema_key_path_value: fn(tables: ASTTables, value_type: Type, segments: [String],
         writer_lambda: Lambda{
             take_names: [NamedSpan]{},
             params: [LambdaParam]{
-                LambdaParam{name: "__kp_root", name_span: span, ty: Val(root_ty), ty_span: None, convention: AccessConvention.Write},
-                LambdaParam{name: "__kp_val", name_span: span, ty: Val(leaf_ty), ty_span: None, convention: AccessConvention.Move},
+                LambdaParam{name: "__kp_root", name_span: span, ty: Val(types_syntax(program.registration_graph.interner, type_delta, root_ty)), ty_span: None, convention: AccessConvention.Write},
+                LambdaParam{name: "__kp_val", name_span: span, ty: Val(types_syntax(program.registration_graph.interner, type_delta, leaf_ty)), ty_span: None, convention: AccessConvention.Move},
             },
             effects: None,
             body: LambdaBody.Block{body: [Stmt]{write_stmt}},
@@ -659,7 +682,7 @@ sema_key_path_value: fn(tables: ASTTables, value_type: Type, segments: [String],
             result: None,
         }
         writer_ast: ast_add_expr_lambda(^check.tables_own, writer_lambda, AST_NODE_GENERATED)
-        writer_val: sema_check_expression(tables, writer_ast, Val(writer_fact.field_ty), program, environment, ^check) ?? return None
+        writer_val: sema_check_expression(^type_delta, tables, writer_ast, writer_fact.field_ty, program, environment, ^check) ?? return None
 
         // 3. Modifier: `fn(__kp_root: ^T, __kp_fn: ^^fn(^V) Never!) Never! { __kp_fn(^__kp_root.a.b) }`
         mod_root: ast_add_expr_ident(^check.tables_own, "__kp_root", span, AST_NODE_GENERATED)
@@ -671,7 +694,7 @@ sema_key_path_value: fn(tables: ASTTables, value_type: Type, segments: [String],
         modifier_lambda: Lambda{
             take_names: [NamedSpan]{},
             params: [LambdaParam]{
-                LambdaParam{name: "__kp_root", name_span: span, ty: Val(root_ty), ty_span: None, convention: AccessConvention.Write},
+                LambdaParam{name: "__kp_root", name_span: span, ty: Val(types_syntax(program.registration_graph.interner, type_delta, root_ty)), ty_span: None, convention: AccessConvention.Write},
                 LambdaParam{name: "__kp_fn", name_span: span, ty: None, ty_span: None, convention: AccessConvention.Move},
             },
             effects: None,
@@ -681,33 +704,33 @@ sema_key_path_value: fn(tables: ASTTables, value_type: Type, segments: [String],
             result: None,
         }
         modifier_ast: ast_add_expr_lambda(^check.tables_own, modifier_lambda, AST_NODE_GENERATED)
-        modifier_val: sema_check_expression(tables, modifier_ast, Val(modifier_fact.field_ty), program, environment, ^check) ?? return None
+        modifier_val: sema_check_expression(^type_delta, tables, modifier_ast, modifier_fact.field_ty, program, environment, ^check) ?? return None
 
-        ^reader_ref: sema_expression_field_ref(reader_fact.symbol, Val(ops_owner.id), reader_fact.field_ty)
+        ^reader_ref: sema_expression_field_ref(program.registration_graph.interner, ^type_delta, reader_fact.symbol, Val(ops_owner.id), reader_fact.field_ty)
         reader_ref.boxed = reader_fact.boxed
-        ^writer_ref: sema_expression_field_ref(writer_fact.symbol, Val(ops_owner.id), writer_fact.field_ty)
+        ^writer_ref: sema_expression_field_ref(program.registration_graph.interner, ^type_delta, writer_fact.symbol, Val(ops_owner.id), writer_fact.field_ty)
         writer_ref.boxed = writer_fact.boxed
-        ^modifier_ref: sema_expression_field_ref(modifier_fact.symbol, Val(ops_owner.id), modifier_fact.field_ty)
+        ^modifier_ref: sema_expression_field_ref(program.registration_graph.interner, ^type_delta, modifier_fact.symbol, Val(ops_owner.id), modifier_fact.field_ty)
         modifier_ref.boxed = modifier_fact.boxed
-        ops_lit: sema_tree_node(ops_ty, TExprKind.StructLit{fields: [TStructFieldValue]{
+        ops_lit: sema_tree_node(program.registration_graph.interner, type_delta, ops_ty, TExprKind.StructLit{fields: [TStructFieldValue]{
             TStructFieldValue{field: reader_ref, value: reader_val, boxed: reader_fact.boxed},
             TStructFieldValue{field: writer_ref, value: writer_val, boxed: writer_fact.boxed},
             TStructFieldValue{field: modifier_ref, value: modifier_val, boxed: modifier_fact.boxed},
         }}, span)
         shared_method: TMethodRef{symbol: sema_symbol_id(program, ^check.context, SymbolKind.Function, "", "jet_std.JetShared", "new"), name: "new", mangled: false, trait_owner: None, operator_identity: None}
-        shared_ops: sema_tree_node(Type.Shared{inner: ops_ty}, TExprKind.StaticCall{
+        shared_ops: sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Shared{inner: ops_ty}), TExprKind.StaticCall{
             owner: TStaticOwner.Prelude{rooted: true, path: "jet_std.JetShared", generics: [TPreludeArg]{TPreludeArg.Jet{ty: ops_ty}}},
-            owner_type: None,
+            owner_type: type_none(),
             method: shared_method,
-            type_args: [Type]{},
+            type_args: [TypeID]{},
             args: [TCallArg]{sema_key_path_tcall_arg(ops_lit)},
         }, span)
-        text: sema_tree_node(Type.String, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Literal{text: path_text}}}, span)
-        ^name_ref: sema_expression_field_ref(name_fact.symbol, Val(owner.id), name_fact.field_ty)
+        text: sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_STRING, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Literal{text: path_text}}}, span)
+        ^name_ref: sema_expression_field_ref(program.registration_graph.interner, ^type_delta, name_fact.symbol, Val(owner.id), name_fact.field_ty)
         name_ref.boxed = name_fact.boxed
-        ^ops_ref: sema_expression_field_ref(ops_fact.symbol, Val(owner.id), ops_fact.field_ty)
+        ^ops_ref: sema_expression_field_ref(program.registration_graph.interner, ^type_delta, ops_fact.symbol, Val(owner.id), ops_fact.field_ty)
         ops_ref.boxed = ops_fact.boxed
-        return Val(sema_tree_node(value_type, TExprKind.StructLit{fields: [TStructFieldValue]{
+        return Val(sema_tree_node(program.registration_graph.interner, type_delta, value_type, TExprKind.StructLit{fields: [TStructFieldValue]{
             TStructFieldValue{field: name_ref, value: text, boxed: name_fact.boxed},
             TStructFieldValue{field: ops_ref, value: shared_ops, boxed: ops_fact.boxed},
         }}, span))
@@ -718,16 +741,16 @@ sema_key_path_value: fn(tables: ASTTables, value_type: Type, segments: [String],
 
 // Whether `base_ty` is a struct or an enum with shared fields (a valid root
 // for direct `u[.field]` key-path indexing).
-sema_key_path_base_has_fields: fn(base_ty: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
-    normalized: sema_expr_expected_type(sema_expr_unwrap_tag(base_ty), environment, program)
-    owner_name: if normalized == {
+sema_key_path_base_has_fields: fn(type_delta: ^[InternerDelta], base_ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+    normalized: sema_expr_expected_type(^type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, base_ty), environment, program)
+    owner_name: if types_view(program.registration_graph.interner, type_delta, normalized) == {
         .Never -> "Never"
         .Named(name) -> name
         .Apply(name, _) -> name
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ""
     }
     if owner_name == "" { return false }
-    owner_symbol: sema_expression_type_symbol(^check.scopes, environment, program, owner_name) ?? return false
+    owner_symbol: sema_expression_type_symbol(^type_delta, ^check.scopes, environment, program, owner_name) ?? return false
     if sema_scope_declaration_struct(environment, program, owner_symbol.id) != None { return true }
     if sema_scope_declaration_enum_env(environment, program, owner_symbol.id) == .Val(enum_def) {
         return enum_def.fields.len() > 0
@@ -738,33 +761,34 @@ sema_key_path_base_has_fields: fn(base_ty: Type, program: SemaProgramTables, env
 // Handle `u[.address.city]` (literal selector read) directly as `u.address.city`
 // after validating the key-path chain, giving zero-cost reads and full
 // `#EveryField` visibility.
-sema_key_path_index_selector_read: fn(tables: ASTTables, base: ExprNode, base_ty: Type, index: ExprNode, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
-    if !sema_field_ref_selector(tables, check.tables_own, index) || !sema_key_path_base_has_fields(base_ty, program, environment, ^check) {
+sema_key_path_index_selector_read: fn(type_delta: ^[InternerDelta], tables: ASTTables, base: ExprNode, base_ty: TypeID, index: ExprNode, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
+    if !sema_field_ref_selector(tables, check.tables_own, index) || !sema_key_path_base_has_fields(^type_delta, base_ty, program, environment, ^check) {
         return SemaDirectSpecialCheck{handled: false, value: None}
     }
-    kp_ref: Type.Apply{name: "core.prelude.KeyPath", args: [Type]{base_ty, Type.Int}}
-    chain: sema_field_ref_chain(tables, check.tables_own, index, kp_ref, environment, program, ^check.scopes, ^check.context, ^check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    kp_ref: types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: "core.prelude.KeyPath", args: [TypeID]{base_ty, TYPE_ID_INT}})
+    chain: sema_field_ref_chain(^type_delta, tables, check.tables_own, index, kp_ref, environment, program, ^check.scopes, ^check.context, ^check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
     loop i in 0..<chain.steps.len() {
         check.context.name_references.push(sema_name_reference(chain.spans[i], chain.steps[i].symbol, Val(SymbolKind.Field)))
     }
     field_expr: sema_key_path_chain_expr(base, chain.segments, span, ^check)
-    SemaDirectSpecialCheck{handled: true, value: sema_check_expression(tables, field_expr, expected, program, environment, ^check)}
+    SemaDirectSpecialCheck{handled: true, value: sema_check_expression(^type_delta, tables, field_expr, expected, program, environment, ^check)}
 }
 
 // Handle `u[p]` where `p: KeyPath<T, V>` by rewriting to `p.get(u)`.
-sema_key_path_index_read: fn(tables: ASTTables, base: ExprNode, base_ty: Type, index: ExprNode, index_ty: Type, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
-    kp_type: sema_key_path_resolve(index_ty, program, environment, check) ?? return SemaDirectSpecialCheck{handled: false, value: None}
-    if kp_type == .Apply(_, kp_args) && kp_args.len() == 2 {
-        kp_root: sema_expr_expected_type(kp_args[0], environment, program)
-        actual_root: sema_expr_expected_type(base_ty, environment, program)
-        if !type_identity_equal(actual_root, kp_root) {
-            check.diagnostics.push(sema_error("E0505", ast_over_expr_span(tables, check.tables_own, index), "key path `{type_name(kp_type)}` addresses `{type_name(kp_root)}`, not `{type_name(actual_root)}`", "indexing a value with a `KeyPath<T, V>` requires the path's root type `T` to match the value's type", "use a `KeyPath<{type_name(actual_root)}, …>` to index this value"))
+sema_key_path_index_read: fn(type_delta: ^[InternerDelta], tables: ASTTables, base: ExprNode, base_ty: TypeID, index: ExprNode, index_ty: TypeID, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
+    kp_type: sema_key_path_resolve(^type_delta, index_ty, program, environment, check)
+    if type_is_none(kp_type) { return SemaDirectSpecialCheck{handled: false, value: None} }
+    if types_view(program.registration_graph.interner, type_delta, kp_type) == .Apply(_, kp_args) && kp_args.len() == 2 {
+        kp_root: sema_expr_expected_type(^type_delta, kp_args[0], environment, program)
+        actual_root: sema_expr_expected_type(^type_delta, base_ty, environment, program)
+        if !type_identity_equal(types_syntax(program.registration_graph.interner, type_delta, actual_root), types_syntax(program.registration_graph.interner, type_delta, kp_root)) {
+            check.diagnostics.push(sema_error("E0505", ast_over_expr_span(tables, check.tables_own, index), "key path `{type_name(types_syntax(program.registration_graph.interner, type_delta, kp_type))}` addresses `{type_name(types_syntax(program.registration_graph.interner, type_delta, kp_root))}`, not `{type_name(types_syntax(program.registration_graph.interner, type_delta, actual_root))}`", "indexing a value with a `KeyPath<T, V>` requires the path's root type `T` to match the value's type", "use a `KeyPath<{type_name(types_syntax(program.registration_graph.interner, type_delta, actual_root))}, …>` to index this value"))
             return SemaDirectSpecialCheck{handled: true, value: None}
         }
         get_args: [CallArg]{CallArg{convention: AccessConvention.Read, expr: base, span: ast_over_expr_span(tables, check.tables_own, base), flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false, mark: None}}
         // copy: the index expression keeps the key path; the `get` call owns its receiver.
         get_call: ast_add_expr_method_call(^check.tables_own, index.copy(), "get", span, [Type]{}, [Type]{}, get_args, AST_NODE_GENERATED)
-        return SemaDirectSpecialCheck{handled: true, value: sema_check_expression(tables, get_call, expected, program, environment, ^check)}
+        return SemaDirectSpecialCheck{handled: true, value: sema_check_expression(^type_delta, tables, get_call, expected, program, environment, ^check)}
     }
     SemaDirectSpecialCheck{handled: false, value: None}
 }
@@ -776,39 +800,43 @@ SemaKeyPathAssignResult: struct {
 
 // Check whether `target = expr` (or `target op= expr`) is a key-path index
 // write (`u[.a.b] = v`, `u[p] = v`, or compound `u[p] += d`).
-sema_key_path_try_assign: fn(tables: ASTTables, base: ExprNode, index: ExprNode, op: BinOp?, op_span: Span, value: ExprNode, index_span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaKeyPathAssignResult {
+sema_key_path_try_assign: fn(type_delta: ^[InternerDelta], tables: ASTTables, base: ExprNode, index: ExprNode, op: BinOp?, op_span: Span, value: ExprNode, index_span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaKeyPathAssignResult {
     // Case 1: literal selector `u[.address.city] = v` / `u[.zip] += 1`
     if sema_field_ref_selector(tables, check.tables_own, index) {
-        base_ty_opt: sema_stmt_return_known_type(tables, check.tables_own, base, environment, check.scopes)
-        if base_ty_opt == .Val(base_ty) && sema_key_path_base_has_fields(base_ty, program, environment, ^check) {
-            kp_ref: Type.Apply{name: "core.prelude.KeyPath", args: [Type]{base_ty, Type.Int}}
-            chain: sema_field_ref_chain(tables, check.tables_own, index, kp_ref, environment, program, ^check.scopes, ^check.context, ^check.diagnostics) ?? return SemaKeyPathAssignResult{handled: true, stmt: None}
+        base_ty_opt: sema_stmt_return_known_type(program.registration_graph.interner, ^type_delta, tables, check.tables_own, base, environment, check.scopes)
+        if !type_is_none(base_ty_opt) && sema_key_path_base_has_fields(^type_delta, base_ty_opt, program, environment, ^check) {
+            base_ty: base_ty_opt
+            kp_ref: types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: "core.prelude.KeyPath", args: [TypeID]{base_ty, TYPE_ID_INT}})
+            chain: sema_field_ref_chain(^type_delta, tables, check.tables_own, index, kp_ref, environment, program, ^check.scopes, ^check.context, ^check.diagnostics) ?? return SemaKeyPathAssignResult{handled: true, stmt: None}
             loop i in 0..<chain.steps.len() {
                 check.context.name_references.push(sema_name_reference(chain.spans[i], chain.steps[i].symbol, Val(SymbolKind.Field)))
             }
             field_place: sema_key_path_chain_expr(base, chain.segments, index_span, ^check)
             field_target: ast_over_lvalue(tables, check.tables_own, field_place)
-            return SemaKeyPathAssignResult{handled: true, stmt: sema_stmt_check_projected_assignment(tables, field_place, field_target, op, op_span, value, program, environment, ^check)}
+            return SemaKeyPathAssignResult{handled: true, stmt: sema_stmt_check_projected_assignment(^type_delta, tables, field_place, field_target, op, op_span, value, program, environment, ^check)}
         }
         return SemaKeyPathAssignResult{handled: false, stmt: None}
     }
     // Case 2: dynamic `KeyPath<T, V>` variable or expression `u[p] = v` / `u[p] += d`
-    ^index_ty_opt: sema_stmt_return_known_type(tables, check.tables_own, index, environment, check.scopes)
-    if index_ty_opt == None {
+    ^index_ty_opt: sema_stmt_return_known_type(program.registration_graph.interner, ^type_delta, tables, check.tables_own, index, environment, check.scopes)
+    if type_is_none(index_ty_opt) {
         ^probe_diags: [Diagnostic]{}
-        if sema_probe_expression(tables, index, None, program, environment, ^check, ^probe_diags) == .Val(probed) {
-            index_ty_opt = Val(probed.ty)
+        if sema_probe_expression(^type_delta, tables, index, type_none(), program, environment, ^check, ^probe_diags) == .Val(probed) {
+            index_ty_opt = probed.ty
         }
     }
-    index_ty: index_ty_opt ?? return SemaKeyPathAssignResult{handled: false, stmt: None}
-    kp_type: sema_key_path_resolve(index_ty, program, environment, check) ?? return SemaKeyPathAssignResult{handled: false, stmt: None}
-    if kp_type == .Apply(_, kp_args) && kp_args.len() == 2 {
-        kp_root: sema_expr_expected_type(kp_args[0], environment, program)
+    index_ty: index_ty_opt
+    if type_is_none(index_ty) { return SemaKeyPathAssignResult{handled: false, stmt: None} }
+    kp_type: sema_key_path_resolve(^type_delta, index_ty, program, environment, check)
+    if type_is_none(kp_type) { return SemaKeyPathAssignResult{handled: false, stmt: None} }
+    if types_view(program.registration_graph.interner, type_delta, kp_type) == .Apply(_, kp_args) && kp_args.len() == 2 {
+        kp_root: sema_expr_expected_type(^type_delta, kp_args[0], environment, program)
         kp_val: kp_args[1]
-        if sema_stmt_return_known_type(tables, check.tables_own, base, environment, check.scopes) == .Val(base_ty) {
-            actual_root: sema_expr_expected_type(base_ty, environment, program)
-            if !type_identity_equal(actual_root, kp_root) {
-                check.diagnostics.push(sema_error("E0505", ast_over_expr_span(tables, check.tables_own, index), "key path `{type_name(kp_type)}` addresses `{type_name(kp_root)}`, not `{type_name(actual_root)}`", "writing through a `KeyPath<T, V>` requires the path's root type `T` to match the target's type", "use a `KeyPath<{type_name(actual_root)}, …>` to write into this value"))
+        base_ty2: sema_stmt_return_known_type(program.registration_graph.interner, ^type_delta, tables, check.tables_own, base, environment, check.scopes)
+        if !type_is_none(base_ty2) {
+            actual_root: sema_expr_expected_type(^type_delta, base_ty2, environment, program)
+            if !type_identity_equal(types_syntax(program.registration_graph.interner, type_delta, actual_root), types_syntax(program.registration_graph.interner, type_delta, kp_root)) {
+                check.diagnostics.push(sema_error("E0505", ast_over_expr_span(tables, check.tables_own, index), "key path `{type_name(types_syntax(program.registration_graph.interner, type_delta, kp_type))}` addresses `{type_name(types_syntax(program.registration_graph.interner, type_delta, kp_root))}`, not `{type_name(types_syntax(program.registration_graph.interner, type_delta, actual_root))}`", "writing through a `KeyPath<T, V>` requires the path's root type `T` to match the target's type", "use a `KeyPath<{type_name(types_syntax(program.registration_graph.interner, type_delta, actual_root))}, …>` to write into this value"))
                 return SemaKeyPathAssignResult{handled: true, stmt: None}
             }
         }
@@ -820,7 +848,7 @@ sema_key_path_try_assign: fn(tables: ASTTables, base: ExprNode, index: ExprNode,
             mod_stmt: ast_add_stmt_assign(^check.tables_own, place, Val(operator), op_span, value.copy())
             mod_lambda_value: Lambda{
                 take_names: [NamedSpan]{},
-                params: [LambdaParam]{LambdaParam{name: "__kp_cur", name_span: op_span, ty: Val(kp_val), ty_span: None, convention: AccessConvention.Write}},
+                params: [LambdaParam]{LambdaParam{name: "__kp_cur", name_span: op_span, ty: Val(types_syntax(program.registration_graph.interner, type_delta, kp_val)), ty_span: None, convention: AccessConvention.Write}},
                 effects: None,
                 body: LambdaBody.Block{body: [Stmt]{mod_stmt}},
                 span: full_span,
@@ -834,7 +862,7 @@ sema_key_path_try_assign: fn(tables: ASTTables, base: ExprNode, index: ExprNode,
             }
             // copy: `ast_add_expr_method_call` stores its own `index`; the caller keeps `index`.
             mod_call: ast_add_expr_method_call(^check.tables_own, index.copy(), "modify", index_span, [Type]{}, [Type]{}, mod_args, AST_NODE_GENERATED)
-            checked: sema_check_expression(tables, mod_call, Val(Type.Named{name: "Unit"}), program, environment, ^check) ?? return SemaKeyPathAssignResult{handled: true, stmt: None}
+            checked: sema_check_expression(^type_delta, tables, mod_call, TYPE_ID_UNIT, program, environment, ^check) ?? return SemaKeyPathAssignResult{handled: true, stmt: None}
             return SemaKeyPathAssignResult{handled: true, stmt: Val(TStmt.ExprStmt{value: checked, span: full_span})}
         }
         ^set_value: value
@@ -848,7 +876,7 @@ sema_key_path_try_assign: fn(tables: ASTTables, base: ExprNode, index: ExprNode,
                 .Ident | .Field | .Index -> true
                 .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
             }
-            if val_is_place && !sema_ownership_type_is_copy(kp_val) {
+            if val_is_place && !sema_ownership_type_is_copy(program.registration_graph.interner, ^type_delta, kp_val) {
                 val_mark = Val(CallMark{access: PlaceAccess.Take, span: ast_over_expr_span(tables, check.tables_own, set_value)})
             }
         }
@@ -858,7 +886,7 @@ sema_key_path_try_assign: fn(tables: ASTTables, base: ExprNode, index: ExprNode,
         }
         // copy: the assignment keeps its key path; the `set` call owns its receiver.
         set_call: ast_add_expr_method_call(^check.tables_own, index.copy(), "set", index_span, [Type]{}, [Type]{}, set_args, AST_NODE_GENERATED)
-        checked: sema_check_expression(tables, set_call, Val(Type.Named{name: "Unit"}), program, environment, ^check) ?? return SemaKeyPathAssignResult{handled: true, stmt: None}
+        checked: sema_check_expression(^type_delta, tables, set_call, TYPE_ID_UNIT, program, environment, ^check) ?? return SemaKeyPathAssignResult{handled: true, stmt: None}
         return SemaKeyPathAssignResult{handled: true, stmt: Val(TStmt.ExprStmt{value: checked, span: full_span})}
     }
     SemaKeyPathAssignResult{handled: false, stmt: None}

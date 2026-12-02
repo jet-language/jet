@@ -93,6 +93,8 @@ use jet_foundation.[
     symbol_table_key,
     type_find_syntax,
     type_syntax,
+    Interner,
+    types_syntax,
 ]
 use jet_codec.[
     BodyCodecIn,
@@ -143,7 +145,7 @@ SemaCoreBody: struct {
     decls: [String],
     modules: [String],
     strings: [String],
-    types: [Type]{[Type]{}},
+    types: [TypeID]{[TypeID]{}},
     ordinal: Int{0},
 }
 
@@ -272,12 +274,7 @@ sema_core_body_capture: fn(program: SemaProgramTables, owner_id: SymbolID, check
     symbols: [loop id in out.symbols { sema_core_body_capture_key(graph, symbol_table_key(graph.symbols, id), entry) }]
     decls: [loop id in out.decls { sema_core_body_capture_key(graph, decl_table_key(graph.decls, graph.symbols, id), entry) }]
     modules: [loop id in out.modules { "{module_text(graph.module_table, id)}" }]
-    has_delta: type_delta.len() > 0
-    ^types: [Type]{}
-    loop tid in out.types {
-        types.push(if has_delta { delta_type_syntax(graph.interner, type_delta[0], tid) } else { type_syntax(graph.interner, tid) })
-    }
-    bodies.push(SemaCoreBody{key: "{symbol_table_key(graph.symbols, owner_id)}", bytes: out.bytes.move(), symbols: symbols, decls: decls, modules: modules, strings: out.strings.move(), types: types.move()})
+    bodies.push(SemaCoreBody{key: "{symbol_table_key(graph.symbols, owner_id)}", bytes: out.bytes.move(), symbols: symbols, decls: decls, modules: modules, strings: out.strings.move(), types: out.types.move()})
     sema_check_drain_body(packet, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
 }
 
@@ -310,7 +307,7 @@ sema_core_body_builtin_name: fn(key: String, holder: String) -> String? {
 // function the body pass checked before, against the graph as it has grown
 // since; the record is the last capture's, the check the library keeps.
 // Each table entry's offsets are written once the key and the record are.
-sema_core_bodies_bytes: fn(bodies: ^^[SemaCoreBody], context: String) -> [U8] {
+sema_core_bodies_bytes: fn(type_table: Interner, type_delta: [InternerDelta], bodies: ^^[SemaCoreBody], context: String) -> [U8] {
     ^sorted: bodies.move()
     loop index in 0..<sorted.len() { sorted[index].ordinal = index }
     sorted.sort_by(fn(left: SemaCoreBody, right: SemaCoreBody) { if left.key == right.key { left.ordinal <=> right.ordinal } else { left.key <=> right.key } })
@@ -340,7 +337,7 @@ sema_core_bodies_bytes: fn(bodies: ^^[SemaCoreBody], context: String) -> [U8] {
         sema_core_bodies_put_keys(^out, sorted[index].decls)
         sema_core_bodies_put_keys(^out, sorted[index].modules)
         sema_core_bodies_put_keys(^out, sorted[index].strings)
-        body_codec_put_list_type(^out, sorted[index].types)
+        body_codec_put_list_type(^out, [loop each_type in sorted[index].types { types_syntax(type_table, type_delta, each_type) }])
         body_codec_put_count(^out, sorted[index].bytes.len())
         out.bytes.extend(sorted[index].bytes)
     }

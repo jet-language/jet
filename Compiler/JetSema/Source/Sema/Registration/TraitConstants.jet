@@ -4,7 +4,8 @@
 // parameter. A value is a literal, an enum case, a record of them, a list of
 // them or an optional one, checked against the declared type here and stored
 // on the implementation's checked row, so a read needs no code to run.
-use jet_foundation.[CallArg, Diagnostic, ExprField, ImplConstValue, ModuleID, NodeKind, Span, StructDef, TComptimeEnumArg, TComptimeField, TComptimeReport, TComptimeValue, TTraitConstantValue, TraitConstDecl, TraitDef, TraitImplBlock, Type, TypeTupleField, UnOp, core_identity_is, module_is_core, type_name, type_written_head, ASTTables, ExprNode, ast_expr_bool, ast_expr_char, ast_expr_enum_lit, ast_expr_field, ast_expr_float, ast_expr_ident, ast_expr_int, ast_expr_kind, ast_expr_list_lit, ast_expr_method_call, ast_expr_paren, ast_expr_present, ast_expr_span, ast_expr_str, ast_expr_struct_lit, ast_expr_typed_lit, ast_expr_unary]
+use jet_foundation.[CallArg, Diagnostic, ExprField, ImplConstValue, ModuleID, NodeKind, Span, StructDef, TComptimeEnumArg, TComptimeField, TComptimeReport, TComptimeValue, TTraitConstantValue, TraitConstDecl, TraitDef, TraitImplBlock, Type, TypeTupleField, UnOp, core_identity_is, module_is_core, type_name, type_written_head, ASTTables, ExprNode, ast_expr_bool, ast_expr_char, ast_expr_enum_lit, ast_expr_field, ast_expr_float, ast_expr_ident, ast_expr_int, ast_expr_kind, ast_expr_list_lit, ast_expr_method_call, ast_expr_paren, ast_expr_present, ast_expr_span, ast_expr_str, ast_expr_struct_lit, ast_expr_typed_lit, ast_expr_unary, TypeID, Interner, InternerDelta, interner, type_is_none, type_syntax, type_view, TYPE_ID_STRING, TypeIDTupleField,
+    TypeView, types_make, types_intern_syntax, types_syntax, types_view, type_none]
 
 // What checking a trait constant's value found.
 SemaTraitConstantEval: enum {
@@ -31,15 +32,15 @@ SemaTraitConstantRecord: struct {
 SemaTraitConstantFound: struct {
     name: String,
     trait_name: String,
-    ty: Type,
+    ty: TypeID,
     value: TComptimeValue?,
 }
 
 // Every constant of the traits the type whose nominal is `owner_row` and
 // resolved name `owner` implements, with the value its implementation gives.
-sema_trait_constants_of_type: fn(graph: SemaRegistrationGraph, owner_row: SemaRegistrationRowRef, owner: String) -> [SemaTraitConstantFound] {
+sema_trait_constants_of_type: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, owner_row: SemaRegistrationRowRef, owner: String) -> [SemaTraitConstantFound] {
     ^found: [SemaTraitConstantFound]{}
-    sema_trait_constant_collect_impls(graph, owner_row, owner, None, ^found)
+    sema_trait_constant_collect_impls(^type_delta, graph, owner_row, owner, None, ^found)
     found
 }
 
@@ -52,7 +53,7 @@ sema_trait_constants_declared: fn(graph: SemaRegistrationGraph, row: SemaRegistr
 
 // The checks of trait `definition` (declared in `module_identity`): each
 // constant's name is its own, and each default is a value of its type.
-sema_trait_constants_check_trait: fn(tables: ASTTables, graph: SemaRegistrationGraph, module_identity: ModuleID, definition: TraitDef, diagnostics: ^[Diagnostic]) {
+sema_trait_constants_check_trait: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph: SemaRegistrationGraph, module_identity: ModuleID, definition: TraitDef, diagnostics: ^[Diagnostic]) {
     loop (index, constant) in definition.constants {
         loop earlier in 0..<index {
             if definition.constants[earlier].name == constant.name {
@@ -67,8 +68,9 @@ sema_trait_constants_check_trait: fn(tables: ASTTables, graph: SemaRegistrationG
             }
         }
         value: constant.default ?? skip
-        ty: sema_checked_qualify_type(graph, constant.ty, module_identity)
-        sema_trait_constant_report(sema_trait_constant_eval(tables, graph, value, ty, module_identity, module_identity), constant.name, constant.ty, definition.name, ast_expr_span(tables, value), ^diagnostics)
+        ty_id: types_intern_syntax(graph.interner, ^type_delta, constant.ty)
+        ty: sema_checked_qualify_type(^type_delta, graph, ty_id, module_identity)
+        sema_trait_constant_report(graph.interner, type_delta, sema_trait_constant_eval(^type_delta, tables, graph, value, ty, module_identity, module_identity), constant.name, ty_id, definition.name, ast_expr_span(tables, value), ^diagnostics)
     }
 }
 
@@ -78,7 +80,7 @@ sema_trait_constants_check_trait: fn(tables: ASTTables, graph: SemaRegistrationG
 // default, in the trait's order. Reports a missing constant (E0933), a value
 // of the wrong type (E0934) or not known at compile time (E0935), a constant
 // the trait doesn't declare (E0936) and one given twice (E0937).
-sema_trait_constants_check_impl: fn(tables: ASTTables, graph: SemaRegistrationGraph, module_identity: ModuleID, trait_name: String?, owner: String, constants: [ImplConstValue], type_span: Span, diagnostics: ^[Diagnostic]) -> [TTraitConstantValue] {
+sema_trait_constants_check_impl: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph: SemaRegistrationGraph, module_identity: ModuleID, trait_name: String?, owner: String, constants: [ImplConstValue], type_span: Span, diagnostics: ^[Diagnostic]) -> [TTraitConstantValue] {
     ^checked: [TTraitConstantValue]{}
     loop (index, constant) in constants {
         loop earlier in 0..<index {
@@ -95,7 +97,7 @@ sema_trait_constants_check_impl: fn(tables: ASTTables, graph: SemaRegistrationGr
         return checked
     }
     // An unknown trait is reported where the impl names it.
-    row: sema_checked_trait_nominal_row(graph, module_identity, name) ?? return checked
+    row: sema_checked_trait_nominal_row(^type_delta, graph, module_identity, name) ?? return checked
     trait_module: graph.modules[row.module_index].module_identity
     declared: sema_trait_constants_declared(graph, row)
     loop constant in constants {
@@ -111,7 +113,8 @@ sema_trait_constants_check_impl: fn(tables: ASTTables, graph: SemaRegistrationGr
         }
     }
     loop declaration in declared {
-        ty: sema_checked_qualify_type(graph, declaration.ty, trait_module)
+        ty_id: types_intern_syntax(graph.interner, ^type_delta, declaration.ty)
+        ty: sema_checked_qualify_type(^type_delta, graph, ty_id, trait_module)
         ^given: -1
         loop (index, constant) in constants {
             if constant.name == declaration.name {
@@ -120,11 +123,11 @@ sema_trait_constants_check_impl: fn(tables: ASTTables, graph: SemaRegistrationGr
             }
         }
         if given >= 0 {
-            result: sema_trait_constant_eval(tables, graph, constants[given].value, ty, module_identity, trait_module)
-            if result == .Value(value) {
-                checked.push(TTraitConstantValue{name: declaration.name, ty: ty, value: value, span: constants[given].span})
-            } else {
-                sema_trait_constant_report(result, declaration.name, declaration.ty, name, ast_expr_span(tables, constants[given].value), ^diagnostics)
+            result: sema_trait_constant_eval(^type_delta, tables, graph, constants[given].value, ty, module_identity, trait_module)
+            if result.move() == {
+                .Value(value) -> checked.push(TTraitConstantValue{name: declaration.name, ty: ty, value: value, span: constants[given].span})
+                .WrongType -> sema_trait_constant_report(graph.interner, type_delta, SemaTraitConstantEval.WrongType, declaration.name, ty_id, name, ast_expr_span(tables, constants[given].value), ^diagnostics)
+                .NotCompileTime -> sema_trait_constant_report(graph.interner, type_delta, SemaTraitConstantEval.NotCompileTime, declaration.name, ty_id, name, ast_expr_span(tables, constants[given].value), ^diagnostics)
             }
             skip
         }
@@ -133,7 +136,7 @@ sema_trait_constants_check_impl: fn(tables: ASTTables, graph: SemaRegistrationGr
             skip
         }
         // A default that is not a value of its type is reported on the trait.
-        if sema_trait_constant_eval(graph.modules[row.module_index].program.tables, graph, default_value, ty, trait_module, trait_module) == .Value(value) {
+        if sema_trait_constant_eval(^type_delta, graph.modules[row.module_index].program.tables, graph, default_value, ty, trait_module, trait_module) == .Value(value) {
             checked.push(TTraitConstantValue{name: declaration.name, ty: ty, value: value, span: declaration.span})
         }
     }
@@ -142,11 +145,11 @@ sema_trait_constants_check_impl: fn(tables: ASTTables, graph: SemaRegistrationGr
 
 // The report of a trait constant value that is not one: E0934 for a value of
 // another type, E0935 for one not known at compile time.
-sema_trait_constant_report: fn(result: SemaTraitConstantEval, name: String, declared: Type, trait_name: String, span: Span, diagnostics: ^[Diagnostic]) {
+sema_trait_constant_report: fn(type_table: Interner, type_delta: [InternerDelta], result: SemaTraitConstantEval, name: String, declared: TypeID, trait_name: String, span: Span, diagnostics: ^[Diagnostic]) {
     if result == {
         .Value(_) -> {}
         .WrongType -> {
-            diagnostics.push(sema_error("E0934", span, "the value of trait constant `{name}` is not of type `{type_name(declared)}`", "`{trait_name}` declares `{name}: {type_name(declared)}`, and each value has that type", "write a value of type `{type_name(declared)}`"))
+            diagnostics.push(sema_error("E0934", span, "the value of trait constant `{name}` is not of type `{type_name(types_syntax(type_table, type_delta, declared))}`", "`{trait_name}` declares `{name}: {type_name(types_syntax(type_table, type_delta, declared))}`, and each value has that type", "write a value of type `{type_name(types_syntax(type_table, type_delta, declared))}`"))
         }
         .NotCompileTime -> {
             diagnostics.push(sema_error("E0935", span, "the value of trait constant `{name}` is not known at compile time", "a trait constant is read from its type without running code, so its value is a literal, an enum case or a list of them", "write the value as a literal, an enum case or a list literal"))
@@ -156,28 +159,28 @@ sema_trait_constant_report: fn(result: SemaTraitConstantEval, name: String, decl
 
 // `expr` as a value of resolved type `ty`. Type names `expr` writes resolve
 // in `module_identity`; `ty` was resolved in `type_module`.
-sema_trait_constant_eval: fn(tables: ASTTables, graph: SemaRegistrationGraph, expr: ExprNode, ty: Type, module_identity: ModuleID, type_module: ModuleID) -> SemaTraitConstantEval {
+sema_trait_constant_eval: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph: SemaRegistrationGraph, expr: ExprNode, ty: TypeID, module_identity: ModuleID, type_module: ModuleID) -> SemaTraitConstantEval {
     if ast_expr_kind(tables, expr) == .Paren {
         paren_view: ast_expr_paren(tables, expr)
         inner: paren_view.value
-        return sema_trait_constant_eval(tables, graph, inner, ty, module_identity, type_module)
+        return sema_trait_constant_eval(^type_delta, tables, graph, inner, ty, module_identity, type_module)
     }
-    if ty == {
-        .Option(inner) -> return sema_trait_constant_eval_option(tables, graph, expr, ty, inner, module_identity, type_module)
-        .List(element) -> return sema_trait_constant_eval_list(tables, graph, expr, ty, element, module_identity, type_module)
+    if types_view(graph.interner, type_delta, ty) == {
+        .Option(inner) -> return sema_trait_constant_eval_option(^type_delta, tables, graph, expr, ty, inner, module_identity, type_module)
+        .List(element) -> return sema_trait_constant_eval_list(^type_delta, tables, graph, expr, ty, element, module_identity, type_module)
         .Named(_) | .Never -> {
-            name: type_written_head(ty)
-            if sema_trait_constant_enum_variants(graph, type_module, name) == .Val(variants) {
-                return sema_trait_constant_eval_enum(tables, graph, expr, name, variants, module_identity)
+            name: type_written_head(types_syntax(graph.interner, type_delta, ty))
+            if sema_trait_constant_enum_variants(^type_delta, graph, type_module, name) == .Val(variants) {
+                return sema_trait_constant_eval_enum(^type_delta, tables, graph, expr, name, variants, module_identity)
             }
-            if sema_trait_constant_record(graph, type_module, name) == .Val(record) {
-                return sema_trait_constant_eval_record(tables, graph, expr, name, record, module_identity)
+            if sema_trait_constant_record(^type_delta, graph, type_module, name) == .Val(record) {
+                return sema_trait_constant_eval_record(^type_delta, tables, graph, expr, name, record, module_identity)
             }
         }
         .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
     literal: sema_trait_constant_literal(tables, expr) ?? return sema_trait_constant_other(tables, expr)
-    fitted: sema_trait_constant_fit(literal, ty) ?? return SemaTraitConstantEval.WrongType
+    fitted: sema_trait_constant_fit(graph.interner, type_delta, literal, ty) ?? return SemaTraitConstantEval.WrongType
     SemaTraitConstantEval.Value{value: fitted}
 }
 
@@ -252,10 +255,10 @@ sema_trait_constant_literal: fn(tables: ASTTables, expr: ExprNode) -> TComptimeV
 }
 
 // Scalar `literal` as a value of `ty`, None when it is not one.
-sema_trait_constant_fit: fn(literal: TComptimeValue, ty: Type) -> TComptimeValue? {
+sema_trait_constant_fit: fn(type_table: Interner, type_delta: [InternerDelta], literal: TComptimeValue, ty: TypeID) -> TComptimeValue? {
     if literal == {
         .Int(value) -> {
-            if ty == {
+            if types_view(type_table, type_delta, ty) == {
                 .Int -> return Val(TComptimeValue.Int{value: value})
                 .IntN(signed, bits) -> {
                     if sema_trait_constant_int_fits(value, signed, bits) {
@@ -267,15 +270,15 @@ sema_trait_constant_fit: fn(literal: TComptimeValue, ty: Type) -> TComptimeValue
             }
         }
         .Float(value, bits) -> {
-            if ty == .Float && bits == 64 {
+            if types_view(type_table, type_delta, ty) == .Float && bits == 64 {
                 return Val(TComptimeValue.Float{value: value, bits: 64})
             }
-            if ty == .Float32 { return Val(TComptimeValue.Float{value: value, bits: 32}) }
+            if types_view(type_table, type_delta, ty) == .Float32 { return Val(TComptimeValue.Float{value: value, bits: 32}) }
             return None
         }
-        .Bool(value) -> return if ty == .Bool { Val(TComptimeValue.Bool{value: value}) } else { None }
-        .Char(value) -> return if ty == .Char { Val(TComptimeValue.Char{value: value}) } else { None }
-        .String(value) -> return if ty == .String { Val(TComptimeValue.String{value: value.copy()}) } else { None }
+        .Bool(value) -> return if types_view(type_table, type_delta, ty) == .Bool { Val(TComptimeValue.Bool{value: value}) } else { None }
+        .Char(value) -> return if types_view(type_table, type_delta, ty) == .Char { Val(TComptimeValue.Char{value: value}) } else { None }
+        .String(value) -> return if types_view(type_table, type_delta, ty) == .String { Val(TComptimeValue.String{value: value.copy()}) } else { None }
         .BigInt(_) | .Bytes(_) | .List(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Function(_) -> None
     }
 }
@@ -291,17 +294,17 @@ sema_trait_constant_int_fits: fn(value: Int, signed: Bool, bits: Int) -> Bool {
 
 // An optional constant: `None` is the clean failure of `ty`; `Val(x)` or a
 // bare value is present.
-priv sema_trait_constant_clean: fn(ty: Type) -> SemaTraitConstantEval {
+priv sema_trait_constant_clean: fn(ty: TypeID) -> SemaTraitConstantEval {
     SemaTraitConstantEval.Value{value: TComptimeValue.Failed{report: TComptimeReport.Clean{ty: ty.copy()}}}
 }
 
-sema_trait_constant_eval_option: fn(tables: ASTTables, graph: SemaRegistrationGraph, expr: ExprNode, ty: Type, inner: Type, module_identity: ModuleID, type_module: ModuleID) -> SemaTraitConstantEval {
+sema_trait_constant_eval_option: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph: SemaRegistrationGraph, expr: ExprNode, ty: TypeID, inner: TypeID, module_identity: ModuleID, type_module: ModuleID) -> SemaTraitConstantEval {
     if ast_expr_kind(tables, expr) == {
         .Absent -> return sema_trait_constant_clean(ty)
         .Present -> {
             present_view: ast_expr_present(tables, expr)
             value: present_view.value
-            return sema_trait_constant_present(sema_trait_constant_eval(tables, graph, value, inner, module_identity, type_module))
+            return sema_trait_constant_present(sema_trait_constant_eval(^type_delta, tables, graph, value, inner, module_identity, type_module))
         }
         .EnumLit -> {
             enum_lit_view: ast_expr_enum_lit(tables, expr)
@@ -313,13 +316,13 @@ sema_trait_constant_eval_option: fn(tables: ASTTables, graph: SemaRegistrationGr
             }
             if type_name == "" && variant == "Val" && args.len() == 1 {
                 if args[0] == .Positional(value) {
-                    return sema_trait_constant_present(sema_trait_constant_eval(tables, graph, value, inner, module_identity, type_module))
+                    return sema_trait_constant_present(sema_trait_constant_eval(^type_delta, tables, graph, value, inner, module_identity, type_module))
                 }
             }
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
     }
-    sema_trait_constant_present(sema_trait_constant_eval(tables, graph, expr, inner, module_identity, type_module))
+    sema_trait_constant_present(sema_trait_constant_eval(^type_delta, tables, graph, expr, inner, module_identity, type_module))
 }
 
 sema_trait_constant_present: fn(result: ^^SemaTraitConstantEval) -> SemaTraitConstantEval {
@@ -330,23 +333,24 @@ sema_trait_constant_present: fn(result: ^^SemaTraitConstantEval) -> SemaTraitCon
 }
 
 // A list constant: `[a, b]` or `[T]{a, b}`, each element a value of `element`.
-sema_trait_constant_eval_list: fn(tables: ASTTables, graph: SemaRegistrationGraph, expr: ExprNode, ty: Type, element: Type, module_identity: ModuleID, type_module: ModuleID) -> SemaTraitConstantEval {
+sema_trait_constant_eval_list: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph: SemaRegistrationGraph, expr: ExprNode, ty: TypeID, element: TypeID, module_identity: ModuleID, type_module: ModuleID) -> SemaTraitConstantEval {
     if ast_expr_kind(tables, expr) == {
         .ListLit -> {
             list_lit_view: ast_expr_list_lit(tables, expr)
             values: list_lit_view.elements
-            return sema_trait_constant_eval_elements(tables, graph, values, element, module_identity, type_module)
+            return sema_trait_constant_eval_elements(^type_delta, tables, graph, values, element, module_identity, type_module)
         }
         .TypedLit -> {
             typed_lit_view: ast_expr_typed_lit(tables, expr)
             head: typed_lit_view.head
             body: typed_lit_view.body
-            if head == .Val(written) {
-                written_type: sema_checked_qualify_type(graph, written, module_identity)
+            if head == .Val(each_type) {
+                written_id: types_intern_syntax(graph.interner, ^type_delta, each_type)
+                written_type: sema_checked_qualify_type(^type_delta, graph, written_id, module_identity)
                 if written_type != ty { return SemaTraitConstantEval.WrongType }
             }
             if body == {
-                .Elements(values) -> return sema_trait_constant_eval_elements(tables, graph, values, element, module_identity, type_module)
+                .Elements(values) -> return sema_trait_constant_eval_elements(^type_delta, tables, graph, values, element, module_identity, type_module)
                 .Empty -> return SemaTraitConstantEval.Value{value: TComptimeValue.List{values: [TComptimeValue]{}}}
                 .Fields(_) | .Entries(_) | .Value(_) | .ByteText(_) -> return SemaTraitConstantEval.WrongType
             }
@@ -357,10 +361,10 @@ sema_trait_constant_eval_list: fn(tables: ASTTables, graph: SemaRegistrationGrap
 }
 
 // Each of `values` as a value of `element`, the list of them.
-sema_trait_constant_eval_elements: fn(tables: ASTTables, graph: SemaRegistrationGraph, values: [ExprNode], element: Type, module_identity: ModuleID, type_module: ModuleID) -> SemaTraitConstantEval {
+sema_trait_constant_eval_elements: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph: SemaRegistrationGraph, values: [ExprNode], element: TypeID, module_identity: ModuleID, type_module: ModuleID) -> SemaTraitConstantEval {
     ^checked: [TComptimeValue]{}
     loop item in values {
-        result: sema_trait_constant_eval(tables, graph, item, element, module_identity, type_module)
+        result: sema_trait_constant_eval(^type_delta, tables, graph, item, element, module_identity, type_module)
         if result == .Value(value) { checked.push(value.copy()) } else { return result }
     }
     SemaTraitConstantEval.Value{value: TComptimeValue.List{values: checked}}
@@ -368,8 +372,8 @@ sema_trait_constant_eval_elements: fn(tables: ASTTables, graph: SemaRegistration
 
 // The cases without a payload of resolved enum type `name` (resolved in
 // `type_module`); None when it names no enum.
-sema_trait_constant_enum_variants: fn(graph: SemaRegistrationGraph, type_module: ModuleID, name: String) -> [String]? {
-    resolved: sema_type_graph_lookup_symbol(graph, type_module, name) ?? return None
+sema_trait_constant_enum_variants: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, type_module: ModuleID, name: String) -> [String]? {
+    resolved: sema_type_graph_lookup_symbol(^type_delta, graph, type_module, name) ?? return None
     row: sema_type_graph_resolved_nominal_row(graph, resolved) ?? return None
     if graph.modules[row.module_index].nominals[row.row].kind != SemaRegistrationNominalKind.Enum {
         return None
@@ -381,8 +385,8 @@ sema_trait_constant_enum_variants: fn(graph: SemaRegistrationGraph, type_module:
 // The declaration of resolved struct type `name` (resolved in `type_module`);
 // None when it names no struct, or a generic one, whose field types a
 // constant's value alone does not fix.
-sema_trait_constant_record: fn(graph: SemaRegistrationGraph, type_module: ModuleID, name: String) -> SemaTraitConstantRecord? {
-    resolved: sema_type_graph_lookup_symbol(graph, type_module, name) ?? return None
+sema_trait_constant_record: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, type_module: ModuleID, name: String) -> SemaTraitConstantRecord? {
+    resolved: sema_type_graph_lookup_symbol(^type_delta, graph, type_module, name) ?? return None
     row: sema_type_graph_resolved_nominal_row(graph, resolved) ?? return None
     item: sema_registration_nominal_source_item(graph.modules[row.module_index].nominals[row.row].source) ?? return None
     if item == .Struct(definition) {
@@ -393,15 +397,15 @@ sema_trait_constant_record: fn(graph: SemaRegistrationGraph, type_module: Module
     None
 }
 
-priv sema_trait_constant_type_matches_name: fn(ty: Type, name: String) -> Bool {
-    if ty == .Named(actual) { return actual == name }
+priv sema_trait_constant_type_matches_name: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, name: String) -> Bool {
+    if types_view(type_table, type_delta, ty) == .Named(actual) { return actual == name }
     false
 }
 
 // A record constant: `Name{field: value, …}`, or `{field: value, …}` where
 // the type is known. Each stored field is a value of its declared type; a
 // field the value leaves out takes the default its declaration writes.
-sema_trait_constant_eval_record: fn(tables: ASTTables, graph: SemaRegistrationGraph, expr: ExprNode, name: String, record: SemaTraitConstantRecord, module_identity: ModuleID) -> SemaTraitConstantEval {
+sema_trait_constant_eval_record: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph: SemaRegistrationGraph, expr: ExprNode, name: String, record: SemaTraitConstantRecord, module_identity: ModuleID) -> SemaTraitConstantEval {
     if ast_expr_kind(tables, expr) == {
         .StructLit -> {
             struct_lit_view: ast_expr_struct_lit(tables, expr)
@@ -409,23 +413,25 @@ sema_trait_constant_eval_record: fn(tables: ASTTables, graph: SemaRegistrationGr
             type_args: struct_lit_view.type_args
             fields: struct_lit_view.fields
             if type_args.len() > 0 { return SemaTraitConstantEval.WrongType }
-            if type_name != "" && !sema_trait_constant_type_matches_name(sema_checked_qualify_type(graph, Type.Named{name: type_name.copy()}, module_identity), name) {
+            named_id: types_make(graph.interner, ^type_delta, TypeView.Named{name: type_name.copy()})
+            if type_name != "" && !sema_trait_constant_type_matches_name(graph.interner, type_delta, sema_checked_qualify_type(^type_delta, graph, named_id, module_identity), name) {
                 return SemaTraitConstantEval.WrongType
             }
-            return sema_trait_constant_eval_record_fields(tables, graph, fields, name, record, module_identity)
+            return sema_trait_constant_eval_record_fields(^type_delta, tables, graph, fields, name, record, module_identity)
         }
         .TypedLit -> {
             typed_lit_view: ast_expr_typed_lit(tables, expr)
             head: typed_lit_view.head
             body: typed_lit_view.body
-            if head == .Val(head_type) {
-                if !sema_trait_constant_type_matches_name(sema_checked_qualify_type(graph, head_type, module_identity), name) {
+            if head == .Val(each_type) {
+                head_type_id: types_intern_syntax(graph.interner, ^type_delta, each_type)
+                if !sema_trait_constant_type_matches_name(graph.interner, type_delta, sema_checked_qualify_type(^type_delta, graph, head_type_id, module_identity), name) {
                     return SemaTraitConstantEval.WrongType
                 }
             }
             if body == {
-                .Fields(fields) -> return sema_trait_constant_eval_record_fields(tables, graph, fields, name, record, module_identity)
-                .Empty -> return sema_trait_constant_eval_record_fields(tables, graph, [ExprField]{}, name, record, module_identity)
+                .Fields(fields) -> return sema_trait_constant_eval_record_fields(^type_delta, tables, graph, fields, name, record, module_identity)
+                .Empty -> return sema_trait_constant_eval_record_fields(^type_delta, tables, graph, [ExprField]{}, name, record, module_identity)
                 .Elements(_) | .Entries(_) | .Value(_) | .ByteText(_) -> return SemaTraitConstantEval.WrongType
             }
         }
@@ -433,7 +439,7 @@ sema_trait_constant_eval_record: fn(tables: ASTTables, graph: SemaRegistrationGr
     }
 }
 
-priv sema_trait_constant_eval_record_fields: fn(tables: ASTTables, graph: SemaRegistrationGraph, written: [ExprField], name: String, record: SemaTraitConstantRecord, module_identity: ModuleID) -> SemaTraitConstantEval {
+priv sema_trait_constant_eval_record_fields: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph: SemaRegistrationGraph, written: [ExprField], name: String, record: SemaTraitConstantRecord, module_identity: ModuleID) -> SemaTraitConstantEval {
     loop field in written {
         ^known: false
         loop declared in record.definition.fields {
@@ -447,7 +453,8 @@ priv sema_trait_constant_eval_record_fields: fn(tables: ASTTables, graph: SemaRe
     ^values: [TComptimeField]{}
     loop declared in record.definition.fields {
         if declared.computed != None { skip }
-        field_type: sema_checked_qualify_type(graph, declared.ty, record.module_identity)
+        ty_id: types_intern_syntax(graph.interner, ^type_delta, declared.ty)
+        field_type: sema_checked_qualify_type(^type_delta, graph, ty_id, record.module_identity)
         ^given: ExprNode?{None}
         loop field in written {
             if field.name == declared.name {
@@ -457,9 +464,9 @@ priv sema_trait_constant_eval_record_fields: fn(tables: ASTTables, graph: SemaRe
         }
         ^result: SemaTraitConstantEval.WrongType
         if given == .Val(value) {
-            result = sema_trait_constant_eval(tables, graph, value, field_type, module_identity, record.module_identity)
+            result = sema_trait_constant_eval(^type_delta, tables, graph, value, field_type, module_identity, record.module_identity)
         } else if declared.default == .Val(default_value) {
-            result = sema_trait_constant_eval(graph.modules[record.module_index].program.tables, graph, default_value, field_type, record.module_identity, record.module_identity)
+            result = sema_trait_constant_eval(^type_delta, graph.modules[record.module_index].program.tables, graph, default_value, field_type, record.module_identity, record.module_identity)
         }
         if result == .Value(value) {
             values.push(TComptimeField{name: declared.name.copy(), value: value})
@@ -470,7 +477,7 @@ priv sema_trait_constant_eval_record_fields: fn(tables: ASTTables, graph: SemaRe
 
 // An enum constant: `.Case`, `Enum.Case` or `module.Enum.Case`, naming a
 // case without a payload of enum `name`.
-sema_trait_constant_eval_enum: fn(tables: ASTTables, graph: SemaRegistrationGraph, expr: ExprNode, name: String, variants: [String], module_identity: ModuleID) -> SemaTraitConstantEval {
+sema_trait_constant_eval_enum: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph: SemaRegistrationGraph, expr: ExprNode, name: String, variants: [String], module_identity: ModuleID) -> SemaTraitConstantEval {
     if ast_expr_kind(tables, expr) == {
         .EnumLit -> {
             enum_lit_view: ast_expr_enum_lit(tables, expr)
@@ -478,14 +485,14 @@ sema_trait_constant_eval_enum: fn(tables: ASTTables, graph: SemaRegistrationGrap
             case_name: enum_lit_view.variant
             args: enum_lit_view.args
             if args.len() > 0 { return SemaTraitConstantEval.NotCompileTime }
-            return sema_trait_constant_enum_case(graph, type_name, case_name, name, variants, module_identity)
+            return sema_trait_constant_enum_case(^type_delta, graph, type_name, case_name, name, variants, module_identity)
         }
         .Field -> {
             field_view: ast_expr_field(tables, expr)
             base: field_view.base
             member: field_view.member
             written: sema_trait_constant_type_path(tables, base) ?? return SemaTraitConstantEval.NotCompileTime
-            return sema_trait_constant_enum_case(graph, written, member, name, variants, module_identity)
+            return sema_trait_constant_enum_case(^type_delta, graph, written, member, name, variants, module_identity)
         }
         .MethodCall -> {
             method_call_view: ast_expr_method_call(tables, expr)
@@ -568,10 +575,11 @@ sema_trait_constant_callable_path: fn(tables: ASTTables, expr: ExprNode) -> Stri
 
 // Case `variant` of the enum `written` names ("" for a leading-dot case) as
 // a value of resolved enum `name`.
-sema_trait_constant_enum_case: fn(graph: SemaRegistrationGraph, written: String, variant: String, name: String, variants: [String], module_identity: ModuleID) -> SemaTraitConstantEval {
+sema_trait_constant_enum_case: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, written: String, variant: String, name: String, variants: [String], module_identity: ModuleID) -> SemaTraitConstantEval {
     if written != "" {
-        written_type: sema_checked_qualify_type(graph, Type.Named{name: written.copy()}, module_identity)
-        if !sema_trait_constant_type_matches_name(written_type, name) { return SemaTraitConstantEval.WrongType }
+        named_id: types_make(graph.interner, ^type_delta, TypeView.Named{name: written.copy()})
+        written_type: sema_checked_qualify_type(^type_delta, graph, named_id, module_identity)
+        if !sema_trait_constant_type_matches_name(graph.interner, type_delta, written_type, name) { return SemaTraitConstantEval.WrongType }
     }
     loop known in variants {
         if known == variant {
@@ -607,13 +615,13 @@ sema_trait_constant_type_path: fn(tables: ASTTables, base: ExprNode) -> String? 
 
 // `Type.member` or `T.member` reading a trait constant; unhandled when
 // `member` names no trait constant of the type.
-sema_expression_trait_constant: fn(type_name_value: String, member: String, member_span: Span, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_expression_trait_constant: fn(type_delta: ^[InternerDelta], type_name_value: String, member: String, member_span: Span, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     if member == SEMA_DECODE_ENV_NAMES && module_is_core(environment.module_identity) && sema_trait_constant_names_generic(environment, type_name_value) {
-        value: sema_node(^check.context, sema_decode_env_names_type(), NodeKind.TraitConst{owner: Type.Named{name: type_name_value.copy()}, trait_name: "Decode", name: member.copy()}, span)
-        return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, environment, program, ^check.diagnostics)}
+        value: sema_node(program.registration_graph.interner, ^check.context, sema_decode_env_names_type(program.registration_graph.interner, ^type_delta), NodeKind.TraitConst{owner: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: type_name_value.copy()}), trait_name: "Decode", name: member.copy()}, span)
+        return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)}
     }
     graph: program.registration_graph
-    sema_expression_trait_constant_in(graph, type_name_value, member, member_span, span, expected, program, environment, ^check)
+    sema_expression_trait_constant_in(^type_delta, graph, type_name_value, member, member_span, span, expected, program, environment, ^check)
 }
 
 // Whether `type_name` is one of the enclosing function's type parameters.
@@ -624,7 +632,7 @@ sema_trait_constant_names_generic: fn(environment: SemaScopeEnvironment, type_na
     false
 }
 
-sema_expression_trait_constant_in: fn(graph: SemaRegistrationGraph, type_name_value: String, member: String, member_span: Span, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_expression_trait_constant_in: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, type_name_value: String, member: String, member_span: Span, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     unhandled: SemaMethodSpecialCheck{handled: false, value: None}
     ^found: [SemaTraitConstantFound]{}
     ^generic: false
@@ -633,17 +641,18 @@ sema_expression_trait_constant_in: fn(graph: SemaRegistrationGraph, type_name_va
         generic = true
         loop bound in parameter.bounds {
             row: graph.nominal_symbol_rows.get(bound.id) ?? skip
-            sema_trait_constant_collect(graph, row, row.module_index, Val(member), None, ^found)
+            sema_trait_constant_collect(^type_delta, graph, row, row.module_index, Val(member), None, ^found)
         }
     }
     if !generic {
-        if sema_expression_type_symbol(^check.scopes, environment, program, type_name_value) == None {
+        if sema_expression_type_symbol(^type_delta, ^check.scopes, environment, program, type_name_value) == None {
             return unhandled
         }
-        resolved: sema_type_graph_lookup_symbol_at(graph, sema_scope_caller_row(environment, graph), type_name_value) ?? return unhandled
+        resolved: sema_type_graph_lookup_symbol_at(^type_delta, graph, sema_scope_caller_row(environment, graph), type_name_value) ?? return unhandled
         owner_row: sema_type_graph_resolved_nominal_row(graph, resolved) ?? return unhandled
-        owner: sema_trait_constant_head(sema_checked_qualify_type(graph, Type.Named{name: type_name_value.copy()}, environment.module_identity)) ?? return unhandled
-        sema_trait_constant_collect_impls(graph, owner_row, owner, Val(member), ^found)
+        named_id: types_make(graph.interner, ^type_delta, TypeView.Named{name: type_name_value.copy()})
+        owner: sema_trait_constant_head(program.registration_graph.interner, type_delta, sema_checked_qualify_type(^type_delta, graph, named_id, environment.module_identity)) ?? return unhandled
+        sema_trait_constant_collect_impls(^type_delta, graph, owner_row, owner, Val(member), ^found)
     }
     if found.len() == 0 { return unhandled }
     loop index in 1..<found.len() {
@@ -655,13 +664,13 @@ sema_expression_trait_constant_in: fn(graph: SemaRegistrationGraph, type_name_va
     found.reverse()
     first: found.pop() ?? return unhandled
     if generic {
-        value: sema_node(^check.context, first.ty, NodeKind.TraitConst{owner: Type.Named{name: type_name_value.copy()}, trait_name: first.trait_name, name: member.copy()}, span)
-        return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, environment, program, ^check.diagnostics)}
+        value: sema_node(program.registration_graph.interner, ^check.context, first.ty, NodeKind.TraitConst{owner: types_make(graph.interner, ^type_delta, TypeView.Named{name: type_name_value.copy()}), trait_name: first.trait_name, name: member.copy()}, span)
+        return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)}
     }
     // The implementation's value was reported where the impl gives it.
     stored: first.value ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    value: sema_tree_node(first.ty, TExprKind.CtLit{value: stored}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, environment, program, ^check.diagnostics)}
+    value: sema_tree_node(program.registration_graph.interner, type_delta, first.ty, TExprKind.CtLit{value: stored}, span)
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)}
 }
 
 // `T.__env_names` in core.sys `decode<T: Decode>`: the checked env name and
@@ -673,13 +682,14 @@ sema_expression_trait_constant_in: fn(graph: SemaRegistrationGraph, type_name_va
 // check reads it as a build does.
 SEMA_DECODE_ENV_NAMES: "__env_names"
 
-sema_decode_env_names_type: fn() -> Type {
-    Type.List{element: Type.Tuple{fields: [TypeTupleField]{TypeTupleField{name: "env_name", ty: Type.String}, TypeTupleField{name: "key", ty: Type.String}}}}
+sema_decode_env_names_type: fn(type_table: Interner, type_delta: ^[InternerDelta]) -> TypeID {
+    elem: types_make(type_table, ^type_delta, TypeView.Tuple{fields: [TypeIDTupleField]{TypeIDTupleField{name: "env_name", ty: TYPE_ID_STRING}, TypeIDTupleField{name: "key", ty: TYPE_ID_STRING}}})
+    types_make(type_table, ^type_delta, TypeView.List{element: elem})
 }
 
 // The nominal name a resolved owner type heads.
-sema_trait_constant_head: fn(ty: Type) -> String? {
-    if ty == {
+sema_trait_constant_head: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> String? {
+    if types_view(type_table, type_delta, ty) == {
         .Never -> Val("Never")
         .Named(name) -> Val(name.copy())
         .Apply(name, _) -> Val(name.copy())
@@ -696,15 +706,15 @@ sema_trait_constant_leaf: fn(name: String) -> String {
 // Every implementation of a trait with constant `member` (every constant
 // when None) for the type whose nominal is `owner_row` and resolved name
 // `owner`: the blocks its body writes and each module's `impl` for it.
-sema_trait_constant_collect_impls: fn(graph: SemaRegistrationGraph, owner_row: SemaRegistrationRowRef, owner: String, member: String?, found: ^[SemaTraitConstantFound]) {
+sema_trait_constant_collect_impls: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, owner_row: SemaRegistrationRowRef, owner: String, member: String?, found: ^[SemaTraitConstantFound]) {
     item: sema_registration_nominal_source_item(graph.modules[owner_row.module_index].nominals[owner_row.row].source)
     if item == .Val(source) {
         if source == {
             .Struct(definition) -> {
-                sema_trait_constant_collect_blocks(graph, owner_row.module_index, definition.trait_impls, member, ^found)
+                sema_trait_constant_collect_blocks(^type_delta, graph, owner_row.module_index, definition.trait_impls, member, ^found)
             }
             .Enum(definition) -> {
-                sema_trait_constant_collect_blocks(graph, owner_row.module_index, definition.trait_impls, member, ^found)
+                sema_trait_constant_collect_blocks(^type_delta, graph, owner_row.module_index, definition.trait_impls, member, ^found)
             }
             .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
@@ -715,12 +725,12 @@ sema_trait_constant_collect_impls: fn(graph: SemaRegistrationGraph, owner_row: S
             trait_name: implementation.trait_name ?? skip
             // Only an impl whose written type ends in the owner's name is
             // resolved to compare it.
-            written: sema_trait_constant_head(implementation.target_type) ?? skip
+            written: sema_trait_constant_head(graph.interner, type_delta, implementation.target_type) ?? skip
             if sema_trait_constant_leaf(written) != leaf { skip }
-            target: sema_trait_constant_head(sema_checked_qualify_type(graph, implementation.target_type, graph.modules[module_index].module_identity)) ?? skip
+            target: sema_trait_constant_head(graph.interner, type_delta, sema_checked_qualify_type(^type_delta, graph, implementation.target_type, graph.modules[module_index].module_identity)) ?? skip
             if target != owner { skip }
-            row: sema_checked_trait_nominal_row(graph, graph.modules[module_index].module_identity, trait_name) ?? skip
-            sema_trait_constant_collect(graph, row, module_index, member, Val(implementation.declaration.constants), ^found)
+            row: sema_checked_trait_nominal_row(^type_delta, graph, graph.modules[module_index].module_identity, trait_name) ?? skip
+            sema_trait_constant_collect(^type_delta, graph, row, module_index, member, Val(implementation.declaration.constants), ^found)
         }
     }
 }
@@ -728,10 +738,10 @@ sema_trait_constant_collect_impls: fn(graph: SemaRegistrationGraph, owner_row: S
 // Each of `blocks` (written in the body of a type of module row
 // `module_index`) whose trait declares constant `member` (any constant when
 // None).
-sema_trait_constant_collect_blocks: fn(graph: SemaRegistrationGraph, module_index: Int, blocks: [TraitImplBlock], member: String?, found: ^[SemaTraitConstantFound]) {
+sema_trait_constant_collect_blocks: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_index: Int, blocks: [TraitImplBlock], member: String?, found: ^[SemaTraitConstantFound]) {
     loop block in blocks {
-        row: sema_checked_trait_nominal_row(graph, graph.modules[module_index].module_identity, block.trait_name) ?? skip
-        sema_trait_constant_collect(graph, row, module_index, member, Val(block.constants), ^found)
+        row: sema_checked_trait_nominal_row(^type_delta, graph, graph.modules[module_index].module_identity, block.trait_name) ?? skip
+        sema_trait_constant_collect(^type_delta, graph, row, module_index, member, Val(block.constants), ^found)
     }
 }
 
@@ -739,27 +749,28 @@ sema_trait_constant_collect_blocks: fn(graph: SemaRegistrationGraph, module_inde
 // when it declares one: with `constants` (an implementation's, written in
 // module row `module_index`) the value it reads, else (a type parameter's
 // bound) the type alone.
-sema_trait_constant_collect: fn(graph: SemaRegistrationGraph, row: SemaRegistrationRowRef, module_index: Int, member: String?, constants: [ImplConstValue]?, found: ^[SemaTraitConstantFound]) {
+sema_trait_constant_collect: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, row: SemaRegistrationRowRef, module_index: Int, member: String?, constants: [ImplConstValue]?, found: ^[SemaTraitConstantFound]) {
     module_identity: graph.modules[module_index].module_identity
     trait_module: graph.modules[row.module_index].module_identity
     trait_name: graph.modules[row.module_index].nominals[row.row].symbol.name
     loop declaration in sema_trait_constants_declared(graph, row) {
         if member == .Val(wanted) && declaration.name != wanted { skip }
-        ty: sema_checked_qualify_type(graph, declaration.ty, trait_module)
+        ty_id: types_intern_syntax(graph.interner, ^type_delta, declaration.ty)
+        ty: sema_checked_qualify_type(^type_delta, graph, ty_id, trait_module)
         ^value: TComptimeValue?{None}
         if constants == .Val(written) {
             ^given: false
             loop constant in written {
                 if constant.name == declaration.name {
                     given = true
-                    if sema_trait_constant_eval(graph.modules[module_index].program.tables, graph, constant.value, ty, module_identity, trait_module) == .Value(result) {
+                    if sema_trait_constant_eval(^type_delta, graph.modules[module_index].program.tables, graph, constant.value, ty, module_identity, trait_module) == .Value(result) {
                         value = Val(result)
                     }
                     break
                 }
             }
             if !given && declaration.default == .Val(default_value) {
-                if sema_trait_constant_eval(graph.modules[row.module_index].program.tables, graph, default_value, ty, trait_module, trait_module) == .Value(result) {
+                if sema_trait_constant_eval(^type_delta, graph.modules[row.module_index].program.tables, graph, default_value, ty, trait_module, trait_module) == .Value(result) {
                     value = Val(result)
                 }
             }

@@ -11,7 +11,7 @@
 // test` ends as an internal compiler error (exit 101).
 use {
     core.collections.[Row, Rows]
-    jet_foundation.[ASTTables, Func, Item, MARKER_WAIVE, Marker, NameTable, OWNED_TRAITS, Span, TestDef, TraitImplBlock, Type, ast_expr_ident, ast_expr_kind, ast_expr_str, checked_test_artifact_key, foundation_byte_text, module_is_core, module_text, name_find, name_index, name_intern, name_table, owned_trait, symbol_intern, type_name]
+    jet_foundation.[ASTTables, Func, Item, MARKER_WAIVE, Marker, NameTable, OWNED_TRAITS, Span, TestDef, TraitImplBlock, Type, ast_expr_ident, ast_expr_kind, ast_expr_str, checked_test_artifact_key, foundation_byte_text, module_is_core, module_text, name_find, name_index, name_intern, name_table, owned_trait, symbol_intern, type_name, TypeID, Interner, InternerDelta, interner, type_is_none, TypeView, type_none, types_intern_syntax, types_syntax, types_view]
     jet_parser.[parse_generated_source]
 }
 
@@ -23,7 +23,7 @@ SemaTraitLawImpl: struct {
     at: Span,
     end: Int,
     markers: [Marker],
-    rhs: Type?,
+    rhs: TypeID,
 }
 
 // One law as written, `#Test name: fn(…) { … }`.
@@ -65,7 +65,7 @@ SemaTraitLawTable: struct {
     law_rows: [Row<SemaTraitLaw>],
 }
 
-sema_trait_laws_add: fn(graph: ^SemaRegistrationGraph) {
+sema_trait_laws_add: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrationGraph) {
     ^groups: Rows<SemaTraitLawGroup>{}
     empty_group: groups.add(SemaTraitLawGroup{first: 0, count: 0})
     ^declared: SemaTraitLawTable{names: name_table(), groups: groups, group_rows: [Row<SemaTraitLawGroup>]{empty_group}, laws: Rows<SemaTraitLaw>{}, law_rows: [Row<SemaTraitLaw>]{}}
@@ -94,14 +94,14 @@ sema_trait_laws_add: fn(graph: ^SemaRegistrationGraph) {
         }
         ^tests: [TestDef]{}
         ^faults: [String?]{}
-        loop written in sema_trait_law_impls(graph.modules[module_index].program.items) {
+        loop written in sema_trait_law_impls(graph.interner, ^type_delta, graph.modules[module_index].program.items) {
             laws: sema_trait_laws_of(written.trait_name, declared)
             loop (index, law) in laws {
                 // Each law parses as its own unit, numbered from a byte of
                 // the impl past the one its trait defaults take.
                 offset: written.at.start + 2 + index
                 if offset >= written.end { break }
-                tests.push(sema_trait_law_test(graph, module_index, written, law, offset, ^faults))
+                tests.push(sema_trait_law_test(^type_delta, graph, module_index, written, law, offset, ^faults))
             }
         }
         if tests.len() == 0 { skip }
@@ -137,7 +137,7 @@ sema_trait_law_leaf: fn(name: String) -> String {
 }
 
 // The impls `items` write themselves, top-level or in a type's body.
-sema_trait_law_impls: fn(items: [Item]) -> [SemaTraitLawImpl] {
+sema_trait_law_impls: fn(type_table: Interner, type_delta: ^[InternerDelta], items: [Item]) -> [SemaTraitLawImpl] {
     ^found: [SemaTraitLawImpl]{}
     loop item in items {
         if item == {
@@ -146,13 +146,13 @@ sema_trait_law_impls: fn(items: [Item]) -> [SemaTraitLawImpl] {
                 if definition.is_generated_serde || !sema_trait_law_written(definition.methods) {
                     skip
                 }
-                found.push(SemaTraitLawImpl{type_name: definition.type_name, trait_name: trait_name, at: definition.trait_span ?? definition.type_span, end: definition.span.end, markers: definition.markers, rhs: definition.operator_rhs})
+                found.push(SemaTraitLawImpl{type_name: definition.type_name, trait_name: trait_name, at: definition.trait_span ?? definition.type_span, end: definition.span.end, markers: definition.markers, rhs: if definition.operator_rhs == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() }})
             }
             .Struct(definition) -> {
-                sema_trait_law_blocks(definition.name, definition.trait_impls, ^found)
+                sema_trait_law_blocks(type_table, ^type_delta, definition.name, definition.trait_impls, ^found)
             }
             .Enum(definition) -> {
-                sema_trait_law_blocks(definition.name, definition.trait_impls, ^found)
+                sema_trait_law_blocks(type_table, ^type_delta, definition.name, definition.trait_impls, ^found)
             }
             .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
@@ -168,11 +168,11 @@ sema_trait_law_written: fn(methods: [Func]) -> Bool {
     methods.len() == 0
 }
 
-sema_trait_law_blocks: fn(type_name_value: String, blocks: [TraitImplBlock], found: ^[SemaTraitLawImpl]) {
+sema_trait_law_blocks: fn(type_table: Interner, type_delta: ^[InternerDelta], type_name_value: String, blocks: [TraitImplBlock], found: ^[SemaTraitLawImpl]) {
     loop block in blocks {
         if block.compiler_generated { skip }
         span: block.span ?? skip
-        found.push(SemaTraitLawImpl{type_name: type_name_value, trait_name: block.trait_name, at: block.trait_span, end: span.end, markers: block.markers, rhs: block.operator_rhs})
+        found.push(SemaTraitLawImpl{type_name: type_name_value, trait_name: block.trait_name, at: block.trait_span, end: span.end, markers: block.markers, rhs: if block.operator_rhs == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() }})
     }
 }
 
@@ -180,15 +180,16 @@ sema_trait_law_blocks: fn(type_name_value: String, blocks: [TraitImplBlock], fou
 // `module_index`, parsed from `offset`: the property itself, or a skipped
 // test whose name says why the law is not checked. Pushes onto `faults` why
 // the compiler could not make the test (sema_trait_law_stopped), else None.
-sema_trait_law_test: fn(graph: SemaRegistrationGraph, module_index: Int, written: SemaTraitLawImpl, law: SemaTraitLaw, offset: Int, faults: ^[String?]) -> TestDef {
+sema_trait_law_test: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_index: Int, written: SemaTraitLawImpl, law: SemaTraitLaw, offset: Int, faults: ^[String?]) -> TestDef {
     trait_name: sema_trait_law_leaf(written.trait_name)
     name: "{trait_name}.{law.name} for {written.type_name}"
     if sema_trait_law_waiver(graph.modules[module_index].program.tables, written.markers, law.name) == .Val(reason) {
         return sema_trait_law_skipped(offset, "{name}, waived: {reason}", ^faults)
     }
-    if written.rhs == .Val(rhs) {
-        if rhs != (Type.Named{name: written.type_name}) {
-            return sema_trait_law_skipped(offset, "{name}, not checked: the impl compares with `{type_name(rhs)}`", ^faults)
+    if !type_is_none(written.rhs) {
+        rhs: written.rhs
+        if types_view(graph.interner, type_delta, rhs) != TypeView.Named{name: written.type_name} {
+            return sema_trait_law_skipped(offset, "{name}, not checked: the impl compares with `{type_name(types_syntax(graph.interner, type_delta, rhs))}`", ^faults)
         }
     }
     // The law already parsed in its trait, and `Self` becomes a type name:
@@ -198,7 +199,8 @@ sema_trait_law_test: fn(graph: SemaRegistrationGraph, module_index: Int, written
     }
     loop parameter in test.params {
         ^seen: [Int]{}
-        reason: sema_property_param_ungeneratable(graph, module_index, parameter.ty, ^seen) ?? skip
+        ty_id: types_intern_syntax(graph.interner, ^type_delta, parameter.ty)
+        reason: sema_property_param_ungeneratable(^type_delta, graph, module_index, ty_id, ^seen) ?? skip
         return sema_trait_law_skipped(offset, "{name}, not checked: {reason}", ^faults)
     }
     test.name = Val(name)

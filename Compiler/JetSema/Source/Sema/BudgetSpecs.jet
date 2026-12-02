@@ -67,6 +67,13 @@ use jet_foundation.[
     ast_stmt_unsafe,
     ast_stmt_val,
     ast_stmt_while,
+    Interner,
+    InternerDelta,
+    interner,
+    type_is_none,
+    types_syntax,
+    type_none,
+    types_intern_syntax,
 ]
 
 sema_budget_unit_scale: fn(suffix: String) -> Int? {
@@ -161,9 +168,9 @@ BudgetAttachmentCatalog: struct {
 
 // Collect budgets while retaining the module that owns each source span. Each
 // diagnostic carries its module's source location.
-sema_budget_located_specs_graph: fn(graph: SemaRegistrationGraph) -> [LocatedBudgetSpec] BudgetSpecError! {
+sema_budget_located_specs_graph: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph) -> [LocatedBudgetSpec] BudgetSpecError! {
     ^specs: [LocatedBudgetSpec]{}
-    findings: sema_budget_graph_findings(graph, ^specs)
+    findings: sema_budget_graph_findings(^type_delta, graph, ^specs)
     if findings.len() > 0 {
         diagnostics: [loop finding in findings { sema_diagnostic_with_source_location(finding.diagnostic, graph.modules[finding.module_index].source_segments) }]
         return Err(BudgetSpecError{diagnostics: diagnostics})
@@ -173,9 +180,9 @@ sema_budget_located_specs_graph: fn(graph: SemaRegistrationGraph) -> [LocatedBud
 
 // The diagnostics the graph check reports, each with the position of the module
 // its span belongs to.
-sema_budget_validate_graph: fn(graph: SemaRegistrationGraph) -> [BudgetLocatedDiagnostic] {
+sema_budget_validate_graph: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph) -> [BudgetLocatedDiagnostic] {
     ^specs: [LocatedBudgetSpec]{}
-    sema_budget_graph_findings(graph, ^specs)
+    sema_budget_graph_findings(^type_delta, graph, ^specs)
 }
 
 // One budget diagnostic and the `graph.modules` position of its source.
@@ -187,7 +194,7 @@ BudgetLocatedDiagnostic: struct {
 // Every module's budgets in module order, Core's among them, then each
 // owning package's resolution and collision findings. Only a package with a
 // budget reads its attachments, so only its modules are walked for them.
-sema_budget_graph_findings: fn(graph: SemaRegistrationGraph, specs: ^[LocatedBudgetSpec]) -> [BudgetLocatedDiagnostic] {
+sema_budget_graph_findings: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, specs: ^[LocatedBudgetSpec]) -> [BudgetLocatedDiagnostic] {
     ^findings: [BudgetLocatedDiagnostic]{}
     // Each package with a budget: `group_rows` binds it to its row of `groups`.
     ^group_names: name_column_table()
@@ -195,7 +202,7 @@ sema_budget_graph_findings: fn(graph: SemaRegistrationGraph, specs: ^[LocatedBud
     ^groups: [[LocatedBudgetSpec]]{}
     loop (module_index, row) in graph.modules {
         ^module_diagnostics: [Diagnostic]{}
-        module_specs: sema_budget_elaborate_items(row.program.tables, row.program.items, ^module_diagnostics)
+        module_specs: sema_budget_elaborate_items(graph.interner, ^type_delta, row.program.tables, row.program.items, ^module_diagnostics)
         loop diagnostic in module_diagnostics {
             findings.push(BudgetLocatedDiagnostic{module_index: module_index, diagnostic: diagnostic})
         }
@@ -226,11 +233,11 @@ sema_budget_graph_findings: fn(graph: SemaRegistrationGraph, specs: ^[LocatedBud
     findings
 }
 
-sema_budget_elaborate_items: fn(tables: ASTTables, items: [Item], diagnostics: ^[Diagnostic]) -> [BudgetSpec] {
+sema_budget_elaborate_items: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, items: [Item], diagnostics: ^[Diagnostic]) -> [BudgetSpec] {
     ^specs: [BudgetSpec]{}
     loop item in items {
         if item == .Module(declaration) {
-            sema_budget_validate_module(tables, declaration, ^specs, ^diagnostics)
+            sema_budget_validate_module(type_table, ^type_delta, tables, declaration, ^specs, ^diagnostics)
         }
     }
     specs
@@ -549,7 +556,7 @@ sema_budget_invalid: fn(name: String, why: String, fix: String, span: Span) -> D
     sema_error("E2903", span, "performance budget {name} is not valid", why, fix)
 }
 
-sema_budget_validate_module: fn(tables: ASTTables, declaration: ModuleDecl, specs: ^[BudgetSpec], diagnostics: ^[Diagnostic]) {
+sema_budget_validate_module: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, declaration: ModuleDecl, specs: ^[BudgetSpec], diagnostics: ^[Diagnostic]) {
     loop contribution in declaration.contributions {
         perf: if contribution.value == {
             .Perf(value) -> value
@@ -563,7 +570,7 @@ sema_budget_validate_module: fn(tables: ASTTables, declaration: ModuleDecl, spec
         }
         workloads: sema_budget_compile_workload_catalog(tables, contribution.path, perf.compile_workloads, ^diagnostics)
         loop entry in perf.budgets {
-            if sema_budget_elaborate(tables, contribution.path, entry, workloads) == {
+            if sema_budget_elaborate(type_table, ^type_delta, tables, contribution.path, entry, workloads) == {
                 .Ok(spec) -> { specs.push(spec) }
                 .Err(error) -> diagnostics.push(error.diagnostics[0])
             }
@@ -577,7 +584,7 @@ sema_budget_fail: fn(diagnostic: Diagnostic) -> BudgetSpecError {
     BudgetSpecError{diagnostics: [Diagnostic]{diagnostic}}
 }
 
-sema_budget_elaborate: fn(tables: ASTTables, role: String, entry: BudgetDecl, workloads: SemaBudgetWorkloads) -> BudgetSpec BudgetSpecError! {
+sema_budget_elaborate: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, role: String, entry: BudgetDecl, workloads: SemaBudgetWorkloads) -> BudgetSpec BudgetSpecError! {
     span: entry.span
     ^field_spans: [NamedSpan]{}
     loop (index, field) in entry.fields {
@@ -625,7 +632,7 @@ sema_budget_elaborate: fn(tables: ASTTables, role: String, entry: BudgetDecl, wo
     if !deterministic && comparison == "Absolute" {
         return Err(sema_budget_fail(sema_budget_invalid(name, "statistical metrics cannot use `.Absolute`", "use `.AbsoluteFrom(baseline)` or `.RelativeTo(baseline)`", ast_expr_span(tables, metric_expr))))
     }
-    limit_fact: sema_budget_normalize_limit(tables, name, metric_variant, limit, limit_expr)!
+    limit_fact: sema_budget_normalize_limit(type_table, ^type_delta, tables, name, metric_variant, limit, limit_expr)!
     scope: if sema_budget_field(entry.fields, "scope") == {
         .Val(written) -> sema_budget_closed_scope(tables, name, written.value)!
         .None -> "Package"
@@ -661,7 +668,7 @@ sema_budget_elaborate: fn(tables: ASTTables, role: String, entry: BudgetDecl, wo
         }
     }
     applicability: if sema_budget_field(entry.fields, "applies") == {
-        .Val(written) -> sema_budget_parse_applicability(tables, name, written.value)!
+        .Val(written) -> sema_budget_parse_applicability(type_table, ^type_delta, tables, name, written.value)!
         .None -> BudgetApplicability{targets: BudgetAxis.Current, profiles: BudgetAxis.Current}
     }
     ^enforcement: "Fail"
@@ -898,7 +905,7 @@ BudgetStructLit: struct {
 
 // A typed record literal (`BudgetApplies{...}`, `Rate{...}`): its type name
 // and written fields.
-sema_budget_struct_lit: fn(tables: ASTTables, expr: ExprNode) -> BudgetStructLit? {
+sema_budget_struct_lit: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, expr: ExprNode) -> BudgetStructLit? {
     if ast_expr_kind(tables, expr) == .StructLit {
         struct_view: ast_expr_struct_lit(tables, expr)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
@@ -906,13 +913,14 @@ sema_budget_struct_lit: fn(tables: ASTTables, expr: ExprNode) -> BudgetStructLit
     }
     if ast_expr_kind(tables, expr) == .TypedLit {
         typed_view: ast_expr_typed_lit(tables, expr)
-        ty: typed_view.head ?? return None
+        ty: typed_view.head
+        if type_is_none(if ty == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() }) { return None }
         if typed_view.body == {
             .Fields(fields) -> {
-                return Val(BudgetStructLit{type_name: type_name(ty), fields: fields})
+                return Val(BudgetStructLit{type_name: type_name(types_syntax(type_table, type_delta, if ty == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() })), fields: fields})
             }
             .Empty -> {
-                return Val(BudgetStructLit{type_name: type_name(ty), fields: [ExprField]{}})
+                return Val(BudgetStructLit{type_name: type_name(types_syntax(type_table, type_delta, if ty == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() })), fields: [ExprField]{}})
             }
             .Elements(_) | .Entries(_) | .Value(_) | .ByteText(_) -> {
                 return None
@@ -922,8 +930,8 @@ sema_budget_struct_lit: fn(tables: ASTTables, expr: ExprNode) -> BudgetStructLit
     None
 }
 
-sema_budget_parse_applicability: fn(tables: ASTTables, name: String, expr: ExprNode) -> BudgetApplicability BudgetSpecError! {
-    literal: sema_budget_struct_lit(tables, expr) ?? return Err(sema_budget_fail(sema_budget_invalid(name, "`applies` must be a typed `BudgetApplies` value", "write `applies: BudgetApplies{{ targets: ..., profiles: ... }}`", ast_expr_span(tables, expr))))
+sema_budget_parse_applicability: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, name: String, expr: ExprNode) -> BudgetApplicability BudgetSpecError! {
+    literal: sema_budget_struct_lit(type_table, ^type_delta, tables, expr) ?? return Err(sema_budget_fail(sema_budget_invalid(name, "`applies` must be a typed `BudgetApplies` value", "write `applies: BudgetApplies{{ targets: ..., profiles: ... }}`", ast_expr_span(tables, expr))))
     if literal.type_name != "BudgetApplies" {
         return Err(sema_budget_fail(sema_budget_invalid(name, "`applies` has type `BudgetApplies`", "write `BudgetApplies{{ targets: ..., profiles: ... }}`", ast_expr_span(tables, expr))))
     }
@@ -1129,7 +1137,7 @@ sema_budget_checked_mul: fn(left: Int, right: Int) -> Int? {
     Val(product)
 }
 
-sema_budget_normalize_limit: fn(tables: ASTTables, name: String, metric: String, limit: String, expr: ExprNode) -> BudgetLimitFact BudgetSpecError! {
+sema_budget_normalize_limit: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, name: String, metric: String, limit: String, expr: ExprNode) -> BudgetLimitFact BudgetSpecError! {
     args: sema_budget_enum_args(tables, expr)
     value: if args.len() == 1 && args[0] == .Positional(written) { written } else {
         return Err(sema_budget_fail(sema_budget_invalid(name, "`.{limit}` requires exactly one positional value", "write `.{limit}(value)`", ast_expr_span(tables, expr))))
@@ -1139,7 +1147,7 @@ sema_budget_normalize_limit: fn(tables: ASTTables, name: String, metric: String,
         return Ok(BudgetLimitFact{kind: limit, quantity: BudgetQuantity.PercentBasisPoints{value: percent.basis_points}, raw: percent.raw})
     }
     if metric == "Throughput" {
-        rate: sema_budget_normalize_rate(tables, name, value)!
+        rate: sema_budget_normalize_rate(type_table, ^type_delta, tables, name, value)!
         return Ok(BudgetLimitFact{kind: limit, quantity: rate.quantity, raw: rate.raw})
     }
     allowed: if {
@@ -1216,8 +1224,8 @@ BudgetRate: struct {
     raw: BudgetRawQuantity,
 }
 
-sema_budget_normalize_rate: fn(tables: ASTTables, name: String, value: ExprNode) -> BudgetRate BudgetSpecError! {
-    literal: sema_budget_struct_lit(tables, value) ?? return Err(sema_budget_fail(sema_budget_invalid(name, "Throughput limits use `Rate{{ count: Int, per: Duration }}`", "write a rate such as `Rate{{ count: 100, per: 1s }}`", ast_expr_span(tables, value))))
+sema_budget_normalize_rate: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, name: String, value: ExprNode) -> BudgetRate BudgetSpecError! {
+    literal: sema_budget_struct_lit(type_table, ^type_delta, tables, value) ?? return Err(sema_budget_fail(sema_budget_invalid(name, "Throughput limits use `Rate{{ count: Int, per: Duration }}`", "write a rate such as `Rate{{ count: 100, per: 1s }}`", ast_expr_span(tables, value))))
     if literal.type_name != "Rate" {
         return Err(sema_budget_fail(sema_budget_invalid(name, "Throughput limits use the `Rate` value family", "write `Rate{{ count: 100, per: 1s }}`", ast_expr_span(tables, value))))
     }

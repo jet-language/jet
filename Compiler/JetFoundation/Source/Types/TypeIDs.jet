@@ -388,6 +388,12 @@ type_none: fn() -> TypeID { TypeID{id: U32{0}} }
 
 type_is_none: fn(id: TypeID) -> Bool { id.id == U32{0} }
 
+// `id`, or `fallback` when `id` is the none id.
+type_or: fn(id: TypeID, fallback: TypeID) -> TypeID {
+    if id.id == U32{0} { return TypeID{id: fallback.id} }
+    TypeID{id: id.id}
+}
+
 type_row: fn(id: TypeID) -> Int { Int{id.id} }
 
 type_count: fn(table: Interner) -> Int { table.types.kind.len() }
@@ -1286,6 +1292,11 @@ delta_type_kind: fn(shared: Interner, delta: InternerDelta, id: TypeID) -> TypeK
     type_kind_of_code(delta_type_kind_code(shared, delta, id))
 }
 
+types_kind: fn(shared: Interner, delta: [InternerDelta], id: TypeID) -> TypeKind {
+    if delta.len() > 0 { return delta_type_kind(shared, delta[0], id) }
+    type_kind(shared, id)
+}
+
 delta_type_a: fn(shared: Interner, delta: InternerDelta, id: TypeID) -> U32 {
     row: type_row(id)
     if row < delta.base.types { return shared.types.a[row] }
@@ -1889,6 +1900,25 @@ interner_merge_delta: fn(into: ^Interner, delta: ^InternerDelta) -> InternerRema
     own_keyed: delta_type_intern_syntax(table, ^delta, Type.Named{name: "<corelib>/core.math.Decimal"})
     own_bare: delta_type_intern_syntax(table, ^delta, Type.Named{name: "Decimal"})
     assert(delta_type_id_identity_equal(table, delta, own_keyed, own_bare))
+}
+
+#Test("delta merge preserves canonical identities, children, and well-known operands") {
+    ^shared: interner()
+    assert(shared.types.kind.len() >= 18)
+    assert(interner_empty().types.kind.len() < 18)
+    ^delta: interner_fork_delta(shared)
+    spanned: Type.Map{key: Type.IntN{signed: false, bits: 64}, key_span: Val(Span{start: 2, end: 5}), value: Type.Apply{name: "Box", args: [Type]{Type.IntN{signed: false, bits: 64}, Type.Named{name: "FreshLeaf"}}}}
+    plain: Type.Map{key: Type.IntN{signed: false, bits: 64}, key_span: None, value: Type.Apply{name: "Box", args: [Type]{Type.IntN{signed: false, bits: 64}, Type.Named{name: "FreshLeaf"}}}}
+    d_spanned: delta_type_intern_syntax(shared, ^delta, spanned)
+    d_plain: delta_type_intern_syntax(shared, ^delta, plain)
+    assert(delta_type_id_identity_equal(shared, delta, d_spanned, d_plain))
+    remap: interner_merge_delta(^shared, ^delta)
+    m_spanned: type_id_remap(d_spanned, remap)
+    m_plain: type_id_remap(d_plain, remap)
+    assert(type_id_identity_equal(shared, m_spanned, m_plain))
+    assert_eq(type_syntax(shared, m_spanned), spanned)
+    assert_eq(type_canonical_word(shared, TYPE_ID_U64.id), TYPE_ID_U64.id)
+    assert_eq(type_canonical_word(shared, m_spanned.id), type_canonical_word(shared, m_plain.id))
 }
 
 #Test("interned Core identities agree with type_identity_equal across same-leaf declarations") {

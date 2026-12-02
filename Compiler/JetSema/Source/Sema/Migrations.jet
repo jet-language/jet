@@ -21,6 +21,10 @@ use jet_foundation.[
     ast_add_expr_call_value,
     ast_add_expr_ident,
     ast_add_stmt_return,
+    TypeID,
+    Interner,
+    InternerDelta,
+    types_syntax,
 ]
 
 SemaMigrationFieldName: struct {
@@ -123,9 +127,9 @@ sema_migration_canonical_shape: fn(tables: ASTTables, definition: StructDef, mig
 }
 
 // The migration helper that gives an `add`'s default, built in `tables`.
-sema_migration_default_function: fn(tables: ^ASTTables, name: String, ty: Type, default: ExprNode, span: Span) -> Func {
+sema_migration_default_function: fn(type_table: Interner, type_delta: [InternerDelta], tables: ^ASTTables, name: String, ty: TypeID, default: ExprNode, span: Span) -> Func {
     ^function: ast_func(name, span, span)
-    function.return_type = Val(ty)
+    function.return_type = Val(types_syntax(type_table, type_delta, ty))
     function.return_type_span = Val(span)
     function.body = [StmtNode]{ast_add_stmt_return(^tables, Val(default), span)}
     function
@@ -133,7 +137,7 @@ sema_migration_default_function: fn(tables: ^ASTTables, name: String, ty: Type, 
 
 // The migration helper that calls a `change`'s converter value on the old
 // field, built in `tables`.
-sema_migration_callable_converter_function: fn(tables: ^ASTTables, name: String, old_ty: Type, new_ty: Type, converter: ExprNode, span: Span) -> Func {
+sema_migration_callable_converter_function: fn(type_table: Interner, type_delta: [InternerDelta], tables: ^ASTTables, name: String, old_ty: TypeID, new_ty: TypeID, converter: ExprNode, span: Span) -> Func {
     old_value: ast_add_expr_ident(^tables, "__old", span, AST_NODE_GENERATED)
     argument: CallArg{
         convention: AccessConvention.Move,
@@ -154,7 +158,7 @@ sema_migration_callable_converter_function: fn(tables: ^ASTTables, name: String,
             name_span: span,
             public_label: None,
             zone: ParamZone.Either,
-            ty: old_ty,
+            ty: types_syntax(type_table, type_delta, old_ty),
             ty_span: span,
             default: None,
             variadic: false,
@@ -163,13 +167,13 @@ sema_migration_callable_converter_function: fn(tables: ^ASTTables, name: String,
             declared_footprint: None,
         },
     }
-    function.return_type = Val(new_ty)
+    function.return_type = Val(types_syntax(type_table, type_delta, new_ty))
     function.return_type_span = Val(span)
     function.body = [StmtNode]{ast_add_stmt_return(^tables, Val(call), span)}
     function
 }
 
-sema_migration_converter_function: fn(tables: ^ASTTables, name: String, old_ty: Type, new_ty: Type, converter: ExprNode, span: Span) -> Func {
+sema_migration_converter_function: fn(type_table: Interner, type_delta: [InternerDelta], tables: ^ASTTables, name: String, old_ty: TypeID, new_ty: TypeID, converter: ExprNode, span: Span) -> Func {
     if ast_expr_kind(tables, converter) == {
         .Lambda -> {
             lambda: ast_expr_lambda(tables, converter).lambda
@@ -188,7 +192,7 @@ sema_migration_converter_function: fn(tables: ^ASTTables, name: String, old_ty: 
                         name_span: parameter.name_span,
                         public_label: None,
                         zone: ParamZone.Either,
-                        ty: old_ty,
+                        ty: types_syntax(type_table, type_delta, old_ty),
                         ty_span: span,
                         default: None,
                         variadic: false,
@@ -197,7 +201,7 @@ sema_migration_converter_function: fn(tables: ^ASTTables, name: String, old_ty: 
                         declared_footprint: None,
                     },
                 }
-                function.return_type = Val(new_ty)
+                function.return_type = Val(types_syntax(type_table, type_delta, new_ty))
                 function.return_type_span = Val(span)
                 function.body = body
                 return function
@@ -205,5 +209,5 @@ sema_migration_converter_function: fn(tables: ^ASTTables, name: String, old_ty: 
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
     }
-    sema_migration_callable_converter_function(^tables, name, old_ty, new_ty, converter, span)
+    sema_migration_callable_converter_function(type_table, type_delta, ^tables, name, old_ty, new_ty, converter, span)
 }

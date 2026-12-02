@@ -21,37 +21,46 @@ use jet_foundation.[
     ast_over_expr_int,
     ast_over_expr_kind,
     ast_over_expr_span,
+    TYPE_ID_INT,
+    TypeID,
+    InternerDelta,
+    interner,
+    type_is_none,
+    types_intern_syntax,
+    types_view,
+    types_syntax,
 ]
 
-sema_expr_check_comptime_name: fn(tables: ASTTables, name: String, span: Span, embedded: CtValue?, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_expr_check_comptime_name: fn(type_delta: ^[InternerDelta], tables: ASTTables, name: String, span: Span, embedded: CtValue?, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     if embedded == .Val(value) {
         if value == .Int(number) {
-            literal: sema_expr_int_literal_tree(number, Type.Int, None, span, environment, program) ?? return None
-            return sema_expr_expected_owned(literal, expected, environment, program, ^check.diagnostics)
+            literal: sema_expr_int_literal_tree(type_delta, number, TYPE_ID_INT, None, span, environment, program) ?? return None
+            return sema_expr_expected_owned(^type_delta, literal, expected, environment, program, ^check.diagnostics)
         }
-        ty: sema_expr_expected_type(ast_comptime_value_type(value), environment, program)
+        value_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, ast_comptime_value_type(value))
+        ty: sema_expr_expected_type(^type_delta, value_id, environment, program)
         if value == .Bool(flag) {
-            return sema_expr_expected_owned(sema_node(^check.context, ty, NodeKind.BoolLit{value: flag}, span), expected, environment, program, ^check.diagnostics)
+            return sema_expr_expected_owned(^type_delta, sema_node(program.registration_graph.interner, ^check.context, ty, NodeKind.BoolLit{value: flag}, span), expected, environment, program, ^check.diagnostics)
         }
         if value == .Unit {
-            return sema_expr_expected_owned(sema_node(^check.context, ty, NodeKind.Unit, span), expected, environment, program, ^check.diagnostics)
+            return sema_expr_expected_owned(^type_delta, sema_node(program.registration_graph.interner, ^check.context, ty, NodeKind.Unit, span), expected, environment, program, ^check.diagnostics)
         }
         if value == .Char(character) {
             code: sema_checked_const_char("{character}") ?? return None
-            return sema_expr_expected_owned(sema_node(^check.context, ty, NodeKind.CharLit{value: code}, span), expected, environment, program, ^check.diagnostics)
+            return sema_expr_expected_owned(^type_delta, sema_node(program.registration_graph.interner, ^check.context, ty, NodeKind.CharLit{value: code}, span), expected, environment, program, ^check.diagnostics)
         }
         if value == .Float(float_value) {
             bits: if float_value == {
                 .F32(number) | .F64(number) -> number
             }
-            return sema_expr_expected_owned(sema_node(^check.context, ty, NodeKind.FloatLit{value: bits}, span), expected, environment, program, ^check.diagnostics)
+            return sema_expr_expected_owned(^type_delta, sema_node(program.registration_graph.interner, ^check.context, ty, NodeKind.FloatLit{value: bits}, span), expected, environment, program, ^check.diagnostics)
         }
         kind: if value == {
             .Str(text) -> TExprKind.StrLit{parts: [TStrPart]{TStrPart.Literal{text: text}}}
-            .Enum(type_name, variant, args) -> if args.len() == 0 { TExprKind.EnumLit{enum_type: type_name, variant: variant, payload: TEnumPayload.Unit} } else { TExprKind.CtLit{value: sema_checked_comptime(value) ?? return None} }
-            .Int(_) | .Float(_) | .Bool(_) | .Char(_) | .BigInt(_) | .Bytes(_) | .List(_) | .Map(_) | .Struct(_, _) | .Present(_) | .Failed(_) | .Unit | .Closure(_) -> TExprKind.CtLit{value: sema_checked_comptime(value) ?? return None}
+            .Enum(type_name, variant, args) -> if args.len() == 0 { TExprKind.EnumLit{enum_type: type_name, variant: variant, payload: TEnumPayload.Unit} } else { TExprKind.CtLit{value: sema_checked_comptime(program.registration_graph.interner, ^type_delta, value) ?? return None} }
+            .Int(_) | .Float(_) | .Bool(_) | .Char(_) | .BigInt(_) | .Bytes(_) | .List(_) | .Map(_) | .Struct(_, _) | .Present(_) | .Failed(_) | .Unit | .Closure(_) -> TExprKind.CtLit{value: sema_checked_comptime(program.registration_graph.interner, ^type_delta, value) ?? return None}
         }
-        return sema_expr_expected_owned(sema_tree_node(ty, kind.move(), span), expected, environment, program, ^check.diagnostics)
+        return sema_expr_expected_owned(^type_delta, sema_tree_node(program.registration_graph.interner, type_delta, ty, kind.move(), span), expected, environment, program, ^check.diagnostics)
     }
     if sema_scope_resolve_index(check.scopes, name) == None {
         if check.scopes.comptime_execution_depth == 0 {
@@ -59,22 +68,23 @@ sema_expr_check_comptime_name: fn(tables: ASTTables, name: String, span: Span, e
         }
         return None
     }
-    sema_expr_check_identifier(tables, name, span, expected, program, environment, ^check)
+    sema_expr_check_identifier(^type_delta, tables, name, span, expected, program, environment, ^check)
 }
 
 // An expected nominal type that implements `Literal.Int` or `Literal.Float`
 // takes an unsuffixed literal through its compile-time `from_literal` hook:
 // the Int itself, or a Float's written digits as text so no rounding happens.
-sema_expr_contextual_literal: fn(tables: ASTTables, expr: ExprNode, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> ExprNode? {
-    target: expected ?? return None
+sema_expr_contextual_literal: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr: ExprNode, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> ExprNode? {
+    target: TypeID{id: expected.id}
+    if type_is_none(target) { return None }
     ^type_name_value: ""
     ^owner_type_args: [Type]{}
-    if target == {
+    if types_view(program.registration_graph.interner, type_delta, target) == {
         .Never -> type_name_value = "Never"
         .Named(name) -> type_name_value = name
         .Apply(name, args) -> {
             type_name_value = name
-            owner_type_args = args
+            owner_type_args = [loop each_type in args { types_syntax(program.registration_graph.interner, type_delta, each_type) }]
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return None
     }
@@ -84,7 +94,7 @@ sema_expr_contextual_literal: fn(tables: ASTTables, expr: ExprNode, expected: Ty
         .Int -> {
             int_view: ast_over_expr_int(tables, check.tables_own, expr)
             width: int_view.width
-            if width != None || !sema_expr_has_literal_hook(program, environment, check, target, "Literal.Int") {
+            if width != None || !sema_expr_has_literal_hook(^type_delta, program, environment, check, target, "Literal.Int") {
                 return None
             }
         }
@@ -93,14 +103,15 @@ sema_expr_contextual_literal: fn(tables: ASTTables, expr: ExprNode, expected: Ty
             value: float_view.value
             is_f32: float_view.is_f32
             raw: float_view.raw
-            if is_f32 || !sema_expr_has_literal_hook(program, environment, check, target, "Literal.Float") { return None }
+            if is_f32 || !sema_expr_has_literal_hook(^type_delta, program, environment, check, target, "Literal.Float") { return None }
             argument = ast_add_expr_str(^check.tables_own, [StrPart]{StrPart.Lit{text: raw ?? "{value}"}}, span, AST_NODE_GENERATED)
         }
         .Str | .StrMatchLit | .BinMatchLit | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> return None
     }
     receiver: ast_add_expr_ident(^check.tables_own, type_name_value, span, AST_NODE_GENERATED)
     call_args: [CallArg]{CallArg{convention: AccessConvention.Read, expr: argument, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}}
-    Val(ast_add_expr_method_call(^check.tables_own, receiver, "from_literal", span, owner_type_args, [Type]{}, call_args, AST_NODE_GENERATED))
+    owner_type_args_id: [loop each_type in owner_type_args { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
+    Val(ast_add_expr_method_call(^check.tables_own, receiver, "from_literal", span, [loop each_type in owner_type_args_id { types_syntax(program.registration_graph.interner, type_delta, each_type) }], [Type]{}, call_args, AST_NODE_GENERATED))
 }
 
 // A literal hook runs while building, as a `#run` value does: in run-time
@@ -109,23 +120,23 @@ sema_expr_contextual_literal: fn(tables: ASTTables, expr: ExprNode, expected: Ty
 // stops, or reaches what compile-time code can't do, fails the build there
 // rather than running with the program. Code that already runs while
 // building calls the hook as it runs.
-sema_expr_check_literal_hook: fn(tables: ASTTables, hooked: ExprNode, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_expr_check_literal_hook: fn(type_delta: ^[InternerDelta], tables: ASTTables, hooked: ExprNode, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     owner_key: sema_expr_runtime_body_owner(program, environment, check) ?? {
-        return sema_check_expression(tables, hooked, expected, program, environment, ^check)
+        return sema_check_expression(^type_delta, tables, hooked, expected, program, environment, ^check)
     }
     fact_start: check.context.call_facts.len()
     check.scopes.comptime_execution_depth += 1
-    checked: sema_check_expression(tables, hooked, expected, program, environment, ^check)
+    checked: sema_check_expression(^type_delta, tables, hooked, expected, program, environment, ^check)
     check.scopes.comptime_execution_depth -= 1
     call: checked ?? return None
     if sema_stmt_comptime_site_refused(program, environment, ^check, fact_start) { return None }
     landed: sema_comptime_body_value_find_in(check.context, environment, environment.module_identity, owner_key, span, span) ?? {
-        ^_: sema_comptime_body_capture(^check.context, environment, program, check.scopes, "from_literal", hooked, call.ty, span, span)
+        ^_: sema_comptime_body_capture(^type_delta, ^check.context, environment, program, check.scopes, "from_literal", hooked, call.ty, span, span)
         // The call stands in until the value lands; nothing lowers it.
         return Val(call)
     }
-    value: sema_fact_prepared_expr(landed.value, landed.ty, span, environment, program, ^check.context) ?? return None
-    sema_expr_expected_owned(value, expected, environment, program, ^check.diagnostics)
+    value: sema_fact_prepared_expr(type_delta, landed.value, landed.ty, span, environment, program, ^check.context) ?? return None
+    sema_expr_expected_owned(^type_delta, value, expected, environment, program, ^check.diagnostics)
 }
 
 // The owner key of the function body being checked when its code runs with
@@ -141,9 +152,9 @@ sema_expr_runtime_body_owner: fn(program: SemaProgramTables, environment: SemaSc
 // A `impl T.Literal.Int` / `impl T.Literal.Float` capability of the nominal
 // `ty`, or an `impl Literal.Int` block in its body, read by the written
 // trait name.
-sema_expr_has_literal_hook: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, ty: Type, capability: String) -> Bool {
+sema_expr_has_literal_hook: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, ty: TypeID, capability: String) -> Bool {
     graph: program.registration_graph
-    row: sema_type_resolve_nominal_row_at(graph, ty, sema_scope_caller_row(environment, graph)) ?? return false
+    row: sema_type_resolve_nominal_row_at(^type_delta, graph, ty, sema_scope_caller_row(environment, graph)) ?? return false
     key: graph.modules[row.module_index].nominals[row.row].identity_key
     loop module_index in 0..<graph.modules.len() {
         loop impl_index in 0..<graph.modules[module_index].impls.len() {

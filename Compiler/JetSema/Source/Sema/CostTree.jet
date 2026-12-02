@@ -10,6 +10,10 @@ use jet_foundation.[
     checked_cost_max,
     checked_cost_min,
     checked_cost_type_bounds,
+    TYPE_ID_INT,
+    Interner,
+    InternerDelta,
+    types_view,
 ]
 
 // The exact value an integer literal node spells. A literal beyond i64 is a
@@ -48,7 +52,7 @@ tree_expr_known_bounds: fn(expression: TExpr) -> TIntegerBounds? {
     Val(integer_bounds_exact(value))
 }
 
-checked_cost_integer_bounds: fn(expression: TExpr) -> TIntegerBounds? {
+checked_cost_integer_bounds: fn(type_table: Interner, type_delta: [InternerDelta], expression: TExpr) -> TIntegerBounds? {
     known: tree_expr_known_bounds(expression)
     if known != None { return known }
     ^bounds: TIntegerBounds?{None}
@@ -60,7 +64,7 @@ checked_cost_integer_bounds: fn(expression: TExpr) -> TIntegerBounds? {
             if operation == {
                 .InlineRange(lo, hi, _) -> { bounds = Val(TIntegerBounds{lo: lo, hi: hi}) }
                 .CastAs(destination) -> {
-                    if destination == "i64" && checked_cost_integer_bounds(receiver) == .Val(original) && original.lo >= -9223372036854775808 && original.hi <= 9223372036854775807 {
+                    if destination == "i64" && checked_cost_integer_bounds(type_table, type_delta, receiver) == .Val(original) && original.lo >= -9223372036854775808 && original.hi <= 9223372036854775807 {
                         bounds = Val(original)
                     }
                 }
@@ -68,31 +72,31 @@ checked_cost_integer_bounds: fn(expression: TExpr) -> TIntegerBounds? {
             }
         }
         .Unary(op, value) -> {
-            if op == TUnaryOp.Neg && checked_cost_integer_bounds(value) == .Val(operand) {
+            if op == TUnaryOp.Neg && checked_cost_integer_bounds(type_table, type_delta, value) == .Val(operand) {
                 bounds = checked_cost_bounded(-operand.hi, -operand.lo)
             }
         }
         .Binary(op, _, _, left, right) -> {
-            if checked_cost_integer_bounds(left) == .Val(lhs) && checked_cost_integer_bounds(right) == .Val(rhs) {
+            if checked_cost_integer_bounds(type_table, type_delta, left) == .Val(lhs) && checked_cost_integer_bounds(type_table, type_delta, right) == .Val(rhs) {
                 bounds = checked_cost_combine_bounds(op, lhs, rhs)
             }
         }
         .OrFallback(value, fallback, _) -> {
             ^success: TIntegerBounds?{None}
-            if value.ty == {
-                .Option(inner) -> { success = checked_cost_type_bounds(inner) }
-                .Result(ok, _) -> success = checked_cost_type_bounds(ok)
+            if types_view(type_table, type_delta, value.ty) == {
+                .Option(inner) -> { success = checked_cost_type_bounds(type_table, type_delta, inner) }
+                .Result(ok, _) -> success = checked_cost_type_bounds(type_table, type_delta, ok)
                 .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
             }
             if fallback == .Value(alternative) {
-                if success == .Val(normal) && checked_cost_integer_bounds(alternative) == .Val(other) {
+                if success == .Val(normal) && checked_cost_integer_bounds(type_table, type_delta, alternative) == .Val(other) {
                     bounds = Val(TIntegerBounds{lo: checked_cost_min(normal.lo, other.lo), hi: checked_cost_max(normal.hi, other.hi)})
                 }
             } else { bounds = success }
         }
         .IntLit(_, _) | .StrLit(_) | .Local(_) | .InlineBlock(_) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .CompareChain(_, _, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .FnValue(_) | .Flat(_) -> {}
     }
-    if bounds != None { bounds } else { checked_cost_type_bounds(expression.ty) }
+    if bounds != None { bounds } else { checked_cost_type_bounds(type_table, type_delta, expression.ty) }
 }
 
 TREE_FOLD_INT_MIN: -9223372036854775808
@@ -107,7 +111,7 @@ TREE_FOLD_FACTOR_LIMIT: 2147483648
 // whose bounds name one value. A result that would leave Int, and every other
 // node, has no fold and computes at run time as written.
 tree_expr_fold_int: fn(expression: TExpr) -> Int? {
-    if expression.ty != Type.Int { return None }
+    if expression.ty != TYPE_ID_INT { return None }
     if expression.kind == {
         .Unary(op, operand) -> {
             if op != TUnaryOp.Neg { return None }

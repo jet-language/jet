@@ -35,7 +35,7 @@
 //   happen (JetRuntime TestContracts.jet).
 use {
     jet_environment_names.[ENV_JET_NATIVE_TEST_ID, ENV_JET_NATIVE_TEST_RECORDS_PATH, ENV_JET_NATIVE_TEST_REPORT_PATH]
-    jet_foundation.[Interner, BodyScopeMemberKind, DeclTable, NameTable, Span, SymbolTable, TConstantDef, FnBody, TEST_SETTINGS_PLAN_ENV, TImplDef, TPanicLoc, TPanicLocal, TTypeDef, Type, measure_literal_value, name_column, name_column_get, name_column_set, name_column_table, symbol_none]
+    jet_foundation.[Interner, type_view, BodyScopeMemberKind, DeclTable, NameTable, Span, SymbolTable, TConstantDef, FnBody, TEST_SETTINGS_PLAN_ENV, TImplDef, TPanicLoc, TPanicLocal, TTypeDef, Type, measure_literal_value, name_column, name_column_get, name_column_set, name_column_table, symbol_none, TYPE_ID_BOOL, TYPE_ID_FLOAT, TYPE_ID_INT, TypeID]
     jet_sema.[SemaCheckedForeignFunction, sema_type_def_instance_type]
 }
 
@@ -106,7 +106,7 @@ ir_build_tests: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolTab
     ^failures: [IRBuildFailure]{}
     ^bodies: [Int]{}
     loop test in harness.tests {
-        id: ir_function_id(^m, p, test.key, [Type]{}) ?? -1
+        id: ir_function_id(^m, p, test.key, [TypeID]{}) ?? -1
         if id < 0 {
             failures.push(IRBuildFailure{key: test.key, name: test.name, message: "the test function is not among the checked functions", source_file: "", span: Span{start: 0, end: 0}})
         }
@@ -120,7 +120,7 @@ ir_build_tests: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolTab
     }
     ^check_ids: [Int]{}
     loop check in harness.checks {
-        id: ir_function_id(^m, p, check.key, [Type]{}) ?? -1
+        id: ir_function_id(^m, p, check.key, [TypeID]{}) ?? -1
         if id < 0 {
             failures.push(IRBuildFailure{key: check.key, name: check.name, message: "the output check function is not among the checked functions", source_file: "", span: Span{start: 0, end: 0}})
         }
@@ -159,14 +159,14 @@ ir_coverage_probe: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, function: FnBod
 // entry, called with the suite before the harness runs the discovered tests,
 // unless the harness is the stock one. -1 when there is none.
 ir_test_override: fn(m: ^IRModule, p: IRProgram) -> Int {
-    key: ir_test_override_key(p.functions)
+    key: ir_test_override_key(p.interner, p.functions)
     if key == "" { return -1 }
-    ir_function_id(^m, p, key, [Type]{}) ?? -1
+    ir_function_id(^m, p, key, [TypeID]{}) ?? -1
 }
 
 // The key of the package's `test: fn(t: Test)` among `functions`, "" when
 // there is none; `jet test` announces the override it runs.
-ir_test_override_key: fn(functions: [FnBody]) -> String {
+ir_test_override_key: fn(interner: Interner, functions: [FnBody]) -> String {
     loop function in functions {
         if function.name != "test" || function.params.len() != 1 || function.generic_params.len() > 0 || function.module_name.starts_with("core") {
             skip
@@ -176,7 +176,15 @@ ir_test_override_key: fn(functions: [FnBody]) -> String {
             .Method(_, _) | .TraitMethod(_, _, _, _, _) -> false
         }
         if !top_level { skip }
-        name: ir_nominal_name(ir_untag(function.params[0].ty)) ?? skip
+        ^cur: function.params[0].ty
+        loop {
+            if type_view(interner, cur) == .Tagged(_, inner) { cur = inner } else { break }
+        }
+        name: if type_view(interner, cur) == {
+            .Named(n) -> n
+            .Apply(n, _) -> n
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> skip
+        }
         if ir_short_name(name) != "Test" { skip }
         return function.key.copy()
     }
@@ -237,14 +245,14 @@ ir_test_drop: fn(m: IRModule, b: ^IRBuilder, slot: Int) {
 }
 
 // A fresh owned String of `text`.
-ir_test_text: fn(m: ^IRModule, b: ^IRBuilder, text: String) -> Int {
+ir_test_text: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, text: String) -> Int {
     string_row: ir_string_row(^m)
-    pair: ir_static_text(^m, ^b, text)
+    pair: ir_static_text(p, ^m, ^b, text)
     ir_runtime(^m, ^b, "jet_rt_string_from_static_into", pair, string_row)
 }
 
-ir_test_bool: fn(m: ^IRModule, b: ^IRBuilder, value: Bool) -> Int {
-    bool_row: ir_type_row(^m, Type.Bool) ?? 0
+ir_test_bool: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, value: Bool) -> Int {
+    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
     slot: ir_temp(m, ^b, bool_row)
     ir_emit(^b.f, IROp.Const, slot, if value { 1 } else { 0 }, -1, -1, b.line)
     slot
@@ -253,10 +261,10 @@ ir_test_bool: fn(m: ^IRModule, b: ^IRBuilder, value: Bool) -> Int {
 // The environment variable `name` as a Text value in a 24-byte stack cell
 // (its address): all zero when it is unset (ir_test_env_present). Every read
 // is a runtime call guarded by its presence; ir_test_env_drop drops it.
-ir_test_env: fn(m: ^IRModule, b: ^IRBuilder, name: String) -> Int {
+ir_test_env: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, name: String) -> Int {
     pointer_row: ir_pointer_row(^m)
     word_row: ir_word_row(^m)
-    key: ir_test_text(^m, ^b, name)
+    key: ir_test_text(p, ^m, ^b, name)
     cell: ir_temp(m, ^b, pointer_row)
     ir_emit(^b.f, IROp.StackAddress, cell, 24, 8, -1, b.line)
     zero: ir_word_const(^m, ^b, 0)
@@ -269,30 +277,30 @@ ir_test_env: fn(m: ^IRModule, b: ^IRBuilder, name: String) -> Int {
 }
 
 // Drops an ir_test_env cell's value (String drop leaves the unset cell).
-ir_test_env_drop: fn(m: ^IRModule, b: ^IRBuilder, cell: Int) {
+ir_test_env_drop: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, cell: Int) {
     _: ir_runtime(^m, ^b, "jet_rt_string_drop", [Int]{cell}, -1)
 }
 
 // Whether the ir_test_env cell `cell` holds the variable: a read writes its
 // tag word (offset 16), which is never zero.
-ir_test_env_present: fn(m: ^IRModule, b: ^IRBuilder, cell: Int) -> Int {
-    tag: ir_load_word(^m, ^b, cell, 16)
+ir_test_env_present: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, cell: Int) -> Int {
+    tag: ir_load_word(p, ^m, ^b, cell, 16)
     zero: ir_word_const(^m, ^b, 0)
-    ir_bool_op(^m, ^b, IROp.Ne, tag, zero)
+    ir_bool_op(p, ^m, ^b, IROp.Ne, tag, zero)
 }
 
 // Whether the task handle word `value` is not null: compared as a raw word.
-ir_test_present: fn(m: ^IRModule, b: ^IRBuilder, value: Int) -> Int {
+ir_test_present: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, value: Int) -> Int {
     pointer_row: ir_pointer_row(^m)
     word: ir_temp(m, ^b, pointer_row)
     ir_emit(^b.f, IROp.Move, word, value, -1, -1, b.line)
     null: ir_temp(m, ^b, pointer_row)
     ir_emit(^b.f, IROp.Const, null, 0, -1, -1, b.line)
-    ir_bool_op(^m, ^b, IROp.Ne, word, null)
+    ir_bool_op(p, ^m, ^b, IROp.Ne, word, null)
 }
 
 // Ends the process with `code`.
-ir_test_exit: fn(m: ^IRModule, b: ^IRBuilder, code: Int) {
+ir_test_exit: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, code: Int) {
     status: ir_word_const(^m, ^b, code)
     _: ir_runtime(^m, ^b, "jet_std_process_exit", [Int]{status}, -1)
     _: ir_emit(^b.f, IROp.Unreachable, -1, -1, -1, -1, b.line)
@@ -320,13 +328,13 @@ ir_test_invoke: fn(m: ^IRModule, p: IRProgram, body: Int, failures: ^[IRBuildFai
     if result >= 0 && !ir_failed(b) {
         row: b.f.slot_type[result]
         ty: ir_row_ty(m, p, row)
-        if ir_untag(ty) == {
+        if ir_type_view(m, p, ir_untag(m, p, ty)) == {
             .Result(_, err_ty) -> {
                 // A kept `T Never!` carrier never holds an Err.
-                if !ir_never_type(err_ty) {
-                    verdict: ir_load_word(^m, ^b, result, 0)
+                if !ir_never_type(m, p, err_ty) {
+                    verdict: ir_load_word(p, ^m, ^b, result, 0)
                     zero: ir_word_const(^m, ^b, 0)
-                    failed: ir_bool_op(^m, ^b, IROp.Eq, verdict, zero)
+                    failed: ir_bool_op(p, ^m, ^b, IROp.Eq, verdict, zero)
                     ir_open_if(^b.f, failed, b.line)
                     err_row: ir_value_type(^m, p, err_ty) ?? pointer_row
                     error: ir_load_at(m, ^b, result, 8, err_row)
@@ -340,11 +348,11 @@ ir_test_invoke: fn(m: ^IRModule, p: IRProgram, body: Int, failures: ^[IRBuildFai
             }
             .Option(_) -> {
                 if m.types[row].kind != .Pointer && !ir_option_inline(m, row) {
-                    ir_fail(^b, span, "a test returning {ir_type_name(ty)}")
+                    ir_fail(^b, span, "a test returning {ir_type_name(m, p, ty)}")
                 } else {
-                    absent: ir_is_null(^m, ^b, result)
+                    absent: ir_is_null(p, ^m, ^b, result)
                     ir_open_if(^b.f, absent, b.line)
-                    message: ir_test_text(^m, ^b, "test returned no value")
+                    message: ir_test_text(p, ^m, ^b, "test returned no value")
                     reported: ir_test_message(^m, p, ^b, out, message)
                     ir_emit(^b.f, IROp.Return, -1, reported, -1, -1, b.line)
                     ir_end(^b.f, b.line)
@@ -389,8 +397,8 @@ ir_test_property_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, body: Int, 
     builder: ir_runtime(^m, ^b, "jet_rt_string_builder_new", [Int]{}, pointer_row)
     b.fresh[builder] = false
     loop (index, param) in params {
-        if index > 0 { ir_push_static(^m, ^b, builder, ", ") }
-        ir_push_static(^m, ^b, builder, "{param.name} = ")
+        if index > 0 { ir_push_static(p, ^m, ^b, builder, ", ") }
+        ir_push_static(p, ^m, ^b, builder, "{param.name} = ")
         ir_render_push(^m, p, ^b, builder, values[index], IRRender.Debug, true, span)
         if ir_failed(b) { return -1 }
     }
@@ -420,7 +428,7 @@ ir_test_property_reject: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int,
         symbol: if param.local.symbol_id == .Val(id) { id } else { symbol_none() }
         b.bindings.push(IRBinding{name: param.local.name, slot: values[index], owned: false, symbol: symbol})
     }
-    bool_row: ir_type_row(^m, Type.Bool) ?? 0
+    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
     loop clause in pre {
         condition: ir_expr(^m, p, ^b, clause.condition)
         if ir_failed(b) || condition < 0 { break }
@@ -444,43 +452,43 @@ ir_test_property_reject: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int,
 // (JetRuntime TestProperty.jet): fresh where its type owns storage. An
 // integer stays within ±2^62; a struct is its stored fields, each drawn in
 // turn.
-ir_test_generate: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ctx: Int, ty: Type, span: Span) -> Int {
-    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(^b, span, ty)
+ir_test_generate: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ctx: Int, ty: TypeID, span: Span) -> Int {
+    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
     word_row: ir_word_row(^m)
     limit: 4611686018427387904
-    untagged: ir_untag(ty)
-    if untagged == .Int { return ir_test_generate_word(^m, p, ^b, ctx, 0 - limit, limit, row, span) }
-    if untagged == .InlineRange(_, lo, hi) {
+    untagged: ir_untag(m, p, ty)
+    if ir_type_view(m, p, untagged) == .Int { return ir_test_generate_word(^m, p, ^b, ctx, 0 - limit, limit, row, span) }
+    if ir_type_view(m, p, untagged) == .InlineRange(_, lo, hi) {
         return ir_test_generate_word(^m, p, ^b, ctx, if lo < 0 - limit { 0 - limit } else { lo }, if hi > limit { limit } else { hi }, row, span)
     }
-    if untagged == .IntN(signed, bits) {
+    if ir_type_view(m, p, untagged) == .IntN(signed, bits) {
         top: if signed { (if bits >= 64 { limit } else { (1 << (bits - 1)) - 1 }) } else { (if bits >= 63 { limit } else { (1 << bits) - 1 }) }
         bottom: if !signed { 0 } else if bits >= 64 { 0 - limit } else { 0 - (1 << (bits - 1)) }
         return ir_test_generate_word(^m, p, ^b, ctx, bottom, top, row, span)
     }
-    if untagged == .Bool {
+    if ir_type_view(m, p, untagged) == .Bool {
         two: ir_word_const(^m, ^b, 2)
         drawn: ir_runtime(^m, ^b, "jet_rt_test_property_draw", [Int]{ctx, two}, word_row)
         zero: ir_word_const(^m, ^b, 0)
-        return ir_bool_op(^m, ^b, IROp.Ne, drawn, zero)
+        return ir_bool_op(p, ^m, ^b, IROp.Ne, drawn, zero)
     }
-    if untagged == .Char { return ir_runtime(^m, ^b, "jet_rt_test_property_char", [Int]{ctx}, row) }
-    if untagged == .String {
+    if ir_type_view(m, p, untagged) == .Char { return ir_runtime(^m, ^b, "jet_rt_test_property_char", [Int]{ctx}, row) }
+    if ir_type_view(m, p, untagged) == .String {
         return ir_runtime(^m, ^b, "jet_rt_test_property_string_into", [Int]{ctx}, row)
     }
-    if untagged == .Float { return ir_runtime(^m, ^b, "jet_rt_test_property_float", [Int]{ctx}, row) }
-    if untagged == .Float32 {
-        float_row: ir_type_row(^m, Type.Float) ?? return ir_type_fail(^b, span, Type.Float)
+    if ir_type_view(m, p, untagged) == .Float { return ir_runtime(^m, ^b, "jet_rt_test_property_float", [Int]{ctx}, row) }
+    if ir_type_view(m, p, untagged) == .Float32 {
+        float_row: ir_type_row(^m, TYPE_ID_FLOAT) ?? return ir_type_fail(m, p, ^b, span, TYPE_ID_FLOAT)
         wide: ir_runtime(^m, ^b, "jet_rt_test_property_float", [Int]{ctx}, float_row)
         return ir_numeric_cast(^m, p, ^b, wide, row, span)
     }
-    if untagged == .List(element) {
+    if ir_type_view(m, p, untagged) == .List(element) {
         bound: ir_word_const(^m, ^b, 17)
         count: ir_runtime(^m, ^b, "jet_rt_test_property_draw", [Int]{ctx, bound}, word_row)
         return ir_test_generate_list(^m, p, ^b, ctx, row, element, count, span)
     }
-    if untagged == .FixedList(element, measure) {
-        length: measure_literal_value(measure) ?? return ir_fail_slot(^b, span, "a property input of {ir_type_name(ty)} without a literal length")
+    if ir_type_view(m, p, untagged) == .FixedList(element, measure) {
+        length: measure_literal_value(measure) ?? return ir_fail_slot(^b, span, "a property input of {ir_type_name(m, p, ty)} without a literal length")
         count: ir_word_const(^m, ^b, length)
         // An inline `[T#N]` takes the elements of a drawn List.
         if ir_fixed_list_row(^m, p, row) == .Val(list_row) {
@@ -493,13 +501,13 @@ ir_test_generate: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ctx: Int, ty: Ty
         }
         return ir_test_generate_list(^m, p, ^b, ctx, row, element, count, span)
     }
-    if untagged == .Option(inner) {
-        inner_row: ir_value_type(^m, p, inner) ?? return ir_type_fail(^b, span, inner)
+    if ir_type_view(m, p, untagged) == .Option(inner) {
+        inner_row: ir_value_type(^m, p, inner) ?? return ir_type_fail(m, p, ^b, span, inner)
         result: ir_option_none_temp(m, ^b, row)
         two: ir_word_const(^m, ^b, 2)
         drawn: ir_runtime(^m, ^b, "jet_rt_test_property_draw", [Int]{ctx, two}, word_row)
         zero: ir_word_const(^m, ^b, 0)
-        present: ir_bool_op(^m, ^b, IROp.Ne, drawn, zero)
+        present: ir_bool_op(p, ^m, ^b, IROp.Ne, drawn, zero)
         ir_open_if(^b.f, present, b.line)
         value: ir_test_generate(^m, p, ^b, ctx, inner, span)
         if ir_failed(b) { return -1 }
@@ -510,26 +518,27 @@ ir_test_generate: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ctx: Int, ty: Ty
         b.fresh[result] = true
         return result
     }
-    if ir_nominal_name(untagged) == .Val(nominal) {
-        definition: ir_type_def(p, nominal) ?? return ir_fail_slot(^b, span, "a property input of {ir_type_name(ty)}")
+    if ir_nominal_name(m, p, untagged) == .Val(nominal) {
+        definition: ir_type_def(p, nominal) ?? return ir_fail_slot(^b, span, "a property input of {ir_type_name(m, p, ty)}")
         if p.types[definition].kind == .Struct(fields, _) && m.types[row].kind == .Aggregate {
-            args: ir_type_args(untagged)
+            args: ir_type_args(m, p, untagged)
             storage: ir_fresh_temp(m, ^b, row)
             ir_emit(^b.f, IROp.StackAddress, storage, m.types[row].size, 8, -1, b.line)
             loop field in fields {
                 if field.computed { skip }
-                member: ir_member_of_row(^m, p, row, field.name) ?? return ir_fail_slot(^b, span, "a property input of {ir_type_name(ty)}")
+                member: ir_member_of_row(^m, p, row, field.name) ?? return ir_fail_slot(^b, span, "a property input of {ir_type_name(m, p, ty)}")
                 if member.boxed {
-                    return ir_fail_slot(^b, span, "a property input of {ir_type_name(ty)}, which holds itself")
+                    return ir_fail_slot(^b, span, "a property input of {ir_type_name(m, p, ty)}, which holds itself")
                 }
-                value: ir_test_generate(^m, p, ^b, ctx, sema_type_def_instance_type(p.types[definition], args, field.ty), span)
+                instance_type: sema_type_def_instance_type(p.interner, ^m.type_delta, p.types[definition], args, field.ty)
+                value: ir_test_generate(^m, p, ^b, ctx, instance_type, span)
                 if ir_failed(b) || value < 0 { return -1 }
                 ir_member_write(^m, p, ^b, storage, member, value, -1)
             }
             return storage
         }
     }
-    ir_fail_slot(^b, span, "a property input of {ir_type_name(ty)}")
+    ir_fail_slot(^b, span, "a property input of {ir_type_name(m, p, ty)}")
 }
 
 // An integer of type row `row` in lo...hi.
@@ -543,14 +552,14 @@ ir_test_generate_word: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ctx: Int, l
 
 // A List of type row `row` holding `count` (a word slot) generated
 // `element`s, in fresh frame storage.
-ir_test_generate_list: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ctx: Int, row: Int, element: Type, count: Int, span: Span) -> Int {
-    element_row: ir_value_type(^m, p, element) ?? return ir_type_fail(^b, span, element)
+ir_test_generate_list: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ctx: Int, row: Int, element: TypeID, count: Int, span: Span) -> Int {
+    element_row: ir_value_type(^m, p, element) ?? return ir_type_fail(m, p, ^b, span, element)
     list: ir_list_empty(^m, p, ^b, row)
-    index: ir_count_open(^m, ^b, count)
+    index: ir_count_open(p, ^m, ^b, count)
     value: ir_test_generate(^m, p, ^b, ctx, element, span)
     if ir_failed(b) { return -1 }
     ir_list_push(^m, p, ^b, list, element_row, value)
-    ir_count_close(^m, ^b, index)
+    ir_count_close(p, ^m, ^b, index)
     list
 }
 
@@ -564,15 +573,15 @@ ir_test_unit: fn(m: ^IRModule, p: IRProgram, test: IRTestCase, body: Int, failur
     env_name: ir_intern_name(^m, "env")
     env: ir_new_slot(^b, pointer_row, IRSlotKind.Param, env_name)
     b.f.result = pointer_row
-    name: ir_test_text(^m, ^b, test.name)
-    expected: ir_test_bool(^m, ^b, test.expected_failure)
+    name: ir_test_text(p, ^m, ^b, test.name)
+    expected: ir_test_bool(p, ^m, ^b, test.expected_failure)
     code: ir_temp(m, ^b, pointer_row)
     ir_emit(^b.f, IROp.FunctionAddress, code, invoke, -1, -1, b.line)
     property: m.functions[body].param_count > 0
     ^outcome: -1
     if test.faults.len() > 0 {
-        selectors: ir_test_text(^m, ^b, test.faults.join("\n"))
-        flag: ir_test_bool(^m, ^b, property)
+        selectors: ir_test_text(p, ^m, ^b, test.faults.join("\n"))
+        flag: ir_test_bool(p, ^m, ^b, property)
         outcome = ir_runtime(^m, ^b, "jet_rt_test_unit_faults", [Int]{name, expected, env, code, selectors, flag}, pointer_row)
         ir_test_drop(m, ^b, selectors)
     } else {
@@ -597,7 +606,7 @@ ir_test_release: fn(m: ^IRModule, p: IRProgram, failures: ^[IRBuildFailure]) -> 
 
 // Appends `text` to the records file `path`; a write failure is a protocol
 // failure (exit 103), never a failure of the joined test.
-ir_test_append: fn(m: ^IRModule, b: ^IRBuilder, path: Int, text: Int) {
+ir_test_append: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, path: Int, text: Int) {
     pointer_row: ir_pointer_row(^m)
     word_row: ir_word_row(^m)
     string_row: ir_string_row(^m)
@@ -605,48 +614,48 @@ ir_test_append: fn(m: ^IRModule, b: ^IRBuilder, path: Int, text: Int) {
     ir_emit(^b.f, IROp.StackAddress, error_slot, 8, 8, -1, b.line)
     status: ir_runtime(^m, ^b, "jet_rt_test_append", [Int]{path, text, error_slot}, word_row)
     zero: ir_word_const(^m, ^b, 0)
-    failed: ir_bool_op(^m, ^b, IROp.Eq, status, zero)
+    failed: ir_bool_op(p, ^m, ^b, IROp.Eq, status, zero)
     ir_open_if(^b.f, failed, b.line)
     error: ir_load_at(m, ^b, error_slot, 0, pointer_row)
     message: ir_runtime(^m, ^b, "jet_rt_handle_show_io_error_into", [Int]{error}, string_row)
     _: ir_runtime(^m, ^b, "jet_rt_test_eprint", [Int]{message}, -1)
     _: ir_runtime(^m, ^b, "jet_rt_handle_drop_io_error", [Int]{error}, -1)
     ir_test_drop(m, ^b, message)
-    ir_test_exit(^m, ^b, 103)
+    ir_test_exit(p, ^m, ^b, 103)
     ir_end(^b.f, b.line)
 }
 
 // Joins the spawned test `handle` and appends its record.
-ir_test_stream: fn(m: ^IRModule, b: ^IRBuilder, handle: Int, id: Int, path: Int) {
+ir_test_stream: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, handle: Int, id: Int, path: Int) {
     pointer_row: ir_pointer_row(^m)
     string_row: ir_string_row(^m)
     outcome: ir_runtime(^m, ^b, "jet_rt_test_join", [Int]{handle}, pointer_row)
     wire: ir_runtime(^m, ^b, "jet_rt_test_outcome_wire_into", [Int]{outcome}, string_row)
-    newline: ir_test_text(^m, ^b, "\n")
-    ir_append(^m, ^b, wire, newline)
+    newline: ir_test_text(p, ^m, ^b, "\n")
+    ir_append(p, ^m, ^b, wire, newline)
     ir_test_drop(m, ^b, newline)
-    identity: ir_test_text(^m, ^b, "JET_NATIVE_TEST {id}\n")
-    ir_test_append(^m, ^b, path, identity)
-    ir_test_append(^m, ^b, path, wire)
+    identity: ir_test_text(p, ^m, ^b, "JET_NATIVE_TEST {id}\n")
+    ir_test_append(p, ^m, ^b, path, identity)
+    ir_test_append(p, ^m, ^b, path, wire)
     ir_test_drop(m, ^b, identity)
     ir_test_drop(m, ^b, wire)
 }
 
 // Reporter mode: reads the parent's outcome file `path`, prints the
 // canonical report and exits 1 when a test failed.
-ir_test_report: fn(m: ^IRModule, b: ^IRBuilder, path: Int) {
+ir_test_report: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, path: Int) {
     pointer_row: ir_pointer_row(^m)
     word_row: ir_word_row(^m)
     string_row: ir_string_row(^m)
-    bool_row: ir_type_row(^m, Type.Bool) ?? 0
+    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
     cells: ir_temp(m, ^b, pointer_row)
     ir_emit(^b.f, IROp.StackAddress, cells, 32, 8, -1, b.line)
     error_slot: ir_temp(m, ^b, pointer_row)
     ir_emit(^b.f, IROp.Offset, error_slot, cells, 24, -1, b.line)
     status: ir_runtime(^m, ^b, "jet_rt_test_read", [Int]{path, cells, error_slot}, word_row)
-    ir_test_env_drop(^m, ^b, path)
+    ir_test_env_drop(p, ^m, ^b, path)
     zero: ir_word_const(^m, ^b, 0)
-    failed: ir_bool_op(^m, ^b, IROp.Eq, status, zero)
+    failed: ir_bool_op(p, ^m, ^b, IROp.Eq, status, zero)
     ir_open_if(^b.f, failed, b.line)
     error: ir_load_at(m, ^b, cells, 24, pointer_row)
     text: ir_runtime(^m, ^b, "jet_rt_handle_show_io_error_into", [Int]{error}, string_row)
@@ -654,18 +663,18 @@ ir_test_report: fn(m: ^IRModule, b: ^IRBuilder, path: Int) {
     _: ir_runtime(^m, ^b, "jet_rt_entry_error_exit", [Int]{text}, -1)
     ir_emit(^b.f, IROp.Unreachable, -1, -1, -1, -1, b.line)
     ir_end(^b.f, b.line)
-    wire: ir_text_at(^m, ^b, cells, 0)
+    wire: ir_text_at(p, ^m, ^b, cells, 0)
     ok: ir_runtime(^m, ^b, "jet_rt_test_finish_wire", [Int]{wire}, bool_row)
     ir_test_drop(m, ^b, wire)
     rejected: ir_temp(m, ^b, bool_row)
     ir_emit(^b.f, IROp.Not, rejected, ok, -1, -1, b.line)
     ir_open_if(^b.f, rejected, b.line)
-    ir_test_exit(^m, ^b, 1)
+    ir_test_exit(p, ^m, ^b, 1)
     ir_end(^b.f, b.line)
 }
 
 // Calls the package's `test: fn(t: Test)` (`override`) with a fresh suite.
-ir_test_call_override: fn(m: ^IRModule, b: ^IRBuilder, override: Int) {
+ir_test_call_override: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, override: Int) {
     pointer_row: ir_pointer_row(^m)
     suite: ir_runtime(^m, ^b, "jet_test_suite_new", [Int]{}, pointer_row)
     row: m.functions[override].result
@@ -695,11 +704,11 @@ ir_test_check: fn(m: ^IRModule, p: IRProgram, check: IROutputCheck, function: In
         ir_emit(^b.f, IROp.Call, result, function, operands, 0, b.line)
         ir_stop_check(^m, ^b)
         if result >= 0 && m.types[row].kind == .Bool {
-            bool_row: ir_type_row(^m, Type.Bool) ?? 0
+            bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
             rejected: ir_temp(m, ^b, bool_row)
             ir_emit(^b.f, IROp.Not, rejected, result, -1, -1, b.line)
             ir_open_if(^b.f, rejected, b.line)
-            message: ir_test_text(^m, ^b, "output check {check.name}")
+            message: ir_test_text(p, ^m, ^b, "output check {check.name}")
             null: ir_word_const(^m, ^b, 0)
             location: TPanicLoc{file: ir_name(m, m.functions[function].source_file), source_line: "", line: m.functions[function].line, column: 0, caret: 0, function: ir_name(m, m.functions[function].name), locals: [TPanicLocal]{}}
             ir_stop(^m, p, ^b, 2, message, null, null, location)
@@ -720,34 +729,34 @@ ir_test_main: fn(m: ^IRModule, p: IRProgram, harness: IRTestHarness, bodies: [In
     pointer_row: ir_pointer_row(^m)
     ir_sentry_release_link(^m, p, ^b)
     ir_checked_alloc_link(^m, p, ^b)
-    bool_row: ir_type_row(^m, Type.Bool) ?? 0
-    report_path: ir_test_env(^m, ^b, ENV_JET_NATIVE_TEST_REPORT_PATH)
-    reporting: ir_test_env_present(^m, ^b, report_path)
+    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
+    report_path: ir_test_env(p, ^m, ^b, ENV_JET_NATIVE_TEST_REPORT_PATH)
+    reporting: ir_test_env_present(p, ^m, ^b, report_path)
     ir_open_if(^b.f, reporting, b.line)
-    ir_test_report(^m, ^b, report_path)
+    ir_test_report(p, ^m, ^b, report_path)
     ir_emit(^b.f, IROp.Return, -1, -1, -1, -1, b.line)
     ir_end(^b.f, b.line)
     if override >= 0 {
-        ir_test_call_override(^m, ^b, override)
-        plan: ir_test_env(^m, ^b, TEST_SETTINGS_PLAN_ENV)
-        planning: ir_test_env_present(^m, ^b, plan)
-        ir_test_env_drop(^m, ^b, plan)
+        ir_test_call_override(p, ^m, ^b, override)
+        plan: ir_test_env(p, ^m, ^b, TEST_SETTINGS_PLAN_ENV)
+        planning: ir_test_env_present(p, ^m, ^b, plan)
+        ir_test_env_drop(p, ^m, ^b, plan)
         ir_open_if(^b.f, planning, b.line)
-        ir_test_exit(^m, ^b, 0)
+        ir_test_exit(p, ^m, ^b, 0)
         ir_end(^b.f, b.line)
     }
-    records_path: ir_test_env(^m, ^b, ENV_JET_NATIVE_TEST_RECORDS_PATH)
-    present: ir_test_env_present(^m, ^b, records_path)
+    records_path: ir_test_env(p, ^m, ^b, ENV_JET_NATIVE_TEST_RECORDS_PATH)
+    present: ir_test_env_present(p, ^m, ^b, records_path)
     missing: ir_temp(m, ^b, bool_row)
     ir_emit(^b.f, IROp.Not, missing, present, -1, -1, b.line)
     ir_open_if(^b.f, missing, b.line)
-    ir_test_exit(^m, ^b, 103)
+    ir_test_exit(p, ^m, ^b, 103)
     ir_end(^b.f, b.line)
     // The checked contract clauses append their first hold and first failure
     // to the same records file (BuildContracts.jet ir_contract).
     _: ir_runtime(^m, ^b, "jet_rt_test_contracts_open", [Int]{records_path}, -1)
-    selected: ir_test_env(^m, ^b, ENV_JET_NATIVE_TEST_ID)
-    filtered: ir_test_env_present(^m, ^b, selected)
+    selected: ir_test_env(p, ^m, ^b, ENV_JET_NATIVE_TEST_ID)
+    filtered: ir_test_env_present(p, ^m, ^b, selected)
     tasks: ir_temp(m, ^b, pointer_row)
     ir_emit(^b.f, IROp.StackAddress, tasks, 8 * (harness.tests.len() + 1), 8, -1, b.line)
     release: ir_temp(m, ^b, pointer_row)
@@ -758,9 +767,9 @@ ir_test_main: fn(m: ^IRModule, p: IRProgram, harness: IRTestHarness, bodies: [In
         ir_emit(^b.f, IROp.Store, -1, tasks, index * 8, null, b.line)
         // Unfiltered, every test but an isolated one runs; filtered, only
         // the one named.
-        run: ir_test_bool(^m, ^b, !test.isolated)
+        run: ir_test_bool(p, ^m, ^b, !test.isolated)
         ir_open_if(^b.f, filtered, b.line)
-        name: ir_test_text(^m, ^b, "{test.id}")
+        name: ir_test_text(p, ^m, ^b, "{test.id}")
         equal: ir_runtime(^m, ^b, "jet_rt_string_eq", [Int]{selected, name}, bool_row)
         ir_test_drop(m, ^b, name)
         ir_emit(^b.f, IROp.Copy, run, equal, -1, -1, b.line)
@@ -771,7 +780,7 @@ ir_test_main: fn(m: ^IRModule, p: IRProgram, harness: IRTestHarness, bodies: [In
         handle: ir_runtime(^m, ^b, "jet_rt_test_spawn", [Int]{null, code, release}, pointer_row)
         reset_args: ir_args(^b.f, [Int]{})
         ir_emit(^b.f, IROp.Call, -1, reset_id, reset_args, 0, b.line)
-        if harness.serial { ir_test_stream(^m, ^b, handle, test.id, records_path) } else {
+        if harness.serial { ir_test_stream(p, ^m, ^b, handle, test.id, records_path) } else {
             ir_emit(^b.f, IROp.Store, -1, tasks, index * 8, handle, b.line)
         }
         ir_end(^b.f, b.line)
@@ -779,9 +788,9 @@ ir_test_main: fn(m: ^IRModule, p: IRProgram, harness: IRTestHarness, bodies: [In
     if !harness.serial {
         loop (index, test) in harness.tests {
             handle: ir_load_at(m, ^b, tasks, index * 8, pointer_row)
-            exists: ir_test_present(^m, ^b, handle)
+            exists: ir_test_present(p, ^m, ^b, handle)
             ir_open_if(^b.f, exists, b.line)
-            ir_test_stream(^m, ^b, handle, test.id, records_path)
+            ir_test_stream(p, ^m, ^b, handle, test.id, records_path)
             ir_end(^b.f, b.line)
         }
     }
@@ -800,8 +809,8 @@ ir_test_main: fn(m: ^IRModule, p: IRProgram, harness: IRTestHarness, bodies: [In
         }
         ir_end(^b.f, b.line)
     }
-    ir_test_env_drop(^m, ^b, selected)
-    ir_test_env_drop(^m, ^b, records_path)
+    ir_test_env_drop(p, ^m, ^b, selected)
+    ir_test_env_drop(p, ^m, ^b, records_path)
     ir_emit(^b.f, IROp.Return, -1, -1, -1, -1, b.line)
     ir_test_finish(^m, p, b, ^failures)
 }
@@ -838,7 +847,7 @@ ir_test_reset_body: fn(m: ^IRModule, p: IRProgram, id: Int, failures: ^[IRBuildF
             site_addr: ir_temp(m, ^b, pointer_row)
             ir_emit(^b.f, IROp.DataAddress, site_addr, site, -1, -1, b.line)
             state: ir_runtime(^m, ^b, "jet_rt_atomic_i64_load", [Int]{site_addr}, word_row)
-            ready: ir_bool_op(^m, ^b, IROp.Eq, state, one)
+            ready: ir_bool_op(p, ^m, ^b, IROp.Eq, state, one)
             ir_open_if(^b.f, ready, b.line)
             if glue >= 0 || has_drop {
                 live: ir_load_at(m, ^b, address, 0, row)
@@ -886,7 +895,7 @@ ir_test_reset_body: fn(m: ^IRModule, p: IRProgram, id: Int, failures: ^[IRBuildF
         cursor: ir_word_const(^m, ^b, 0)
         done: ir_open(^b.f, IROp.Block, b.line)
         _: ir_open(^b.f, IROp.Loop, b.line)
-        more: ir_bool_op(^m, ^b, IROp.Lt, cursor, count)
+        more: ir_bool_op(p, ^m, ^b, IROp.Lt, cursor, count)
         ir_exit_unless(m, ^b, more, done)
         slot_ptr: ir_runtime(^m, ^b, "jet_rt_memo_entry", [Int]{cell_addr, cursor}, word_row)
         loop at in key_start..<(key_start + key_count) {
@@ -904,7 +913,7 @@ ir_test_reset_body: fn(m: ^IRModule, p: IRProgram, id: Int, failures: ^[IRBuildF
         ir_emit(^b.f, IROp.Br, -1, 0, -1, -1, b.line)
         ir_end(^b.f, b.line)
         ir_end(^b.f, b.line)
-        has_entries: ir_bool_op(^m, ^b, IROp.Ne, entries, zero)
+        has_entries: ir_bool_op(p, ^m, ^b, IROp.Ne, entries, zero)
         ir_open_if(^b.f, has_entries, b.line)
         entries_bytes: ir_temp(m, ^b, word_row)
         ir_emit(^b.f, IROp.Mul, entries_bytes, capacity, align, IR_OVERFLOW_WRAP, b.line)
@@ -948,14 +957,14 @@ ir_scope_member: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, statement: Int, k
         .Skip -> {
             checked: ir_builder_body(p, b.row)[0].body
             whole: checked.len() > 0 && checked[0] == statement
-            bool_row: ir_type_row(^m, Type.Bool) ?? 0
+            bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
             flag: ir_temp(m, ^b, bool_row)
             ir_emit(^b.f, IROp.Const, flag, if whole { 1 } else { 0 }, -1, -1, b.line)
             _: ir_runtime(^m, ^b, "jet_rt_test_skip_scope", [Int]{flag}, -1)
         }
         .Timeout(duration) -> {
             word_row: ir_word_row(^m)
-            int_row: ir_type_row(^m, Type.Int) ?? 0
+            int_row: ir_type_row(^m, TYPE_ID_INT) ?? 0
             value: ir_expr(^m, p, ^b, duration)
             if ir_failed(b) || value < 0 {
                 return
@@ -964,19 +973,19 @@ ir_scope_member: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, statement: Int, k
             limit: ir_runtime(^m, ^b, "jet_int_owned_to_i64", [Int]{ns}, word_row)
             ir_release(m, ^b, ns)
             ir_release(m, ^b, value)
-            scope: ir_out_slot(^m, ^b, 1)
+            scope: ir_out_slot(p, ^m, ^b, 1)
             _: ir_runtime(^m, ^b, "jet_rt_test_timeout_enter", [Int]{scope, limit}, -1)
             ir_stmts(^m, p, ^b, body)
             if ir_failed(b) {
                 return
             }
-            timer: ir_out_slot(^m, ^b, 2)
-            bool_row: ir_type_row(^m, Type.Bool) ?? 0
+            timer: ir_out_slot(p, ^m, ^b, 2)
+            bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
             timed: ir_runtime(^m, ^b, "jet_rt_test_timeout_leave", [Int]{scope, timer}, bool_row)
             ir_open_if(^b.f, timed, b.line)
-            elapsed: ir_load_word(^m, ^b, timer, 0)
-            bound: ir_load_word(^m, ^b, timer, 8)
-            late: ir_bool_op(^m, ^b, IROp.Gt, elapsed, bound)
+            elapsed: ir_load_word(p, ^m, ^b, timer, 0)
+            bound: ir_load_word(p, ^m, ^b, timer, 8)
+            late: ir_bool_op(p, ^m, ^b, IROp.Gt, elapsed, bound)
             ir_open_if(^b.f, late, b.line)
             _: ir_runtime(^m, ^b, "jet_rt_test_timeout_failure", [Int]{elapsed, bound}, -1)
             ir_end(^b.f, b.line)
@@ -984,9 +993,9 @@ ir_scope_member: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, statement: Int, k
         }
         .ExpectFail(code, message) -> {
             word_row: ir_word_row(^m)
-            expected: if code == .Val(text) { ir_dyn_text(^m, ^b, text) } else { ir_word_const(^m, ^b, 0) }
-            expected_message: if message == .Val(text) { ir_dyn_text(^m, ^b, text) } else { ir_word_const(^m, ^b, 0) }
-            scope: ir_out_slot(^m, ^b, 1)
+            expected: if code == .Val(text) { ir_dyn_text(p, ^m, ^b, text) } else { ir_word_const(^m, ^b, 0) }
+            expected_message: if message == .Val(text) { ir_dyn_text(p, ^m, ^b, text) } else { ir_word_const(^m, ^b, 0) }
+            scope: ir_out_slot(p, ^m, ^b, 1)
             _: ir_runtime(^m, ^b, "jet_rt_test_expect_fail_enter_scope", [Int]{scope, expected, expected_message}, -1)
             exit: ir_open(^b.f, IROp.Block, b.line)
             b.catches.push(IRCatchFrame{scope: scope, exit: exit, mark: b.bindings.len(), transactions: b.transactions.len()})
@@ -999,7 +1008,7 @@ ir_scope_member: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, statement: Int, k
             _: ir_runtime(^m, ^b, "jet_rt_test_catch_boundary", [Int]{scope}, -1)
             stopped: ir_runtime(^m, ^b, "jet_rt_test_expect_fail_leave_scope", [Int]{scope}, word_row)
             zero: ir_word_const(^m, ^b, 0)
-            unmet: ir_bool_op(^m, ^b, IROp.Eq, stopped, zero)
+            unmet: ir_bool_op(p, ^m, ^b, IROp.Eq, stopped, zero)
             ir_open_if(^b.f, unmet, b.line)
             _: ir_runtime(^m, ^b, "jet_rt_test_expect_fail_unmet", [Int]{expected, expected_message}, -1)
             ir_end(^b.f, b.line)

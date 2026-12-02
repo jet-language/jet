@@ -33,6 +33,15 @@ use jet_foundation.[
     ast_add_expr_copy,
     ast_add_expr_ident,
     ast_add_stmt_return,
+    TypeID,
+    Interner,
+    InternerDelta,
+    TYPE_ID_NEVER,
+    TypeView,
+    types_make,
+    types_intern_syntax,
+    types_syntax,
+    types_view,
 ]
 
 // The item index of each type the items declare, at the type name's id in `names`.
@@ -54,7 +63,7 @@ FORK_METHOD_NAME: "__fork"
 
 // Each struct and enum of `items` that holds itself and a Clock gains its
 // `__fork` method, built in `tables`, the module's.
-sema_fork_methods_expand: fn(tables: ^ASTTables, items: ^[Item]) {
+sema_fork_methods_expand: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ^ASTTables, items: ^[Item]) {
     ^types: SemaForkParts{}
     loop (item_index, item) in items {
         if item == {
@@ -81,12 +90,12 @@ sema_fork_methods_expand: fn(tables: ^ASTTables, items: ^[Item]) {
     loop (item_index, item) in items {
         if item == {
             .Struct(definition) -> {
-                if sema_fork_methods_wanted(items, definition.name, definition.type_params, definition.methods, types) {
+                if sema_fork_methods_wanted(type_table, ^type_delta, items, definition.name, definition.type_params, definition.methods, types) {
                     wanted.push(item_index)
                 }
             }
             .Enum(definition) -> {
-                if sema_fork_methods_wanted(items, definition.name, definition.type_params, definition.methods, types) {
+                if sema_fork_methods_wanted(type_table, ^type_delta, items, definition.name, definition.type_params, definition.methods, types) {
                     wanted.push(item_index)
                 }
             }
@@ -94,20 +103,20 @@ sema_fork_methods_expand: fn(tables: ^ASTTables, items: ^[Item]) {
         }
     }
     loop index in wanted {
-        sema_fork_method_append(^tables, ^items[index])
+        sema_fork_method_append(type_table, ^type_delta, ^tables, ^items[index])
     }
 }
 
-priv sema_fork_method_append: fn(tables: ^ASTTables, item: ^Item) {
+priv sema_fork_method_append: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ^ASTTables, item: ^Item) {
     if item.in_place() == {
         .Struct(definition) -> {
-            ^method: sema_fork_method(^tables, definition.name, definition.name_span)
+            ^method: sema_fork_method(type_table, ^type_delta, ^tables, definition.name, definition.name_span)
             method.is_pub = definition.is_pub
             method.is_package_pub = definition.is_package_pub
             definition.methods.push(method)
         }
         .Enum(definition) -> {
-            ^method: sema_fork_method(^tables, definition.name, definition.name_span)
+            ^method: sema_fork_method(type_table, ^type_delta, ^tables, definition.name, definition.name_span)
             method.is_pub = definition.is_pub
             method.is_package_pub = definition.is_package_pub
             definition.methods.push(method)
@@ -123,13 +132,14 @@ priv sema_fork_methods_has_param: fn(type_params: [TypeParam], name: String) -> 
     false
 }
 
-priv sema_fork_methods_walk_item: fn(items: [Item], item_index: Int, types: SemaForkParts, reached: ^NameTable) {
+priv sema_fork_methods_walk_item: fn(type_table: Interner, type_delta: ^[InternerDelta], items: [Item], item_index: Int, types: SemaForkParts, reached: ^NameTable) {
     if item_index < 0 { return }
     if items[item_index] == {
         .Struct(definition) -> {
             loop field in definition.fields {
                 if field.computed == None {
-                    sema_fork_methods_names(items, field.ty, definition.type_params, types, ^reached)
+                    ty_id: types_intern_syntax(type_table, ^type_delta, field.ty)
+                    sema_fork_methods_names(type_table, ^type_delta, items, ty_id, definition.type_params, types, ^reached)
                 }
             }
         }
@@ -137,18 +147,26 @@ priv sema_fork_methods_walk_item: fn(items: [Item], item_index: Int, types: Sema
             loop variant in definition.variants {
                 if variant.payload == {
                     .Unit -> {}
-                    .Single(ty, _) -> { sema_fork_methods_names(items, ty, definition.type_params, types, ^reached) }
+                    .Single(ty, _) -> {
+            ty_id: types_intern_syntax(type_table, ^type_delta, ty)
+            sema_fork_methods_names(type_table, ^type_delta, items, ty_id, definition.type_params, types, ^reached)
+        }
                     .Named(fields) -> {
-                        loop field in fields { sema_fork_methods_names(items, field.ty, definition.type_params, types, ^reached) }
+                        loop field in fields {
+                field_tid: types_intern_syntax(type_table, ^type_delta, field.ty)
+                sema_fork_methods_names(type_table, ^type_delta, items, field_tid, definition.type_params, types, ^reached)
+            }
                     }
                 }
             }
         }
         .TypeAlias(definition) -> {
-            sema_fork_methods_names(items, definition.target, definition.type_params, types, ^reached)
+            target_id: types_intern_syntax(type_table, ^type_delta, definition.target)
+            sema_fork_methods_names(type_table, ^type_delta, items, target_id, definition.type_params, types, ^reached)
         }
         .Distinct(definition) -> {
-            sema_fork_methods_names(items, definition.base, [TypeParam]{}, types, ^reached)
+            base_id: types_intern_syntax(type_table, ^type_delta, definition.base)
+            sema_fork_methods_names(type_table, ^type_delta, items, base_id, [TypeParam]{}, types, ^reached)
         }
         .Func(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
     }
@@ -156,7 +174,7 @@ priv sema_fork_methods_walk_item: fn(items: [Item], item_index: Int, types: Sema
 
 // A non-generic type gets its fork function when its parts reach the type
 // itself and name a Clock, and it declares no `__fork` of its own.
-sema_fork_methods_wanted: fn(items: [Item], name: String, type_params: [TypeParam], methods: [Func], types: SemaForkParts) -> Bool {
+sema_fork_methods_wanted: fn(type_table: Interner, type_delta: ^[InternerDelta], items: [Item], name: String, type_params: [TypeParam], methods: [Func], types: SemaForkParts) -> Bool {
     if type_params.len() > 0 { return false }
     loop method in methods {
         if method.name == FORK_METHOD_NAME { return false }
@@ -165,7 +183,7 @@ sema_fork_methods_wanted: fn(items: [Item], name: String, type_params: [TypePara
     item_index: types.item_indices[name_index(id)]
     if item_index < 0 { return false }
     ^reached: name_table_sized(2)
-    sema_fork_methods_walk_item(items, item_index, types, ^reached)
+    sema_fork_methods_walk_item(type_table, ^type_delta, items, item_index, types, ^reached)
     if name_find(reached, name) == None { return false }
     loop reached_id in 1..<name_count(reached) {
         reached_name: name_text(reached, Name{id: U32{reached_id}})
@@ -178,43 +196,43 @@ sema_fork_methods_wanted: fn(items: [Item], name: String, type_params: [TypePara
 // declares; the parameters `bound` of a generic type's parts name no type. A
 // `Shared` value is one handle on its state, and a function or trait value
 // has no parts a copy rebuilds, so none of them is walked.
-sema_fork_methods_names: fn(items: [Item], ty: Type, bound: [TypeParam], types: SemaForkParts, reached: ^NameTable) {
-    if ty == {
-        .Never -> { sema_fork_methods_name(items, "Never", bound, types, ^reached) }
-        .Named(name) -> { sema_fork_methods_name(items, name, bound, types, ^reached) }
+sema_fork_methods_names: fn(type_table: Interner, type_delta: ^[InternerDelta], items: [Item], ty: TypeID, bound: [TypeParam], types: SemaForkParts, reached: ^NameTable) {
+    if types_view(type_table, type_delta, ty) == {
+        .Never -> { sema_fork_methods_name(type_table, ^type_delta, items, "Never", bound, types, ^reached) }
+        .Named(name) -> { sema_fork_methods_name(type_table, ^type_delta, items, name, bound, types, ^reached) }
         .Apply(name, args) -> {
-            loop argument in args { sema_fork_methods_names(items, argument, bound, types, ^reached) }
-            sema_fork_methods_name(items, name, bound, types, ^reached)
+            loop argument in args { sema_fork_methods_names(type_table, ^type_delta, items, argument, bound, types, ^reached) }
+            sema_fork_methods_name(type_table, ^type_delta, items, name, bound, types, ^reached)
         }
         .List(inner) | .Option(inner) | .FixedList(inner, _) | .Tagged(_, inner) | .Case(_, inner) | .InlineRange(inner, _, _) -> {
-            sema_fork_methods_names(items, inner, bound, types, ^reached)
+            sema_fork_methods_names(type_table, ^type_delta, items, inner, bound, types, ^reached)
         }
         .Map(key, _, value) -> {
-            sema_fork_methods_names(items, key, bound, types, ^reached)
-            sema_fork_methods_names(items, value, bound, types, ^reached)
+            sema_fork_methods_names(type_table, ^type_delta, items, key, bound, types, ^reached)
+            sema_fork_methods_names(type_table, ^type_delta, items, value, bound, types, ^reached)
         }
         .Result(ok, err) -> {
-            sema_fork_methods_names(items, ok, bound, types, ^reached)
-            sema_fork_methods_names(items, err, bound, types, ^reached)
+            sema_fork_methods_names(type_table, ^type_delta, items, ok, bound, types, ^reached)
+            sema_fork_methods_names(type_table, ^type_delta, items, err, bound, types, ^reached)
         }
         .Tuple(fields) -> {
-            loop field in fields { sema_fork_methods_names(items, field.ty, bound, types, ^reached) }
+            loop field in fields { sema_fork_methods_names(type_table, ^type_delta, items, field.ty, bound, types, ^reached) }
         }
         .Union(members) -> {
-            loop member in members { sema_fork_methods_names(items, member, bound, types, ^reached) }
+            loop member in members { sema_fork_methods_names(type_table, ^type_delta, items, member, bound, types, ^reached) }
         }
         .Int | .Float | .Bool | .String | .Char | .IntN(_, _) | .Float32 | .Quantity(_, _) | .Measure(_) | .Shared(_) | .Fn(_, _, _, _, _, _) | .TraitObject(_) -> {}
     }
 }
 
-sema_fork_methods_name: fn(items: [Item], name: String, bound: [TypeParam], types: SemaForkParts, reached: ^NameTable) {
+sema_fork_methods_name: fn(type_table: Interner, type_delta: ^[InternerDelta], items: [Item], name: String, bound: [TypeParam], types: SemaForkParts, reached: ^NameTable) {
     if sema_fork_methods_has_param(bound, name) || name_find(reached, name) != None {
         return
     }
     ^_: name_intern(^reached, name)
     id: name_find(types.names, name) ?? return
     item_index: types.item_indices[name_index(id)]
-    sema_fork_methods_walk_item(items, item_index, types, ^reached)
+    sema_fork_methods_walk_item(type_table, ^type_delta, items, item_index, types, ^reached)
 }
 
 // `__fork: fn(self) -> T Never! { return self.copy() }`: a copy cannot fail,
@@ -223,10 +241,11 @@ sema_fork_methods_name: fn(items: [Item], name: String, bound: [TypeParam], type
 // list part's `.map(item -> item.copy())` would read as fallible). The caller
 // makes it as visible as its type, so a copy anywhere the type is reached can
 // call it. Its body is built in `tables`.
-sema_fork_method: fn(tables: ^ASTTables, type_name: String, span: Span) -> Func {
+sema_fork_method: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ^ASTTables, type_name: String, span: Span) -> Func {
     ^method: ast_func(FORK_METHOD_NAME, span, span)
-    method.params = [Param]{Param{convention: AccessConvention.Read, root: false, name: "self", name_span: span, public_label: None, zone: ParamZone.Either, ty: Type.Named{name: ""}, ty_span: span, default: None, variadic: false, variadic_bound_list: None, declared_view_from_names: None, declared_footprint: None}}
-    method.return_type = Val(Type.Result{ok: Type.Named{name: type_name.copy()}, err: Type.Never})
+    method.params = [Param]{Param{convention: AccessConvention.Read, root: false, name: "self", name_span: span, public_label: None, zone: ParamZone.Either, ty: types_syntax(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.Named{name: ""})), ty_span: span, default: None, variadic: false, variadic_bound_list: None, declared_view_from_names: None, declared_footprint: None}}
+    named_id: types_make(type_table, ^type_delta, TypeView.Named{name: type_name.copy()})
+    method.return_type = Val(types_syntax(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.Result{ok: named_id, err: TYPE_ID_NEVER})))
     method.return_type_span = Val(span)
     method.compiler_generated = true
     receiver: ast_add_expr_ident(^tables, "self", span, AST_NODE_GENERATED)

@@ -20,6 +20,14 @@ use jet_foundation.[
     name_table_sized,
     name_text,
     ExprNode,
+    TYPE_ID_BOOL,
+    TypeID, types_view,
+    Interner,
+    InternerDelta,
+    interner,
+    TypeView,
+    types_make,
+    types_intern_syntax,
 ]
 
 sema_comptime_body_destination_key: fn(function_key: String, source_span: Span, site_span: Span) -> String {
@@ -412,47 +420,50 @@ sema_comptime_body_work_flush: fn(values: SemaComptimeBodyValues, trace_sink: Co
 }
 
 sema_comptime_body_capture: fn(
+    type_delta: ^[InternerDelta],
     context: ^SemaCheckContext,
     environment: SemaScopeEnvironment,
     program: SemaProgramTables,
     scopes: SemaScopeTable,
     name: String,
     expression: ExprNode,
-    expected_type: Type,
+    expected_type: TypeID,
     source_span: Span,
     site_span: Span,
 ) -> SemaComptimeBodySource {
-    sema_comptime_body_capture_site(^context, environment, scopes, name, expression, expected_type, source_span, site_span, false, false, false)
+    sema_comptime_body_capture_site(^type_delta, program.registration_graph.interner, ^context, environment, scopes, name, expression, expected_type, source_span, site_span, false, false, false)
 }
 
 // An explicit local `name: #run value` whose value is not known yet, staged
 // to be computed while compiling; its failures are reported.
 sema_comptime_body_capture_binding: fn(
+    type_delta: ^[InternerDelta],
     program: SemaProgramTables,
     environment: SemaScopeEnvironment,
     check: ^SemaBodyCheck,
     name: String,
     expression: ExprNode,
-    expected_type: Type,
+    expected_type: TypeID,
     source_span: Span,
     site_span: Span,
 ) {
-    ^_: sema_comptime_body_capture_site(^check.context, environment, check.scopes, name, expression, expected_type, source_span, site_span, false, true, false)
+    ^_: sema_comptime_body_capture_site(^type_delta, program.registration_graph.interner, ^check.context, environment, check.scopes, name, expression, expected_type, source_span, site_span, false, true, false)
 }
 
 // An immutable local `name: value` that calls code, staged to be computed
 // while compiling; it stays run-time code when that fails, without a report.
 sema_comptime_body_capture_local: fn(
+    type_delta: ^[InternerDelta],
     program: SemaProgramTables,
     environment: SemaScopeEnvironment,
     check: ^SemaBodyCheck,
     name: String,
     expression: ExprNode,
-    expected_type: Type,
+    expected_type: TypeID,
     source_span: Span,
     site_span: Span,
 ) {
-    ^_: sema_comptime_body_capture_site(^check.context, environment, check.scopes, name, expression, expected_type, source_span, site_span, true, false, false)
+    ^_: sema_comptime_body_capture_site(^type_delta, program.registration_graph.interner, ^check.context, environment, check.scopes, name, expression, expected_type, source_span, site_span, true, false, false)
 }
 
 // The prepared local that marks a generic body's compile-time site
@@ -515,15 +526,16 @@ sema_comptime_unreflected: fn(name: String, span: Span, check: ^SemaBodyCheck) -
 // The type parameters the `T.reflect()` and `TypeId{T}` reads checked since
 // `start` read (SemaCheckContext.generic_reflections), each once, in the
 // order read.
-sema_comptime_generic_site_params: fn(context: SemaCheckContext, start: Int) -> [Type] {
-    ^params: [Type]{}
+sema_comptime_generic_site_params: fn(type_delta: [InternerDelta], type_table: Interner, context: SemaCheckContext, start: Int) -> [TypeID] {
+    ^params: [TypeID]{}
     loop index in start..<context.generic_reflections.len() {
-        if context.generic_reflections[index] == .Named(name) {
+        tid: context.generic_reflections[index]
+        if types_view(type_table, type_delta, tid) == .Named(_) {
             ^seen: false
             loop param in params {
-                if param == .Named(known) && known == name { seen = true }
+                if param == tid { seen = true }
             }
-            if !seen { params.push(Type.Named{name: "{name}"}) }
+            if !seen { params.push(tid) }
         }
     }
     params
@@ -536,10 +548,10 @@ sema_comptime_generic_site_params: fn(context: SemaCheckContext, start: Int) -> 
 // name is the site's key. The program stages one copy of the site per
 // instance and publishes each value as a constant row
 // (comptime_site_constant_key), which the instance reads.
-sema_comptime_generic_site_read: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, name: String, expression: ExprNode, ty: Type, params: [Type], source_span: Span, site_span: Span) -> TExpr {
-    source: sema_comptime_body_capture_site(^check.context, environment, check.scopes, name, expression, ty, source_span, site_span, false, false, true)
-    owner: Type.Apply{name: COMPTIME_SITE_TRAIT, args: params}
-    sema_node(^check.context, ty, NodeKind.TraitConst{owner: owner, trait_name: COMPTIME_SITE_TRAIT, name: source.key}, source_span)
+sema_comptime_generic_site_read: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, name: String, expression: ExprNode, ty: TypeID, params: [TypeID], source_span: Span, site_span: Span) -> TExpr {
+    source: sema_comptime_body_capture_site(^type_delta, program.registration_graph.interner, ^check.context, environment, check.scopes, name, expression, ty, source_span, site_span, false, false, true)
+    owner: types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: COMPTIME_SITE_TRAIT, args: params})
+    sema_node(program.registration_graph.interner, ^check.context, ty, NodeKind.TraitConst{owner: owner, trait_name: COMPTIME_SITE_TRAIT, name: source.key}, source_span)
 }
 
 // The copy of generic site `site` that one instance stages: its key and
@@ -548,12 +560,12 @@ sema_comptime_generic_site_read: fn(program: SemaProgramTables, environment: Sem
 // `ids` holds at the same position (sema_comptime_type_id_local) and, when
 // `infos` holds one there, to that TypeInfo record
 // (sema_comptime_reflect_local).
-sema_comptime_generic_site_instance: fn(site: SemaComptimeBodySource, params: [String], ids: [TComptimeValue], infos: [TComptimeValue?], identity: String) -> SemaComptimeBodySource {
+sema_comptime_generic_site_instance: fn(type_table: Interner, type_delta: ^[InternerDelta], site: SemaComptimeBodySource, params: [String], ids: [TComptimeValue], infos: [TComptimeValue?], identity: String) -> SemaComptimeBodySource {
     ^prepared: [SemaComptimePreparedLocal]{}
     loop index in 0..<params.len() {
-        prepared.push(SemaComptimePreparedLocal{name: sema_comptime_type_id_local(params[index]), ty: Type.Named{name: "TypeId"}, value: ids[index], span: site.span})
+        prepared.push(SemaComptimePreparedLocal{name: sema_comptime_type_id_local(params[index]), ty: types_make(type_table, ^type_delta, TypeView.Named{name: "TypeId"}), value: ids[index], span: site.span})
         info: infos[index] ?? skip
-        prepared.push(SemaComptimePreparedLocal{name: sema_comptime_reflect_local(params[index]), ty: sema_fact_named("TypeInfo"), value: info, span: site.span})
+        prepared.push(SemaComptimePreparedLocal{name: sema_comptime_reflect_local(params[index]), ty: sema_fact_named(type_table, ^type_delta, "TypeInfo"), value: info, span: site.span})
     }
     loop index in 1..<site.prepared.len() { prepared.push(site.prepared[index]) }
     owner: site.site_owner ?? site.function_key
@@ -577,13 +589,13 @@ sema_comptime_generic_site_instance: fn(site: SemaComptimeBodySource, params: [S
     }
 }
 
-sema_comptime_body_capture_site: fn(
+sema_comptime_body_capture_site: fn(type_delta: ^[InternerDelta], type_table: Interner,
     context: ^SemaCheckContext,
     environment: SemaScopeEnvironment,
     scopes: SemaScopeTable,
     name: String,
     expression: Expr,
-    expected_type: Type,
+    expected_type: TypeID,
     source_span: Span,
     site_span: Span,
     local_value: Bool,
@@ -598,9 +610,9 @@ sema_comptime_body_capture_site: fn(
     key: "{environment.module_identity.id}.{destination_key}"
     ^prepared: [SemaComptimePreparedLocal]{}
     if generic {
-        prepared.push(SemaComptimePreparedLocal{name: SEMA_COMPTIME_GENERIC_SITE_LOCAL, ty: Type.Bool, value: TComptimeValue.Bool{value: true}, span: source_span})
+        prepared.push(SemaComptimePreparedLocal{name: SEMA_COMPTIME_GENERIC_SITE_LOCAL, ty: TYPE_ID_BOOL, value: TComptimeValue.Bool{value: true}, span: source_span})
     }
-    prepared.extend(sema_comptime_body_prepared_locals(environment, scopes))
+    prepared.extend(sema_comptime_body_prepared_locals(type_table, ^type_delta, environment, scopes))
     source: SemaComptimeBodySource{
         module_identity: environment.module_identity,
         function_key: function_key,
@@ -623,14 +635,14 @@ sema_comptime_body_capture_site: fn(
 }
 
 // The prepared locals the site can read: each visible binding with a value.
-sema_comptime_body_prepared_locals: fn(environment: SemaScopeEnvironment, scopes: SemaScopeTable) -> [SemaComptimePreparedLocal] {
+sema_comptime_body_prepared_locals: fn(type_table: Interner, type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, scopes: SemaScopeTable) -> [SemaComptimePreparedLocal] {
     prepared: [loop index in 0..<scopes.bindings.len() {
         if scopes.bindings[index].prepared == None { skip }
-        binding: sema_scope_binding_row(environment, scopes, index)
+        binding: sema_scope_binding_row(type_table, ^type_delta, environment, scopes, index)
         if sema_scope_resolve_index(scopes, binding.symbol.name) != .Val(index) { skip }
         value: binding.prepared ?? skip
         ty: binding.symbol.ty ?? skip
-        SemaComptimePreparedLocal{name: binding.symbol.name, ty: ty, value: value, span: binding.symbol.span}
+        SemaComptimePreparedLocal{name: binding.symbol.name, ty: types_intern_syntax(type_table, ^type_delta, ty), value: value, span: binding.symbol.span}
     }]
     prepared
 }
@@ -736,7 +748,7 @@ sema_comptime_body_item_source: fn(source: SemaComptimeBodySource) -> SemaCompti
         source_file: source.source_file,
         kind: SemaComptimeItemKind.BodyExpression,
         expression: source.expression,
-        expected_type: Val(source.expected_type),
+        expected_type: source.expected_type,
         span: source.span,
         dependencies: [String]{},
         dsl: None,

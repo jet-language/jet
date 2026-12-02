@@ -142,6 +142,22 @@ use jet_foundation.[
     ast_over_stmt_while,
     ast_over_stmt_yield,
     ast_over_lvalue,
+    TYPE_ID_NEVER,
+    TYPE_ID_UNIT,
+    TypeID,
+    Interner,
+    InternerDelta,
+    TypeView,
+    interner,
+    type_is_none,
+    type_none,
+    type_syntax,
+    type_view,
+    types_make,
+    type_or,
+    types_intern_syntax,
+    types_syntax,
+    types_view,
 ]
 
 // The frame of the binding `name` that a use at `use_span` inside the lambda
@@ -180,11 +196,11 @@ sema_expression_lambda_frame_encloses: fn(ancestor: Int, frame: Int, scopes: Sem
     false
 }
 
-sema_expression_lambda_lvalue_use_outer: fn(tables: ASTTables, own: ASTTables, target: LValue, frame: Int, params: [String], scopes: ^SemaScopeTable) -> Bool {
+sema_expression_lambda_lvalue_use_outer: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, target: LValue, frame: Int, params: [String], scopes: ^SemaScopeTable) -> Bool {
     return if target == {
         .Local(name, name_span) -> sema_expression_lambda_name_uses_outer(name, name_span, frame, scopes)
-        .Index(base, index, _, _) -> sema_expression_lambda_uses_outer(tables, own, base, frame, params, ^scopes) || sema_expression_lambda_uses_outer(tables, own, index, frame, params, ^scopes)
-        .Field(base, _, _) -> sema_expression_lambda_uses_outer(tables, own, base, frame, params, ^scopes)
+        .Index(base, index, _, _) -> sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, base, frame, params, ^scopes) || sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, index, frame, params, ^scopes)
+        .Field(base, _, _) -> sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, base, frame, params, ^scopes)
     }
 }
 
@@ -200,14 +216,14 @@ sema_expression_lambda_name_uses_outer: fn(name: String, span: Span, frame: Int,
     binding.frame < frame && (binding.symbol.kind == SymbolKind.Local || binding.symbol.kind == SymbolKind.Parameter)
 }
 
-sema_expression_lambda_pattern_use_outer: fn(tables: ASTTables, own: ASTTables, pattern: PatternNode, frame: Int, params: [String], scopes: ^SemaScopeTable) -> Bool {
+sema_expression_lambda_pattern_use_outer: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, pattern: PatternNode, frame: Int, params: [String], scopes: ^SemaScopeTable) -> Bool {
     return if ast_over_pattern_kind(tables, own, pattern) == {
         .Or -> {
             or_view: ast_over_pattern_or(tables, own, pattern)
             alternatives: or_view.alternatives
             ^index: 0
             loop index < alternatives.len() {
-                if sema_expression_lambda_pattern_use_outer(tables, own, alternatives[index], frame, params, ^scopes) {
+                if sema_expression_lambda_pattern_use_outer(type_table, ^type_delta, tables, own, alternatives[index], frame, params, ^scopes) {
                     return true
                 }
                 index += 1
@@ -220,12 +236,12 @@ sema_expression_lambda_pattern_use_outer: fn(tables: ASTTables, own: ASTTables, 
             ^index: 0
             loop index < fields.len() {
                 if fields[index] == .Value(_, _, value) {
-                    if sema_expression_lambda_uses_outer(tables, own, value, frame, params, ^scopes) {
+                    if sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, value, frame, params, ^scopes) {
                         return true
                     }
                 }
                 if fields[index] == .Nested(_, _, nested) {
-                    if sema_expression_lambda_pattern_use_outer(tables, own, nested, frame, params, ^scopes) {
+                    if sema_expression_lambda_pattern_use_outer(type_table, ^type_delta, tables, own, nested, frame, params, ^scopes) {
                         return true
                     }
                 }
@@ -237,7 +253,7 @@ sema_expression_lambda_pattern_use_outer: fn(tables: ASTTables, own: ASTTables, 
             variant_view: ast_over_pattern_variant(tables, own, pattern)
             slots: variant_view.bindings
             loop slot in slots {
-                if sema_expression_lambda_slot_use_outer(tables, own, slot, frame, params, ^scopes) { return true }
+                if sema_expression_lambda_slot_use_outer(type_table, ^type_delta, tables, own, slot, frame, params, ^scopes) { return true }
             }
             false
         }
@@ -245,7 +261,7 @@ sema_expression_lambda_pattern_use_outer: fn(tables: ASTTables, own: ASTTables, 
             list_view: ast_over_pattern_list(tables, own, pattern)
             slots: list_view.items
             loop slot in slots {
-                if sema_expression_lambda_slot_use_outer(tables, own, slot, frame, params, ^scopes) { return true }
+                if sema_expression_lambda_slot_use_outer(type_table, ^type_delta, tables, own, slot, frame, params, ^scopes) { return true }
             }
             false
         }
@@ -253,7 +269,7 @@ sema_expression_lambda_pattern_use_outer: fn(tables: ASTTables, own: ASTTables, 
             map_view: ast_over_pattern_map(tables, own, pattern)
             entries: map_view.entries
             loop entry in entries {
-                if sema_expression_lambda_uses_outer(tables, own, entry.key, frame, params, ^scopes) || sema_expression_lambda_slot_use_outer(tables, own, entry.slot, frame, params, ^scopes) {
+                if sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, entry.key, frame, params, ^scopes) || sema_expression_lambda_slot_use_outer(type_table, ^type_delta, tables, own, entry.slot, frame, params, ^scopes) {
                     return true
                 }
             }
@@ -262,32 +278,32 @@ sema_expression_lambda_pattern_use_outer: fn(tables: ASTTables, own: ASTTables, 
         .Present -> {
             present_view: ast_over_pattern_present(tables, own, pattern)
             inner: present_view.inner
-            if inner == .Val(nested) { sema_expression_lambda_pattern_use_outer(tables, own, nested, frame, params, ^scopes) } else { false }
+            if inner == .Val(nested) { sema_expression_lambda_pattern_use_outer(type_table, ^type_delta, tables, own, nested, frame, params, ^scopes) } else { false }
         }
         .Ok -> {
             ok_view: ast_over_pattern_ok(tables, own, pattern)
             inner: ok_view.inner
-            if inner == .Val(nested) { sema_expression_lambda_pattern_use_outer(tables, own, nested, frame, params, ^scopes) } else { false }
+            if inner == .Val(nested) { sema_expression_lambda_pattern_use_outer(type_table, ^type_delta, tables, own, nested, frame, params, ^scopes) } else { false }
         }
         .Err -> {
             err_view: ast_over_pattern_err(tables, own, pattern)
             inner: err_view.inner
-            if inner == .Val(nested) { sema_expression_lambda_pattern_use_outer(tables, own, nested, frame, params, ^scopes) } else { false }
+            if inner == .Val(nested) { sema_expression_lambda_pattern_use_outer(type_table, ^type_delta, tables, own, nested, frame, params, ^scopes) } else { false }
         }
         .Absent | .Range | .StrMatch | .BinMatch -> false
     }
 }
 
-sema_expression_lambda_slot_use_outer: fn(tables: ASTTables, own: ASTTables, slot: PatSlot, frame: Int, params: [String], scopes: ^SemaScopeTable) -> Bool {
+sema_expression_lambda_slot_use_outer: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, slot: PatSlot, frame: Int, params: [String], scopes: ^SemaScopeTable) -> Bool {
     if slot == {
-        .Value(value) -> sema_expression_lambda_uses_outer(tables, own, value, frame, params, ^scopes)
-        .Nested(inner) -> sema_expression_lambda_pattern_use_outer(tables, own, inner, frame, params, ^scopes)
-        .Named(_, _, inner) -> sema_expression_lambda_slot_use_outer(tables, own, inner, frame, params, ^scopes)
+        .Value(value) -> sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, value, frame, params, ^scopes)
+        .Nested(inner) -> sema_expression_lambda_pattern_use_outer(type_table, ^type_delta, tables, own, inner, frame, params, ^scopes)
+        .Named(_, _, inner) -> sema_expression_lambda_slot_use_outer(type_table, ^type_delta, tables, own, inner, frame, params, ^scopes)
         .Wildcard | .Bind(_, _) | .Range(_, _) | .Rest(_) -> false
     }
 }
 
-sema_expression_lambda_uses_outer: fn(tables: ASTTables, own: ASTTables, expr: ExprNode, frame: Int, params: [String], scopes: ^SemaScopeTable) -> Bool {
+sema_expression_lambda_uses_outer: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, expr: ExprNode, frame: Int, params: [String], scopes: ^SemaScopeTable) -> Bool {
     return if ast_over_expr_kind(tables, own, expr) == {
         .Str -> {
             str_view: ast_over_expr_str(tables, own, expr)
@@ -295,7 +311,7 @@ sema_expression_lambda_uses_outer: fn(tables: ASTTables, own: ASTTables, expr: E
             ^index: 0
             loop index < parts.len() {
                 if parts[index] == .Interp(value, _) {
-                    if sema_expression_lambda_uses_outer(tables, own, value, frame, params, ^scopes) {
+                    if sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, value, frame, params, ^scopes) {
                         return true
                     }
                 }
@@ -306,12 +322,12 @@ sema_expression_lambda_uses_outer: fn(tables: ASTTables, own: ASTTables, expr: E
         .MemberSpread -> {
             member_spread_view: ast_over_expr_member_spread(tables, own, expr)
             base: member_spread_view.base
-            sema_expression_lambda_uses_outer(tables, own, base, frame, params, ^scopes)
+            sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, base, frame, params, ^scopes)
         }
         .Spread -> {
             spread_view: ast_over_expr_spread(tables, own, expr)
             value: spread_view.value
-            sema_expression_lambda_uses_outer(tables, own, value, frame, params, ^scopes)
+            sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, value, frame, params, ^scopes)
         }
         .TypedLit -> {
             typed_lit_view: ast_over_expr_typed_lit(tables, own, expr)
@@ -319,26 +335,26 @@ sema_expression_lambda_uses_outer: fn(tables: ASTTables, own: ASTTables, expr: E
             if body == {
                 .Fields(fields) -> {
                     loop field in fields {
-                        if sema_expression_lambda_uses_outer(tables, own, field.value, frame, params, ^scopes) {
+                        if sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, field.value, frame, params, ^scopes) {
                             return true
                         }
                     }
                 }
                 .Elements(elements) -> {
                     loop element in elements {
-                        if sema_expression_lambda_uses_outer(tables, own, element, frame, params, ^scopes) {
+                        if sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, element, frame, params, ^scopes) {
                             return true
                         }
                     }
                 }
                 .Entries(entries) -> {
                     loop entry in entries {
-                        if sema_expression_lambda_uses_outer(tables, own, entry.key, frame, params, ^scopes) || sema_expression_lambda_uses_outer(tables, own, entry.value, frame, params, ^scopes) {
+                        if sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, entry.key, frame, params, ^scopes) || sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, entry.value, frame, params, ^scopes) {
                             return true
                         }
                     }
                 }
-                .Value(value) -> return sema_expression_lambda_uses_outer(tables, own, value, frame, params, ^scopes)
+                .Value(value) -> return sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, value, frame, params, ^scopes)
                 .ByteText(_) | .Empty -> {}
             }
             false
@@ -350,25 +366,25 @@ sema_expression_lambda_uses_outer: fn(tables: ASTTables, own: ASTTables, expr: E
         .Paren -> {
             paren_view: ast_over_expr_paren(tables, own, expr)
             value: paren_view.value
-            sema_expression_lambda_uses_outer(tables, own, value, frame, params, ^scopes)
+            sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, value, frame, params, ^scopes)
         }
         .Unary -> {
             unary_view: ast_over_expr_unary(tables, own, expr)
             value: unary_view.operand
-            sema_expression_lambda_uses_outer(tables, own, value, frame, params, ^scopes)
+            sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, value, frame, params, ^scopes)
         }
         .Binary -> {
             binary_view: ast_over_expr_binary(tables, own, expr)
             left: binary_view.left
             right: binary_view.right
-            sema_expression_lambda_uses_outer(tables, own, left, frame, params, ^scopes) || sema_expression_lambda_uses_outer(tables, own, right, frame, params, ^scopes)
+            sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, left, frame, params, ^scopes) || sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, right, frame, params, ^scopes)
         }
         .CompareChain -> {
             compare_chain_view: ast_over_expr_compare_chain(tables, own, expr)
             values: compare_chain_view.operands
             ^index: 0
             loop index < values.len() {
-                if sema_expression_lambda_uses_outer(tables, own, values[index], frame, params, ^scopes) {
+                if sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, values[index], frame, params, ^scopes) {
                     return true
                 }
                 index += 1
@@ -380,7 +396,7 @@ sema_expression_lambda_uses_outer: fn(tables: ASTTables, own: ASTTables, expr: E
             values: list_lit_view.elements
             ^index: 0
             loop index < values.len() {
-                if sema_expression_lambda_uses_outer(tables, own, values[index], frame, params, ^scopes) {
+                if sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, values[index], frame, params, ^scopes) {
                     return true
                 }
                 index += 1
@@ -392,7 +408,7 @@ sema_expression_lambda_uses_outer: fn(tables: ASTTables, own: ASTTables, expr: E
             entries: map_lit_view.entries
             ^index: 0
             loop index < entries.len() {
-                if sema_expression_lambda_uses_outer(tables, own, entries[index].key, frame, params, ^scopes) || sema_expression_lambda_uses_outer(tables, own, entries[index].value, frame, params, ^scopes) {
+                if sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, entries[index].key, frame, params, ^scopes) || sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, entries[index].value, frame, params, ^scopes) {
                     return true
                 }
                 index += 1
@@ -404,7 +420,7 @@ sema_expression_lambda_uses_outer: fn(tables: ASTTables, own: ASTTables, expr: E
             fields: tuple_lit_view.fields
             ^index: 0
             loop index < fields.len() {
-                if sema_expression_lambda_uses_outer(tables, own, fields[index].value, frame, params, ^scopes) {
+                if sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, fields[index].value, frame, params, ^scopes) {
                     return true
                 }
                 index += 1
@@ -415,7 +431,7 @@ sema_expression_lambda_uses_outer: fn(tables: ASTTables, own: ASTTables, expr: E
             index_view: ast_over_expr_index(tables, own, expr)
             base: index_view.base
             index: index_view.index
-            sema_expression_lambda_uses_outer(tables, own, base, frame, params, ^scopes) || sema_expression_lambda_uses_outer(tables, own, index, frame, params, ^scopes)
+            sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, base, frame, params, ^scopes) || sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, index, frame, params, ^scopes)
         }
         .Slice -> {
             slice_view: ast_over_expr_slice(tables, own, expr)
@@ -423,11 +439,11 @@ sema_expression_lambda_uses_outer: fn(tables: ASTTables, own: ASTTables, expr: E
             start: slice_view.start
             end: slice_view.end
             range: slice_view.range
-            if sema_expression_lambda_uses_outer(tables, own, base, frame, params, ^scopes) || sema_expression_lambda_uses_outer(tables, own, start, frame, params, ^scopes) || sema_expression_lambda_uses_outer(tables, own, end, frame, params, ^scopes) {
+            if sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, base, frame, params, ^scopes) || sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, start, frame, params, ^scopes) || sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, end, frame, params, ^scopes) {
                 return true
             }
             if range != None {
-                return sema_expression_lambda_uses_outer(tables, own, range, frame, params, ^scopes)
+                return sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, range, frame, params, ^scopes)
             }
             false
         }
@@ -435,74 +451,74 @@ sema_expression_lambda_uses_outer: fn(tables: ASTTables, own: ASTTables, expr: E
             range_view: ast_over_expr_range(tables, own, expr)
             start: range_view.start
             end: range_view.end
-            sema_expression_lambda_uses_outer(tables, own, start, frame, params, ^scopes) || sema_expression_lambda_uses_outer(tables, own, end, frame, params, ^scopes)
+            sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, start, frame, params, ^scopes) || sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, end, frame, params, ^scopes)
         }
         .Field -> {
             field_view: ast_over_expr_field(tables, own, expr)
             base: field_view.base
-            sema_expression_lambda_uses_outer(tables, own, base, frame, params, ^scopes)
+            sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, base, frame, params, ^scopes)
         }
         .OptField -> {
             opt_field_view: ast_over_expr_opt_field(tables, own, expr)
             base: opt_field_view.base
-            sema_expression_lambda_uses_outer(tables, own, base, frame, params, ^scopes)
+            sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, base, frame, params, ^scopes)
         }
         .Present -> {
             present_view: ast_over_expr_present(tables, own, expr)
             value: present_view.value
-            sema_expression_lambda_uses_outer(tables, own, value, frame, params, ^scopes)
+            sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, value, frame, params, ^scopes)
         }
         .Ok -> {
             ok_view: ast_over_expr_ok(tables, own, expr)
             value: ok_view.value
-            sema_expression_lambda_uses_outer(tables, own, value, frame, params, ^scopes)
+            sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, value, frame, params, ^scopes)
         }
         .Err -> {
             err_view: ast_over_expr_err(tables, own, expr)
             value: err_view.value
-            sema_expression_lambda_uses_outer(tables, own, value, frame, params, ^scopes)
+            sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, value, frame, params, ^scopes)
         }
         .Try -> {
             try_view: ast_over_expr_try(tables, own, expr)
             value: try_view.value
             note: try_view.context
-            if sema_expression_lambda_uses_outer(tables, own, value, frame, params, ^scopes) { return true }
-            if note != None { return sema_expression_lambda_uses_outer(tables, own, note, frame, params, ^scopes) }
+            if sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, value, frame, params, ^scopes) { return true }
+            if note != None { return sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, note, frame, params, ^scopes) }
             false
         }
         .Tainted -> {
             tainted_view: ast_over_expr_tainted(tables, own, expr)
             value: tainted_view.value
-            sema_expression_lambda_uses_outer(tables, own, value, frame, params, ^scopes)
+            sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, value, frame, params, ^scopes)
         }
         .Deref -> {
             deref_view: ast_over_expr_deref(tables, own, expr)
             value: deref_view.value
-            sema_expression_lambda_uses_outer(tables, own, value, frame, params, ^scopes)
+            sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, value, frame, params, ^scopes)
         }
         .RawOf -> {
             raw_of_view: ast_over_expr_raw_of(tables, own, expr)
             value: raw_of_view.value
-            sema_expression_lambda_uses_outer(tables, own, value, frame, params, ^scopes)
+            sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, value, frame, params, ^scopes)
         }
         .Copy -> {
             copy_view: ast_over_expr_copy(tables, own, expr)
             value: copy_view.value
-            sema_expression_lambda_uses_outer(tables, own, value, frame, params, ^scopes)
+            sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, value, frame, params, ^scopes)
         }
         .Place -> {
             place_view: ast_over_expr_place(tables, own, expr)
             value: place_view.value
-            sema_expression_lambda_uses_outer(tables, own, value, frame, params, ^scopes)
+            sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, value, frame, params, ^scopes)
         }
         .CallValue -> {
             call_value_view: ast_over_expr_call_value(tables, own, expr)
             callee: call_value_view.callee
             args: call_value_view.args
-            if sema_expression_lambda_uses_outer(tables, own, callee, frame, params, ^scopes) { return true }
+            if sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, callee, frame, params, ^scopes) { return true }
             ^index: 0
             loop index < args.len() {
-                if sema_expression_lambda_uses_outer(tables, own, args[index].expr, frame, params, ^scopes) {
+                if sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, args[index].expr, frame, params, ^scopes) {
                     return true
                 }
                 index += 1
@@ -514,7 +530,7 @@ sema_expression_lambda_uses_outer: fn(tables: ASTTables, own: ASTTables, expr: E
             call: call_view.call
             ^index: 0
             loop index < call.args.len() {
-                if sema_expression_lambda_uses_outer(tables, own, call.args[index].expr, frame, params, ^scopes) {
+                if sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, call.args[index].expr, frame, params, ^scopes) {
                     return true
                 }
                 index += 1
@@ -525,10 +541,10 @@ sema_expression_lambda_uses_outer: fn(tables: ASTTables, own: ASTTables, expr: E
             method_call_view: ast_over_expr_method_call(tables, own, expr)
             receiver: method_call_view.receiver
             args: method_call_view.args
-            if sema_expression_lambda_uses_outer(tables, own, receiver, frame, params, ^scopes) { return true }
+            if sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, receiver, frame, params, ^scopes) { return true }
             ^index: 0
             loop index < args.len() {
-                if sema_expression_lambda_uses_outer(tables, own, args[index].expr, frame, params, ^scopes) {
+                if sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, args[index].expr, frame, params, ^scopes) {
                     return true
                 }
                 index += 1
@@ -539,10 +555,10 @@ sema_expression_lambda_uses_outer: fn(tables: ASTTables, own: ASTTables, expr: E
             opt_method_call_view: ast_over_expr_opt_method_call(tables, own, expr)
             receiver: opt_method_call_view.receiver
             args: opt_method_call_view.args
-            if sema_expression_lambda_uses_outer(tables, own, receiver, frame, params, ^scopes) { return true }
+            if sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, receiver, frame, params, ^scopes) { return true }
             ^index: 0
             loop index < args.len() {
-                if sema_expression_lambda_uses_outer(tables, own, args[index].expr, frame, params, ^scopes) {
+                if sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, args[index].expr, frame, params, ^scopes) {
                     return true
                 }
                 index += 1
@@ -554,7 +570,7 @@ sema_expression_lambda_uses_outer: fn(tables: ASTTables, own: ASTTables, expr: E
             fields: struct_lit_view.fields
             ^index: 0
             loop index < fields.len() {
-                if sema_expression_lambda_uses_outer(tables, own, fields[index].value, frame, params, ^scopes) {
+                if sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, fields[index].value, frame, params, ^scopes) {
                     return true
                 }
                 index += 1
@@ -568,12 +584,12 @@ sema_expression_lambda_uses_outer: fn(tables: ASTTables, own: ASTTables, expr: E
             loop index < args.len() {
                 if args[index] == {
                     .Positional(value) -> {
-                        if sema_expression_lambda_uses_outer(tables, own, value, frame, params, ^scopes) {
+                        if sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, value, frame, params, ^scopes) {
                             return true
                         }
                     }
                     .Named(_, value) -> {
-                        if sema_expression_lambda_uses_outer(tables, own, value, frame, params, ^scopes) {
+                        if sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, value, frame, params, ^scopes) {
                             return true
                         }
                     }
@@ -589,43 +605,43 @@ sema_expression_lambda_uses_outer: fn(tables: ASTTables, own: ASTTables, expr: E
             then_value: if_view.then_value
             else_body: if_view.else_body
             else_value: if_view.else_value
-            if sema_expression_lambda_uses_outer(tables, own, condition, frame, params, ^scopes) || sema_expression_lambda_statements_use_outer(tables, own, then_body, frame, params, ^scopes) {
+            if sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, condition, frame, params, ^scopes) || sema_expression_lambda_statements_use_outer(type_table, ^type_delta, tables, own, then_body, frame, params, ^scopes) {
                 return true
             }
-            if sema_expression_lambda_uses_outer(tables, own, then_value, frame, params, ^scopes) { return true }
-            if sema_expression_lambda_statements_use_outer(tables, own, else_body, frame, params, ^scopes) {
+            if sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, then_value, frame, params, ^scopes) { return true }
+            if sema_expression_lambda_statements_use_outer(type_table, ^type_delta, tables, own, else_body, frame, params, ^scopes) {
                 return true
             }
-            sema_expression_lambda_uses_outer(tables, own, else_value, frame, params, ^scopes)
+            sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, else_value, frame, params, ^scopes)
         }
         .OrFallback -> {
             or_fallback_view: ast_over_expr_or_fallback(tables, own, expr)
             value: or_fallback_view.value
             fallback: or_fallback_view.fallback
-            if sema_expression_lambda_uses_outer(tables, own, value, frame, params, ^scopes) { return true }
+            if sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, value, frame, params, ^scopes) { return true }
             if fallback == {
                 .Value(other) -> {
-                    return sema_expression_lambda_uses_outer(tables, own, other, frame, params, ^scopes)
+                    return sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, other, frame, params, ^scopes)
                 }
                 .Block(body, tail, _) -> {
-                    if sema_expression_lambda_statements_use_outer(tables, own, body, frame, params, ^scopes) {
+                    if sema_expression_lambda_statements_use_outer(type_table, ^type_delta, tables, own, body, frame, params, ^scopes) {
                         return true
                     }
                     if tail != None {
-                        return sema_expression_lambda_uses_outer(tables, own, tail, frame, params, ^scopes)
+                        return sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, tail, frame, params, ^scopes)
                     }
                     return false
                 }
                 .Return(other, _) -> {
                     if other != None {
-                        return sema_expression_lambda_uses_outer(tables, own, other, frame, params, ^scopes)
+                        return sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, other, frame, params, ^scopes)
                     }
                     return false
                 }
                 .Panic(_, args) -> {
                     ^index: 0
                     loop index < args.len() {
-                        if sema_expression_lambda_uses_outer(tables, own, args[index].expr, frame, params, ^scopes) {
+                        if sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, args[index].expr, frame, params, ^scopes) {
                             return true
                         }
                         index += 1
@@ -639,28 +655,28 @@ sema_expression_lambda_uses_outer: fn(tables: ASTTables, own: ASTTables, expr: E
             lambda_view: ast_over_expr_lambda(tables, own, expr)
             nested: lambda_view.lambda
             return if nested.body == {
-                .Expr(value) -> sema_expression_lambda_uses_outer(tables, own, value, frame, params, ^scopes)
-                .Block(body) -> sema_expression_lambda_statements_use_outer(tables, own, body, frame, params, ^scopes)
+                .Expr(value) -> sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, value, frame, params, ^scopes)
+                .Block(body) -> sema_expression_lambda_statements_use_outer(type_table, ^type_delta, tables, own, body, frame, params, ^scopes)
             }
         }
         .PatternTest -> {
             pattern_test_view: ast_over_expr_pattern_test(tables, own, expr)
             subject: pattern_test_view.subject
             pattern: pattern_test_view.pattern
-            sema_expression_lambda_uses_outer(tables, own, subject, frame, params, ^scopes) || sema_expression_lambda_pattern_use_outer(tables, own, pattern, frame, params, ^scopes)
+            sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, subject, frame, params, ^scopes) || sema_expression_lambda_pattern_use_outer(type_table, ^type_delta, tables, own, pattern, frame, params, ^scopes)
         }
         .PtrFromAddr -> {
             ptr_from_addr_view: ast_over_expr_ptr_from_addr(tables, own, expr)
             addr: ptr_from_addr_view.addr
-            sema_expression_lambda_uses_outer(tables, own, addr, frame, params, ^scopes)
+            sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, addr, frame, params, ^scopes)
         }
         .Pipe -> {
             pipe_view: ast_over_expr_pipe(tables, own, expr)
             head: pipe_view.head
             steps: pipe_view.steps
-            if sema_expression_lambda_uses_outer(tables, own, head, frame, params, ^scopes) { return true }
+            if sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, head, frame, params, ^scopes) { return true }
             loop step in steps {
-                if sema_expression_lambda_uses_outer(tables, own, step.value, frame, params, ^scopes) {
+                if sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, step.value, frame, params, ^scopes) {
                     return true
                 }
             }
@@ -670,10 +686,10 @@ sema_expression_lambda_uses_outer: fn(tables: ASTTables, own: ASTTables, expr: E
     }
 }
 
-sema_expression_lambda_statements_use_outer: fn(tables: ASTTables, own: ASTTables, statements: [StmtNode], frame: Int, params: [String], scopes: ^SemaScopeTable) -> Bool {
+sema_expression_lambda_statements_use_outer: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, statements: [StmtNode], frame: Int, params: [String], scopes: ^SemaScopeTable) -> Bool {
     ^index: 0
     loop index < statements.len() {
-        if sema_expression_lambda_statement_use_outer(tables, own, statements[index], frame, params, ^scopes) {
+        if sema_expression_lambda_statement_use_outer(type_table, ^type_delta, tables, own, statements[index], frame, params, ^scopes) {
             return true
         }
         index += 1
@@ -681,44 +697,44 @@ sema_expression_lambda_statements_use_outer: fn(tables: ASTTables, own: ASTTable
     false
 }
 
-sema_expression_lambda_statement_use_outer: fn(tables: ASTTables, own: ASTTables, statement: StmtNode, frame: Int, params: [String], scopes: ^SemaScopeTable) -> Bool {
+sema_expression_lambda_statement_use_outer: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, statement: StmtNode, frame: Int, params: [String], scopes: ^SemaScopeTable) -> Bool {
     return if ast_over_stmt_kind(tables, own, statement) == {
         .Expr -> {
             expr_view: ast_over_stmt_expr(tables, own, statement)
             value: expr_view.expr
-            sema_expression_lambda_uses_outer(tables, own, value, frame, params, ^scopes)
+            sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, value, frame, params, ^scopes)
         }
         .Val -> {
             val_view: ast_over_stmt_val(tables, own, statement)
             binding: val_view.binding
-            sema_expression_lambda_uses_outer(tables, own, binding.init, frame, params, ^scopes)
+            sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, binding.init, frame, params, ^scopes)
         }
         .Assign -> {
             assign_view: ast_over_stmt_assign(tables, own, statement)
             target: ast_over_lvalue(tables, own, assign_view.place)
             value: assign_view.value
-            sema_expression_lambda_lvalue_use_outer(tables, own, target, frame, params, ^scopes) || sema_expression_lambda_uses_outer(tables, own, value, frame, params, ^scopes)
+            sema_expression_lambda_lvalue_use_outer(type_table, ^type_delta, tables, own, target, frame, params, ^scopes) || sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, value, frame, params, ^scopes)
         }
         .Return -> {
             return_view: ast_over_stmt_return(tables, own, statement)
             value: return_view.value
-            if value != None { sema_expression_lambda_uses_outer(tables, own, value, frame, params, ^scopes) } else { false }
+            if value != None { sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, value, frame, params, ^scopes) } else { false }
         }
         .BreakValue -> {
             break_value_view: ast_over_stmt_break_value(tables, own, statement)
             value: break_value_view.value
-            sema_expression_lambda_uses_outer(tables, own, value, frame, params, ^scopes)
+            sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, value, frame, params, ^scopes)
         }
         .BreakLabelValue -> {
             break_label_value_view: ast_over_stmt_break_label_value(tables, own, statement)
             value: break_label_value_view.value
-            sema_expression_lambda_uses_outer(tables, own, value, frame, params, ^scopes)
+            sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, value, frame, params, ^scopes)
         }
         .While -> {
             while_view: ast_over_stmt_while(tables, own, statement)
             condition: while_view.cond
             body: while_view.body
-            sema_expression_lambda_uses_outer(tables, own, condition, frame, params, ^scopes) || sema_expression_lambda_statements_use_outer(tables, own, body, frame, params, ^scopes)
+            sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, condition, frame, params, ^scopes) || sema_expression_lambda_statements_use_outer(type_table, ^type_delta, tables, own, body, frame, params, ^scopes)
         }
         .For -> {
             for_view: ast_over_stmt_for(tables, own, statement)
@@ -726,50 +742,50 @@ sema_expression_lambda_statement_use_outer: fn(tables: ASTTables, own: ASTTables
             body: for_view.body
             if kind == {
                 .Range(start, end, step, _) -> {
-                    if sema_expression_lambda_uses_outer(tables, own, start, frame, params, ^scopes) || sema_expression_lambda_uses_outer(tables, own, end, frame, params, ^scopes) {
+                    if sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, start, frame, params, ^scopes) || sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, end, frame, params, ^scopes) {
                         return true
                     }
                     if step != None {
-                        if sema_expression_lambda_uses_outer(tables, own, step, frame, params, ^scopes) {
+                        if sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, step, frame, params, ^scopes) {
                             return true
                         }
                     }
                 }
                 .In(collection, step, _) | .InMut(collection, step, _) -> {
-                    if sema_expression_lambda_uses_outer(tables, own, collection, frame, params, ^scopes) {
+                    if sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, collection, frame, params, ^scopes) {
                         return true
                     }
                     if step != None {
-                        if sema_expression_lambda_uses_outer(tables, own, step, frame, params, ^scopes) {
+                        if sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, step, frame, params, ^scopes) {
                             return true
                         }
                     }
                 }
             }
-            sema_expression_lambda_statements_use_outer(tables, own, body, frame, params, ^scopes)
+            sema_expression_lambda_statements_use_outer(type_table, ^type_delta, tables, own, body, frame, params, ^scopes)
         }
         .Switch -> {
             switch_view: ast_over_stmt_switch(tables, own, statement)
             subject: switch_view.subject
             arms: switch_view.arms
             else_body: switch_view.else_body
-            if sema_expression_lambda_uses_outer(tables, own, subject, frame, params, ^scopes) { return true }
+            if sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, subject, frame, params, ^scopes) { return true }
             ^index: 0
             loop index < arms.len() {
-                if sema_expression_lambda_uses_outer(tables, own, arms[index].cond, frame, params, ^scopes) || sema_expression_lambda_statements_use_outer(tables, own, arms[index].body, frame, params, ^scopes) {
+                if sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, arms[index].cond, frame, params, ^scopes) || sema_expression_lambda_statements_use_outer(type_table, ^type_delta, tables, own, arms[index].body, frame, params, ^scopes) {
                     return true
                 }
                 index += 1
             }
             if else_body != None {
-                return sema_expression_lambda_statements_use_outer(tables, own, else_body, frame, params, ^scopes)
+                return sema_expression_lambda_statements_use_outer(type_table, ^type_delta, tables, own, else_body, frame, params, ^scopes)
             }
             false
         }
         .Loop -> {
             loop_view: ast_over_stmt_loop(tables, own, statement)
             body: loop_view.body
-            sema_expression_lambda_statements_use_outer(tables, own, body, frame, params, ^scopes)
+            sema_expression_lambda_statements_use_outer(type_table, ^type_delta, tables, own, body, frame, params, ^scopes)
         }
         .CountedLoop -> {
             counted_loop_view: ast_over_stmt_counted_loop(tables, own, statement)
@@ -777,95 +793,95 @@ sema_expression_lambda_statement_use_outer: fn(tables: ASTTables, own: ASTTables
             condition: counted_loop_view.cond
             step: counted_loop_view.step
             body: counted_loop_view.body
-            if sema_expression_lambda_uses_outer(tables, own, init.init, frame, params, ^scopes) || sema_expression_lambda_uses_outer(tables, own, condition, frame, params, ^scopes) {
+            if sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, init.init, frame, params, ^scopes) || sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, condition, frame, params, ^scopes) {
                 return true
             }
-            if step != None && sema_expression_lambda_statement_use_outer(tables, own, step, frame, params, ^scopes) {
+            if step != None && sema_expression_lambda_statement_use_outer(type_table, ^type_delta, tables, own, step, frame, params, ^scopes) {
                 return true
             }
-            sema_expression_lambda_statements_use_outer(tables, own, body, frame, params, ^scopes)
+            sema_expression_lambda_statements_use_outer(type_table, ^type_delta, tables, own, body, frame, params, ^scopes)
         }
         .Unsafe -> {
             unsafe_view: ast_over_stmt_unsafe(tables, own, statement)
             audit_expr: unsafe_view.audit_expr
             body: unsafe_view.body
-            if audit_expr != None && sema_expression_lambda_uses_outer(tables, own, audit_expr, frame, params, ^scopes) {
+            if audit_expr != None && sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, audit_expr, frame, params, ^scopes) {
                 return true
             }
-            sema_expression_lambda_statements_use_outer(tables, own, body, frame, params, ^scopes)
+            sema_expression_lambda_statements_use_outer(type_table, ^type_delta, tables, own, body, frame, params, ^scopes)
         }
         .Impure -> {
             impure_view: ast_over_stmt_impure(tables, own, statement)
             reason_expr: impure_view.reason_expr
             body: impure_view.body
-            if reason_expr != None && sema_expression_lambda_uses_outer(tables, own, reason_expr, frame, params, ^scopes) {
+            if reason_expr != None && sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, reason_expr, frame, params, ^scopes) {
                 return true
             }
-            sema_expression_lambda_statements_use_outer(tables, own, body, frame, params, ^scopes)
+            sema_expression_lambda_statements_use_outer(type_table, ^type_delta, tables, own, body, frame, params, ^scopes)
         }
         .Reactive -> {
             reactive_view: ast_over_stmt_reactive(tables, own, statement)
             body: reactive_view.body
-            sema_expression_lambda_statements_use_outer(tables, own, body, frame, params, ^scopes)
+            sema_expression_lambda_statements_use_outer(type_table, ^type_delta, tables, own, body, frame, params, ^scopes)
         }
         .Shield -> {
             shield_view: ast_over_stmt_shield(tables, own, statement)
             body: shield_view.body
-            sema_expression_lambda_statements_use_outer(tables, own, body, frame, params, ^scopes)
+            sema_expression_lambda_statements_use_outer(type_table, ^type_delta, tables, own, body, frame, params, ^scopes)
         }
         .Defer -> {
             defer_view: ast_over_stmt_defer(tables, own, statement)
             body: defer_view.body
-            sema_expression_lambda_statements_use_outer(tables, own, body, frame, params, ^scopes)
+            sema_expression_lambda_statements_use_outer(type_table, ^type_delta, tables, own, body, frame, params, ^scopes)
         }
         .Switched -> {
             switched_view: ast_over_stmt_switched(tables, own, statement)
             body: switched_view.body
-            sema_expression_lambda_statements_use_outer(tables, own, body, frame, params, ^scopes)
+            sema_expression_lambda_statements_use_outer(type_table, ^type_delta, tables, own, body, frame, params, ^scopes)
         }
         .Region -> {
             region_view: ast_over_stmt_region(tables, own, statement)
             body: region_view.body
-            sema_expression_lambda_statements_use_outer(tables, own, body, frame, params, ^scopes)
+            sema_expression_lambda_statements_use_outer(type_table, ^type_delta, tables, own, body, frame, params, ^scopes)
         }
         .Policy -> {
             policy_view: ast_over_stmt_policy(tables, own, statement)
             body: policy_view.body
-            sema_expression_lambda_statements_use_outer(tables, own, body, frame, params, ^scopes)
+            sema_expression_lambda_statements_use_outer(type_table, ^type_delta, tables, own, body, frame, params, ^scopes)
         }
         .TaskGroup -> {
             task_group_view: ast_over_stmt_task_group(tables, own, statement)
             args: task_group_view.args
             body: task_group_view.body
             if args.limit == .Val(limit) {
-                if sema_expression_lambda_uses_outer(tables, own, limit, frame, params, ^scopes) { return true }
+                if sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, limit, frame, params, ^scopes) { return true }
             }
             if args.stack == .Val(stack) {
-                if sema_expression_lambda_uses_outer(tables, own, stack, frame, params, ^scopes) { return true }
+                if sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, stack, frame, params, ^scopes) { return true }
             }
-            sema_expression_lambda_statements_use_outer(tables, own, body, frame, params, ^scopes)
+            sema_expression_lambda_statements_use_outer(type_table, ^type_delta, tables, own, body, frame, params, ^scopes)
         }
         .Layout -> {
             layout_view: ast_over_stmt_layout(tables, own, statement)
             body: layout_view.body
-            sema_expression_lambda_statements_use_outer(tables, own, body, frame, params, ^scopes)
+            sema_expression_lambda_statements_use_outer(type_table, ^type_delta, tables, own, body, frame, params, ^scopes)
         }
         .AuthorityScope -> {
             authority_scope_view: ast_over_stmt_authority_scope(tables, own, statement)
             body: authority_scope_view.body
-            sema_expression_lambda_statements_use_outer(tables, own, body, frame, params, ^scopes)
+            sema_expression_lambda_statements_use_outer(type_table, ^type_delta, tables, own, body, frame, params, ^scopes)
         }
         .ComptimeIf -> {
             comptime_if_view: ast_over_stmt_comptime_if(tables, own, statement)
             condition: comptime_if_view.cond
             then_body: comptime_if_view.then_body
             else_body: comptime_if_view.else_body
-            if sema_expression_lambda_uses_outer(tables, own, condition, frame, params, ^scopes) { return true }
-            if sema_expression_lambda_statements_use_outer(tables, own, then_body, frame, params, ^scopes) {
+            if sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, condition, frame, params, ^scopes) { return true }
+            if sema_expression_lambda_statements_use_outer(type_table, ^type_delta, tables, own, then_body, frame, params, ^scopes) {
                 return true
             }
             if else_body != None {
-                return sema_expression_lambda_statements_use_outer(tables, own, else_body, frame, params, ^scopes)
+                return sema_expression_lambda_statements_use_outer(type_table, ^type_delta, tables, own, else_body, frame, params, ^scopes)
             }
             false
         }
@@ -874,23 +890,23 @@ sema_expression_lambda_statement_use_outer: fn(tables: ASTTables, own: ASTTables
             subject: comptime_switch_view.subject
             arms: comptime_switch_view.arms
             else_body: comptime_switch_view.else_body
-            if sema_expression_lambda_uses_outer(tables, own, subject, frame, params, ^scopes) { return true }
+            if sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, subject, frame, params, ^scopes) { return true }
             ^index: 0
             loop index < arms.len() {
-                if sema_expression_lambda_uses_outer(tables, own, arms[index].cond, frame, params, ^scopes) || sema_expression_lambda_statements_use_outer(tables, own, arms[index].body, frame, params, ^scopes) {
+                if sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, arms[index].cond, frame, params, ^scopes) || sema_expression_lambda_statements_use_outer(type_table, ^type_delta, tables, own, arms[index].body, frame, params, ^scopes) {
                     return true
                 }
                 index += 1
             }
             if else_body != None {
-                return sema_expression_lambda_statements_use_outer(tables, own, else_body, frame, params, ^scopes)
+                return sema_expression_lambda_statements_use_outer(type_table, ^type_delta, tables, own, else_body, frame, params, ^scopes)
             }
             false
         }
         .ComptimeBlock -> {
             comptime_block_view: ast_over_stmt_comptime_block(tables, own, statement)
             body: comptime_block_view.body
-            sema_expression_lambda_statements_use_outer(tables, own, body, frame, params, ^scopes)
+            sema_expression_lambda_statements_use_outer(type_table, ^type_delta, tables, own, body, frame, params, ^scopes)
         }
         .ContextBlock -> {
             context_block_view: ast_over_stmt_context_block(tables, own, statement)
@@ -898,33 +914,33 @@ sema_expression_lambda_statement_use_outer: fn(tables: ASTTables, own: ASTTables
             body: context_block_view.body
             ^index: 0
             loop index < fields.len() {
-                if sema_expression_lambda_uses_outer(tables, own, fields[index].value, frame, params, ^scopes) {
+                if sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, fields[index].value, frame, params, ^scopes) {
                     return true
                 }
                 index += 1
             }
-            sema_expression_lambda_statements_use_outer(tables, own, body, frame, params, ^scopes)
+            sema_expression_lambda_statements_use_outer(type_table, ^type_delta, tables, own, body, frame, params, ^scopes)
         }
         .Live -> {
             live_view: ast_over_stmt_live(tables, own, statement)
             body: live_view.body
-            sema_expression_lambda_statements_use_outer(tables, own, body, frame, params, ^scopes)
+            sema_expression_lambda_statements_use_outer(type_table, ^type_delta, tables, own, body, frame, params, ^scopes)
         }
         .AssumeDet -> {
             assume_det_view: ast_over_stmt_assume_det(tables, own, statement)
             reason_expr: assume_det_view.reason_expr
             body: assume_det_view.body
-            sema_expression_lambda_uses_outer(tables, own, reason_expr, frame, params, ^scopes) || sema_expression_lambda_statements_use_outer(tables, own, body, frame, params, ^scopes)
+            sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, reason_expr, frame, params, ^scopes) || sema_expression_lambda_statements_use_outer(type_table, ^type_delta, tables, own, body, frame, params, ^scopes)
         }
         .Transact -> {
             transact_view: ast_over_stmt_transact(tables, own, statement)
             body: transact_view.body
-            sema_expression_lambda_statements_use_outer(tables, own, body, frame, params, ^scopes)
+            sema_expression_lambda_statements_use_outer(type_table, ^type_delta, tables, own, body, frame, params, ^scopes)
         }
         .Yield -> {
             yield_view: ast_over_stmt_yield(tables, own, statement)
             value: yield_view.value
-            sema_expression_lambda_uses_outer(tables, own, value, frame, params, ^scopes)
+            sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, value, frame, params, ^scopes)
         }
         .ScopeMember -> {
             scope_member_view: ast_over_stmt_scope_member(tables, own, statement)
@@ -932,17 +948,17 @@ sema_expression_lambda_statement_use_outer: fn(tables: ASTTables, own: ASTTables
             body: scope_member_view.body
             ^index: 0
             loop index < args.len() {
-                if sema_expression_lambda_uses_outer(tables, own, args[index], frame, params, ^scopes) {
+                if sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, args[index], frame, params, ^scopes) {
                     return true
                 }
                 index += 1
             }
-            sema_expression_lambda_statements_use_outer(tables, own, body, frame, params, ^scopes)
+            sema_expression_lambda_statements_use_outer(type_table, ^type_delta, tables, own, body, frame, params, ^scopes)
         }
         .DeferClose -> {
             defer_close_view: ast_over_stmt_defer_close(tables, own, statement)
             close: defer_close_view.close
-            sema_expression_lambda_uses_outer(tables, own, close, frame, params, ^scopes)
+            sema_expression_lambda_uses_outer(type_table, ^type_delta, tables, own, close, frame, params, ^scopes)
         }
         .Break | .Continue | .BreakLabel | .ContinueLabel -> false
     }
@@ -2144,7 +2160,7 @@ sema_expression_lambda_bound_statements_mut_use: fn(tables: ASTTables, own: ASTT
 // every write lands on the owner. Without a written local, copyable captures
 // are copied at closure creation (the escaping route). `written` names the
 // locals the checked body is known to write beyond its visible assignments.
-sema_expression_lambda_bound_capture_escapes: fn(tables: ASTTables, lambda: Lambda, written: [String], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool? {
+sema_expression_lambda_bound_capture_escapes: fn(type_delta: ^[InternerDelta], tables: ASTTables, lambda: Lambda, written: [String], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool? {
     parameter_names: [loop parameter in lambda.params { parameter.name }]
     ^used_indexes: [Int]{}
     ^mutated_flags: [Bool]{}
@@ -2177,25 +2193,26 @@ sema_expression_lambda_bound_capture_escapes: fn(tables: ASTTables, lambda: Lamb
         if mutated && candidate.mutable && !candidate.string_view && candidate.symbol.ty != None {
             capture_ty: candidate.symbol.ty ?? return None
             shared: capture_ty == .Shared(_)
-            if !shared && !sema_expression_lambda_is_view_type(capture_ty, candidate.string_view) {
+            if !shared && !sema_expression_lambda_is_view_type(program.registration_graph.interner, type_delta, types_intern_syntax(program.registration_graph.interner, ^type_delta, capture_ty), candidate.string_view) {
                 writes_local = true
             }
         }
     }
     ^position: 0
     loop position < used_indexes.len() {
-        candidate: sema_scope_binding_row(environment, check.scopes, used_indexes[position])
+        candidate: sema_scope_binding_row(program.registration_graph.interner, ^type_delta, environment, check.scopes, used_indexes[position])
         mutated: mutated_flags[position]
         position += 1
         if candidate.string_view { return Val(false) }
         if candidate.symbol.ty == None { return None }
         capture_ty: candidate.symbol.ty ?? return None
-        if sema_expression_lambda_is_view_type(capture_ty, candidate.string_view) {
+        if sema_expression_lambda_is_view_type(program.registration_graph.interner, type_delta, types_intern_syntax(program.registration_graph.interner, ^type_delta, capture_ty), candidate.string_view) {
             return Val(false)
         }
         shared_capture: if capture_ty == .Shared(_) { true } else { false }
         if mutated && candidate.mutable && !shared_capture { skip }
-        facts: sema_copy_classify(capture_ty, SemaCopyIntent.Clone, environment, program, check.context.generic_params, candidate.string_view)
+        capture_ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, capture_ty)
+        facts: sema_copy_classify(^type_delta, capture_ty_id, SemaCopyIntent.Clone, environment, program, check.context.generic_params, candidate.string_view)
         if !facts.complete { return None }
         if facts.cloneable && !writes_local { return Val(true) }
         if facts.resource && !mutated { return Val(true) }
@@ -2206,7 +2223,7 @@ sema_expression_lambda_bound_capture_escapes: fn(tables: ASTTables, lambda: Lamb
 // Borrowed-tail liveness is decided before the binding enters the scope.
 // Non-call uses escape immediately; direct-call-only uses use the native
 // capture classification rather than assuming capture-free identity.
-sema_expression_lambda_bound_escapes: fn(tables: ASTTables, binding: Binding, statements: [StmtNode], start_index: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool? {
+sema_expression_lambda_bound_escapes: fn(type_delta: ^[InternerDelta], tables: ASTTables, binding: Binding, statements: [StmtNode], start_index: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool? {
     is_lambda: if ast_over_expr_kind(tables, check.tables_own, binding.init) == .Lambda { true } else { false }
     if !is_lambda { return None }
     ^saw_use: false
@@ -2240,7 +2257,7 @@ sema_expression_lambda_bound_escapes: fn(tables: ASTTables, binding: Binding, st
         lambda_view: ast_over_expr_lambda(tables, check.tables_own, binding.init)
         lambda: lambda_view.lambda
         sema_ownership_note_direct_call_lambda(^check.state, lambda.span)
-        return sema_expression_lambda_bound_capture_escapes(tables, lambda, [String]{}, program, environment, ^check)
+        return sema_expression_lambda_bound_capture_escapes(^type_delta, tables, lambda, [String]{}, program, environment, ^check)
     }
     None
 }
@@ -2693,23 +2710,23 @@ sema_expression_lambda_append_name: fn(names: ^[String], name: String) {
 
 // Whether a task capture of `ty` is one the crossing prover refuses outright:
 // a view (a borrow) or a `#Local` value (the thread that made it keeps it).
-sema_expression_lambda_refused_crossing: fn(ty: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
-    problem: sema_ownership_crossing_problem(ty, SemaSendCrossing.TaskCapture, true, environment, program, check.scopes, check.context) ?? return false
+sema_expression_lambda_refused_crossing: fn(type_delta: [InternerDelta], ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+    problem: sema_ownership_crossing_problem(type_delta, ty, SemaSendCrossing.TaskCapture, true, environment, program, check.scopes, check.context) ?? return false
     if problem.kind == {
         .ViewBorrow | .DeclaredLocal(_) -> true
         .ClosureNeedsTake | .ClosureCaptures | .CallableValue | .TraitValue(_) | .ThreadConfined(_) | .LocalReactive(_) | .SharedMutation | .UnknownType(_) -> false
     }
 }
 
-sema_expression_lambda_is_view_type: fn(ty: Type, string_view: Bool) -> Bool {
+sema_expression_lambda_is_view_type: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, string_view: Bool) -> Bool {
     if string_view { return true }
-    if ty == {
+    if types_view(type_table, type_delta, ty) == {
         .Apply(name, _) -> return name == "View" || name == "ViewMut" || name == "ViewIter"
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
 }
 
-sema_expression_lambda_block_value_type: fn(statements: [TStmt], fallback: ^^Type) -> Type {
+sema_expression_lambda_block_value_type: fn(statements: [TStmt], fallback: ^^TypeID) -> TypeID {
     if statements.len() == 0 { return fallback }
     ^index: statements.len() - 1
     loop index >= 0 {
@@ -2731,31 +2748,31 @@ sema_expression_lambda_block_value_type: fn(statements: [TStmt], fallback: ^^Typ
 // Whether a closure's last line, checked with no expected type, is Unit. The
 // line is checked as a probe: scopes, context and ownership state roll back
 // and its diagnostics are dropped (sema_expr_shared_place_call_writes).
-sema_expression_lambda_tail_is_unit: fn(tables: ASTTables, value: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+sema_expression_lambda_tail_is_unit: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     scope_mark: sema_scope_mark(^check.scopes)
     context_mark: sema_check_context_mark(^check.context)
     fork: sema_ownership_fork(^check.state)
     ^probe_diagnostics: [Diagnostic]{}
     sema_body_check_swap_diagnostics(^check, ^probe_diagnostics)
-    checked: sema_check_expression(tables, value, None, program, environment, ^check)
+    checked: sema_check_expression(^type_delta, tables, value, type_none(), program, environment, ^check)
     sema_body_check_swap_diagnostics(^check, ^probe_diagnostics)
     sema_ownership_fork_rollback(^check.state, fork)
     sema_ownership_fork_close(^check.state, fork)
     sema_check_context_rollback(^check.context, context_mark.move())
     sema_scope_rollback(^check.scopes, scope_mark)
-    if checked == .Val(typed) { return typed.ty == (Type.Named{name: "Unit"}) }
+    if checked == .Val(typed) { return types_view(program.registration_graph.interner, type_delta, typed.ty) == TypeView.Named{name: "Unit"} }
     false
 }
 
 // A borrowed non-cloneable parameter captured by a lambda that outlives the
 // access, reported at the lambda.
-sema_expression_lambda_capture_diagnostic: fn(name: String, ty: Type, task_body: Bool, span: Span) -> Diagnostic {
+sema_expression_lambda_capture_diagnostic: fn(type_table: Interner, type_delta: [InternerDelta], name: String, ty: TypeID, task_body: Bool, span: Span) -> Diagnostic {
     destination: if task_body { "a spawned task" } else { "a stored lambda" }
-    sema_error("E0120", span, "`{name}` was not moved here, so it cannot be captured by {destination}", "this function can access the parameter, but it does not own the value; a capture here takes ownership", "make the parameter owned: `{name}: ^^{type_name(ty)}`")
+    sema_error("E0120", span, "`{name}` was not moved here, so it cannot be captured by {destination}", "this function can access the parameter, but it does not own the value; a capture here takes ownership", "make the parameter owned: `{name}: ^^{type_name(types_syntax(type_table, type_delta, ty))}`")
 }
 
-sema_expression_lambda_write_capture_diagnostic: fn(name: String, ty: Type, span: Span) -> Diagnostic {
-    sema_error("E0120", span, "`{name}` was not moved here, so a returned lambda cannot write it", "`{name}` is lent for writing only until this call returns, and the lambda it returns runs after that", "make the parameter owned (`{name}: ^^{type_name(ty)}`) and return the result, or write `{name}` inside this call")
+sema_expression_lambda_write_capture_diagnostic: fn(type_table: Interner, type_delta: [InternerDelta], name: String, ty: TypeID, span: Span) -> Diagnostic {
+    sema_error("E0120", span, "`{name}` was not moved here, so a returned lambda cannot write it", "`{name}` is lent for writing only until this call returns, and the lambda it returns runs after that", "make the parameter owned (`{name}: ^^{type_name(types_syntax(type_table, type_delta, ty))}`) and return the result, or write `{name}` inside this call")
 }
 
 // A lambda that may run more than once moves its capture: its second run
@@ -2770,7 +2787,8 @@ sema_expression_lambda_repeated_capture_move: fn(check: ^SemaBodyCheck, moved: S
             return
         }
     }
-    if moved.origin.share_ty == .Val(ty) {
+    if !type_is_none(moved.origin.share_ty) {
+        ty: moved.origin.share_ty
         sema_ownership_note_share_found_span(^check.state, span, ty)
     }
     name: sema_ownership_place_name(moved.place)
@@ -2849,48 +2867,51 @@ sema_expression_lambda_merge_context_facts: fn(source: ^SemaCheckContext, target
     sema_check_context_merge_expr_ids(source, ^target)
 }
 
-sema_expression_lambda_type_is_result: fn(ty: Type) -> Bool {
-    if ty == .Result(_, _) { return true }
+sema_expression_lambda_type_is_result: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    if types_view(type_table, type_delta, ty) == .Result(_, _) { return true }
     false
 }
 
 // A body whose last line never produces a value (an `if` whose every arm
 // returns) hands back what its `return`s gave: that row is the callback's
 // type, not `Never`, so a task joins to the value it returned.
-sema_expression_lambda_diverging_tail: fn(tail: Type, returned: Type?) -> Type {
-    if tail == .Never && returned == .Val(row) && !(row == .Result(_, _)) { return row.copy() }
+sema_expression_lambda_diverging_tail: fn(type_table: Interner, type_delta: [InternerDelta], tail: TypeID, returned: TypeID) -> TypeID {
+    if types_view(type_table, type_delta, tail) == .Never && !type_is_none(returned) && !(types_view(type_table, type_delta, returned) == .Result(_, _)) { return returned.copy() }
     tail.copy()
 }
 
-sema_expression_lambda: fn(tables: ASTTables, lambda: Lambda, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    if sema_expression_lambda_expects_http_handler(expected, program, environment, check) {
-        return sema_expression_lambda_http_handler(tables, lambda, expected, program, environment, ^check)
+sema_expression_lambda: fn(type_delta: ^[InternerDelta], tables: ASTTables, lambda: Lambda, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    if sema_expression_lambda_expects_http_handler(^type_delta, expected, program, environment, check) {
+        return sema_expression_lambda_http_handler(^type_delta, tables, lambda, expected, program, environment, ^check)
     }
     // Where an optional function type is expected (`(fn(Int) -> String)?`),
     // the lambda is checked against that function type and fills the slot.
-    if sema_expression_optional_fn_slot(expected, program, environment, check) == .Val(slot) {
-        value: sema_expression_lambda_with_host(tables, lambda, Val(slot), program, environment, ^check, false, false, false, false) ?? return None
-        return sema_expr_expected(value, expected, environment, program, ^check.diagnostics)
+    slot: sema_expression_optional_fn_slot(^type_delta, expected, program, environment, check)
+    if !type_is_none(slot) {
+        value: sema_expression_lambda_with_host(^type_delta, tables, lambda, slot, program, environment, ^check, false, false, false, false) ?? return None
+        return sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)
     }
-    sema_expression_lambda_with_host(tables, lambda, expected, program, environment, ^check, false, false, false, false)
+    sema_expression_lambda_with_host(^type_delta, tables, lambda, expected, program, environment, ^check, false, false, false, false)
 }
 
 // The function type an optional function slot `(F)?` holds, read through
 // aliases; None for any other expectation.
-sema_expression_optional_fn_slot: fn(expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Type? {
-    wanted: expected ?? return None
-    if sema_expr_unwrap_tag(sema_call_resolved_type(wanted, environment, program)) == .Option(inner) {
-        slot: sema_call_resolved_type(inner, environment, program)
-        if slot == .Fn(_, _, _, _, _, _) { return Val(slot) }
+sema_expression_optional_fn_slot: fn(type_delta: ^[InternerDelta], expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TypeID {
+    wanted: TypeID{id: expected.id}
+    if type_is_none(wanted) { return type_none() }
+    if types_view(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, sema_call_resolved_type(^type_delta, wanted, environment, program))) == .Option(inner) {
+        slot: sema_call_resolved_type(^type_delta, inner, environment, program)
+        if types_view(program.registration_graph.interner, type_delta, slot) == .Fn(_, _, _, _, _, _) { return slot }
     }
-    None
+    type_none()
 }
 
 // The canonical `core.http.server` request handler, never a same-named user
 // type.
-sema_expression_lambda_expects_http_handler: fn(expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
-    wanted: expected ?? return false
-    if sema_call_resolved_type(wanted, environment, program) == {
+sema_expression_lambda_expects_http_handler: fn(type_delta: ^[InternerDelta], expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+    wanted: TypeID{id: expected.id}
+    if type_is_none(wanted) { return false }
+    if types_view(program.registration_graph.interner, type_delta, sema_call_resolved_type(^type_delta, wanted, environment, program)) == {
         .Never -> core_identity_is("Never", "core.http.server", "HTTPHandler")
         .Named(name) -> core_identity_is(name, "core.http.server", "HTTPHandler")
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
@@ -2901,13 +2922,13 @@ sema_expression_lambda_expects_http_handler: fn(expected: Type?, program: SemaPr
 // handler that wraps `next`) is that handler: it checks and runs as the call
 // of the core.http.server function that fills the HTTPHandlerNew role, the
 // constructor every route uses.
-sema_expression_lambda_http_handler: fn(tables: ASTTables, lambda: Lambda, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_expression_lambda_http_handler: fn(type_delta: ^[InternerDelta], tables: ASTTables, lambda: Lambda, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     span: lambda.span
     if sema_call_core_module_identity(environment, program, "core.http.server") == None {
         check.diagnostics.push(sema_error("E0003", span, "the HTTP server source module is not loaded", "a lambda used as an `HTTPHandler` runs as `core.http.server` builds every handler", "load the registered Core HTTP server source module"))
         return None
     }
-    target: sema_call_core_role_target("HTTPHandlerNew", [Type]{}, span, environment, program, ^check.diagnostics) ?? {
+    target: sema_call_core_role_target(^type_delta, "HTTPHandlerNew", [TypeID]{}, span, environment, program, ^check.diagnostics) ?? {
         check.diagnostics.push(sema_error("E0003", span, "the HTTP handler constructor is not available", "a lambda used as an `HTTPHandler` runs as `core.http.server` builds every handler", "load the registered Core HTTP server source function"))
         return None
     }
@@ -2916,17 +2937,17 @@ sema_expression_lambda_http_handler: fn(tables: ASTTables, lambda: Lambda, expec
     source_args: [CallArg]{CallArg{convention: AccessConvention.Move, expr: handler, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}}
     // The constructor is `HTTPHandler Never!`: its proven `Never` rail unwraps
     // to the handler the slot expects.
-    built: sema_call_core_check_source_owned(tables, target, "HTTPHandler", [Type]{}, source_args, span, None, program, environment, ^check) ?? return None
-    if !sema_expression_lambda_never_rail(built.ty) {
-        return sema_expr_expected(built, expected, environment, program, ^check.diagnostics)
+    built: sema_call_core_check_source_owned(^type_delta, tables, target, "HTTPHandler", [TypeID]{}, source_args, span, type_none(), program, environment, ^check) ?? return None
+    if !sema_expression_lambda_never_rail(program.registration_graph.interner, type_delta, built.ty) {
+        return sema_expr_expected(^type_delta, built, expected, environment, program, ^check.diagnostics)
     }
-    handler_value: sema_expression_propagated(built, TTryConvert.NoConversion, span) ?? return None
-    sema_expr_expected(handler_value, expected, environment, program, ^check.diagnostics)
+    handler_value: sema_expression_propagated(program.registration_graph.interner, type_delta, built, TTryConvert.NoConversion, span) ?? return None
+    sema_expr_expected(^type_delta, handler_value, expected, environment, program, ^check.diagnostics)
 }
 
-sema_expression_lambda_never_rail: fn(ty: Type) -> Bool {
-    if sema_expr_unwrap_tag(ty) == .Result(_, error) {
-        return sema_expr_unwrap_tag(error) == (Type.Never)
+sema_expression_lambda_never_rail: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    if types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, ty)) == .Result(_, error) {
+        return sema_expr_unwrap_tag(type_table, type_delta, error) == (TYPE_ID_NEVER)
     }
     false
 }
@@ -2935,13 +2956,13 @@ sema_expression_lambda_never_rail: fn(ty: Type) -> Bool {
 // adopts the callback's own result, whether a lambda or a named function value;
 // the collection method then checks that result against its own callback
 // contract (`open_ret` skips E0108).
-sema_expression_lambda_collection_callback: fn(tables: ASTTables, expr: ExprNode, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_expression_lambda_collection_callback: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr: ExprNode, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     previous_lambda_escapes: check.context.lambda_escapes
     check.context.lambda_escapes = Val(false)
     ^open_result: false
-    if expected == .Val(.Fn(_, ret, _, _, _, _)) && ret == None { open_result = true }
+    if (!type_is_none(expected) && types_view(program.registration_graph.interner, type_delta, expected) == .Fn(_, ret, _, _, _, _)) && type_is_none(ret) { open_result = true }
     // `.member` shorthand is the ordinary unary lambda.
-    shorthand: sema_expr_subject_shorthand(tables, expr, expected, ^check)
+    shorthand: sema_expr_subject_shorthand(program.registration_graph.interner, ^type_delta, tables, expr, expected, ^check)
     shorthanded: shorthand != None
     if shorthanded { check.context.subject_shorthand_depth += 1 }
     source: if shorthand == .Val(shorthand_lambda) { ast_add_expr_lambda(^check.tables_own, shorthand_lambda, AST_NODE_GENERATED) } else { expr }
@@ -2953,34 +2974,34 @@ sema_expression_lambda_collection_callback: fn(tables: ASTTables, expr: ExprNode
         .Lambda -> {
             lambda_view: ast_over_expr_lambda(tables, check.tables_own, source)
             lambda: lambda_view.lambda.move()
-            sema_expression_lambda_with_host(tables, lambda, expected, program, environment, ^check, false, false, false, true)
+            sema_expression_lambda_with_host(^type_delta, tables, lambda, expected, program, environment, ^check, false, false, false, true)
         }
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> sema_check_expression(tables, source, if open_result && !keeps_slot { None } else { expected }, program, environment, ^check)
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> sema_check_expression(^type_delta, tables, source, if open_result && !keeps_slot { type_none() } else { expected }, program, environment, ^check)
     }
     if shorthanded { check.context.subject_shorthand_depth -= 1 }
     check.context.lambda_escapes = previous_lambda_escapes
     checked
 }
 
-sema_expression_lambda_host_callback: fn(tables: ASTTables, expr: ExprNode, expected: Type?, write: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_expression_lambda_host_callback: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr: ExprNode, expected: TypeID, write: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     if ast_over_expr_kind(tables, check.tables_own, expr) == {
         .Lambda -> {
             lambda_view: ast_over_expr_lambda(tables, check.tables_own, expr)
             lambda: lambda_view.lambda
-            sema_expression_lambda_with_host(tables, lambda, expected, program, environment, ^check, true, write, false, false)
+            sema_expression_lambda_with_host(^type_delta, tables, lambda, expected, program, environment, ^check, true, write, false, false)
         }
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> sema_check_expression(tables, expr, expected, program, environment, ^check)
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> sema_check_expression(^type_delta, tables, expr, expected, program, environment, ^check)
     }
 }
 
-sema_expression_lambda_host_callback_stored: fn(tables: ASTTables, expr: ExprNode, expected: Type?, write: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_expression_lambda_host_callback_stored: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr: ExprNode, expected: TypeID, write: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     if ast_over_expr_kind(tables, check.tables_own, expr) == {
         .Lambda -> {
             lambda_view: ast_over_expr_lambda(tables, check.tables_own, expr)
             lambda: lambda_view.lambda
-            sema_expression_lambda_with_host(tables, lambda, expected, program, environment, ^check, true, write, true, false)
+            sema_expression_lambda_with_host(^type_delta, tables, lambda, expected, program, environment, ^check, true, write, true, false)
         }
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> sema_check_expression(tables, expr, expected, program, environment, ^check)
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> sema_check_expression(^type_delta, tables, expr, expected, program, environment, ^check)
     }
 }
 
@@ -3122,11 +3143,11 @@ sema_expression_lambda_install_loop_label: fn(tables: ASTTables, lambda: ^Lambda
 // The lambda is checked in its own frame on the live scope table and rolled
 // back, instead of on a copy of the whole table (every module binding) per
 // lambda; no scope state of the lambda flows back to the enclosing table.
-sema_expression_lambda_with_host: fn(tables: ASTTables, lambda: Lambda, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, host_callback: Bool, host_write: Bool, host_stored: Bool, open_result: Bool) -> TExpr? {
+sema_expression_lambda_with_host: fn(type_delta: ^[InternerDelta], tables: ASTTables, lambda: Lambda, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, host_callback: Bool, host_write: Bool, host_stored: Bool, open_result: Bool) -> TExpr? {
     outer_return_type: check.scopes.return_type
     outer_failure_carrier: check.scopes.failure_carrier
     lambda_mark: sema_scope_mark(^check.scopes)
-    checked: sema_expression_lambda_with_host_in_frame(tables, lambda, expected, outer_return_type, outer_failure_carrier, program, environment, ^check, host_callback, host_write, host_stored, open_result)
+    checked: sema_expression_lambda_with_host_in_frame(^type_delta, tables, lambda, expected, outer_return_type, outer_failure_carrier, program, environment, ^check, host_callback, host_write, host_stored, open_result)
     sema_scope_rollback(^check.scopes, lambda_mark)
     checked
 }
@@ -3134,9 +3155,9 @@ sema_expression_lambda_with_host: fn(tables: ASTTables, lambda: Lambda, expected
 // A lambda's written, expected and inferred returns are one type when they
 // agree in resolved form: an expected `[module.Name]` (resolved by the slot
 // that supplied it) and a body's bare `[Name]` name the same declaration.
-sema_expression_lambda_return_fits: fn(required: Type, offered: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
-    if sema_type_assignable(required, offered) { return true }
-    sema_type_assignable(sema_expr_expected_type(required, environment, program), sema_expr_expected_type(offered, environment, program))
+sema_expression_lambda_return_fits: fn(type_delta: ^[InternerDelta], required: TypeID, offered: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+    if sema_type_assignable(program.registration_graph.interner, type_delta, required, offered) { return true }
+    sema_type_assignable(program.registration_graph.interner, type_delta, sema_expr_expected_type(^type_delta, required, environment, program), sema_expr_expected_type(^type_delta, offered, environment, program))
 }
 
 // A lambda body is checked against the whole expected return: an
@@ -3144,8 +3165,8 @@ sema_expression_lambda_return_fits: fn(required: Type, offered: Type, program: S
 // itself, as a function's `return Ok(…)` does, and so does a value `if` or
 // match whose arms build it (`if f() == { .Ok(b) -> Ok(b) … }`); any other
 // value is the success row it is lifted into.
-sema_expression_lambda_uses_expected_ret: fn(tables: ASTTables, value: ExprNode, expected_ret: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
-    expected_ret == .Val(.Result(_, _)) && (sema_stmt_is_written_carrier(tables, check.tables_own, value, expected_ret, check.scopes) || sema_stmt_return_expr_is_carrier(tables, value, expected_ret, program, environment, check))
+sema_expression_lambda_uses_expected_ret: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, expected_ret: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+    (!type_is_none(expected_ret) && types_view(program.registration_graph.interner, type_delta, expected_ret) == .Result(_, _)) && (sema_stmt_is_written_carrier(program.registration_graph.interner, type_delta, tables, check.tables_own, value, expected_ret, check.scopes) || sema_stmt_return_expr_is_carrier(^type_delta, tables, value, expected_ret, program, environment, check))
 }
 
 // The record a lambda with no written result ends its body in, such as
@@ -3178,14 +3199,14 @@ sema_expression_lambda_drop_record_tail: fn(tables: ASTTables, lambda: ^Lambda, 
 // (E0113): an expression body whose own check rejected it against the expected
 // return with the generic E0108 is the lambda's return mismatch, reported on
 // the lambda with the body's own type.
-sema_expression_lambda_return_replace_mismatch: fn(tables: ASTTables, required: Type, value: ExprNode, lambda_span: Span, diagnostic_start: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+sema_expression_lambda_return_replace_mismatch: fn(type_delta: ^[InternerDelta], tables: ASTTables, required: TypeID, value: ExprNode, lambda_span: Span, diagnostic_start: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
     mismatch_index: sema_value_mismatch_index(check.diagnostics, diagnostic_start, ast_over_expr_span(tables, check.tables_own, value)) ?? return
     ^probe_diagnostics: [Diagnostic]{}
-    offered: sema_probe_expression(tables, value, None, program, environment, ^check, ^probe_diagnostics) ?? return
-    check.diagnostics[mismatch_index] = sema_error("E0113", lambda_span, "this lambda should return {sema_type_show(required)}, not {sema_type_show(offered.ty)}", "the lambda's return type must match what's expected here", sema_type_fix_hint(required, offered.ty))
+    offered: sema_probe_expression(^type_delta, tables, value, type_none(), program, environment, ^check, ^probe_diagnostics) ?? return
+    check.diagnostics[mismatch_index] = sema_error("E0113", lambda_span, "this lambda should return {sema_type_show(program.registration_graph.interner, type_delta, required)}, not {sema_type_show(program.registration_graph.interner, type_delta, offered.ty)}", "the lambda's return type must match what's expected here", sema_type_fix_hint(program.registration_graph.interner, type_delta, required, offered.ty))
 }
 
-sema_expression_lambda_with_host_in_frame: fn(tables: ASTTables, lambda: Lambda, expected: Type?, outer_return_type: Type?, outer_failure_carrier: TFailureCarrier?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, host_callback: Bool, host_write: Bool, host_stored: Bool, open_result: Bool) -> TExpr? {
+sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tables: ASTTables, lambda: Lambda, expected: TypeID, outer_return_type: TypeID, outer_failure_carrier: TFailureCarrier?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, host_callback: Bool, host_write: Bool, host_stored: Bool, open_result: Bool) -> TExpr? {
     ^lambda_work: lambda
     // Read once: a lambda nested in this body has its own slot.
     failure_open: open_result && check.context.callback_failure_open
@@ -3202,19 +3223,20 @@ sema_expression_lambda_with_host_in_frame: fn(tables: ASTTables, lambda: Lambda,
     ^expected_contract: [CallContractRow]?{None}
     ^expected_metadata: FunctionCallMetadata?{None}
     ^expected_provenance: ViewProvenanceMap?{None}
-    if expected != None {
-        normalized: sema_expr_unwrap_tag(expected)
-        if normalized == {
+    if !type_is_none(expected) {
+        normalized: sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, expected)
+        if types_view(program.registration_graph.interner, type_delta, normalized) == {
             .Fn(params, ret, effects, contract, metadata, provenance) -> {
-                expected_params = Val(params)
-                expected_ret = ret
+                expected_params = Val([loop each_type in params { types_syntax(program.registration_graph.interner, type_delta, each_type) }])
+                expected_ret = if type_is_none(ret) { Type?{None} } else { Val(types_syntax(program.registration_graph.interner, type_delta, ret)) }
                 expected_effects = effects
                 expected_contract = contract
                 expected_metadata = metadata
                 expected_provenance = provenance
             }
             .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
-                check.diagnostics.push(sema_type_mismatch(normalized, Type.Fn{params: [Type]{}, ret: None, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}, lambda.span, program))
+                fn_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Fn{params: [TypeID]{}, ret: type_none(), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
+                check.diagnostics.push(sema_type_mismatch(^type_delta, normalized, fn_id, lambda.span, program))
                 return None
             }
         }
@@ -3250,11 +3272,12 @@ sema_expression_lambda_with_host_in_frame: fn(tables: ASTTables, lambda: Lambda,
     // A written result (`fn(n: Int) -> Int {…}`) is the body's, as a named
     // function's is; the expected callable type is checked against it below.
     if lambda.result == .Val(written) {
-        expected_ret = Val(sema_expr_expected_type(written, environment, program))
+        written_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, written)
+        expected_ret = Val(types_syntax(program.registration_graph.interner, type_delta, sema_expr_expected_type(^type_delta, written_id, environment, program)))
     }
     // A slot whose callable type gives back nothing (`fn(Int)`) takes no
     // record from a body that ends in one.
-    if !inline_loop && !open_result && !host_callback && expected != None && (expected_ret == None || expected_ret == .Val(Type.Named{name: "Unit"})) {
+    if !inline_loop && !open_result && !host_callback && !type_is_none(expected) && (expected_ret == None || expected_ret == Val(Type.Tuple{fields: [TypeTupleField]{}})) {
         sema_expression_lambda_drop_record_tail(tables, ^lambda_work, ^check)
     }
     // A body whose only line binds a name (`fn(r) { name: r.name }`) never
@@ -3284,13 +3307,11 @@ sema_expression_lambda_with_host_in_frame: fn(tables: ASTTables, lambda: Lambda,
     ^lambda_state: sema_ownership_state_snapshot(check.state)
     // A `^^name` capture moves when the lambda is made, before the body runs,
     // so a move of the name inside the body is the lambda's own last use.
-    takes_valid: if inline_loop { true } else { sema_ownership_check_take_captures(tables, ^check.tables_own, program, environment, ^check.state, lambda, check.scopes, ^check.diagnostics) }
+    takes_valid: if inline_loop { true } else { sema_ownership_check_take_captures(^type_delta, tables, ^check.tables_own, program, environment, ^check.state, lambda, check.scopes, ^check.diagnostics) }
     ^lambda_context: sema_check_context_snapshot(check.context)
     // A debugger probe inside the body answers through the enclosing walk.
     defer sema_eval_walk_take_back(^check.context, ^lambda_context)
     // The body interns into this check's type delta, handed back on every exit.
-    sema_check_delta_pass(^check.context.type_delta, ^lambda_context.type_delta)
-    defer sema_check_delta_pass(^lambda_context.type_delta, ^check.context.type_delta)
     // The loop-borrow check (E0507) stays active in a lambda body: a body that
     // changes the collection an enclosing loop reads is refused there too.
     lambda_context.iter_borrowed = check.context.iter_borrowed.copy()
@@ -3299,7 +3320,7 @@ sema_expression_lambda_with_host_in_frame: fn(tables: ASTTables, lambda: Lambda,
     // Result outcome (`Task<T E!>`). The fact and the propagation it harvests
     // belong to this body alone, never a nested one.
     task_result_carrier: !inline_loop && check.context.taskgroups.spawn_body && expected_ret == .Val(.Result(_, _))
-    task_body: !inline_loop && (expected == None || task_result_carrier) && check.context.taskgroups.spawn_body
+    task_body: !inline_loop && (type_is_none(expected) || task_result_carrier) && check.context.taskgroups.spawn_body
     // A scoped child's captures it has no copy of are left to the spawn
     // check, which borrows them until the join (TCaptureFacts.lent).
     scoped_task: task_body && check.context.taskgroups.spawn_scoped
@@ -3310,8 +3331,8 @@ sema_expression_lambda_with_host_in_frame: fn(tables: ASTTables, lambda: Lambda,
         lambda_context.loop_value_frames = [SemaLoopValueFrame]{}
         lambda_context.loop_break_flows = [SemaLoopBreakFlows]{}
         lambda_context.pending_loop_value = None
-        lambda_context.collect_item_types = [Type?]{}
-        lambda_context.last_loop_result_type = None
+        lambda_context.collect_item_types = [TypeID]{}
+        lambda_context.last_loop_result_type = type_none()
         lambda_context.arrow_loop_body = false
         // A closure's `return` leaves the closure, not the function whose
         // signature declares its result's owners.
@@ -3359,21 +3380,27 @@ sema_expression_lambda_with_host_in_frame: fn(tables: ASTTables, lambda: Lambda,
         // A written type names its declaration the way a fn parameter's does
         // (`files.DirEntry` is core.files' DirEntry), so the lowered lambda
         // takes the resolved type.
-        parameter_type: if parameter.ty != None { sema_expr_expected_type(written_type, environment, program) } else { written_type }
+        written_type_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, written_type)
+        parameter_type: if parameter.ty != None { sema_expr_expected_type(^type_delta, written_type_id, environment, program) } else { written_type_id }
         // A task group reaches code only as a direct fn or method parameter
         // (E1110 for the other positions); a lambda has no `Group` type to
         // name, so its written `(group: Group)` is an unknown type.
-        if parameter.ty != None && sema_stmt_contains_taskgroup(parameter_type) {
-            check.diagnostics.push(sema_error("E0119", parameter.ty_span ?? parameter.name_span, "a lambda parameter can't have type `{sema_type_show(parameter_type)}`", "`Group` is a type only a direct function or method parameter can name; a lambda could carry the group past the block that joins it", "move the work into a function that takes `group: Group` and call it directly"))
+        if parameter.ty != None && sema_stmt_contains_taskgroup(program.registration_graph.interner, type_delta, parameter_type) {
+            check.diagnostics.push(sema_error("E0119", parameter.ty_span ?? parameter.name_span, "a lambda parameter can't have type `{sema_type_show(program.registration_graph.interner, type_delta, parameter_type)}`", "`Group` is a type only a direct function or method parameter can name; a lambda could carry the group past the block that joins it", "move the work into a function that takes `group: Group` and call it directly"))
             return None
         }
         // A written `(item: Item)` and an expected `module.Item` (resolved
         // by the generic slot that supplied it) name one declaration.
         if parameter.ty != None && expected_params == .Val(required_params) {
-            if index < required_params.len() && !type_identity_equal(sema_expr_expected_type(parameter_type, environment, program), sema_expr_expected_type(required_params[index], environment, program)) {
-                // (E0113): a written lambda parameter type must equal the expected one.
-                check.diagnostics.push(sema_error("E0113", parameter.ty_span ?? parameter.name_span, "this lambda parameter should be {sema_type_show(required_params[index])}, not {sema_type_show(parameter_type)}", "a written lambda parameter type must equal the expected parameter type", sema_type_fix_hint(required_params[index], parameter_type)))
-                return None
+            if index < required_params.len() {
+                index_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, required_params[index])
+                exp_param: sema_expr_expected_type(^type_delta, parameter_type, environment, program)
+                exp_req: sema_expr_expected_type(^type_delta, index_id, environment, program)
+                if !type_identity_equal(types_syntax(program.registration_graph.interner, type_delta, exp_param), types_syntax(program.registration_graph.interner, type_delta, exp_req)) {
+                    // (E0113): a written lambda parameter type must equal the expected one.
+                    check.diagnostics.push(sema_error("E0113", parameter.ty_span ?? parameter.name_span, "this lambda parameter should be {sema_type_show(program.registration_graph.interner, type_delta, index_id)}, not {sema_type_show(program.registration_graph.interner, type_delta, parameter_type)}", "a written lambda parameter type must equal the expected parameter type", sema_type_fix_hint(program.registration_graph.interner, type_delta, index_id, parameter_type)))
+                    return None
+                }
             }
         }
         // A written mark (`(buf: ^[Int]) -> …`) is the parameter's access, as a
@@ -3383,10 +3410,10 @@ sema_expression_lambda_with_host_in_frame: fn(tables: ASTTables, lambda: Lambda,
         // through the slot does to its argument (E0113).
         expected_convention: sema_call_fn_param_convention(expected_metadata, index)
         ^convention: parameter.convention
-        if convention == AccessConvention.Read { convention = expected_convention } else if expected != None && convention != expected_convention {
+        if convention == AccessConvention.Read { convention = expected_convention } else if !type_is_none(expected) && convention != expected_convention {
             written_mark: access_sigil(convention)
             expected_mark: access_sigil(expected_convention)
-            shown: type_name(parameter_type)
+            shown: type_name(types_syntax(program.registration_graph.interner, type_delta, parameter_type))
             check.diagnostics.push(sema_error("E0113", parameter.ty_span ?? parameter.name_span, "this lambda parameter should be `{expected_mark}{shown}`, not `{written_mark}{shown}`", "a written lambda parameter mark must equal the expected parameter's, since the call through the function type gives the argument that access", "write `{parameter.name}: {expected_mark}{shown}`"))
             return None
         }
@@ -3394,13 +3421,13 @@ sema_expression_lambda_with_host_in_frame: fn(tables: ASTTables, lambda: Lambda,
         parameter_module: sema_scope_environment_module_text(environment, program)
         parameter_key: symbol_key_text(SymbolKind.Parameter, parameter_module, parameter_owner, parameter.name)
         parameter_id: sema_symbol_id_of(program, ^lambda_context, parameter_key)
-        parameter_symbol: Symbol{id: parameter_id, kind: SymbolKind.Parameter, name: parameter.name, module_identity: environment.module_identity, owner: Val(parameter_owner), span: parameter.name_span, ty: Val(parameter_type), visibility: 0}
+        parameter_symbol: Symbol{id: parameter_id, kind: SymbolKind.Parameter, name: parameter.name, module_identity: environment.module_identity, owner: Val(parameter_owner), span: parameter.name_span, ty: Val(types_syntax(program.registration_graph.interner, type_delta, parameter_type)), visibility: 0}
         if !sema_scope_declare_local(^check.scopes, parameter_symbol, parameter_key, (host_callback && host_write) || convention == AccessConvention.Write, convention, None, false) {
             check.diagnostics.push(sema_already_defined(parameter.name, parameter.name_span))
             return None
         }
         param_conventions.push(convention)
-        if check.context.lambda_lending_views && parameter_type == .Apply(view_name, view_args) && view_name == "ViewMut" && view_args.len() == 1 {
+        if check.context.lambda_lending_views && types_view(program.registration_graph.interner, type_delta, parameter_type) == .Apply(view_name, view_args) && view_name == "ViewMut" && view_args.len() == 1 {
             sema_ownership_declare_binding(^lambda_state, parameter_symbol, true)
             // copy: the parameter keeps its name; the place read owns one.
             parameter_read: ast_add_expr_ident(^check.tables_own, parameter.name.copy(), parameter.name_span, AST_NODE_GENERATED)
@@ -3410,7 +3437,7 @@ sema_expression_lambda_with_host_in_frame: fn(tables: ASTTables, lambda: Lambda,
         }
         param_symbols.push(parameter_id)
         lambda_context.return_view_parameter_keys.push(parameter_key)
-        param_types.push(parameter_type)
+        param_types.push(types_syntax(program.registration_graph.interner, type_delta, parameter_type))
         param_names.push(parameter.name)
         index += 1
     }
@@ -3426,7 +3453,7 @@ sema_expression_lambda_with_host_in_frame: fn(tables: ASTTables, lambda: Lambda,
             // carrier like a function does, so `return Ok(v)`, `return
             // Err(e)` and a match whose arms are `Ok`/`Err` fit it; a plain
             // returned value is lifted through `Ok`.
-            check.scopes.return_type = if expected_ret == .Val(.Result(_, _)) && (!task_body || task_result_carrier) { expected_ret.copy() } else { body_expected.copy() }
+            check.scopes.return_type = if expected_ret == .Val(.Result(_, _)) && (!task_body || task_result_carrier) { if expected_ret.copy() == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() } } else { if body_expected.copy() == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() } }
             if task_body && !task_result_carrier {
                 // A callback carrier is inferred only for an expected
                 // callable; a plain `task` body has none. A failure it
@@ -3438,7 +3465,7 @@ sema_expression_lambda_with_host_in_frame: fn(tables: ASTTables, lambda: Lambda,
                 lambda_context.inferred_failure_carrier = None
                 lambda_context.callback_return_open = expected_ret == None
                 lambda_context.callback_return_closed = false
-                lambda_context.callback_return_row = None
+                lambda_context.callback_return_row = type_none()
             } else {
                 // A callback expected to return a Result propagates into that
                 // carrier. An unannotated callback whose expected function type
@@ -3449,8 +3476,9 @@ sema_expression_lambda_with_host_in_frame: fn(tables: ASTTables, lambda: Lambda,
                 // is E0403.
                 ^carrier_source: body_expected
                 if expected_ret == .Val(.Result(_, _)) { carrier_source = expected_ret }
-                infers: expected_ret != (Val(Type.Named{name: "Unit"})) && !sema_expression_lambda_type_is_result(expected_ret ?? Type.Named{name: "Unit"})
-                check.scopes.failure_carrier = if infers { None } else { Val(sema_expression_failure_carrier(carrier_source ?? Type.Named{name: "Unit"})) }
+                infers: expected_ret != (Val(type_syntax(program.registration_graph.interner, TYPE_ID_UNIT))) && !sema_expression_lambda_type_is_result(program.registration_graph.interner, type_delta, if expected_ret == .Val(written2) { types_intern_syntax(program.registration_graph.interner, ^type_delta, written2) } else { TYPE_ID_UNIT })
+                carrier_ty: if carrier_source == .Val(written7) { types_intern_syntax(program.registration_graph.interner, ^type_delta, written7) } else { TYPE_ID_UNIT }
+    check.scopes.failure_carrier = if infers { None } else { Val(sema_expression_failure_carrier(program.registration_graph.interner, type_delta, carrier_ty)) }
                 lambda_context.failure_inference = infers
                 // The callback's failures leave through its own carrier.
                 lambda_context.unwritten_failure_at = -1
@@ -3462,7 +3490,7 @@ sema_expression_lambda_with_host_in_frame: fn(tables: ASTTables, lambda: Lambda,
                 // the success the callback's returns must fit.
                 lambda_context.callback_return_open = infers && expected_params != None && (expected_ret == None || failure_open)
                 lambda_context.callback_return_closed = infers && expected_params != None && expected_ret != None && !failure_open
-                lambda_context.callback_return_row = None
+                lambda_context.callback_return_row = type_none()
             }
         }
     }
@@ -3471,10 +3499,11 @@ sema_expression_lambda_with_host_in_frame: fn(tables: ASTTables, lambda: Lambda,
     if {
         inline_loop && lambda_work.meta.collecting_loop -> {
             sema_loop_value_push_collecting_type(^lambda_context)
-            sema_loop_value_set_pending_type(^lambda_context, SemaLoopValueKind.Collecting, loop_label, None)
+            sema_loop_value_set_pending_type(^lambda_context, SemaLoopValueKind.Collecting, loop_label, type_none())
         }
         inline_loop && lambda_work.meta.result_loop -> {
-            sema_loop_value_set_pending_type(^lambda_context, SemaLoopValueKind.Result, loop_label, body_expected)
+            body_expected_id: if body_expected == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
+            sema_loop_value_set_pending_type(^lambda_context, SemaLoopValueKind.Result, loop_label, body_expected_id)
         }
     }
     if !inline_loop {
@@ -3491,26 +3520,30 @@ sema_expression_lambda_with_host_in_frame: fn(tables: ASTTables, lambda: Lambda,
     first_reference: lambda_state.references.len()
     // A share site the body finds is found for the enclosing function too, even
     // when that use stops this body's check with its E0121.
-    ^body_result_ty: Type.Named{name: "Unit"}
+    ^body_result_ty: TYPE_ID_UNIT
     ^executable: TLambdaBody?{None}
     if lambda_work.body == {
         .Expr(value) -> {
             body_start: check.diagnostics.len()
             sema_body_check_swap(^check, ^lambda_state, ^lambda_context)
-            checked_value: if sema_expression_lambda_uses_expected_ret(tables, value, expected_ret, program, environment, check) { sema_check_expression(tables, value, expected_ret, program, environment, ^check) } else { sema_check_expression(tables, value, body_expected, program, environment, ^check) }
+            expected_ret_id2: if expected_ret == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
+            body_expected_id2: if body_expected == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
+            expected_ret_id: if expected_ret == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
+            checked_value: if sema_expression_lambda_uses_expected_ret(^type_delta, tables, value, expected_ret_id, program, environment, check) { sema_check_expression(^type_delta, tables, value, expected_ret_id2, program, environment, ^check) } else { sema_check_expression(^type_delta, tables, value, body_expected_id2, program, environment, ^check) }
             sema_body_check_swap(^check, ^lambda_state, ^lambda_context)
             sema_ownership_keep_share_found(^check.state, lambda_state)
             sema_ownership_keep_mutations(^check.state, lambda_state)
             checked: checked_value ?? {
                 sema_expression_lambda_keep_waits(lambda_context, ^check.context, name_reference_start)
-                if !inline_loop && expected_ret == .Val(required) && !sema_expression_lambda_type_is_result(required) {
+                if !inline_loop && expected_ret == .Val(required) && !sema_expression_lambda_type_is_result(program.registration_graph.interner, type_delta, types_intern_syntax(program.registration_graph.interner, ^type_delta, required)) {
                     sema_body_check_swap(^check, ^lambda_state, ^lambda_context)
-                    sema_expression_lambda_return_replace_mismatch(tables, required, value, lambda.span, body_start, program, environment, ^check)
+                    required_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, required)
+                    sema_expression_lambda_return_replace_mismatch(^type_delta, tables, required_id, value, lambda.span, body_start, program, environment, ^check)
                     sema_body_check_swap(^check, ^lambda_state, ^lambda_context)
                 }
                 return None
             }
-            body_result_ty = sema_expression_lambda_diverging_tail(checked.ty, lambda_context.callback_return_row)
+            body_result_ty = sema_expression_lambda_diverging_tail(program.registration_graph.interner, type_delta, checked.ty, lambda_context.callback_return_row)
             executable = Val(TLambdaBody.Expr{value: checked})
         }
         .Block(statements) -> {
@@ -3518,7 +3551,7 @@ sema_expression_lambda_with_host_in_frame: fn(tables: ASTTables, lambda: Lambda,
             // A callback that returns through an expected Result checks its
             // last line as a function body's value line, so a value table or a
             // block-armed `if` whose arms end in `Ok`/`Err` builds that carrier.
-            result_tail: !inline_loop && (!task_body || task_result_carrier) && expected_ret == .Val(.Result(_, _)) && sema_function_returns_value(statement_return ?? Type.Named{name: "Unit"})
+            result_tail: !inline_loop && (!task_body || task_result_carrier) && expected_ret == .Val(.Result(_, _)) && sema_function_returns_value(program.registration_graph.interner, type_delta, type_or(statement_return, TYPE_ID_UNIT))
             ^statement_body: [Stmt]{}
             ^tail_source: Expr?{None}
             ^statement_index: 0
@@ -3536,7 +3569,7 @@ sema_expression_lambda_with_host_in_frame: fn(tables: ASTTables, lambda: Lambda,
                 lambda_context.value_tail_span = sema_stmt_value_tail_marker(tables, check.tables_own, statements)
             }
             sema_body_check_swap(^check, ^lambda_state, ^lambda_context)
-            checked_block: sema_check_statements(tables, statement_body, statement_return, program, environment, ^check, 0)
+            checked_block: sema_check_statements(^type_delta, tables, statement_body, statement_return, program, environment, ^check, 0)
             sema_body_check_swap(^check, ^lambda_state, ^lambda_context)
             lambda_context.value_tail_span = saved_value_tail
             sema_ownership_keep_share_found(^check.state, lambda_state)
@@ -3548,8 +3581,8 @@ sema_expression_lambda_with_host_in_frame: fn(tables: ASTTables, lambda: Lambda,
                 }
                 return None
             }
-            inferred_return_row: Type?{if body_expected != None { body_expected } else if task_body && !task_result_carrier { lambda_context.callback_return_row } else { None }}
-            if !inline_loop && inferred_return_row != None && inferred_return_row != (Type.Named{name: "Unit"}) && tail_source == None && sema_stmt_tree_block_can_fall_through(checked_block.value) && !sema_stmt_block_definitely_returns(tables, check.tables_own, statements) {
+            inferred_return_row: Type?{if body_expected != None { body_expected } else if task_body && !task_result_carrier { if type_is_none(lambda_context.callback_return_row) { Type?{None} } else { Val(types_syntax(program.registration_graph.interner, type_delta, lambda_context.callback_return_row)) } } else { None }}
+            if !inline_loop && inferred_return_row != None && inferred_return_row != (Type.Named{name: "Unit"}) && tail_source == None && sema_stmt_tree_block_can_fall_through(checked_block.value) && !sema_stmt_block_definitely_returns(program.registration_graph.interner, ^type_delta, tables, check.tables_own, statements) {
                 check.diagnostics.push(sema_error("E0113", lambda.span, "this block closure can fall through without returning its value", "a non-Unit closure needs a return on every reachable path", "return a value from every path or make the closure return Unit"))
                 return None
             }
@@ -3561,8 +3594,8 @@ sema_expression_lambda_with_host_in_frame: fn(tables: ASTTables, lambda: Lambda,
             ^shared_tail: SemaSharedBound?{None}
             if !inline_loop && tail_source == .Val(last_line) && (body_expected == None || body_expected == (Type.Named{name: "Unit"})) {
                 sema_body_check_swap(^check, ^lambda_state, ^lambda_context)
-                shared_tail = sema_shared_access_place_call_bound(tables, last_line, program, environment, ^check)
-                if shared_tail != None && body_expected == None && !sema_expression_lambda_tail_is_unit(tables, last_line, program, environment, ^check) {
+                shared_tail = sema_shared_access_place_call_bound(^type_delta, tables, last_line, program, environment, ^check)
+                if shared_tail != None && body_expected == None && !sema_expression_lambda_tail_is_unit(^type_delta, tables, last_line, program, environment, ^check) {
                     shared_tail = None
                 }
                 sema_body_check_swap(^check, ^lambda_state, ^lambda_context)
@@ -3571,8 +3604,8 @@ sema_expression_lambda_with_host_in_frame: fn(tables: ASTTables, lambda: Lambda,
                 shared_tail == .Val(bound_tail) -> {
                     tail: tail_source ?? ast_add_expr_unit(^check.tables_own, lambda.span, AST_NODE_GENERATED)
                     sema_body_check_swap(^check, ^lambda_state, ^lambda_context)
-                    edited: sema_stmt_check_shared_bound(tables, bound_tail, program, environment, ^check)
-                    sema_shared_cycle_check_hoisted_call(tables, tail, program, environment, ^check)
+                    edited: sema_stmt_check_shared_bound(^type_delta, tables, bound_tail, program, environment, ^check)
+                    sema_shared_cycle_check_hoisted_call(^type_delta, tables, tail, program, environment, ^check)
                     sema_body_check_swap(^check, ^lambda_state, ^lambda_context)
                     sema_ownership_keep_share_found(^check.state, lambda_state)
                     sema_ownership_keep_mutations(^check.state, lambda_state)
@@ -3581,13 +3614,16 @@ sema_expression_lambda_with_host_in_frame: fn(tables: ASTTables, lambda: Lambda,
                         return None
                     }
                     checked_body.push(checked_edit)
-                    body_result_ty = Type.Named{name: "Unit"}
+                    body_result_ty = TYPE_ID_UNIT
                 }
                 tail_source != None -> {
                     tail: tail_source ?? ast_add_expr_unit(^check.tables_own, lambda.span, AST_NODE_GENERATED)
                     tail_start: check.diagnostics.len()
                     sema_body_check_swap(^check, ^lambda_state, ^lambda_context)
-                    checked_tail_value: if sema_expression_lambda_uses_expected_ret(tables, tail, expected_ret, program, environment, check) { sema_check_expression(tables, tail, expected_ret, program, environment, ^check) } else { sema_check_expression(tables, tail, body_expected, program, environment, ^check) }
+                    expected_ret_id4: if expected_ret == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
+                    body_expected_id3: if body_expected == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
+                    expected_ret_id3: if expected_ret == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
+                    checked_tail_value: if sema_expression_lambda_uses_expected_ret(^type_delta, tables, tail, expected_ret_id3, program, environment, check) { sema_check_expression(^type_delta, tables, tail, expected_ret_id4, program, environment, ^check) } else { sema_check_expression(^type_delta, tables, tail, body_expected_id3, program, environment, ^check) }
                     sema_body_check_swap(^check, ^lambda_state, ^lambda_context)
                     sema_ownership_keep_share_found(^check.state, lambda_state)
                     sema_ownership_keep_mutations(^check.state, lambda_state)
@@ -3595,9 +3631,10 @@ sema_expression_lambda_with_host_in_frame: fn(tables: ASTTables, lambda: Lambda,
                     // return mismatch on the lambda, as an expression body does.
                     checked_tail: checked_tail_value ?? {
                         sema_expression_lambda_keep_waits(lambda_context, ^check.context, name_reference_start)
-                        if !inline_loop && statements.len() == 1 && expected_ret == .Val(required) && !sema_expression_lambda_type_is_result(required) {
+                        if !inline_loop && statements.len() == 1 && expected_ret == .Val(required) && !sema_expression_lambda_type_is_result(program.registration_graph.interner, type_delta, types_intern_syntax(program.registration_graph.interner, ^type_delta, required)) {
                             sema_body_check_swap(^check, ^lambda_state, ^lambda_context)
-                            sema_expression_lambda_return_replace_mismatch(tables, required, tail, lambda.span, tail_start, program, environment, ^check)
+                            required_id2: types_intern_syntax(program.registration_graph.interner, ^type_delta, required)
+                            sema_expression_lambda_return_replace_mismatch(^type_delta, tables, required_id2, tail, lambda.span, tail_start, program, environment, ^check)
                             sema_body_check_swap(^check, ^lambda_state, ^lambda_context)
                         }
                         return None
@@ -3605,15 +3642,16 @@ sema_expression_lambda_with_host_in_frame: fn(tables: ASTTables, lambda: Lambda,
                     // An earlier `return` gave an open callback its type; the
                     // last line hands back the same type, or never produces a
                     // value (an `if` whose every arm returns).
-                    if !inline_loop && lambda_context.callback_return_row == .Val(row) && !(row == .Result(_, _)) && !(checked_tail.ty == .Never) && !sema_type_assignable(row, checked_tail.ty) {
-                        check.diagnostics.push(sema_callback_return_mismatch(row, checked_tail.ty, ast_over_expr_span(tables, check.tables_own, tail)))
+                    if !inline_loop && !type_is_none(lambda_context.callback_return_row) && !(types_view(program.registration_graph.interner, type_delta, lambda_context.callback_return_row) == .Result(_, _)) && !(types_view(program.registration_graph.interner, type_delta, checked_tail.ty) == .Never) && !sema_type_assignable(program.registration_graph.interner, type_delta, lambda_context.callback_return_row, checked_tail.ty) {
+                        row: lambda_context.callback_return_row
+                        check.diagnostics.push(sema_callback_return_mismatch(program.registration_graph.interner, type_delta, row, checked_tail.ty, ast_over_expr_span(tables, check.tables_own, tail)))
                         return None
                     }
-                    body_result_ty = sema_expression_lambda_diverging_tail(checked_tail.ty, lambda_context.callback_return_row)
+                    body_result_ty = sema_expression_lambda_diverging_tail(program.registration_graph.interner, type_delta, checked_tail.ty, lambda_context.callback_return_row)
                     checked_body.push(TStmt.Return{value: Val(checked_tail), span: ast_over_expr_span(tables, check.tables_own, tail)})
                 }
                 else -> {
-                    body_result_ty = sema_expression_lambda_block_value_type(checked_body, inferred_return_row ?? Type.Named{name: "Unit"})
+                    body_result_ty = sema_expression_lambda_block_value_type(checked_body, if inferred_return_row == .Val(written6) { types_intern_syntax(program.registration_graph.interner, ^type_delta, written6) } else { TYPE_ID_UNIT })
                 }
             }
             // The duty check closes the body after its tail line, which may
@@ -3624,40 +3662,50 @@ sema_expression_lambda_with_host_in_frame: fn(tables: ASTTables, lambda: Lambda,
     }
     if {
         inline_loop && lambda_work.meta.collecting_loop -> {
-            item_type: sema_loop_value_pop_collecting_type(^lambda_context) ?? {
+            item_type: sema_loop_value_pop_collecting_type(program.registration_graph.interner, ^lambda_context)
+            if type_is_none(item_type) {
                 check.diagnostics.push(sema_error("E0073", lambda.span, "this collecting loop path produces no item", "every accepted iteration must contribute one non-unit value unless `skip` omits it", "return a value on this path, or remove `->`"))
                 return None
             }
             // A declared `module.Name` slot and a written `Name` item are one
             // type: both sides are compared in their resolved form.
             if expected_ret == .Val(.List(expected_item)) {
-                resolved_expected: sema_expr_expected_type(expected_item, environment, program)
-                resolved_item: sema_expr_expected_type(item_type, environment, program)
-                if !type_identity_equal(resolved_item, resolved_expected) {
-                    common: sema_expr_numeric_join(resolved_item, resolved_expected) ?? {
-                        check.diagnostics.push(sema_type_mismatch(Type.List{element: expected_item}, Type.List{element: item_type}, lambda.span, program))
+                expected_item_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, expected_item)
+                resolved_expected: sema_expr_expected_type(^type_delta, expected_item_id, environment, program)
+                resolved_item: sema_expr_expected_type(^type_delta, item_type, environment, program)
+                if !type_identity_equal(types_syntax(program.registration_graph.interner, type_delta, resolved_item), types_syntax(program.registration_graph.interner, type_delta, resolved_expected)) {
+                    common: sema_expr_numeric_join(program.registration_graph.interner, type_delta, resolved_item, resolved_expected)
+                    if type_is_none(common) {
+                        expected_item_id3: types_intern_syntax(program.registration_graph.interner, ^type_delta, expected_item)
+                        list_id4: types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: item_type})
+                        list_id3: types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: expected_item_id3})
+                        check.diagnostics.push(sema_type_mismatch(^type_delta, list_id3, list_id4, lambda.span, program))
                         return None
                     }
-                    if !type_identity_equal(common, resolved_expected) {
-                        check.diagnostics.push(sema_type_mismatch(Type.List{element: expected_item}, Type.List{element: item_type}, lambda.span, program))
+                    if !type_identity_equal(types_syntax(program.registration_graph.interner, type_delta, common), types_syntax(program.registration_graph.interner, type_delta, resolved_expected)) {
+                        expected_item_id2: types_intern_syntax(program.registration_graph.interner, ^type_delta, expected_item)
+                        list_id2: types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: item_type})
+                        list_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: expected_item_id2})
+                        check.diagnostics.push(sema_type_mismatch(^type_delta, list_id, list_id2, lambda.span, program))
                         return None
                     }
                 }
             }
-            lambda_work.meta.collect_item_type = Val(item_type)
-            body_result_ty = Type.List{element: item_type}
+            lambda_work.meta.collect_item_type = Val(types_syntax(program.registration_graph.interner, type_delta, item_type))
+            body_result_ty = types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: item_type})
             if executable.in_place() == .Val(body_val) {
                 if body_val.in_place() == .Block(checked_body) {
-                    if !sema_loop_value_lower_collecting_body(^checked_body, item_type, lambda.span, program, environment, ^check) { return None }
+                    if !sema_loop_value_lower_collecting_body(^type_delta, ^checked_body, item_type, lambda.span, program, environment, ^check) { return None }
                 }
             }
         }
         inline_loop && lambda_work.meta.result_loop -> {
-            result_type: lambda_context.last_loop_result_type ?? {
+            result_type: lambda_context.last_loop_result_type
+            if type_is_none(result_type) {
                 check.diagnostics.push(sema_error("E0073", lambda.span, "this loop has no final break value", "a loop used as a value must return one value through `break value`", "add `break value`, or use the loop only for effects"))
                 return None
             }
-            lambda_work.meta.loop_result_type = Val(result_type)
+            lambda_work.meta.loop_result_type = Val(types_syntax(program.registration_graph.interner, type_delta, result_type))
             body_result_ty = result_type
             if lambda_work.meta.requires_exhaustion_route && !lambda_work.meta.exhaustion_route_attached {
                 loop_kw: Span{start: lambda.span.start, end: if lambda.span.start + 4 <= lambda.span.end { lambda.span.start + 4 } else { lambda.span.end }}
@@ -3787,8 +3835,8 @@ sema_expression_lambda_with_host_in_frame: fn(tables: ASTTables, lambda: Lambda,
                 }
             }
             uses_outer: if lambda.body == {
-                .Expr(value) -> sema_expression_lambda_uses_outer(tables, check.tables_own, value, frame, param_names, ^check.scopes)
-                .Block(statements) -> sema_expression_lambda_statements_use_outer(tables, check.tables_own, statements, frame, param_names, ^check.scopes)
+                .Expr(value) -> sema_expression_lambda_uses_outer(program.registration_graph.interner, ^type_delta, tables, check.tables_own, value, frame, param_names, ^check.scopes)
+                .Block(statements) -> sema_expression_lambda_statements_use_outer(program.registration_graph.interner, ^type_delta, tables, check.tables_own, statements, frame, param_names, ^check.scopes)
             }
             if capture_keys.len() == 0 && uses_outer {
                 sema_check_unsupported(^check.context, "the lambda at offset {lambda.span.start} reads an enclosing local, but no capture was recorded for it")
@@ -3812,7 +3860,7 @@ sema_expression_lambda_with_host_in_frame: fn(tables: ASTTables, lambda: Lambda,
             // (`items.push(n)`) is known only now; the lambda borrows that local
             // too, or the write would land on a copy made at creation.
             if !host_stored && escape_fact == (Val(true)) && lambda_work.meta.mut_captures.len() > 0 && sema_ownership_is_direct_call_lambda(check.state, lambda.span) {
-                refined: sema_expression_lambda_bound_capture_escapes(tables, lambda, lambda_work.meta.mut_captures, program, environment, ^check)
+                refined: sema_expression_lambda_bound_capture_escapes(^type_delta, tables, lambda, lambda_work.meta.mut_captures, program, environment, ^check)
                 if refined == (Val(false)) { escape_fact = Val(false) }
             }
             if capture_keys.len() > 0 && escape_fact == None { return None }
@@ -3839,7 +3887,8 @@ sema_expression_lambda_with_host_in_frame: fn(tables: ASTTables, lambda: Lambda,
                 key: binding.symbol.id
                 if binding.frame < frame && capture_keys.contains(key) {
                     sema_expression_lambda_add_capture_key(^found_capture_keys, key)
-                    capture_ty: sema_scope_binding_type(environment, check.scopes, index) ?? return None
+                    capture_ty: sema_scope_binding_type(program.registration_graph.interner, ^type_delta, environment, check.scopes, index)
+                    if type_is_none(capture_ty) { return None }
                     ^local: checked_symbol_local(binding.symbol.name, binding.symbol.span, binding.symbol.id, capture_ty)
                     local.mutable = binding.mutable
                     local.integer_bounds = binding.integer_bounds
@@ -3851,10 +3900,10 @@ sema_expression_lambda_with_host_in_frame: fn(tables: ASTTables, lambda: Lambda,
                     // only an escaping one can carry a Cell guard's loan past it. A
                     // task capture reaches the crossing prover instead.
                     if escapes && !task_body {
-                        sema_cell_guard_check_capture(binding.symbol.name, capture_ty, lambda.span, ^check.diagnostics)
+                        sema_cell_guard_check_capture(program.registration_graph.interner, type_delta, binding.symbol.name, capture_ty, lambda.span, ^check.diagnostics)
                     }
                     explicit_move: sema_expression_lambda_name_contains(lambda_work.meta.moved_captures, binding.symbol.name)
-                    is_view: sema_expression_lambda_is_view_type(capture_ty, binding.string_view)
+                    is_view: sema_expression_lambda_is_view_type(program.registration_graph.interner, type_delta, capture_ty, binding.string_view)
                     borrowed: binding.symbol.kind == SymbolKind.Parameter && binding.access != AccessConvention.Move
                     // An escaping lambda writes its own copy of a captured
                     // name, except a write parameter's, whose caller's
@@ -3868,12 +3917,12 @@ sema_expression_lambda_with_host_in_frame: fn(tables: ASTTables, lambda: Lambda,
                         // direct `Group` parameter (E1110). A lambda's span ends
                         // where its expression body's span ends (a call's span is
                         // its name).
-                        escapes && !task_body && capture_ty == (Type.Named{name: "Group"}) -> {
+                        escapes && !task_body && types_view(program.registration_graph.interner, type_delta, capture_ty) == TypeView.Named{name: "Group"} -> {
                             escape_span: if ast_lambda_single_expr_span(lambda.body) == .Val(body_span) { Span{start: lambda.span.start, end: body_span.end} } else { lambda.span }
                             check.diagnostics.push(sema_error("E1110", escape_span, "`{binding.symbol.name}` is a `Group` and cannot escape in a lambda", "a task group is a scoped spawn authority that may flow only through a direct function or method parameter", "move this work to a function or method that takes `{binding.symbol.name}: Group` and call it directly"))
                         }
                         // The task's crossing prover refuses a captured Cell guard.
-                        task_body && sema_cell_guard_contained(capture_ty) -> {}
+                        task_body && sema_cell_guard_contained(program.registration_graph.interner, type_delta, capture_ty) -> {}
                         // ... and a view it cannot materialize (E1102, at the task's
                         // use of it): a moved or write view here, an uncopyable one below.
                         task_body && is_view && (explicit_move || binding.mutable) -> {}
@@ -3881,13 +3930,13 @@ sema_expression_lambda_with_host_in_frame: fn(tables: ASTTables, lambda: Lambda,
                         // or a `#Local` value (a `Fixed` handle), is refused
                         // there (E1102), not moved into the task first: a body
                         // that consumes it has already given it up.
-                        task_body && sema_expression_lambda_refused_crossing(capture_ty, program, environment, check) -> {}
+                        task_body && sema_expression_lambda_refused_crossing(type_delta, capture_ty, program, environment, check) -> {}
                         // An Atomic cell a task does not take is neither copied nor
                         // moved into it: the task holds the owner's cell by address
                         // (ir_lambda_box), and the crossing check admits that borrow
                         // for a `task.group` child or refuses it (E1102,
                         // sema_taskgroup_check_lambda_captures).
-                        task_body && !explicit_move && sema_taskgroup_holds_atomic(capture_ty, environment, program, ^atomic_walk) -> {}
+                        task_body && !explicit_move && sema_taskgroup_holds_atomic(^type_delta, capture_ty, environment, program, ^atomic_walk) -> {}
                         !escapes -> {
                             if explicit_move {
                                 sema_expression_lambda_append_name(^lambda_work.meta.moved_captures, binding.symbol.name)
@@ -3901,7 +3950,7 @@ sema_expression_lambda_with_host_in_frame: fn(tables: ASTTables, lambda: Lambda,
                         // outlive the call that lent it. A stored lambda only passed
                         // down to a callee runs inside the call, so it may write it.
                         returned && !task_body && borrowed && binding.access == AccessConvention.Write && sema_expression_lambda_name_contains(lambda_work.meta.mut_captures, binding.symbol.name) -> {
-                            check.diagnostics.push(sema_expression_lambda_write_capture_diagnostic(binding.symbol.name, capture_ty, lambda.span))
+                            check.diagnostics.push(sema_expression_lambda_write_capture_diagnostic(program.registration_graph.interner, type_delta, binding.symbol.name, capture_ty, lambda.span))
                             return None
                         }
                         is_view -> {
@@ -3909,9 +3958,9 @@ sema_expression_lambda_with_host_in_frame: fn(tables: ASTTables, lambda: Lambda,
                                 check.diagnostics.push(sema_expression_lambda_view_diagnostic(binding.symbol.name, binding.symbol.span))
                                 return None
                             }
-                            facts: sema_copy_classify(capture_ty, SemaCopyIntent.Clone, environment, program, check.context.generic_params, binding.string_view)
+                            facts: sema_copy_classify(^type_delta, capture_ty, SemaCopyIntent.Clone, environment, program, check.context.generic_params, binding.string_view)
                             if !facts.complete {
-                                sema_check_unsupported(^check.context, "the copy of captured `{binding.symbol.name}` (`{type_name(capture_ty)}`) has no complete classification")
+                                sema_check_unsupported(^check.context, "the copy of captured `{binding.symbol.name}` (`{type_name(types_syntax(program.registration_graph.interner, type_delta, capture_ty))}`) has no complete classification")
                                 return None
                             }
                             if facts.accepted && facts.materializes_view {
@@ -3926,13 +3975,13 @@ sema_expression_lambda_with_host_in_frame: fn(tables: ASTTables, lambda: Lambda,
                         explicit_move -> {
                             sema_expression_lambda_append_name(^lambda_work.meta.moved_captures, binding.symbol.name)
                         }
-                        scoped_task && !explicit_move && !sema_expression_lambda_name_contains(lambda_work.meta.mut_captures, binding.symbol.name) && sema_expr_unwrap_tag(capture_ty) == .Shared(_) -> {
+                        scoped_task && !explicit_move && !sema_expression_lambda_name_contains(lambda_work.meta.mut_captures, binding.symbol.name) && types_view(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, capture_ty)) == .Shared(_) -> {
                             left_captures.push(captures.len() - 1)
                         }
                         else -> {
-                            facts: sema_copy_classify(capture_ty, SemaCopyIntent.Clone, environment, program, check.context.generic_params, binding.string_view)
+                            facts: sema_copy_classify(^type_delta, capture_ty, SemaCopyIntent.Clone, environment, program, check.context.generic_params, binding.string_view)
                             if !facts.complete {
-                                sema_check_unsupported(^check.context, "the copy of captured `{binding.symbol.name}` (`{type_name(capture_ty)}`) has no complete classification")
+                                sema_check_unsupported(^check.context, "the copy of captured `{binding.symbol.name}` (`{type_name(types_syntax(program.registration_graph.interner, type_delta, capture_ty))}`) has no complete classification")
                                 return None
                             }
                             if {
@@ -3940,8 +3989,8 @@ sema_expression_lambda_with_host_in_frame: fn(tables: ASTTables, lambda: Lambda,
                                     sema_expression_lambda_append_name(^lambda_work.meta.cloned_captures, binding.symbol.name)
                                     lambda_context.copy_events.push(SemaCopyEvent{span: binding.symbol.span, facts: facts})
                                 }
-                                borrowed && type_is_once_fn(capture_ty) -> {
-                                    check.diagnostics.push(sema_expression_lambda_capture_diagnostic(binding.symbol.name, capture_ty, task_body, lambda.span))
+                                borrowed && type_is_once_fn(types_syntax(program.registration_graph.interner, type_delta, capture_ty)) -> {
+                                    check.diagnostics.push(sema_expression_lambda_capture_diagnostic(program.registration_graph.interner, type_delta, binding.symbol.name, capture_ty, task_body, lambda.span))
                                     if !task_body { return None }
                                 }
                                 // A scoped child neither copies nor takes it:
@@ -3951,7 +4000,7 @@ sema_expression_lambda_with_host_in_frame: fn(tables: ASTTables, lambda: Lambda,
                                 // (sema_taskgroup_check_lambda_captures).
                                 scoped_task -> left_captures.push(captures.len() - 1)
                                 borrowed -> {
-                                    check.diagnostics.push(sema_expression_lambda_capture_diagnostic(binding.symbol.name, capture_ty, task_body, lambda.span))
+                                    check.diagnostics.push(sema_expression_lambda_capture_diagnostic(program.registration_graph.interner, type_delta, binding.symbol.name, capture_ty, task_body, lambda.span))
                                     // A task still proves its result and detach
                                     // crossings (E1102, E1103).
                                     if !task_body { return None }
@@ -3964,7 +4013,7 @@ sema_expression_lambda_with_host_in_frame: fn(tables: ASTTables, lambda: Lambda,
                                     consumer: if task_body { "a task that captures it" } else { "an escaping lambda" }
                                     // copy: the capture row keeps its name; the moved read owns one.
                                     moved_read: ast_add_expr_ident(^check.tables_own, binding.symbol.name.move(), lambda.span, AST_NODE_GENERATED)
-                                    if !sema_ownership_mark_move(tables, check.tables_own, program, environment, ^check.state, moved_read, check.scopes, consumer, ^check.diagnostics) {
+                                    if !sema_ownership_mark_move(^type_delta, tables, check.tables_own, program, environment, ^check.state, moved_read, check.scopes, consumer, ^check.diagnostics) {
                                         return None
                                     }
                                 }
@@ -4000,8 +4049,9 @@ sema_expression_lambda_with_host_in_frame: fn(tables: ASTTables, lambda: Lambda,
     ^ret_ty: success_ty
     if expected_ret == {
         .Val(.Result(_, err)) -> {
-            if !sema_expression_lambda_type_is_result(success_ty) {
-                ret_ty = Type.Result{ok: success_ty, err: err}
+            if !sema_expression_lambda_type_is_result(program.registration_graph.interner, type_delta, success_ty) {
+                err_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, err)
+                ret_ty = types_make(program.registration_graph.interner, ^type_delta, TypeView.Result{ok: success_ty, err: err_id})
             }
         }
         .Val(_) | .None -> {}
@@ -4009,34 +4059,36 @@ sema_expression_lambda_with_host_in_frame: fn(tables: ASTTables, lambda: Lambda,
     // A body that never finishes (`fn() { panic("boom") }`) fits any
     // expected carrier, so it takes that carrier whole, success type included.
     // copy: `required` stays in `expected_ret`, which later checks read.
-    if success_ty == (Type.Never) && expected_ret == .Val(required) && required == .Result(_, _) {
-        ret_ty = required
+    if success_ty == (TYPE_ID_NEVER) && expected_ret == .Val(required) && required == .Result(_, _) {
+        ret_ty = types_intern_syntax(program.registration_graph.interner, ^type_delta, required)
     }
     // A callback that inferred its carrier returns it around the success value.
     if !inline_loop && lambda_context.failure_inference && lambda_context.inferred_failure_carrier == .Val(inferred) {
         if inferred == .Result(_, err) {
-            if !sema_expression_lambda_type_is_result(success_ty) {
-                ret_ty = Type.Result{ok: success_ty, err: err}
+            if !sema_expression_lambda_type_is_result(program.registration_graph.interner, type_delta, success_ty) {
+                ret_ty = types_make(program.registration_graph.interner, ^type_delta, TypeView.Result{ok: success_ty, err: err})
             }
             lambda_work.meta.fallible_propagation = true
-            lambda_work.meta.fallible_carrier = Val(ret_ty)
+            lambda_work.meta.fallible_carrier = Val(types_syntax(program.registration_graph.interner, type_delta, ret_ty))
         }
     }
     // A failure-open slot's row, and a written plain result (`fn(n: Int) -> Int`,
     // as on a named function), name the success of an inferred carrier.
     ^fit_ty: ret_ty
-    if (failure_open || (lambda.result != None && !sema_expression_lambda_type_is_result(expected_ret ?? Type.Named{name: "Unit"}))) && lambda_work.meta.fallible_propagation && ret_ty == .Result(success, _) {
+    if (failure_open || (lambda.result != None && !sema_expression_lambda_type_is_result(program.registration_graph.interner, type_delta, if expected_ret == .Val(written3) { types_intern_syntax(program.registration_graph.interner, ^type_delta, written3) } else { TYPE_ID_UNIT }))) && lambda_work.meta.fallible_propagation && types_view(program.registration_graph.interner, type_delta, ret_ty) == .Result(success, _) {
         fit_ty = success
     }
-    if expected_ret != None && !sema_expression_lambda_return_fits(expected_ret ?? fit_ty, fit_ty, program, environment, check) {
+    expected_ret_id5: if expected_ret == .Val(written4) { types_intern_syntax(program.registration_graph.interner, ^type_delta, written4) } else { type_none() }
+    if expected_ret != None && !sema_expression_lambda_return_fits(^type_delta, type_or(expected_ret_id5, fit_ty), fit_ty, program, environment, check) {
         // The inferred carrier cannot fit a plain expected return: the failure
         // has no route out of this callback (E0403).
-        if lambda_work.meta.fallible_propagation && ret_ty == .Result(_, inferred_error) {
+        if lambda_work.meta.fallible_propagation && types_view(program.registration_graph.interner, type_delta, ret_ty) == .Result(_, inferred_error) {
             body_span: ast_lambda_single_expr_span(lambda.body) ?? lambda.span
-            check.diagnostics.push(sema_failure_no_carrier(inferred_error, body_span, true))
+            check.diagnostics.push(sema_failure_no_carrier(program.registration_graph.interner, type_delta, inferred_error, body_span, true))
             return None
         }
-        check.diagnostics.push(sema_type_mismatch(expected_ret ?? ret_ty, ret_ty, lambda.span, program))
+        expected_ret_id6: if expected_ret == .Val(written5) { types_intern_syntax(program.registration_graph.interner, ^type_delta, written5) } else { type_none() }
+        check.diagnostics.push(sema_type_mismatch(^type_delta, type_or(expected_ret_id6, ret_ty), ret_ty, lambda.span, program))
         return None
     }
     // A concrete lambda's checked body, not a same-named file function,
@@ -4044,18 +4096,18 @@ sema_expression_lambda_with_host_in_frame: fn(tables: ASTTables, lambda: Lambda,
     // Never instead of acquiring the default Err at the call site. A `task`
     // body is never called through a binding: its value is the task's `T`, and
     // `join` adds the one `TaskFailure` rail.
-    if expected == None && !inline_loop && !task_body && !lambda_work.meta.fallible_propagation && ret_ty != (Type.Named{name: "Unit"}) {
-        has_carrier: if ret_ty == {
+    if type_is_none(expected) && !inline_loop && !task_body && !lambda_work.meta.fallible_propagation && types_view(program.registration_graph.interner, type_delta, ret_ty) != TypeView.Named{name: "Unit"} {
+        has_carrier: if types_view(program.registration_graph.interner, type_delta, ret_ty) == {
             .Result(_, _) | .Option(_) | .Never -> true
             .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
         }
         if !has_carrier {
-            ret_ty = Type.Result{ok: ret_ty, err: Type.Never}
-            lambda_work.meta.fallible_carrier = Val(ret_ty)
+            ret_ty = types_make(program.registration_graph.interner, ^type_delta, TypeView.Result{ok: ret_ty, err: TYPE_ID_NEVER})
+            lambda_work.meta.fallible_carrier = Val(types_syntax(program.registration_graph.interner, type_delta, ret_ty))
         }
     }
     ^ret_slot: Type?{None}
-    if ret_ty != (Type.Named{name: "Unit"}) { ret_slot = Val(ret_ty) }
+    if types_view(program.registration_graph.interner, type_delta, ret_ty) != TypeView.Named{name: "Unit"} { ret_slot = Val(types_syntax(program.registration_graph.interner, type_delta, ret_ty)) }
     lambda_return_provenance: lambda_context.return_view_provenance.move()
     lambda_context.return_view_provenance = None
     // A one-expression body whose result carries a view proves its owners as a
@@ -4066,7 +4118,7 @@ sema_expression_lambda_with_host_in_frame: fn(tables: ASTTables, lambda: Lambda,
     view_graph: program.registration_graph
     if ast_lambda_single_expr_span(lambda.body) != None {
         ^view_seen: [U32:Bool]{}
-        if sema_check_type_contains_view(view_graph, environment.module_identity, ret_ty, ^view_seen) {
+        if sema_check_type_contains_view(^type_delta, view_graph, environment.module_identity, ret_ty, ^view_seen) {
             was_empty_receiver: lambda_context.return_view_receiver_key == ""
             saved_keys_len: lambda_context.return_view_parameter_keys.len()
             if was_empty_receiver {
@@ -4079,11 +4131,11 @@ sema_expression_lambda_with_host_in_frame: fn(tables: ASTTables, lambda: Lambda,
             // of a braced body.
             if lambda.body == {
                 .Expr(view_body) -> {
-                    ^_: sema_stmt_record_return_views(tables, ^check.tables_own, view_body, ret_ty, true, check.scopes, ^lambda_state, ^lambda_context, ^check.diagnostics)
+                    ^_: sema_stmt_record_return_views(^type_delta, program.registration_graph.interner, tables, ^check.tables_own, view_body, ret_ty, true, check.scopes, ^lambda_state, ^lambda_context, ^check.diagnostics)
                 }
                 .Block(statements) -> {
                     if ast_over_stmt_kind(tables, check.tables_own, statements[0]) == .Expr {
-                        ^_: sema_stmt_record_return_views(tables, ^check.tables_own, ast_over_stmt_expr(tables, check.tables_own, statements[0]).expr, ret_ty, true, check.scopes, ^lambda_state, ^lambda_context, ^check.diagnostics)
+                        ^_: sema_stmt_record_return_views(^type_delta, program.registration_graph.interner, tables, ^check.tables_own, ast_over_stmt_expr(tables, check.tables_own, statements[0]).expr, ret_ty, true, check.scopes, ^lambda_state, ^lambda_context, ^check.diagnostics)
                     }
                 }
             }
@@ -4120,7 +4172,9 @@ sema_expression_lambda_with_host_in_frame: fn(tables: ASTTables, lambda: Lambda,
             policies: CallablePolicyChain{policies: [CallablePolicy]{}},
         })
     }
-    fn_ty: Type.Fn{params: param_types, ret: ret_slot, effect_bound: effect_bound, param_contract: expected_contract, call_metadata: lambda_metadata, return_view_provenance: lambda_return_provenance}
+    ret_slot_id: if ret_slot == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
+    param_types_id: [loop each_type in param_types { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
+    fn_ty: types_make(program.registration_graph.interner, ^type_delta, TypeView.Fn{params: param_types_id, ret: ret_slot_id, effect_bound: effect_bound, param_contract: expected_contract, call_metadata: lambda_metadata, return_view_provenance: lambda_return_provenance})
     captures_facts: TCaptureFacts{escapes: escapes, needs_fn_mut: lambda_work.meta.needs_fn_mut, mutable: lambda_work.meta.mut_captures, cloned: lambda_work.meta.cloned_captures, frozen: lambda_work.meta.frozen_captures, materialized: lambda_work.meta.materialized_captures, moved: lambda_work.meta.moved_captures, lent: left_captures}
     sema_ownership_note_lambda_facts(^check.state, lambda.span, captures_facts)
     sema_ownership_keep_mutations(^check.state, lambda_state)
@@ -4145,18 +4199,18 @@ sema_expression_lambda_with_host_in_frame: fn(tables: ASTTables, lambda: Lambda,
         written_row = Val(names)
     }
     lambda_value: TLambda{
-        executable: if inline_loop { executable_value } else { sema_expression_lambda_lift_returns(executable_value, ret_ty) },
+        executable: if inline_loop { executable_value } else { sema_expression_lambda_lift_returns(program.registration_graph.interner, type_delta, executable_value, ret_ty) },
         source_span: lambda.span,
         frame_schedule: lambda_work.meta.frame_schedule,
         frame_schedule_derivation: lambda_work.meta.frame_schedule_derivation,
         capture_facts: captures_facts,
-        failure_carrier: sema_expression_failure_carrier(ret_ty),
+        failure_carrier: sema_expression_failure_carrier(program.registration_graph.interner, type_delta, ret_ty),
         effects: lambda_effects,
         host_param_conventions: host_param_conventions,
         source_params: param_names,
         source_param_symbols: param_symbols,
-        param_types: param_types,
-        ret: ret_slot,
+        param_types: [loop each_type in param_types { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }],
+        ret: if ret_slot == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() },
         is_move: false,
         boxed: false,
         rc: false,
@@ -4166,8 +4220,8 @@ sema_expression_lambda_with_host_in_frame: fn(tables: ASTTables, lambda: Lambda,
         uses_stack_sentry: false,
         effect_scope: effect_scope_descriptor("a lambda in {check.context.function_name}", "", false, written_row),
     }
-    result: sema_tree_node(fn_ty, TExprKind.Lambda{value: lambda_value}, lambda.span)
-    checked_opt: if arity_reported || ((host_callback || open_result) && (expected_ret == None || failure_open)) { Val(result) } else { sema_expr_expected(result, expected, environment, program, ^check.diagnostics) }
+    result: sema_tree_node(program.registration_graph.interner, type_delta, fn_ty, TExprKind.Lambda{value: lambda_value}, lambda.span)
+    checked_opt: if arity_reported || ((host_callback || open_result) && (expected_ret == None || failure_open)) { Val(result) } else { sema_expr_expected(^type_delta, result, expected, environment, program, ^check.diagnostics) }
     if checked_opt == .None {
         sema_ownership_note_lambda_body(^check.state, lambda_state.move())
         return None
@@ -4268,19 +4322,19 @@ sema_expression_lambda_with_host_in_frame: fn(tables: ASTTables, lambda: Lambda,
 // carrier keeps it; one in the default `Err` carrier with the same success type
 // takes the callback's carrier. A `Never` value stops before it returns
 // anything.
-sema_expression_lambda_lift_value: fn(value: ^^TExpr, carrier: Type) -> TExpr {
-    if carrier == .Result(carrier_ok, _) {
-        if value.ty == .Result(value_ok, value_err) {
-            if value_err == (Type.Named{name: "Err"}) && type_identity_equal(value_ok, carrier_ok) {
+sema_expression_lambda_lift_value: fn(type_table: Interner, type_delta: [InternerDelta], value: ^^TExpr, carrier: TypeID) -> TExpr {
+    if types_view(type_table, type_delta, carrier) == .Result(carrier_ok, _) {
+        if types_view(type_table, type_delta, value.ty) == .Result(value_ok, value_err) {
+            if types_view(type_table, type_delta, value_err) == TypeView.Named{name: "Err"} && type_identity_equal(types_syntax(type_table, type_delta, value_ok), types_syntax(type_table, type_delta, carrier_ok)) {
                 ^rehomed: value
-                tree_expr_retype(^rehomed, carrier)
+                tree_expr_retype(type_table, type_delta, ^rehomed, carrier)
                 return rehomed
             }
             return value
         }
-        if value.ty == (Type.Never) { return value }
+        if value.ty == (TYPE_ID_NEVER) { return value }
         span: value.span
-        return sema_tree_node(carrier, TExprKind.Ok{value: value}, span)
+        return sema_tree_node(type_table, type_delta, carrier, TExprKind.Ok{value: value}, span)
     }
     value
 }
@@ -4288,13 +4342,13 @@ sema_expression_lambda_lift_value: fn(value: ^^TExpr, carrier: Type) -> TExpr {
 // Lift the expression body, or every `return` of a block body (its tail is
 // one), into the `Result` carrier. A shared block body stays as checked,
 // unlifted.
-sema_expression_lambda_lift_returns: fn(executable: ^^TLambdaBody, carrier: Type) -> TLambdaBody {
-    if !sema_expression_lambda_type_is_result(carrier) { return executable }
+sema_expression_lambda_lift_returns: fn(type_table: Interner, type_delta: [InternerDelta], executable: ^^TLambdaBody, carrier: TypeID) -> TLambdaBody {
+    if !sema_expression_lambda_type_is_result(type_table, type_delta, carrier) { return executable }
     if executable == {
-        .Expr(value) -> TLambdaBody.Expr{value: sema_expression_lambda_lift_value(value, carrier)}
+        .Expr(value) -> TLambdaBody.Expr{value: sema_expression_lambda_lift_value(type_table, type_delta, value, carrier)}
         .Block(body) -> {
             ^lifted: body
-            sema_expression_lambda_lift_block(^lifted, carrier)
+            sema_expression_lambda_lift_block(type_table, type_delta, ^lifted, carrier)
             TLambdaBody.Block{body: lifted}
         }
     }
@@ -4302,76 +4356,76 @@ sema_expression_lambda_lift_returns: fn(executable: ^^TLambdaBody, carrier: Type
 
 // Nested lambdas and reactive bodies are their own callables and keep their
 // own returns; every other statement body belongs to this callback.
-priv sema_expression_lambda_lift_statement: fn(statement: ^TStmt, carrier: Type) {
+priv sema_expression_lambda_lift_statement: fn(type_table: Interner, type_delta: [InternerDelta], statement: ^TStmt, carrier: TypeID) {
     if statement.in_place() == {
         .Return(value, _) -> {
             if value == .Val(returned) {
-                value = Val(sema_expression_lambda_lift_value(returned, carrier))
+                value = Val(sema_expression_lambda_lift_value(type_table, type_delta, returned, carrier))
             }
         }
-        .ContractScope(_, body, _, _, _) -> { sema_expression_lambda_lift_block(^body, carrier) }
-        .RefutableBind(_, _, body, _) -> { sema_expression_lambda_lift_block(^body, carrier) }
-        .CountedLoop(_, _, _, _, _, body, _) -> { sema_expression_lambda_lift_block(^body, carrier) }
-        .ForRange(_, _, _, _, _, _, body, _, _) -> { sema_expression_lambda_lift_block(^body, carrier) }
-        .Range(_, _, _, _, _, _, _, _, body, _) -> { sema_expression_lambda_lift_block(^body, carrier) }
-        .ForIn(_, _, _, _, _, _, _, _, _, _, body, _) -> { sema_expression_lambda_lift_block(^body, carrier) }
-        .While(_, _, body, _) -> { sema_expression_lambda_lift_block(^body, carrier) }
-        .Loop(_, body, _) -> { sema_expression_lambda_lift_block(^body, carrier) }
-        .TaskGroup(_, _, body, _) -> { sema_expression_lambda_lift_block(^body, carrier) }
-        .Layout(_, _, body, _) -> { sema_expression_lambda_lift_block(^body, carrier) }
-        .ContextBlock(_, body, _) -> { sema_expression_lambda_lift_block(^body, carrier) }
-        .Transact(_, _, _, body, _) -> { sema_expression_lambda_lift_block(^body, carrier) }
-        .Unsafe(_, body) -> { sema_expression_lambda_lift_block(^body, carrier) }
-        .Inline(body, _) -> { sema_expression_lambda_lift_block(^body, carrier) }
-        .DebugOnly(body, _) -> { sema_expression_lambda_lift_block(^body, carrier) }
-        .DeepCheck(body, _) -> { sema_expression_lambda_lift_block(^body, carrier) }
-        .UnsafeBlock(_, body, _) -> { sema_expression_lambda_lift_block(^body, carrier) }
-        .SentryPolicy(_, body, _) -> { sema_expression_lambda_lift_block(^body, carrier) }
-        .Impure(body, _) -> { sema_expression_lambda_lift_block(^body, carrier) }
-        .Region(body, _) -> { sema_expression_lambda_lift_block(^body, carrier) }
-        .Live(body, _) -> { sema_expression_lambda_lift_block(^body, carrier) }
-        .Shield(body, _) -> { sema_expression_lambda_lift_block(^body, carrier) }
-        .Defer(body, _) -> { sema_expression_lambda_lift_block(^body, carrier) }
-        .ScopeMember(_, body, _) -> { sema_expression_lambda_lift_block(^body, carrier) }
+        .ContractScope(_, body, _, _, _) -> { sema_expression_lambda_lift_block(type_table, type_delta, ^body, carrier) }
+        .RefutableBind(_, _, body, _) -> { sema_expression_lambda_lift_block(type_table, type_delta, ^body, carrier) }
+        .CountedLoop(_, _, _, _, _, body, _) -> { sema_expression_lambda_lift_block(type_table, type_delta, ^body, carrier) }
+        .ForRange(_, _, _, _, _, _, body, _, _) -> { sema_expression_lambda_lift_block(type_table, type_delta, ^body, carrier) }
+        .Range(_, _, _, _, _, _, _, _, body, _) -> { sema_expression_lambda_lift_block(type_table, type_delta, ^body, carrier) }
+        .ForIn(_, _, _, _, _, _, _, _, _, _, body, _) -> { sema_expression_lambda_lift_block(type_table, type_delta, ^body, carrier) }
+        .While(_, _, body, _) -> { sema_expression_lambda_lift_block(type_table, type_delta, ^body, carrier) }
+        .Loop(_, body, _) -> { sema_expression_lambda_lift_block(type_table, type_delta, ^body, carrier) }
+        .TaskGroup(_, _, body, _) -> { sema_expression_lambda_lift_block(type_table, type_delta, ^body, carrier) }
+        .Layout(_, _, body, _) -> { sema_expression_lambda_lift_block(type_table, type_delta, ^body, carrier) }
+        .ContextBlock(_, body, _) -> { sema_expression_lambda_lift_block(type_table, type_delta, ^body, carrier) }
+        .Transact(_, _, _, body, _) -> { sema_expression_lambda_lift_block(type_table, type_delta, ^body, carrier) }
+        .Unsafe(_, body) -> { sema_expression_lambda_lift_block(type_table, type_delta, ^body, carrier) }
+        .Inline(body, _) -> { sema_expression_lambda_lift_block(type_table, type_delta, ^body, carrier) }
+        .DebugOnly(body, _) -> { sema_expression_lambda_lift_block(type_table, type_delta, ^body, carrier) }
+        .DeepCheck(body, _) -> { sema_expression_lambda_lift_block(type_table, type_delta, ^body, carrier) }
+        .UnsafeBlock(_, body, _) -> { sema_expression_lambda_lift_block(type_table, type_delta, ^body, carrier) }
+        .SentryPolicy(_, body, _) -> { sema_expression_lambda_lift_block(type_table, type_delta, ^body, carrier) }
+        .Impure(body, _) -> { sema_expression_lambda_lift_block(type_table, type_delta, ^body, carrier) }
+        .Region(body, _) -> { sema_expression_lambda_lift_block(type_table, type_delta, ^body, carrier) }
+        .Live(body, _) -> { sema_expression_lambda_lift_block(type_table, type_delta, ^body, carrier) }
+        .Shield(body, _) -> { sema_expression_lambda_lift_block(type_table, type_delta, ^body, carrier) }
+        .Defer(body, _) -> { sema_expression_lambda_lift_block(type_table, type_delta, ^body, carrier) }
+        .ScopeMember(_, body, _) -> { sema_expression_lambda_lift_block(type_table, type_delta, ^body, carrier) }
         .If(_, then_body, else_body, _, _) -> {
-            sema_expression_lambda_lift_block(^then_body, carrier)
+            sema_expression_lambda_lift_block(type_table, type_delta, ^then_body, carrier)
             if else_body.in_place() == .Val(else_statements) {
-                sema_expression_lambda_lift_block(^else_statements, carrier)
+                sema_expression_lambda_lift_block(type_table, type_delta, ^else_statements, carrier)
             }
         }
         .Match(_, arms, _, _) -> {
             loop arm_index in 0..<arms.len() {
-                sema_expression_lambda_lift_block(^arms[arm_index].body, carrier)
+                sema_expression_lambda_lift_block(type_table, type_delta, ^arms[arm_index].body, carrier)
             }
         }
         .EnumMatch(_, arms, else_body, _, _) -> {
             loop arm_index in 0..<arms.len() {
-                sema_expression_lambda_lift_block(^arms[arm_index].body, carrier)
+                sema_expression_lambda_lift_block(type_table, type_delta, ^arms[arm_index].body, carrier)
             }
             if else_body.in_place() == .Val(else_statements) {
-                sema_expression_lambda_lift_block(^else_statements, carrier)
+                sema_expression_lambda_lift_block(type_table, type_delta, ^else_statements, carrier)
             }
         }
         .RangeSwitch(_, arms, else_body, _) -> {
             loop arm_index in 0..<arms.len() {
-                sema_expression_lambda_lift_block(^arms[arm_index].body, carrier)
+                sema_expression_lambda_lift_block(type_table, type_delta, ^arms[arm_index].body, carrier)
             }
-            sema_expression_lambda_lift_block(^else_body, carrier)
+            sema_expression_lambda_lift_block(type_table, type_delta, ^else_body, carrier)
         }
         .MixedSwitch(_, _, arms, else_body, _) -> {
             loop arm_index in 0..<arms.len() {
-                sema_expression_lambda_lift_block(^arms[arm_index].body, carrier)
+                sema_expression_lambda_lift_block(type_table, type_delta, ^arms[arm_index].body, carrier)
             }
             if else_body.in_place() == .Val(else_statements) {
-                sema_expression_lambda_lift_block(^else_statements, carrier)
+                sema_expression_lambda_lift_block(type_table, type_delta, ^else_statements, carrier)
             }
         }
         .Contract(_) | .Let(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Assign(_, _, _, _, _) | .ExprStmt(_, _) | .DeferClose(_, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .Reactive(_, _) -> {}
     }
 }
 
-sema_expression_lambda_lift_block: fn(statements: ^[TStmt], carrier: Type) {
+sema_expression_lambda_lift_block: fn(type_table: Interner, type_delta: [InternerDelta], statements: ^[TStmt], carrier: TypeID) {
     loop index in 0..<statements.len() {
-        sema_expression_lambda_lift_statement(^statements[index], carrier)
+        sema_expression_lambda_lift_statement(type_table, type_delta, ^statements[index], carrier)
     }
 }

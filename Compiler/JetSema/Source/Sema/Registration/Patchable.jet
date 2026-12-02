@@ -14,6 +14,12 @@ use {
         Item,
         StructDef,
         Type,
+        Interner,
+        InternerDelta,
+        TypeView,
+        types_make,
+        types_intern_syntax,
+        types_syntax,
     ]
     jet_parser.[
         parse_generated_source,
@@ -23,7 +29,7 @@ use {
 SEMA_PATCHABLE_BASE_METHODS: "__JetPatchableMethods"
 
 // The generated `T.Patch` items join the module after its declarations.
-sema_patchable_expand: fn(items: ^[Item]) {
+sema_patchable_expand: fn(type_table: Interner, type_delta: ^[InternerDelta], items: ^[Item]) {
     ^generated: [Item]{}
     loop index in 0..<items.len() {
         if items[index].in_place() == .Struct(definition) {
@@ -48,7 +54,7 @@ sema_patchable_expand: fn(items: ^[Item]) {
                         // takes no package auto-derive default.
                         patch.auto_derive_default = false
                         loop (position, field_index) in stored_indices {
-                            sema_patchable_field_apply(^patch.fields[position], definition.fields[field_index])
+                            sema_patchable_field_apply(type_table, ^type_delta, ^patch.fields[position], definition.fields[field_index])
                         }
                         generated.push(Item.Struct{value: patch})
                     }
@@ -74,11 +80,12 @@ sema_patchable_eligible: fn(definition: StructDef) -> Bool {
 
 // A patch field: the parsed `name: Unit? = None` row over the stored field's
 // own type, visibility and spans.
-sema_patchable_field_apply: fn(row: ^Field, field: Field) {
+sema_patchable_field_apply: fn(type_table: Interner, type_delta: ^[InternerDelta], row: ^Field, field: Field) {
     row.is_pub = field.is_pub
     row.is_package_pub = field.is_package_pub
     row.name_span = field.name_span
-    row.ty = Type.Option{inner: field.ty.copy()}
+    copy_id: types_intern_syntax(type_table, ^type_delta, field.ty.copy())
+    row.ty = types_syntax(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.Option{inner: copy_id}))
     row.ty_span = field.ty_span
 }
 

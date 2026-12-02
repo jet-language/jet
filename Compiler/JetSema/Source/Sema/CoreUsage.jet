@@ -107,6 +107,16 @@ use jet_foundation.[
     ast_expr_unit_lit,
     ast_tables_over,
     ast_lvalue,
+    TYPE_ID_UNIT,
+    TypeID,
+    Interner,
+    InternerDelta,
+    type_is_none,
+    types_intern_syntax,
+    types_syntax,
+    types_view,
+    type_none,
+    type_or,
 ]
 
 SemaCoreImport: struct {
@@ -169,34 +179,35 @@ sema_core_string_insert_sorted: fn(values: ^[String], value: String) {
     values[index] = value
 }
 
-sema_core_type_uses_default_int: fn(ty: Type) -> Bool {
-    if ty == {
+sema_core_type_uses_default_int: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    if types_view(type_table, type_delta, ty) == {
         .Int -> true
-        .List(inner) | .Shared(inner) | .Option(inner) | .FixedList(inner, _) | .Tagged(_, inner) | .Case(_, inner) | .InlineRange(inner, _, _) | .Quantity(inner, _) -> sema_core_type_uses_default_int(inner)
-        .Map(key, _, value) -> sema_core_type_uses_default_int(key) || sema_core_type_uses_default_int(value)
-        .Result(ok, err) -> sema_core_type_uses_default_int(ok) || sema_core_type_uses_default_int(err)
+        .List(inner) | .Shared(inner) | .Option(inner) | .FixedList(inner, _) | .Tagged(_, inner) | .Case(_, inner) | .InlineRange(inner, _, _) | .Quantity(inner, _) -> sema_core_type_uses_default_int(type_table, type_delta, inner)
+        .Map(key, _, value) -> sema_core_type_uses_default_int(type_table, type_delta, key) || sema_core_type_uses_default_int(type_table, type_delta, value)
+        .Result(ok, err) -> sema_core_type_uses_default_int(type_table, type_delta, ok) || sema_core_type_uses_default_int(type_table, type_delta, err)
         .Tuple(fields) -> loop field in fields {
-            if sema_core_type_uses_default_int(field.ty) {
+            if sema_core_type_uses_default_int(type_table, type_delta, field.ty) {
                 break true
             }
         } ?? false
         .Union(members) -> loop member in members {
-            if sema_core_type_uses_default_int(member) {
+            if sema_core_type_uses_default_int(type_table, type_delta, member) {
                 break true
             }
         } ?? false
         .Fn(params, ret, _, _, _, _) -> {
             params_have_default_int: loop parameter in params {
-                if sema_core_type_uses_default_int(parameter) {
+                if sema_core_type_uses_default_int(type_table, type_delta, parameter) {
                     break true
                 }
             } ?? false
             if params_have_default_int { return true }
-            return_type: ret ?? return false
-            sema_core_type_uses_default_int(return_type)
+            return_type: ret
+            if type_is_none(return_type) { return false }
+            sema_core_type_uses_default_int(type_table, type_delta, return_type)
         }
         .Apply(_, args) -> loop argument in args {
-            if sema_core_type_uses_default_int(argument) {
+            if sema_core_type_uses_default_int(type_table, type_delta, argument) {
                 break true
             }
         } ?? false
@@ -771,10 +782,10 @@ sema_core_note_type_modules: fn(name: String, registered: NameTable, used: ^[Str
     if is_ptr { sema_core_note_usage(^used, ^spans, "core.mem.__type__", span) }
 }
 
-sema_core_collect_type: fn(ty: Type, registered: NameTable, used: ^[String], spans: ^[SemaCoreUsageSpan], span: Span?) {
-    if ty == {
+sema_core_collect_type: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, registered: NameTable, used: ^[String], spans: ^[SemaCoreUsageSpan], span: Span?) {
+    if types_view(type_table, type_delta, ty) == {
         .Named(_) | .Never -> {
-            name: type_written_head(ty)
+            name: type_written_head(types_syntax(type_table, type_delta, ty))
             sema_core_note_type_modules(name, registered, ^used, ^spans, span)
             sema_core_note_builtin_math_type(name, registered, ^used, ^spans, span)
             if sema_core_is_crypto_nominal(name) {
@@ -795,7 +806,7 @@ sema_core_collect_type: fn(ty: Type, registered: NameTable, used: ^[String], spa
                     sema_core_note_usage(^used, ^spans, "core.compute.shape_alias", None)
                 }
             }
-            loop arg in args { sema_core_collect_type(arg, registered, ^used, ^spans, span) }
+            loop arg in args { sema_core_collect_type(type_table, type_delta, arg, registered, ^used, ^spans, span) }
         }
         .Tagged(marker, inner) -> {
             if marker == {
@@ -806,48 +817,48 @@ sema_core_collect_type: fn(ty: Type, registered: NameTable, used: ^[String], spa
                 }
                 .User(_) -> {}
             }
-            sema_core_collect_type(inner, registered, ^used, ^spans, span)
+            sema_core_collect_type(type_table, type_delta, inner, registered, ^used, ^spans, span)
         }
         .List(inner) | .Case(_, inner) -> {
-            sema_core_collect_type(inner, registered, ^used, ^spans, span)
+            sema_core_collect_type(type_table, type_delta, inner, registered, ^used, ^spans, span)
         }
-        .Option(inner) -> { sema_core_collect_type(inner, registered, ^used, ^spans, span) }
+        .Option(inner) -> { sema_core_collect_type(type_table, type_delta, inner, registered, ^used, ^spans, span) }
         .Shared(inner) -> {
             if sema_core_generated_marker_has(registered, sema_core_generated_context_marker("shared")) {
                 sema_core_note_usage(^used, ^spans, "core.mem.pool_shared", None)
             }
-            sema_core_collect_type(inner, registered, ^used, ^spans, span)
+            sema_core_collect_type(type_table, type_delta, inner, registered, ^used, ^spans, span)
         }
-        .FixedList(inner, _) -> { sema_core_collect_type(inner, registered, ^used, ^spans, span) }
+        .FixedList(inner, _) -> { sema_core_collect_type(type_table, type_delta, inner, registered, ^used, ^spans, span) }
         .InlineRange(inner, _, _) -> {
-            sema_core_collect_type(inner, registered, ^used, ^spans, span)
+            sema_core_collect_type(type_table, type_delta, inner, registered, ^used, ^spans, span)
         }
         .Map(key, _, value) -> {
-            sema_core_collect_type(key, registered, ^used, ^spans, span)
-            sema_core_collect_type(value, registered, ^used, ^spans, span)
+            sema_core_collect_type(type_table, type_delta, key, registered, ^used, ^spans, span)
+            sema_core_collect_type(type_table, type_delta, value, registered, ^used, ^spans, span)
         }
         .Result(ok, err) -> {
-            sema_core_collect_type(ok, registered, ^used, ^spans, span)
-            sema_core_collect_type(err, registered, ^used, ^spans, span)
+            sema_core_collect_type(type_table, type_delta, ok, registered, ^used, ^spans, span)
+            sema_core_collect_type(type_table, type_delta, err, registered, ^used, ^spans, span)
         }
         .Fn(params, ret, _, _, _, _) -> {
             loop parameter in params {
-                sema_core_collect_type(parameter, registered, ^used, ^spans, span)
+                sema_core_collect_type(type_table, type_delta, parameter, registered, ^used, ^spans, span)
             }
-            if ret != None { sema_core_collect_type(ret, registered, ^used, ^spans, span) }
+            if !type_is_none(ret) { sema_core_collect_type(type_table, type_delta, ret, registered, ^used, ^spans, span) }
         }
         .Tuple(fields) -> {
-            loop field in fields { sema_core_collect_type(field.ty, registered, ^used, ^spans, span) }
+            loop field in fields { sema_core_collect_type(type_table, type_delta, field.ty, registered, ^used, ^spans, span) }
         }
         .Union(members) -> {
-            loop member in members { sema_core_collect_type(member, registered, ^used, ^spans, span) }
+            loop member in members { sema_core_collect_type(type_table, type_delta, member, registered, ^used, ^spans, span) }
         }
         .TraitObject(bounds) -> {
             loop bound in bounds {
                 sema_core_note_type_modules(bound, registered, ^used, ^spans, span)
             }
         }
-        .Quantity(base, _) -> sema_core_collect_type(base, registered, ^used, ^spans, span)
+        .Quantity(base, _) -> sema_core_collect_type(type_table, type_delta, base, registered, ^used, ^spans, span)
         .Int | .Float | .Bool | .String | .Char | .IntN(_, _) | .Float32 | .Measure(_) -> {}
     }
 }
@@ -874,30 +885,32 @@ sema_core_is_internal_task_key: fn(name: String, suffix: String) -> Bool {
     true
 }
 
-sema_core_collect_params: fn(params: [Param], tables: ASTTables, imports: [SemaCoreImport], registered: NameTable, used: ^[String], spans: ^[SemaCoreUsageSpan], callbacks: ^[String]) {
+sema_core_collect_params: fn(type_table: Interner, type_delta: ^[InternerDelta], params: [Param], tables: ASTTables, imports: [SemaCoreImport], registered: NameTable, used: ^[String], spans: ^[SemaCoreUsageSpan], callbacks: ^[String]) {
     loop parameter in params {
-        sema_core_collect_type(parameter.ty, registered, ^used, ^spans, Val(parameter.ty_span))
+        ty_id: types_intern_syntax(type_table, ^type_delta, parameter.ty)
+        sema_core_collect_type(type_table, type_delta, ty_id, registered, ^used, ^spans, Val(parameter.ty_span))
         if parameter.default == .Val(value) {
-            sema_core_collect_expr(value, tables, imports, registered, ^used, ^spans, ^callbacks)
+            sema_core_collect_expr(type_table, ^type_delta, value, tables, imports, registered, ^used, ^spans, ^callbacks)
         }
     }
 }
 
-sema_core_collect_func_signature: fn(function: Func, tables: ASTTables, imports: [SemaCoreImport], registered: NameTable, used: ^[String], spans: ^[SemaCoreUsageSpan], callbacks: ^[String]) {
+sema_core_collect_func_signature: fn(type_table: Interner, type_delta: ^[InternerDelta], function: Func, tables: ASTTables, imports: [SemaCoreImport], registered: NameTable, used: ^[String], spans: ^[SemaCoreUsageSpan], callbacks: ^[String]) {
     loop marker in function.markers {
         if marker.name == MARKER_SCALAR {
             sema_core_note_usage(^used, ^spans, "core.math.__mathtypes__", Val(function.name_span))
         }
     }
-    sema_core_collect_params(function.params, tables, imports, registered, ^used, ^spans, ^callbacks)
+    sema_core_collect_params(type_table, ^type_delta, function.params, tables, imports, registered, ^used, ^spans, ^callbacks)
     if function.return_type != None {
-        sema_core_collect_type(function.return_type ?? Type.Named{name: "Unit"}, registered, ^used, ^spans, function.return_type_span)
+        return_type_id: if function.return_type == .Val(written) { types_intern_syntax(type_table, ^type_delta, written) } else { type_none() }
+        sema_core_collect_type(type_table, type_delta, type_or(return_type_id, TYPE_ID_UNIT), registered, ^used, ^spans, function.return_type_span)
     }
 }
 
-sema_core_collect_func: fn(function: Func, tables: ASTTables, imports: [SemaCoreImport], registered: NameTable, used: ^[String], spans: ^[SemaCoreUsageSpan], callbacks: ^[String]) {
-    sema_core_collect_func_signature(function, tables, imports, registered, ^used, ^spans, ^callbacks)
-    sema_core_collect_stmts(function.body, tables, imports, registered, ^used, ^spans, ^callbacks)
+sema_core_collect_func: fn(type_table: Interner, type_delta: ^[InternerDelta], function: Func, tables: ASTTables, imports: [SemaCoreImport], registered: NameTable, used: ^[String], spans: ^[SemaCoreUsageSpan], callbacks: ^[String]) {
+    sema_core_collect_func_signature(type_table, ^type_delta, function, tables, imports, registered, ^used, ^spans, ^callbacks)
+    sema_core_collect_stmts(type_table, ^type_delta, function.body, tables, imports, registered, ^used, ^spans, ^callbacks)
 }
 
 // I1: a Core source wrapper restating its own compiler row (`pub
@@ -906,10 +919,10 @@ sema_core_collect_func: fn(function: Func, tables: ASTTables, imports: [SemaCore
 // this module) already notes `owner.name`. Counting the wrapper's own body
 // would select the row's runtime part for every program that imports the
 // module, though only the wrapper's callers need it.
-sema_core_collect_source_wrapper: fn(function: Func, owner: String, tables: ASTTables, imports: [SemaCoreImport], registered: NameTable, used: ^[String], spans: ^[SemaCoreUsageSpan], callbacks: ^[String]) {
+sema_core_collect_source_wrapper: fn(type_table: Interner, type_delta: ^[InternerDelta], function: Func, owner: String, tables: ASTTables, imports: [SemaCoreImport], registered: NameTable, used: ^[String], spans: ^[SemaCoreUsageSpan], callbacks: ^[String]) {
     ^own: [String]{}
     ^own_spans: [SemaCoreUsageSpan]{}
-    sema_core_collect_func(function, tables, imports, registered, ^own, ^own_spans, ^callbacks)
+    sema_core_collect_func(type_table, ^type_delta, function, tables, imports, registered, ^own, ^own_spans, ^callbacks)
     self_key: "{owner}.{function.name}"
     loop usage in own {
         if usage != self_key { sema_core_string_add(^used, usage) }
@@ -946,42 +959,46 @@ sema_core_source_unshared_functions: fn(registration_module: SemaRegistrationMod
     unshared
 }
 
-sema_core_collect_field: fn(field: Field, tables: ASTTables, imports: [SemaCoreImport], registered: NameTable, used: ^[String], spans: ^[SemaCoreUsageSpan], callbacks: ^[String]) {
-    sema_core_collect_type(field.ty, registered, ^used, ^spans, Val(field.ty_span))
+sema_core_collect_field: fn(type_table: Interner, type_delta: ^[InternerDelta], field: Field, tables: ASTTables, imports: [SemaCoreImport], registered: NameTable, used: ^[String], spans: ^[SemaCoreUsageSpan], callbacks: ^[String]) {
+    ty_id: types_intern_syntax(type_table, ^type_delta, field.ty)
+    sema_core_collect_type(type_table, type_delta, ty_id, registered, ^used, ^spans, Val(field.ty_span))
     if field.computed == .Val(computed) {
-        sema_core_collect_expr(computed, tables, imports, registered, ^used, ^spans, ^callbacks)
+        sema_core_collect_expr(type_table, ^type_delta, computed, tables, imports, registered, ^used, ^spans, ^callbacks)
     }
     if field.default == .Val(value) {
-        sema_core_collect_expr(value, tables, imports, registered, ^used, ^spans, ^callbacks)
+        sema_core_collect_expr(type_table, ^type_delta, value, tables, imports, registered, ^used, ^spans, ^callbacks)
     }
 }
 
-sema_core_collect_trait_method: fn(method: TraitMethodSig, tables: ASTTables, imports: [SemaCoreImport], registered: NameTable, used: ^[String], spans: ^[SemaCoreUsageSpan], callbacks: ^[String]) {
-    sema_core_collect_params(method.params, tables, imports, registered, ^used, ^spans, ^callbacks)
+sema_core_collect_trait_method: fn(type_table: Interner, type_delta: ^[InternerDelta], method: TraitMethodSig, tables: ASTTables, imports: [SemaCoreImport], registered: NameTable, used: ^[String], spans: ^[SemaCoreUsageSpan], callbacks: ^[String]) {
+    sema_core_collect_params(type_table, ^type_delta, method.params, tables, imports, registered, ^used, ^spans, ^callbacks)
     if method.return_type != None {
-        sema_core_collect_type(method.return_type ?? Type.Named{name: "Unit"}, registered, ^used, ^spans, Val(method.name_span))
+        return_type_id: if method.return_type == .Val(written) { types_intern_syntax(type_table, ^type_delta, written) } else { type_none() }
+        sema_core_collect_type(type_table, type_delta, type_or(return_type_id, TYPE_ID_UNIT), registered, ^used, ^spans, Val(method.name_span))
     }
     if method.default_body != None {
-        sema_core_collect_stmts(method.default_body ?? [Stmt]{}, tables, imports, registered, ^used, ^spans, ^callbacks)
+        sema_core_collect_stmts(type_table, ^type_delta, method.default_body ?? [Stmt]{}, tables, imports, registered, ^used, ^spans, ^callbacks)
     }
 }
 
-sema_core_collect_trait_impl: fn(block: TraitImplBlock, tables: ASTTables, imports: [SemaCoreImport], registered: NameTable, used: ^[String], spans: ^[SemaCoreUsageSpan], callbacks: ^[String]) {
+sema_core_collect_trait_impl: fn(type_table: Interner, type_delta: ^[InternerDelta], block: TraitImplBlock, tables: ASTTables, imports: [SemaCoreImport], registered: NameTable, used: ^[String], spans: ^[SemaCoreUsageSpan], callbacks: ^[String]) {
     loop method in block.methods {
-        sema_core_collect_func(method, tables, imports, registered, ^used, ^spans, ^callbacks)
+        sema_core_collect_func(type_table, ^type_delta, method, tables, imports, registered, ^used, ^spans, ^callbacks)
     }
     loop associated in block.assoc_type_impls {
-        sema_core_collect_type(associated.ty, registered, ^used, ^spans, Val(associated.span))
+        ty_id: types_intern_syntax(type_table, ^type_delta, associated.ty)
+        sema_core_collect_type(type_table, type_delta, ty_id, registered, ^used, ^spans, Val(associated.span))
     }
     loop constant in block.constants {
-        sema_core_collect_expr(constant.value, tables, imports, registered, ^used, ^spans, ^callbacks)
+        sema_core_collect_expr(type_table, ^type_delta, constant.value, tables, imports, registered, ^used, ^spans, ^callbacks)
     }
 }
 
-sema_core_collect_extern: fn(function: ExternFn, tables: ASTTables, imports: [SemaCoreImport], registered: NameTable, used: ^[String], spans: ^[SemaCoreUsageSpan], callbacks: ^[String]) {
-    sema_core_collect_params(function.params, tables, imports, registered, ^used, ^spans, ^callbacks)
+sema_core_collect_extern: fn(type_table: Interner, type_delta: ^[InternerDelta], function: ExternFn, tables: ASTTables, imports: [SemaCoreImport], registered: NameTable, used: ^[String], spans: ^[SemaCoreUsageSpan], callbacks: ^[String]) {
+    sema_core_collect_params(type_table, ^type_delta, function.params, tables, imports, registered, ^used, ^spans, ^callbacks)
     if function.return_type != None {
-        sema_core_collect_type(function.return_type ?? Type.Named{name: "Unit"}, registered, ^used, ^spans, function.return_type_span)
+        return_type_id: if function.return_type == .Val(written) { types_intern_syntax(type_table, ^type_delta, written) } else { type_none() }
+        sema_core_collect_type(type_table, type_delta, type_or(return_type_id, TYPE_ID_UNIT), registered, ^used, ^spans, function.return_type_span)
     }
 }
 
@@ -1006,114 +1023,121 @@ sema_core_collect_ast_import: fn(imports: ^[SemaCoreImport], declaration: Import
 // `owner` names a Core source module (empty otherwise); its top-level
 // functions listed in `unshared` are collected as wrappers
 // (sema_core_collect_source_wrapper).
-sema_core_collect_items: fn(items: [Item], owner: String, unshared: [String], tables: ASTTables, imports: [SemaCoreImport], registered: NameTable, used: ^[String], spans: ^[SemaCoreUsageSpan], callbacks: ^[String]) {
+sema_core_collect_items: fn(type_table: Interner, type_delta: ^[InternerDelta], items: [Item], owner: String, unshared: [String], tables: ASTTables, imports: [SemaCoreImport], registered: NameTable, used: ^[String], spans: ^[SemaCoreUsageSpan], callbacks: ^[String]) {
     loop item in items {
-        sema_core_collect_item(item, owner, unshared, tables, imports, registered, ^used, ^spans, ^callbacks)
+        sema_core_collect_item(type_table, ^type_delta, item, owner, unshared, tables, imports, registered, ^used, ^spans, ^callbacks)
     }
 }
 
 // Items `first..<last` of `items`, each read in place, in item order: a
 // module's items split into consecutive ranges note the same usages as one
 // walk of all of them (sema_core_collected_append joins the ranges).
-sema_core_collect_item_range: fn(tables: ASTTables, items: [Item], first: Int, last: Int, context: SemaCoreModuleContext, collected: ^SemaCoreCollected) {
+sema_core_collect_item_range: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, items: [Item], first: Int, last: Int, context: SemaCoreModuleContext, collected: ^SemaCoreCollected) {
     loop index in first..<last {
-        sema_core_collect_item(items[index], context.owner, context.unshared, tables, context.imports, context.registered, ^collected.used, ^collected.spans, ^collected.callbacks)
+        sema_core_collect_item(type_table, ^type_delta, items[index], context.owner, context.unshared, tables, context.imports, context.registered, ^collected.used, ^collected.spans, ^collected.callbacks)
     }
 }
 
-sema_core_collect_item: fn(item: Item, owner: String, unshared: [String], tables: ASTTables, imports: [SemaCoreImport], registered: NameTable, used: ^[String], spans: ^[SemaCoreUsageSpan], callbacks: ^[String]) {
+sema_core_collect_item: fn(type_table: Interner, type_delta: ^[InternerDelta], item: Item, owner: String, unshared: [String], tables: ASTTables, imports: [SemaCoreImport], registered: NameTable, used: ^[String], spans: ^[SemaCoreUsageSpan], callbacks: ^[String]) {
     if item == {
         .Func(function) -> {
             if owner != "" && sema_core_string_contains(unshared, function.name) {
-                sema_core_collect_source_wrapper(function, owner, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_source_wrapper(type_table, ^type_delta, function, owner, tables, imports, registered, ^used, ^spans, ^callbacks)
             } else {
-                sema_core_collect_func(function, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_func(type_table, ^type_delta, function, tables, imports, registered, ^used, ^spans, ^callbacks)
             }
         }
         .Struct(definition) -> {
             loop field in definition.fields {
-                sema_core_collect_field(field, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_field(type_table, ^type_delta, field, tables, imports, registered, ^used, ^spans, ^callbacks)
             }
             loop method in definition.methods {
-                sema_core_collect_func(method, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_func(type_table, ^type_delta, method, tables, imports, registered, ^used, ^spans, ^callbacks)
             }
             loop block in definition.trait_impls {
-                sema_core_collect_trait_impl(block, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_trait_impl(type_table, ^type_delta, block, tables, imports, registered, ^used, ^spans, ^callbacks)
             }
-            sema_core_collect_stmts(definition.validate_block, tables, imports, registered, ^used, ^spans, ^callbacks)
+            sema_core_collect_stmts(type_table, ^type_delta, definition.validate_block, tables, imports, registered, ^used, ^spans, ^callbacks)
             loop binding in definition.cli_bindings {
-                sema_core_collect_expr(binding.target, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_expr(type_table, ^type_delta, binding.target, tables, imports, registered, ^used, ^spans, ^callbacks)
             }
         }
         .Enum(definition) -> {
             loop variant in definition.variants {
                 if variant.payload == {
                     .Single(ty, span) -> {
-                        sema_core_collect_type(ty, registered, ^used, ^spans, Val(span))
+                        ty_id: types_intern_syntax(type_table, ^type_delta, ty)
+                        sema_core_collect_type(type_table, type_delta, ty_id, registered, ^used, ^spans, Val(span))
                     }
                     .Named(fields) -> {
                         loop field in fields {
-                            sema_core_collect_type(field.ty, registered, ^used, ^spans, Val(field.ty_span))
+                            ty_id2: types_intern_syntax(type_table, ^type_delta, field.ty)
+                            sema_core_collect_type(type_table, type_delta, ty_id2, registered, ^used, ^spans, Val(field.ty_span))
                         }
                     }
                     .Unit -> {}
                 }
                 if variant.discriminant_expr == .Val(discriminant) {
-                    sema_core_collect_expr(discriminant, tables, imports, registered, ^used, ^spans, ^callbacks)
+                    sema_core_collect_expr(type_table, ^type_delta, discriminant, tables, imports, registered, ^used, ^spans, ^callbacks)
                 }
             }
             loop method in definition.methods {
-                sema_core_collect_func(method, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_func(type_table, ^type_delta, method, tables, imports, registered, ^used, ^spans, ^callbacks)
             }
             loop block in definition.trait_impls {
-                sema_core_collect_trait_impl(block, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_trait_impl(type_table, ^type_delta, block, tables, imports, registered, ^used, ^spans, ^callbacks)
             }
         }
         .Impl(definition) -> {
             loop method in definition.methods {
-                sema_core_collect_func(method, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_func(type_table, ^type_delta, method, tables, imports, registered, ^used, ^spans, ^callbacks)
             }
             loop associated in definition.assoc_type_impls {
-                sema_core_collect_type(associated.ty, registered, ^used, ^spans, Val(associated.span))
+                ty_id3: types_intern_syntax(type_table, ^type_delta, associated.ty)
+                sema_core_collect_type(type_table, type_delta, ty_id3, registered, ^used, ^spans, Val(associated.span))
             }
             loop constant in definition.constants {
-                sema_core_collect_expr(constant.value, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_expr(type_table, ^type_delta, constant.value, tables, imports, registered, ^used, ^spans, ^callbacks)
             }
         }
         .Test(definition) -> {
-            sema_core_collect_params(definition.params, tables, imports, registered, ^used, ^spans, ^callbacks)
-            sema_core_collect_stmts(definition.body, tables, imports, registered, ^used, ^spans, ^callbacks)
+            sema_core_collect_params(type_table, ^type_delta, definition.params, tables, imports, registered, ^used, ^spans, ^callbacks)
+            sema_core_collect_stmts(type_table, ^type_delta, definition.body, tables, imports, registered, ^used, ^spans, ^callbacks)
         }
         .Const(definition) -> {
             if definition.ty != None {
-                sema_core_collect_type(definition.ty ?? Type.Named{name: "Unit"}, registered, ^used, ^spans, Val(definition.name_span))
+                ty_id4: if definition.ty == .Val(written) { types_intern_syntax(type_table, ^type_delta, written) } else { type_none() }
+                sema_core_collect_type(type_table, type_delta, type_or(ty_id4, TYPE_ID_UNIT), registered, ^used, ^spans, Val(definition.name_span))
             }
-            sema_core_collect_expr(definition.value, tables, imports, registered, ^used, ^spans, ^callbacks)
+            sema_core_collect_expr(type_table, ^type_delta, definition.value, tables, imports, registered, ^used, ^spans, ^callbacks)
         }
         .Trait(definition) -> {
             loop constant in definition.constants {
-                sema_core_collect_type(constant.ty, registered, ^used, ^spans, Val(constant.ty_span))
+                ty_id5: types_intern_syntax(type_table, ^type_delta, constant.ty)
+                sema_core_collect_type(type_table, type_delta, ty_id5, registered, ^used, ^spans, Val(constant.ty_span))
                 if constant.default == .Val(value) {
-                    sema_core_collect_expr(value, tables, imports, registered, ^used, ^spans, ^callbacks)
+                    sema_core_collect_expr(type_table, ^type_delta, value, tables, imports, registered, ^used, ^spans, ^callbacks)
                 }
             }
             loop method in definition.methods {
-                sema_core_collect_trait_method(method, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_trait_method(type_table, ^type_delta, method, tables, imports, registered, ^used, ^spans, ^callbacks)
             }
         }
         .ExternRust(block) -> {
             loop function in block.functions {
-                sema_core_collect_extern(function, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_extern(type_table, ^type_delta, function, tables, imports, registered, ^used, ^spans, ^callbacks)
             }
         }
         .TypeAlias(definition) -> {
-            sema_core_collect_type(definition.target, registered, ^used, ^spans, Val(definition.target_span))
+            target_id: types_intern_syntax(type_table, ^type_delta, definition.target)
+            sema_core_collect_type(type_table, type_delta, target_id, registered, ^used, ^spans, Val(definition.target_span))
         }
         .Distinct(definition) -> {
-            sema_core_collect_type(definition.base, registered, ^used, ^spans, Val(definition.base_span))
+            base_id: types_intern_syntax(type_table, ^type_delta, definition.base)
+            sema_core_collect_type(type_table, type_delta, base_id, registered, ^used, ^spans, Val(definition.base_span))
         }
         .ErrorConv(definition) -> {
-            sema_core_collect_stmts(definition.body, tables, imports, registered, ^used, ^spans, ^callbacks)
+            sema_core_collect_stmts(type_table, ^type_delta, definition.body, tables, imports, registered, ^used, ^spans, ^callbacks)
         }
         .CodeModule(code_module) -> {
             if code_module.body == .Val(body) {
@@ -1126,21 +1150,21 @@ sema_core_collect_item: fn(item: Item, owner: String, unshared: [String], tables
                 loop declaration in code_module.imports {
                     sema_core_collect_ast_import(^scoped, declaration)
                 }
-                sema_core_collect_items(body, "", [String]{}, tables, scoped, scoped_registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_items(type_table, ^type_delta, body, "", [String]{}, tables, scoped, scoped_registered, ^used, ^spans, ^callbacks)
             }
         }
         .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Module(_) | .CModule(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
     }
 }
 
-sema_core_collect_lvalue: fn(value: LValue, tables: ASTTables, imports: [SemaCoreImport], registered: NameTable, used: ^[String], spans: ^[SemaCoreUsageSpan], callbacks: ^[String]) {
+sema_core_collect_lvalue: fn(type_table: Interner, type_delta: ^[InternerDelta], value: LValue, tables: ASTTables, imports: [SemaCoreImport], registered: NameTable, used: ^[String], spans: ^[SemaCoreUsageSpan], callbacks: ^[String]) {
     if value == {
         .Index(base, index, _, _) -> {
-            sema_core_collect_expr(base, tables, imports, registered, ^used, ^spans, ^callbacks)
-            sema_core_collect_expr(index, tables, imports, registered, ^used, ^spans, ^callbacks)
+            sema_core_collect_expr(type_table, ^type_delta, base, tables, imports, registered, ^used, ^spans, ^callbacks)
+            sema_core_collect_expr(type_table, ^type_delta, index, tables, imports, registered, ^used, ^spans, ^callbacks)
         }
         .Field(base, _, _) -> {
-            sema_core_collect_expr(base, tables, imports, registered, ^used, ^spans, ^callbacks)
+            sema_core_collect_expr(type_table, ^type_delta, base, tables, imports, registered, ^used, ^spans, ^callbacks)
         }
         .Local(_, _) -> {}
     }
@@ -1168,32 +1192,32 @@ sema_core_import_usage: fn(row: SemaCoreImport, fallback: String) -> String {
     }
 }
 
-sema_core_collect_typed_literal_body: fn(body: TypedLitBody, tables: ASTTables, imports: [SemaCoreImport], registered: NameTable, used: ^[String], spans: ^[SemaCoreUsageSpan], callbacks: ^[String]) {
+sema_core_collect_typed_literal_body: fn(type_table: Interner, type_delta: ^[InternerDelta], body: TypedLitBody, tables: ASTTables, imports: [SemaCoreImport], registered: NameTable, used: ^[String], spans: ^[SemaCoreUsageSpan], callbacks: ^[String]) {
     if body == {
         .Fields(fields) -> {
             loop field in fields {
-                sema_core_collect_expr(field.value, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_expr(type_table, ^type_delta, field.value, tables, imports, registered, ^used, ^spans, ^callbacks)
             }
         }
         .Elements(elements) -> {
             loop element in elements {
-                sema_core_collect_expr(element, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_expr(type_table, ^type_delta, element, tables, imports, registered, ^used, ^spans, ^callbacks)
             }
         }
         .Entries(entries) -> {
             loop entry in entries {
-                sema_core_collect_expr(entry.key, tables, imports, registered, ^used, ^spans, ^callbacks)
-                sema_core_collect_expr(entry.value, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_expr(type_table, ^type_delta, entry.key, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_expr(type_table, ^type_delta, entry.value, tables, imports, registered, ^used, ^spans, ^callbacks)
             }
         }
         .Value(value) -> {
-            sema_core_collect_expr(value, tables, imports, registered, ^used, ^spans, ^callbacks)
+            sema_core_collect_expr(type_table, ^type_delta, value, tables, imports, registered, ^used, ^spans, ^callbacks)
         }
         .ByteText(_) | .Empty -> {}
     }
 }
 
-sema_core_collect_expr: fn(expr: ExprNode, tables: ASTTables, imports: [SemaCoreImport], registered: NameTable, used: ^[String], spans: ^[SemaCoreUsageSpan], callbacks: ^[String]) {
+sema_core_collect_expr: fn(type_table: Interner, type_delta: ^[InternerDelta], expr: ExprNode, tables: ASTTables, imports: [SemaCoreImport], registered: NameTable, used: ^[String], spans: ^[SemaCoreUsageSpan], callbacks: ^[String]) {
     if ast_expr_kind(tables, expr) == {
         .Call -> {
             call_view: ast_expr_call(tables, expr)
@@ -1243,11 +1267,12 @@ sema_core_collect_expr: fn(expr: ExprNode, tables: ASTTables, imports: [SemaCore
                 }
             }
             loop i in 0..<call.type_args.len() {
-                sema_core_collect_type(call.type_args[i], registered, ^used, ^spans, Val(call.name_span))
+                i_id: types_intern_syntax(type_table, ^type_delta, call.type_args[i])
+                sema_core_collect_type(type_table, type_delta, i_id, registered, ^used, ^spans, Val(call.name_span))
             }
             loop i in 0..<call.args.len() {
                 sema_core_note_callback(^callbacks, call.args[i].flags.c_callback_function_key)
-                sema_core_collect_expr(call.args[i].expr, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_expr(type_table, ^type_delta, call.args[i].expr, tables, imports, registered, ^used, ^spans, ^callbacks)
             }
         }
         .MethodCall -> {
@@ -1275,10 +1300,12 @@ sema_core_collect_expr: fn(expr: ExprNode, tables: ASTTables, imports: [SemaCore
                 sema_core_note_builtin_math_type(name, registered, ^used, ^spans, Val(method_span))
             }
             loop ty in owner_type_args {
-                sema_core_collect_type(ty, registered, ^used, ^spans, Val(method_span))
+                ty_id: types_intern_syntax(type_table, ^type_delta, ty)
+                sema_core_collect_type(type_table, type_delta, ty_id, registered, ^used, ^spans, Val(method_span))
             }
             loop ty in type_args {
-                sema_core_collect_type(ty, registered, ^used, ^spans, Val(method_span))
+                ty_id2: types_intern_syntax(type_table, ^type_delta, ty)
+                sema_core_collect_type(type_table, type_delta, ty_id2, registered, ^used, ^spans, Val(method_span))
             }
             if method == {
                 "trim_start" | "trim_end" | "pad_start" | "pad_end" | "is_alphabetic" | "is_numeric" | "is_whitespace" | "is_ascii" | "to_title" | "is_lower" | "is_upper" | "capitalize" | "swapcase" | "normalize" | "last_index_of" | "remove_prefix" | "remove_suffix" -> {
@@ -1353,10 +1380,10 @@ sema_core_collect_expr: fn(expr: ExprNode, tables: ASTTables, imports: [SemaCore
                 }
                 .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
             }
-            sema_core_collect_expr(receiver, tables, imports, registered, ^used, ^spans, ^callbacks)
+            sema_core_collect_expr(type_table, ^type_delta, receiver, tables, imports, registered, ^used, ^spans, ^callbacks)
             loop arg in args {
                 sema_core_note_callback(^callbacks, arg.flags.c_callback_function_key)
-                sema_core_collect_expr(arg.expr, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_expr(type_table, ^type_delta, arg.expr, tables, imports, registered, ^used, ^spans, ^callbacks)
             }
         }
         .PtrFromAddr -> {
@@ -1364,16 +1391,17 @@ sema_core_collect_expr: fn(expr: ExprNode, tables: ASTTables, imports: [SemaCore
             elem: ptr_from_addr_view.elem
             addr: ptr_from_addr_view.addr
             span: ptr_from_addr_view.span
-            sema_core_collect_type(elem, registered, ^used, ^spans, Val(span))
-            sema_core_collect_expr(addr, tables, imports, registered, ^used, ^spans, ^callbacks)
+            elem_id: types_intern_syntax(type_table, ^type_delta, elem)
+            sema_core_collect_type(type_table, type_delta, elem_id, registered, ^used, ^spans, Val(span))
+            sema_core_collect_expr(type_table, ^type_delta, addr, tables, imports, registered, ^used, ^spans, ^callbacks)
         }
         .Pipe -> {
             pipe_view: ast_expr_pipe(tables, expr)
             head: pipe_view.head
             steps: pipe_view.steps
-            sema_core_collect_expr(head, tables, imports, registered, ^used, ^spans, ^callbacks)
+            sema_core_collect_expr(type_table, ^type_delta, head, tables, imports, registered, ^used, ^spans, ^callbacks)
             loop step in steps {
-                sema_core_collect_expr(step.value, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_expr(type_table, ^type_delta, step.value, tables, imports, registered, ^used, ^spans, ^callbacks)
             }
         }
         .Field -> {
@@ -1391,12 +1419,12 @@ sema_core_collect_expr: fn(expr: ExprNode, tables: ASTTables, imports: [SemaCore
                 }
                 .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
             }
-            sema_core_collect_expr(base, tables, imports, registered, ^used, ^spans, ^callbacks)
+            sema_core_collect_expr(type_table, ^type_delta, base, tables, imports, registered, ^used, ^spans, ^callbacks)
         }
         .OptField -> {
             opt_field_view: ast_expr_opt_field(tables, expr)
             base: opt_field_view.base
-            sema_core_collect_expr(base, tables, imports, registered, ^used, ^spans, ^callbacks)
+            sema_core_collect_expr(type_table, ^type_delta, base, tables, imports, registered, ^used, ^spans, ^callbacks)
         }
         .OptMethodCall -> {
             opt_method_call_view: ast_expr_opt_method_call(tables, expr)
@@ -1408,60 +1436,60 @@ sema_core_collect_expr: fn(expr: ExprNode, tables: ASTTables, imports: [SemaCore
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
             args: opt_method_call_view.args.copy()
             ^own: ast_tables_over(tables)
-            sema_core_collect_expr(expr_optional_method_call_as_call(^own, receiver, method, method_span, type_args, args), tables, imports, registered, ^used, ^spans, ^callbacks)
+            sema_core_collect_expr(type_table, ^type_delta, expr_optional_method_call_as_call(^own, receiver, method, method_span, type_args, args), tables, imports, registered, ^used, ^spans, ^callbacks)
         }
         .Unary -> {
             unary_view: ast_expr_unary(tables, expr)
             value: unary_view.operand
-            sema_core_collect_expr(value, tables, imports, registered, ^used, ^spans, ^callbacks)
+            sema_core_collect_expr(type_table, ^type_delta, value, tables, imports, registered, ^used, ^spans, ^callbacks)
         }
         .Deref -> {
             deref_view: ast_expr_deref(tables, expr)
             value: deref_view.value
-            sema_core_collect_expr(value, tables, imports, registered, ^used, ^spans, ^callbacks)
+            sema_core_collect_expr(type_table, ^type_delta, value, tables, imports, registered, ^used, ^spans, ^callbacks)
         }
         .RawOf -> {
             raw_of_view: ast_expr_raw_of(tables, expr)
             value: raw_of_view.value
-            sema_core_collect_expr(value, tables, imports, registered, ^used, ^spans, ^callbacks)
+            sema_core_collect_expr(type_table, ^type_delta, value, tables, imports, registered, ^used, ^spans, ^callbacks)
         }
         .Copy -> {
             copy_view: ast_expr_copy(tables, expr)
             value: copy_view.value
-            sema_core_collect_expr(value, tables, imports, registered, ^used, ^spans, ^callbacks)
+            sema_core_collect_expr(type_table, ^type_delta, value, tables, imports, registered, ^used, ^spans, ^callbacks)
         }
         .Tainted -> {
             tainted_view: ast_expr_tainted(tables, expr)
             value: tainted_view.value
-            sema_core_collect_expr(value, tables, imports, registered, ^used, ^spans, ^callbacks)
+            sema_core_collect_expr(type_table, ^type_delta, value, tables, imports, registered, ^used, ^spans, ^callbacks)
         }
         .Present -> {
             present_view: ast_expr_present(tables, expr)
             value: present_view.value
-            sema_core_collect_expr(value, tables, imports, registered, ^used, ^spans, ^callbacks)
+            sema_core_collect_expr(type_table, ^type_delta, value, tables, imports, registered, ^used, ^spans, ^callbacks)
         }
         .Ok -> {
             ok_view: ast_expr_ok(tables, expr)
             value: ok_view.value
-            sema_core_collect_expr(value, tables, imports, registered, ^used, ^spans, ^callbacks)
+            sema_core_collect_expr(type_table, ^type_delta, value, tables, imports, registered, ^used, ^spans, ^callbacks)
         }
         .Err -> {
             err_view: ast_expr_err(tables, expr)
             value: err_view.value
-            sema_core_collect_expr(value, tables, imports, registered, ^used, ^spans, ^callbacks)
+            sema_core_collect_expr(type_table, ^type_delta, value, tables, imports, registered, ^used, ^spans, ^callbacks)
         }
         .Place -> {
             place_view: ast_expr_place(tables, expr)
             value: place_view.value
-            sema_core_collect_expr(value, tables, imports, registered, ^used, ^spans, ^callbacks)
+            sema_core_collect_expr(type_table, ^type_delta, value, tables, imports, registered, ^used, ^spans, ^callbacks)
         }
         .Try -> {
             try_view: ast_expr_try(tables, expr)
             value: try_view.value
             context: try_view.context
-            sema_core_collect_expr(value, tables, imports, registered, ^used, ^spans, ^callbacks)
+            sema_core_collect_expr(type_table, ^type_delta, value, tables, imports, registered, ^used, ^spans, ^callbacks)
             if context != None {
-                sema_core_collect_expr(context, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_expr(type_table, ^type_delta, context, tables, imports, registered, ^used, ^spans, ^callbacks)
             }
         }
         .Binary -> {
@@ -1469,21 +1497,21 @@ sema_core_collect_expr: fn(expr: ExprNode, tables: ASTTables, imports: [SemaCore
             left: binary_view.left
             right: binary_view.right
             loop operand in expr_binary_operands(tables, left, right) {
-                sema_core_collect_expr(operand, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_expr(type_table, ^type_delta, operand, tables, imports, registered, ^used, ^spans, ^callbacks)
             }
         }
         .Index -> {
             index_view: ast_expr_index(tables, expr)
             base: index_view.base
             index: index_view.index
-            sema_core_collect_expr(base, tables, imports, registered, ^used, ^spans, ^callbacks)
-            sema_core_collect_expr(index, tables, imports, registered, ^used, ^spans, ^callbacks)
+            sema_core_collect_expr(type_table, ^type_delta, base, tables, imports, registered, ^used, ^spans, ^callbacks)
+            sema_core_collect_expr(type_table, ^type_delta, index, tables, imports, registered, ^used, ^spans, ^callbacks)
         }
         .CompareChain -> {
             compare_chain_view: ast_expr_compare_chain(tables, expr)
             operands: compare_chain_view.operands
             loop value in operands {
-                sema_core_collect_expr(value, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_expr(type_table, ^type_delta, value, tables, imports, registered, ^used, ^spans, ^callbacks)
             }
         }
         .Slice -> {
@@ -1492,14 +1520,14 @@ sema_core_collect_expr: fn(expr: ExprNode, tables: ASTTables, imports: [SemaCore
             start: slice_view.start
             end: slice_view.end
             range: slice_view.range
-            sema_core_collect_expr(base, tables, imports, registered, ^used, ^spans, ^callbacks)
+            sema_core_collect_expr(type_table, ^type_delta, base, tables, imports, registered, ^used, ^spans, ^callbacks)
             if {
                 range != None -> {
-                    sema_core_collect_expr(range, tables, imports, registered, ^used, ^spans, ^callbacks)
+                    sema_core_collect_expr(type_table, ^type_delta, range, tables, imports, registered, ^used, ^spans, ^callbacks)
                 }
                 else -> {
-                    sema_core_collect_expr(start, tables, imports, registered, ^used, ^spans, ^callbacks)
-                    sema_core_collect_expr(end, tables, imports, registered, ^used, ^spans, ^callbacks)
+                    sema_core_collect_expr(type_table, ^type_delta, start, tables, imports, registered, ^used, ^spans, ^callbacks)
+                    sema_core_collect_expr(type_table, ^type_delta, end, tables, imports, registered, ^used, ^spans, ^callbacks)
                 }
             }
         }
@@ -1507,8 +1535,8 @@ sema_core_collect_expr: fn(expr: ExprNode, tables: ASTTables, imports: [SemaCore
             range_view: ast_expr_range(tables, expr)
             start: range_view.start
             end: range_view.end
-            sema_core_collect_expr(start, tables, imports, registered, ^used, ^spans, ^callbacks)
-            sema_core_collect_expr(end, tables, imports, registered, ^used, ^spans, ^callbacks)
+            sema_core_collect_expr(type_table, ^type_delta, start, tables, imports, registered, ^used, ^spans, ^callbacks)
+            sema_core_collect_expr(type_table, ^type_delta, end, tables, imports, registered, ^used, ^spans, ^callbacks)
         }
         .Str -> {
             str_view: ast_expr_str(tables, expr)
@@ -1531,7 +1559,7 @@ sema_core_collect_expr: fn(expr: ExprNode, tables: ASTTables, imports: [SemaCore
                                 }
                             }
                         }
-                        sema_core_collect_expr(value, tables, imports, registered, ^used, ^spans, ^callbacks)
+                        sema_core_collect_expr(type_table, ^type_delta, value, tables, imports, registered, ^used, ^spans, ^callbacks)
                     }
                     .Lit(_) | .Byte(_) -> {}
                 }
@@ -1541,25 +1569,25 @@ sema_core_collect_expr: fn(expr: ExprNode, tables: ASTTables, imports: [SemaCore
             list_lit_view: ast_expr_list_lit(tables, expr)
             values: list_lit_view.elements
             loop value in values {
-                sema_core_collect_expr(value, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_expr(type_table, ^type_delta, value, tables, imports, registered, ^used, ^spans, ^callbacks)
             }
         }
         .MemberSpread -> {
             member_spread_view: ast_expr_member_spread(tables, expr)
             base: member_spread_view.base
-            sema_core_collect_expr(base, tables, imports, registered, ^used, ^spans, ^callbacks)
+            sema_core_collect_expr(type_table, ^type_delta, base, tables, imports, registered, ^used, ^spans, ^callbacks)
         }
         .Spread -> {
             spread_view: ast_expr_spread(tables, expr)
             base: spread_view.value
-            sema_core_collect_expr(base, tables, imports, registered, ^used, ^spans, ^callbacks)
+            sema_core_collect_expr(type_table, ^type_delta, base, tables, imports, registered, ^used, ^spans, ^callbacks)
         }
         .MapLit -> {
             map_lit_view: ast_expr_map_lit(tables, expr)
             entries: map_lit_view.entries
             loop entry in entries {
-                sema_core_collect_expr(entry.key, tables, imports, registered, ^used, ^spans, ^callbacks)
-                sema_core_collect_expr(entry.value, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_expr(type_table, ^type_delta, entry.key, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_expr(type_table, ^type_delta, entry.value, tables, imports, registered, ^used, ^spans, ^callbacks)
             }
         }
         .TupleLit -> {
@@ -1567,9 +1595,10 @@ sema_core_collect_expr: fn(expr: ExprNode, tables: ASTTables, imports: [SemaCore
             fields: tuple_lit_view.fields
             span: tuple_lit_view.span
             ty: tuple_lit_view.ty
-            if ty != None { sema_core_collect_type(ty, registered, ^used, ^spans, Val(span)) }
+            ty_id4: if ty == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() }
+            if !type_is_none(if ty == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() }) { sema_core_collect_type(type_table, type_delta, ty_id4, registered, ^used, ^spans, Val(span)) }
             loop field in fields {
-                sema_core_collect_expr(field.value, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_expr(type_table, ^type_delta, field.value, tables, imports, registered, ^used, ^spans, ^callbacks)
             }
         }
         .StructLit -> {
@@ -1579,9 +1608,9 @@ sema_core_collect_expr: fn(expr: ExprNode, tables: ASTTables, imports: [SemaCore
             fields: struct_lit_view.fields
             span: struct_lit_view.span
             sema_core_note_builtin_math_type(type_name, registered, ^used, ^spans, Val(span))
-            loop ty in type_args { sema_core_collect_type(ty, registered, ^used, ^spans, Val(span)) }
+            loop ty in type_args { sema_core_collect_type(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, ty), registered, ^used, ^spans, Val(span)) }
             loop field in fields {
-                sema_core_collect_expr(field.value, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_expr(type_table, ^type_delta, field.value, tables, imports, registered, ^used, ^spans, ^callbacks)
             }
         }
         .TypedLit -> {
@@ -1589,16 +1618,17 @@ sema_core_collect_expr: fn(expr: ExprNode, tables: ASTTables, imports: [SemaCore
             head: typed_lit_view.head
             body: typed_lit_view.body
             span: typed_lit_view.span
-            if head != None {
+            if !type_is_none(if head == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() }) {
                 ty: head
-                sema_core_collect_type(ty, registered, ^used, ^spans, Val(span))
-                if ty == {
+                ty_id5: if ty == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() }
+                sema_core_collect_type(type_table, type_delta, ty_id5, registered, ^used, ^spans, Val(span))
+                if types_view(type_table, type_delta, if ty == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() }) == {
                     .Never -> { sema_core_note_typed_head(^used, ^spans, "Never", Val(span)) }
                     .Named(name) -> { sema_core_note_typed_head(^used, ^spans, name, Val(span)) }
                     .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
                 }
             }
-            sema_core_collect_typed_literal_body(body, tables, imports, registered, ^used, ^spans, ^callbacks)
+            sema_core_collect_typed_literal_body(type_table, ^type_delta, body, tables, imports, registered, ^used, ^spans, ^callbacks)
         }
         .EnumLit -> {
             enum_lit_view: ast_expr_enum_lit(tables, expr)
@@ -1606,10 +1636,10 @@ sema_core_collect_expr: fn(expr: ExprNode, tables: ASTTables, imports: [SemaCore
             loop arg in args {
                 if arg == {
                     .Positional(value) -> {
-                        sema_core_collect_expr(value, tables, imports, registered, ^used, ^spans, ^callbacks)
+                        sema_core_collect_expr(type_table, ^type_delta, value, tables, imports, registered, ^used, ^spans, ^callbacks)
                     }
                     .Named(_, value) -> {
-                        sema_core_collect_expr(value, tables, imports, registered, ^used, ^spans, ^callbacks)
+                        sema_core_collect_expr(type_table, ^type_delta, value, tables, imports, registered, ^used, ^spans, ^callbacks)
                     }
                 }
             }
@@ -1626,31 +1656,31 @@ sema_core_collect_expr: fn(expr: ExprNode, tables: ASTTables, imports: [SemaCore
         .PatternTest -> {
             pattern_test_view: ast_expr_pattern_test(tables, expr)
             subject: pattern_test_view.subject
-            sema_core_collect_expr(subject, tables, imports, registered, ^used, ^spans, ^callbacks)
+            sema_core_collect_expr(type_table, ^type_delta, subject, tables, imports, registered, ^used, ^spans, ^callbacks)
         }
         .OrFallback -> {
             or_fallback_view: ast_expr_or_fallback(tables, expr)
             value: or_fallback_view.value
             fallback: or_fallback_view.fallback
-            sema_core_collect_expr(value, tables, imports, registered, ^used, ^spans, ^callbacks)
+            sema_core_collect_expr(type_table, ^type_delta, value, tables, imports, registered, ^used, ^spans, ^callbacks)
             if fallback == {
                 .Value(other) -> {
-                    sema_core_collect_expr(other, tables, imports, registered, ^used, ^spans, ^callbacks)
+                    sema_core_collect_expr(type_table, ^type_delta, other, tables, imports, registered, ^used, ^spans, ^callbacks)
                 }
                 .Block(body, result, _) -> {
-                    sema_core_collect_stmts(body, tables, imports, registered, ^used, ^spans, ^callbacks)
+                    sema_core_collect_stmts(type_table, ^type_delta, body, tables, imports, registered, ^used, ^spans, ^callbacks)
                     if result != None {
-                        sema_core_collect_expr(result, tables, imports, registered, ^used, ^spans, ^callbacks)
+                        sema_core_collect_expr(type_table, ^type_delta, result, tables, imports, registered, ^used, ^spans, ^callbacks)
                     }
                 }
                 .Return(result, _) -> {
                     if result != None {
-                        sema_core_collect_expr(result, tables, imports, registered, ^used, ^spans, ^callbacks)
+                        sema_core_collect_expr(type_table, ^type_delta, result, tables, imports, registered, ^used, ^spans, ^callbacks)
                     }
                 }
                 .Panic(_, args) -> {
                     loop arg in args {
-                        sema_core_collect_expr(arg.expr, tables, imports, registered, ^used, ^spans, ^callbacks)
+                        sema_core_collect_expr(type_table, ^type_delta, arg.expr, tables, imports, registered, ^used, ^spans, ^callbacks)
                     }
                 }
                 .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> {}
@@ -1661,15 +1691,16 @@ sema_core_collect_expr: fn(expr: ExprNode, tables: ASTTables, imports: [SemaCore
             lambda: lambda_view.lambda
             loop parameter in lambda.params {
                 if parameter.ty != None {
-                    sema_core_collect_type(parameter.ty ?? Type.Named{name: "Unit"}, registered, ^used, ^spans, parameter.ty_span)
+                    ty_id3: if parameter.ty == .Val(written) { types_intern_syntax(type_table, ^type_delta, written) } else { type_none() }
+                    sema_core_collect_type(type_table, type_delta, type_or(ty_id3, TYPE_ID_UNIT), registered, ^used, ^spans, parameter.ty_span)
                 }
             }
             if lambda.body == {
                 .Expr(value) -> {
-                    sema_core_collect_expr(value, tables, imports, registered, ^used, ^spans, ^callbacks)
+                    sema_core_collect_expr(type_table, ^type_delta, value, tables, imports, registered, ^used, ^spans, ^callbacks)
                 }
                 .Block(body) -> {
-                    sema_core_collect_stmts(body, tables, imports, registered, ^used, ^spans, ^callbacks)
+                    sema_core_collect_stmts(type_table, ^type_delta, body, tables, imports, registered, ^used, ^spans, ^callbacks)
                 }
             }
         }
@@ -1680,11 +1711,11 @@ sema_core_collect_expr: fn(expr: ExprNode, tables: ASTTables, imports: [SemaCore
             then_value: if_view.then_value
             else_body: if_view.else_body
             else_value: if_view.else_value
-            sema_core_collect_expr(cond, tables, imports, registered, ^used, ^spans, ^callbacks)
-            sema_core_collect_stmts(then_body, tables, imports, registered, ^used, ^spans, ^callbacks)
-            sema_core_collect_expr(then_value, tables, imports, registered, ^used, ^spans, ^callbacks)
-            sema_core_collect_stmts(else_body, tables, imports, registered, ^used, ^spans, ^callbacks)
-            sema_core_collect_expr(else_value, tables, imports, registered, ^used, ^spans, ^callbacks)
+            sema_core_collect_expr(type_table, ^type_delta, cond, tables, imports, registered, ^used, ^spans, ^callbacks)
+            sema_core_collect_stmts(type_table, ^type_delta, then_body, tables, imports, registered, ^used, ^spans, ^callbacks)
+            sema_core_collect_expr(type_table, ^type_delta, then_value, tables, imports, registered, ^used, ^spans, ^callbacks)
+            sema_core_collect_stmts(type_table, ^type_delta, else_body, tables, imports, registered, ^used, ^spans, ^callbacks)
+            sema_core_collect_expr(type_table, ^type_delta, else_value, tables, imports, registered, ^used, ^spans, ^callbacks)
         }
         .ComptimeName -> {
             comptime_name_view: ast_expr_comptime_name(tables, expr)
@@ -1705,7 +1736,7 @@ sema_core_collect_expr: fn(expr: ExprNode, tables: ASTTables, imports: [SemaCore
         .Paren -> {
             paren_view: ast_expr_paren(tables, expr)
             value: paren_view.value
-            sema_core_collect_expr(value, tables, imports, registered, ^used, ^spans, ^callbacks)
+            sema_core_collect_expr(type_table, ^type_delta, value, tables, imports, registered, ^used, ^spans, ^callbacks)
         }
         // The ambient `input` reads through core.term's InputLines function.
         .Ident -> {
@@ -1718,136 +1749,138 @@ sema_core_collect_expr: fn(expr: ExprNode, tables: ASTTables, imports: [SemaCore
     }
 }
 
-sema_core_collect_stmts: fn(statements: [StmtNode], tables: ASTTables, imports: [SemaCoreImport], registered: NameTable, used: ^[String], spans: ^[SemaCoreUsageSpan], callbacks: ^[String]) {
+sema_core_collect_stmts: fn(type_table: Interner, type_delta: ^[InternerDelta], statements: [StmtNode], tables: ASTTables, imports: [SemaCoreImport], registered: NameTable, used: ^[String], spans: ^[SemaCoreUsageSpan], callbacks: ^[String]) {
     loop statement in statements {
         if statement == {
             .Expr(value) | .Yield(value, _) | .DeferClose(value, _) -> {
-                sema_core_collect_expr(value, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_expr(type_table, ^type_delta, value, tables, imports, registered, ^used, ^spans, ^callbacks)
             }
             .Val(binding) -> {
                 if binding.ty != None {
-                    sema_core_collect_type(binding.ty ?? Type.Named{name: "Unit"}, registered, ^used, ^spans, binding.ty_span)
+                    ty_id: if binding.ty == .Val(written) { types_intern_syntax(type_table, ^type_delta, written) } else { type_none() }
+                    sema_core_collect_type(type_table, type_delta, type_or(ty_id, TYPE_ID_UNIT), registered, ^used, ^spans, binding.ty_span)
                 }
-                sema_core_collect_expr(binding.init, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_expr(type_table, ^type_delta, binding.init, tables, imports, registered, ^used, ^spans, ^callbacks)
             }
             .Assign(place, _, _, value) -> {
-                sema_core_collect_lvalue(ast_lvalue(tables, place), tables, imports, registered, ^used, ^spans, ^callbacks)
-                sema_core_collect_expr(value, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_lvalue(type_table, ^type_delta, ast_lvalue(tables, place), tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_expr(type_table, ^type_delta, value, tables, imports, registered, ^used, ^spans, ^callbacks)
             }
             .Return(value, _) -> {
                 if value != None {
-                    sema_core_collect_expr(value, tables, imports, registered, ^used, ^spans, ^callbacks)
+                    sema_core_collect_expr(type_table, ^type_delta, value, tables, imports, registered, ^used, ^spans, ^callbacks)
                 }
             }
             .BreakValue(value, _) | .BreakLabelValue(_, _, value, _) -> {
-                sema_core_collect_expr(value, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_expr(type_table, ^type_delta, value, tables, imports, registered, ^used, ^spans, ^callbacks)
             }
             .While(cond, body, _, _, _) -> {
-                sema_core_collect_expr(cond, tables, imports, registered, ^used, ^spans, ^callbacks)
-                sema_core_collect_stmts(body, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_expr(type_table, ^type_delta, cond, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_stmts(type_table, ^type_delta, body, tables, imports, registered, ^used, ^spans, ^callbacks)
             }
             .For(_, _, _, kind, body, _, _, _, _) -> {
                 if kind == {
                     .Range(start, end, step, _) -> {
-                        sema_core_collect_expr(start, tables, imports, registered, ^used, ^spans, ^callbacks)
-                        sema_core_collect_expr(end, tables, imports, registered, ^used, ^spans, ^callbacks)
+                        sema_core_collect_expr(type_table, ^type_delta, start, tables, imports, registered, ^used, ^spans, ^callbacks)
+                        sema_core_collect_expr(type_table, ^type_delta, end, tables, imports, registered, ^used, ^spans, ^callbacks)
                         if step != None {
-                            sema_core_collect_expr(step, tables, imports, registered, ^used, ^spans, ^callbacks)
+                            sema_core_collect_expr(type_table, ^type_delta, step, tables, imports, registered, ^used, ^spans, ^callbacks)
                         }
                     }
                     .In(collection, step, _) | .InMut(collection, step, _) -> {
-                        sema_core_collect_expr(collection, tables, imports, registered, ^used, ^spans, ^callbacks)
+                        sema_core_collect_expr(type_table, ^type_delta, collection, tables, imports, registered, ^used, ^spans, ^callbacks)
                         if step != None {
-                            sema_core_collect_expr(step, tables, imports, registered, ^used, ^spans, ^callbacks)
+                            sema_core_collect_expr(type_table, ^type_delta, step, tables, imports, registered, ^used, ^spans, ^callbacks)
                         }
                     }
                 }
-                sema_core_collect_stmts(body, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_stmts(type_table, ^type_delta, body, tables, imports, registered, ^used, ^spans, ^callbacks)
             }
             .Switch(subject, arms, else_body, span) | .ComptimeSwitch(subject, arms, else_body, span) -> {
-                if sema_core_switch_has_readiness(tables, arms) {
+                if sema_core_switch_has_readiness(type_table, ^type_delta, tables, arms) {
                     sema_core_note_usage(^used, ^spans, "core.concurrency.select", Val(span))
                 }
-                sema_core_collect_expr(subject, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_expr(type_table, ^type_delta, subject, tables, imports, registered, ^used, ^spans, ^callbacks)
                 loop arm in arms {
-                    sema_core_collect_expr(arm.cond, tables, imports, registered, ^used, ^spans, ^callbacks)
-                    sema_core_collect_stmts(arm.body, tables, imports, registered, ^used, ^spans, ^callbacks)
+                    sema_core_collect_expr(type_table, ^type_delta, arm.cond, tables, imports, registered, ^used, ^spans, ^callbacks)
+                    sema_core_collect_stmts(type_table, ^type_delta, arm.body, tables, imports, registered, ^used, ^spans, ^callbacks)
                 }
                 if else_body != None {
-                    sema_core_collect_stmts(else_body, tables, imports, registered, ^used, ^spans, ^callbacks)
+                    sema_core_collect_stmts(type_table, ^type_delta, else_body, tables, imports, registered, ^used, ^spans, ^callbacks)
                 }
             }
             .CountedLoop(init, cond, step, body, _, _, _) -> {
                 if init.ty != None {
-                    sema_core_collect_type(init.ty ?? Type.Named{name: "Unit"}, registered, ^used, ^spans, init.ty_span)
+                    ty_id2: if init.ty == .Val(written2) { types_intern_syntax(type_table, ^type_delta, written2) } else { type_none() }
+                    sema_core_collect_type(type_table, type_delta, type_or(ty_id2, TYPE_ID_UNIT), registered, ^used, ^spans, init.ty_span)
                 }
-                sema_core_collect_expr(init.init, tables, imports, registered, ^used, ^spans, ^callbacks)
-                sema_core_collect_expr(cond, tables, imports, registered, ^used, ^spans, ^callbacks)
-                sema_core_collect_stmts(body, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_expr(type_table, ^type_delta, init.init, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_expr(type_table, ^type_delta, cond, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_stmts(type_table, ^type_delta, body, tables, imports, registered, ^used, ^spans, ^callbacks)
                 if step != None {
-                    sema_core_collect_stmts([Stmt]{step}, tables, imports, registered, ^used, ^spans, ^callbacks)
+                    sema_core_collect_stmts(type_table, ^type_delta, [Stmt]{step}, tables, imports, registered, ^used, ^spans, ^callbacks)
                 }
             }
             .TaskGroup(_, _, args, body, span) -> {
                 sema_core_note_usage(^used, ^spans, "core.concurrency.task", Val(span))
                 if args.limit == .Val(limit) {
-                    sema_core_collect_expr(limit, tables, imports, registered, ^used, ^spans, ^callbacks)
+                    sema_core_collect_expr(type_table, ^type_delta, limit, tables, imports, registered, ^used, ^spans, ^callbacks)
                 }
                 if args.stack == .Val(stack) {
-                    sema_core_collect_expr(stack, tables, imports, registered, ^used, ^spans, ^callbacks)
+                    sema_core_collect_expr(type_table, ^type_delta, stack, tables, imports, registered, ^used, ^spans, ^callbacks)
                 }
-                sema_core_collect_stmts(body, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_stmts(type_table, ^type_delta, body, tables, imports, registered, ^used, ^spans, ^callbacks)
             }
             .Shield(body, span) -> {
                 sema_core_note_usage(^used, ^spans, "core.concurrency.shield", Val(span))
-                sema_core_collect_stmts(body, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_stmts(type_table, ^type_delta, body, tables, imports, registered, ^used, ^spans, ^callbacks)
             }
             .Defer(body, _) -> {
-                sema_core_collect_stmts(body, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_stmts(type_table, ^type_delta, body, tables, imports, registered, ^used, ^spans, ^callbacks)
             }
             .Reactive(body, span) -> {
                 sema_core_note_usage(^used, ^spans, "core.reactive", Val(span))
-                sema_core_collect_stmts(body, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_stmts(type_table, ^type_delta, body, tables, imports, registered, ^used, ^spans, ^callbacks)
             }
             .Live(body, span) -> {
                 sema_core_note_usage(^used, ^spans, "core.term", Val(span))
-                sema_core_collect_stmts(body, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_stmts(type_table, ^type_delta, body, tables, imports, registered, ^used, ^spans, ^callbacks)
             }
             .AssumeDet(_, reason_expr, body, _) -> {
-                sema_core_collect_expr(reason_expr, tables, imports, registered, ^used, ^spans, ^callbacks)
-                sema_core_collect_stmts(body, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_expr(type_table, ^type_delta, reason_expr, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_stmts(type_table, ^type_delta, body, tables, imports, registered, ^used, ^spans, ^callbacks)
             }
             .Loop(body, _, _, _) | .Unsafe(_, _, body, _) | .Impure(_, _, body, _) | .Switched(_, body, _) | .Region(_, _, body, _) | .Policy(_, body, _) | .Layout(_, _, body, _) | .AuthorityScope(_, _, _, body, _) | .Transact(_, _, body, _, _) -> {
-                sema_core_collect_stmts(body, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_stmts(type_table, ^type_delta, body, tables, imports, registered, ^used, ^spans, ^callbacks)
             }
             .ComptimeIf(cond, _, then_body, else_body, _, _) -> {
-                sema_core_collect_expr(cond, tables, imports, registered, ^used, ^spans, ^callbacks)
-                sema_core_collect_stmts(then_body, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_expr(type_table, ^type_delta, cond, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_stmts(type_table, ^type_delta, then_body, tables, imports, registered, ^used, ^spans, ^callbacks)
                 if else_body != None {
-                    sema_core_collect_stmts(else_body, tables, imports, registered, ^used, ^spans, ^callbacks)
+                    sema_core_collect_stmts(type_table, ^type_delta, else_body, tables, imports, registered, ^used, ^spans, ^callbacks)
                 }
             }
             .ComptimeBlock(body, _, _) -> {
-                sema_core_collect_stmts(body, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_stmts(type_table, ^type_delta, body, tables, imports, registered, ^used, ^spans, ^callbacks)
             }
             .ContextBlock(fields, body, _) -> {
                 loop field in fields {
-                    sema_core_collect_expr(field.value, tables, imports, registered, ^used, ^spans, ^callbacks)
+                    sema_core_collect_expr(type_table, ^type_delta, field.value, tables, imports, registered, ^used, ^spans, ^callbacks)
                 }
-                sema_core_collect_stmts(body, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_stmts(type_table, ^type_delta, body, tables, imports, registered, ^used, ^spans, ^callbacks)
             }
             .ScopeMember(_, _, args, _, body, _, _, _) -> {
                 loop arg in args {
-                    sema_core_collect_expr(arg, tables, imports, registered, ^used, ^spans, ^callbacks)
+                    sema_core_collect_expr(type_table, ^type_delta, arg, tables, imports, registered, ^used, ^spans, ^callbacks)
                 }
-                sema_core_collect_stmts(body, tables, imports, registered, ^used, ^spans, ^callbacks)
+                sema_core_collect_stmts(type_table, ^type_delta, body, tables, imports, registered, ^used, ^spans, ^callbacks)
             }
             .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> {}
         }
     }
 }
 
-sema_core_switch_has_readiness: fn(tables: ASTTables, arms: [SwitchArm]) -> Bool {
+sema_core_switch_has_readiness: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, arms: [SwitchArm]) -> Bool {
     // The parser stores each readiness arm as one named tuple field. This is
     // the same structural predicate used by the checked switch pass.
     loop arm in arms {
@@ -1936,14 +1969,14 @@ sema_core_collected_append: fn(collected: ^SemaCoreCollected, part: SemaCoreColl
 // The module's Core usage from `items`, what its item ranges noted in item
 // order (joined by the caller), between the usages noted before any item
 // (`__exact_int__`, the generated roots) and its script body's.
-sema_core_module_usage_assemble: fn(tables: ASTTables, registration_module: SemaRegistrationModule, context: SemaCoreModuleContext, exact_int_reachable: Bool, items: SemaCoreCollected) -> SemaCoreModuleUsageResult {
+sema_core_module_usage_assemble: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, registration_module: SemaRegistrationModule, context: SemaCoreModuleContext, exact_int_reachable: Bool, items: SemaCoreCollected) -> SemaCoreModuleUsageResult {
     ^collected: sema_core_collected_empty()
     if exact_int_reachable {
         sema_core_note_usage(^collected.used, ^collected.spans, "core.math.__exact_int__", None)
     }
     sema_core_generated_direct_item_roots(registration_module.program.items, ^collected.used, ^collected.spans)
     sema_core_collected_append(^collected, items)
-    sema_core_collect_stmts(registration_module.program.script_body, tables, context.imports, context.registered, ^collected.used, ^collected.spans, ^collected.callbacks)
+    sema_core_collect_stmts(type_table, ^type_delta, registration_module.program.script_body, tables, context.imports, context.registered, ^collected.used, ^collected.spans, ^collected.callbacks)
     ^layer: RuntimeLayer.Core
     closure: sema_expand_core_reachable_closure(collected.used, ^layer)
     SemaCoreModuleUsageResult{

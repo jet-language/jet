@@ -41,7 +41,7 @@ TComptimeEnumArg: struct {
 }
 
 TComptimeReport: enum {
-    Clean(ty: Type),
+    Clean(ty: TypeID),
     Told(value: TComptimeValue),
 }
 
@@ -152,7 +152,50 @@ comptime_value_remap_types: fn(value: ^TComptimeValue, remap: InternerRemap) {
         }
         .Present(inner) -> { comptime_value_remap_types(^inner, remap) }
         .Failed(report) -> {
-            if report.in_place() == .Told(told) { comptime_value_remap_types(^told, remap) }
+            if report.in_place() == {
+                .Told(told) -> { comptime_value_remap_types(^told, remap) }
+                .Clean(ty) -> {
+                    remapped: type_id_remap(ty, remap)
+                    ty = if !type_is_none(ty) && type_is_none(remapped) { TYPE_ID_UNIT } else { remapped }
+                }
+            }
+        }
+        .Int(_) | .Float(_, _) | .Bool(_) | .Char(_) | .String(_) | .BigInt(_) | .Bytes(_) | .Unit | .Function(_) -> {}
+    }
+}
+
+// Clears each TypeId handle `value` holds at or past row `mark` to 0 while
+// leaving `.Clean(ty)` intact so callers still reading from the live delta can
+// render the exact `Type` syntax before dropping the delta.
+comptime_value_drop_type_id_handles: fn(value: ^TComptimeValue, mark: Int) {
+    if value.in_place() == {
+        .Struct(type_name, fields) -> {
+            loop index in 0..<fields.len() {
+                if {
+                    type_name != "TypeId" || fields[index].name != "handle" -> {
+                        comptime_value_drop_type_id_handles(^fields[index].value, mark)
+                    }
+                    fields[index].value == .Int(row) && row >= mark -> {
+                        fields[index].value = TComptimeValue.Int{value: 0}
+                    }
+                    else -> {}
+                }
+            }
+        }
+        .List(values) -> {
+            loop index in 0..<values.len() { comptime_value_drop_type_id_handles(^values[index], mark) }
+        }
+        .Map(entries) -> {
+            loop index in 0..<entries.len() {
+                comptime_value_drop_type_id_handles(^entries[index].value, mark)
+            }
+        }
+        .Enum(_, _, args) -> {
+            loop index in 0..<args.len() { comptime_value_drop_type_id_handles(^args[index].value, mark) }
+        }
+        .Present(inner) -> { comptime_value_drop_type_id_handles(^inner, mark) }
+        .Failed(report) -> {
+            if report.in_place() == .Told(told) { comptime_value_drop_type_id_handles(^told, mark) }
         }
         .Int(_) | .Float(_, _) | .Bool(_) | .Char(_) | .String(_) | .BigInt(_) | .Bytes(_) | .Unit | .Function(_) -> {}
     }
@@ -187,11 +230,100 @@ comptime_value_holds_types_from: fn(value: TComptimeValue, mark: Int) -> Bool {
         }
         .Present(inner) -> return comptime_value_holds_types_from(inner, mark)
         .Failed(report) -> {
-            if report == .Told(told) { return comptime_value_holds_types_from(told, mark) }
+            if report == {
+                .Told(told) -> return comptime_value_holds_types_from(told, mark)
+                .Clean(ty) -> if Int{ty.id} >= mark { return true }
+            }
         }
         .Int(_) | .Float(_, _) | .Bool(_) | .Char(_) | .String(_) | .BigInt(_) | .Bytes(_) | .Unit | .Function(_) -> {}
     }
     false
+}
+
+// Collects the written `Type` of every `TComptimeReport.Clean(ty)` in `value`
+// whose `ty.id >= mark` (in deterministic DFS order) so the caller can
+// truncate temporary IR interner rows back to `mark` and re-intern only the
+// live clean-absence types. Returns true if `value` holds any `TypeId` handle
+// at or past `mark`.
+comptime_value_collect_clean_types: fn(table: Interner, value: TComptimeValue, mark: Int, out: ^[Type]) -> Bool {
+    ^stale_handle: false
+    if value == {
+        .Struct(type_name, fields) -> {
+            loop field in fields {
+                if type_name == "TypeId" && field.name == "handle" && field.value == .Int(row) && row >= mark {
+                    stale_handle = true
+                }
+                if comptime_value_collect_clean_types(table, field.value, mark, ^out) { stale_handle = true }
+            }
+        }
+        .List(values) -> {
+            loop item in values {
+                if comptime_value_collect_clean_types(table, item, mark, ^out) { stale_handle = true }
+            }
+        }
+        .Map(entries) -> {
+            loop entry in entries {
+                if comptime_value_collect_clean_types(table, entry.value, mark, ^out) { stale_handle = true }
+            }
+        }
+        .Enum(_, _, args) -> {
+            loop arg in args {
+                if comptime_value_collect_clean_types(table, arg.value, mark, ^out) { stale_handle = true }
+            }
+        }
+        .Present(inner) -> return comptime_value_collect_clean_types(table, inner, mark, ^out)
+        .Failed(report) -> {
+            if report == {
+                .Told(told) -> return comptime_value_collect_clean_types(table, told, mark, ^out)
+                .Clean(ty) -> {
+                    if Int{ty.id} >= mark { out.push(type_syntax(table, ty)) }
+                }
+            }
+        }
+        .Int(_) | .Float(_, _) | .Bool(_) | .Char(_) | .String(_) | .BigInt(_) | .Bytes(_) | .Unit | .Function(_) -> {}
+    }
+    stale_handle
+}
+
+// Rewrites every `TComptimeReport.Clean(ty)` in `value` whose `ty.id >= mark`
+// to its re-interned `TypeID` from `ids`, consuming `ids` in the exact DFS
+// order `comptime_value_collect_clean_types` collected them.
+comptime_value_restore_clean_types: fn(value: ^TComptimeValue, mark: Int, ids: [TypeID], cursor: ^Int) {
+    if value.in_place() == {
+        .Struct(_, fields) -> {
+            loop index in 0..<fields.len() {
+                comptime_value_restore_clean_types(^fields[index].value, mark, ids, ^cursor)
+            }
+        }
+        .List(values) -> {
+            loop index in 0..<values.len() {
+                comptime_value_restore_clean_types(^values[index], mark, ids, ^cursor)
+            }
+        }
+        .Map(entries) -> {
+            loop index in 0..<entries.len() {
+                comptime_value_restore_clean_types(^entries[index].value, mark, ids, ^cursor)
+            }
+        }
+        .Enum(_, _, args) -> {
+            loop index in 0..<args.len() {
+                comptime_value_restore_clean_types(^args[index].value, mark, ids, ^cursor)
+            }
+        }
+        .Present(inner) -> { comptime_value_restore_clean_types(^inner, mark, ids, ^cursor) }
+        .Failed(report) -> {
+            if report.in_place() == {
+                .Told(told) -> { comptime_value_restore_clean_types(^told, mark, ids, ^cursor) }
+                .Clean(ty) -> {
+                    if Int{ty.id} >= mark {
+                        ty = ids[cursor]
+                        cursor += 1
+                    }
+                }
+            }
+        }
+        .Int(_) | .Float(_, _) | .Bool(_) | .Char(_) | .String(_) | .BigInt(_) | .Bytes(_) | .Unit | .Function(_) -> {}
+    }
 }
 
 #Test("a merge renumbers a worker's TypeId handles at any depth in a compile-time value") {
@@ -216,4 +348,44 @@ comptime_value_holds_types_from: fn(value: TComptimeValue, mark: Int) -> Bool {
     assert(value == expected)
     assert_eq(comptime_type_id_row(comptime_type_id(TypeID{id: U32{7}})), Val(TypeID{id: U32{7}}))
     assert(comptime_type_id_row(TComptimeValue.Int{value: 7}) == None)
+    dropped: InternerRemap{marks: InternerMarks{types: 100}, names: [Name]{}, types: [TypeID]{type_none()}}
+    ^dropped_clean: TComptimeValue.Failed{report: TComptimeReport.Clean{ty: TypeID{id: U32{100}}}}
+    assert(comptime_value_holds_types_from(dropped_clean, 100))
+    comptime_value_remap_types(^dropped_clean, dropped)
+    assert(dropped_clean == TComptimeValue.Failed{report: TComptimeReport.Clean{ty: TYPE_ID_UNIT}})
+    ^handled: TComptimeValue.Struct{
+        type_name: "TypeId",
+        fields: [TComptimeField]{
+            TComptimeField{name: "handle", value: TComptimeValue.Int{value: 100}},
+            TComptimeField{name: "signature", value: TComptimeValue.Failed{report: TComptimeReport.Clean{ty: TypeID{id: U32{100}}}}},
+        },
+    }
+    comptime_value_drop_type_id_handles(^handled, 100)
+    assert(handled == TComptimeValue.Struct{
+        type_name: "TypeId",
+        fields: [TComptimeField]{
+            TComptimeField{name: "handle", value: TComptimeValue.Int{value: 0}},
+            TComptimeField{name: "signature", value: TComptimeValue.Failed{report: TComptimeReport.Clean{ty: TypeID{id: U32{100}}}}},
+        },
+    })
+    ^table: interner()
+    start: interner_marks(table)
+    ^_: type_intern_syntax(^table, Type.Named{name: "ThrowawayIRRow"})
+    clean_id: type_intern_syntax(^table, Type.Named{name: "SSLConfig<>"})
+    ^clean_value: TComptimeValue.Failed{report: TComptimeReport.Clean{ty: clean_id}}
+    ^saved_types: [Type]{}
+    assert(!comptime_value_collect_clean_types(table, clean_value, start.types, ^saved_types))
+    assert_eq(saved_types.len(), 1)
+    interner_truncate(^table, start)
+    restored_ids: [loop saved in saved_types.move() { type_intern_syntax(^table, saved) }]
+    ^cursor: 0
+    comptime_value_restore_clean_types(^clean_value, start.types, restored_ids, ^cursor)
+    assert_eq(cursor, 1)
+    kept: interner_marks(table).types
+    assert(!comptime_value_holds_types_from(clean_value, kept))
+    if clean_value == .Failed(.Clean(restored)) {
+        assert_eq(type_syntax(table, restored), Type.Named{name: "SSLConfig<>"})
+    } else {
+        assert(false)
+    }
 }

@@ -13,10 +13,16 @@ use jet_foundation.[
     ExprNode,
     ast_over_expr_ident,
     ast_over_expr_kind,
+    TypeID,
+    Interner,
+    InternerDelta,
+    type_syntax,
+    types_view,
+    types_syntax,
 ]
 
-sema_function_reactive_handle_type: fn(ty: Type) -> Bool {
-    if ty == {
+sema_function_reactive_handle_type: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    if types_view(type_table, type_delta, ty) == {
         .Apply(name, _) -> name == "Signal" || name == "Derived" || name == "Computed"
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
@@ -41,18 +47,18 @@ sema_function_reactive_is_shared: fn(context: SemaCheckContext, symbol: SymbolID
     context.reactive_shared_ids.contains(symbol)
 }
 
-sema_function_reactive_note_upgrade: fn(context: ^SemaCheckContext, name: String, ty: Type, crossing: String) {
+sema_function_reactive_note_upgrade: fn(type_delta: [InternerDelta], type_table: Interner, context: ^SemaCheckContext, name: String, ty: TypeID, crossing: String) {
     if !sema_function_reactive_contains(context.reactive_upgrade_names, name) {
         context.reactive_upgrade_names.push(name.copy())
     }
-    line: "{name}: {type_name(ty)} synchronized for {crossing} crossing"
+    line: "{name}: {type_name(types_syntax(type_table, type_delta, ty))} synchronized for {crossing} crossing"
     if !sema_function_reactive_contains(context.reactive_upgrades, line) {
         context.reactive_upgrades.push(line)
     }
 }
 
-sema_function_reactive_note_channel: fn(tables: ASTTables, own: ASTTables, context: ^SemaCheckContext, value: ExprNode, ty: Type) {
-    if !sema_function_reactive_handle_type(ty) {
+sema_function_reactive_note_channel: fn(type_delta: [InternerDelta], type_table: Interner, tables: ASTTables, own: ASTTables, context: ^SemaCheckContext, value: ExprNode, ty: TypeID) {
+    if !sema_function_reactive_handle_type(type_table, type_delta, ty) {
         return
     }
     name: if ast_over_expr_kind(tables, own, value) == {
@@ -63,10 +69,10 @@ sema_function_reactive_note_channel: fn(tables: ASTTables, own: ASTTables, conte
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> "this value"
     }
-    sema_function_reactive_note_upgrade(^context, name, ty, "channel")
+    sema_function_reactive_note_upgrade(type_delta, type_table, ^context, name, ty, "channel")
 }
 
-sema_function_reactive_record_binding: fn(context: ^SemaCheckContext, binding: Binding, symbol: Symbol, ty: Type) {
+sema_function_reactive_record_binding: fn(type_delta: [InternerDelta], type_table: Interner, context: ^SemaCheckContext, binding: Binding, symbol: Symbol, ty: TypeID) {
     ^is_local: false
     ^is_shared: false
     loop marker in binding.markers {
@@ -75,28 +81,28 @@ sema_function_reactive_record_binding: fn(context: ^SemaCheckContext, binding: B
     }
     if is_local { sema_function_reactive_append_unique(^context.reactive_local_ids, symbol.id) }
     if is_shared { sema_function_reactive_append_unique(^context.reactive_shared_ids, symbol.id) }
-    if is_shared && sema_function_reactive_handle_type(ty) {
-        sema_function_reactive_note_upgrade(^context, binding.name, ty, "#Shared pin")
+    if is_shared && sema_function_reactive_handle_type(type_table, type_delta, ty) {
+        sema_function_reactive_note_upgrade(type_delta, type_table, ^context, binding.name, ty, "#Shared pin")
     }
 }
 
-sema_function_reactive_note_parallel_lambda: fn(context: ^SemaCheckContext, lambda: TLambda) {
+sema_function_reactive_note_parallel_lambda: fn(type_delta: [InternerDelta], type_table: Interner, context: ^SemaCheckContext, lambda: TLambda) {
     loop capture in lambda.captures {
         if sema_function_reactive_contains(lambda.capture_facts.mutable, capture.source) { skip }
-        if !sema_function_reactive_handle_type(capture.ty) { skip }
+        if !sema_function_reactive_handle_type(type_table, type_delta, capture.ty) { skip }
         symbol: capture.local.symbol_id ?? skip
         if sema_function_reactive_is_local(context, symbol) { skip }
-        sema_function_reactive_note_upgrade(^context, capture.source, capture.ty, "parallel")
+        sema_function_reactive_note_upgrade(type_delta, type_table, ^context, capture.source, capture.ty, "parallel")
     }
 }
 
-sema_function_reactive_note_task_lambda: fn(context: ^SemaCheckContext, lambda: TLambda) {
+sema_function_reactive_note_task_lambda: fn(type_delta: [InternerDelta], type_table: Interner, context: ^SemaCheckContext, lambda: TLambda) {
     loop capture in lambda.captures {
-        if !sema_function_reactive_handle_type(capture.ty) { skip }
+        if !sema_function_reactive_handle_type(type_table, type_delta, capture.ty) { skip }
         symbol: capture.local.symbol_id ?? skip
         if sema_function_reactive_is_local(context, symbol) { skip }
         ^crossing: "task"
         if sema_function_reactive_is_shared(context, symbol) { crossing = "#Shared pin + task" }
-        sema_function_reactive_note_upgrade(^context, capture.source, capture.ty, crossing)
+        sema_function_reactive_note_upgrade(type_delta, type_table, ^context, capture.source, capture.ty, crossing)
     }
 }

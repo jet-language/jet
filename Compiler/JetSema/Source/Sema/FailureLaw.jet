@@ -109,6 +109,20 @@ use {
         ast_over_pattern_err,
         ast_over_pattern_kind,
         ast_over_pattern_variant,
+        TYPE_ID_NEVER,
+        TYPE_ID_STRING,
+        TypeID,
+        TypeView,
+        interner,
+        types_make,
+        Interner,
+        type_is_none,
+        type_none,
+        type_syntax,
+        type_view,
+        types_syntax,
+        types_intern_syntax,
+        types_view,
     ]
     jet_parser.[
         parse_source,
@@ -200,15 +214,15 @@ sema_core_error_family_member: fn(name: String) -> Bool {
 // conversion: a family member (any instance of the generic `SendError<T>`),
 // or the `[FieldError]` list every Core typed decode fails with, so
 // `run: fn()` passes a failed decode up as it passes a failed read.
-sema_core_error_family_source: fn(source: Type) -> Bool {
-    if source == .List(.Named(name)) { return sema_error_conversion_leaf(name) == "FieldError" }
-    if source == .Apply(name, _) { return sema_core_error_family_member(name) }
-    sema_core_error_family_member(type_name(source))
+sema_core_error_family_source: fn(type_table: Interner, type_delta: [InternerDelta], source: TypeID) -> Bool {
+    if types_view(type_table, type_delta, source) == .List(elem) && types_view(type_table, type_delta, elem) == .Named(name) { return sema_error_conversion_leaf(name) == "FieldError" }
+    if types_view(type_table, type_delta, source) == .Apply(name, _) { return sema_core_error_family_member(name) }
+    sema_core_error_family_member(type_name(types_syntax(type_table, type_delta, source)))
 }
 
 // Whether `ty` implements the Prelude `Describe` trait (`public` / `detail`).
-sema_error_implements_describe: fn(ty: Type, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
-    sema_call_reflection_bound(ty, "Describe", environment, program)
+sema_error_implements_describe: fn(type_delta: ^[InternerDelta], ty: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
+    sema_call_reflection_bound(^type_delta, ty, "Describe", environment, program)
 }
 
 // Whether `source` reaches the default `Err` with no written conversion, by
@@ -216,30 +230,30 @@ sema_error_implements_describe: fn(ty: Type, environment: SemaScopeEnvironment, 
 // it: a Core error family member, a `#Error` type implementing `Describe` or
 // `Display` (the type minted from an unannotated function's `Err(.Case(…))`
 // cases is one), or a union of those and `Err` itself.
-sema_error_source_reaches_err: fn(source: Type, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
-    if sema_core_error_family_source(source) { return true }
-    normalized: sema_expr_unwrap_tag(source)
-    if normalized == .Union(members) {
+sema_error_source_reaches_err: fn(type_delta: ^[InternerDelta], source: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
+    if sema_core_error_family_source(program.registration_graph.interner, type_delta, source) { return true }
+    normalized: sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, source)
+    if types_view(program.registration_graph.interner, type_delta, normalized) == .Union(members) {
         if members.len() == 0 { return false }
         loop member in members {
-            if sema_expr_unwrap_tag(member) == (Type.Named{name: "Err"}) { skip }
-            if !sema_error_source_reaches_err(member, environment, program) { return false }
+            if types_view(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, member)) == TypeView.Named{name: "Err"} { skip }
+            if !sema_error_source_reaches_err(^type_delta, member, environment, program) { return false }
         }
         return true
     }
-    if normalized == .Named(_) || normalized == .Apply(_, _) {
-        if !sema_program_error_nominal(normalized, environment, program) { return false }
-        return sema_error_implements_describe(normalized, environment, program) || sema_expression_displayable(normalized, environment, program)
+    if types_view(program.registration_graph.interner, type_delta, normalized) == .Named(_) || types_view(program.registration_graph.interner, type_delta, normalized) == .Apply(_, _) {
+        if !sema_program_error_nominal(^type_delta, normalized, environment, program) { return false }
+        return sema_error_implements_describe(^type_delta, normalized, environment, program) || sema_expression_displayable(^type_delta, normalized, environment, program)
     }
     false
 }
 
 // Whether `ty` names a struct, enum or distinct type outside Core that is
 // declared `#Error`.
-sema_program_error_nominal: fn(ty: Type, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
+sema_program_error_nominal: fn(type_delta: ^[InternerDelta], ty: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
     graph: program.registration_graph
-    name: sema_type_graph_base_name(ty) ?? return false
-    resolved: sema_type_graph_lookup_symbol_at(graph, sema_scope_caller_row(environment, graph), name) ?? return false
+    name: sema_type_graph_base_name(program.registration_graph.interner, type_delta, ty) ?? return false
+    resolved: sema_type_graph_lookup_symbol_at(^type_delta, graph, sema_scope_caller_row(environment, graph), name) ?? return false
     if sema_resolved_kind(graph, resolved) != SymbolKind.Type || module_is_core(resolved.target_module_identity) {
         return false
     }
@@ -264,11 +278,11 @@ sema_program_error_nominal: fn(ty: Type, environment: SemaScopeEnvironment, prog
 // `[FieldError]` list its element's, for a generic member its head's, and
 // for a union `Err`, since a written conversion source is one named type.
 // The routine binds the exercised source type either way.
-sema_prelude_conversion_spelling: fn(source: Type) -> String {
-    if source == .List(element) { return sema_error_conversion_leaf(type_name(element)) }
-    if source == .Apply(name, _) { return sema_error_conversion_leaf(name) }
-    if source == .Union(_) { return "Err" }
-    sema_error_conversion_leaf(type_name(source))
+sema_prelude_conversion_spelling: fn(type_table: Interner, type_delta: [InternerDelta], source: TypeID) -> String {
+    if types_view(type_table, type_delta, source) == .List(element) { return sema_error_conversion_leaf(type_name(types_syntax(type_table, type_delta, element))) }
+    if types_view(type_table, type_delta, source) == .Apply(name, _) { return sema_error_conversion_leaf(name) }
+    if types_view(type_table, type_delta, source) == .Union(_) { return "Err" }
+    sema_error_conversion_leaf(type_name(types_syntax(type_table, type_delta, source)))
 }
 
 // The message a Prelude conversion gives the default `Err`, as its
@@ -283,26 +297,26 @@ sema_prelude_conversion_message: fn(leaf: String) -> String {
 }
 
 // Whether `source` auto-lifts into `Err` via `Describe.detail()`.
-sema_error_auto_lifts_via_describe: fn(source: Type, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
-    normalized: sema_expr_unwrap_tag(source)
-    if !(normalized == .Named(_) || normalized == .Apply(_, _)) { return false }
-    sema_program_error_nominal(normalized, environment, program) && sema_error_implements_describe(normalized, environment, program)
+sema_error_auto_lifts_via_describe: fn(type_delta: ^[InternerDelta], source: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
+    normalized: sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, source)
+    if !(types_view(program.registration_graph.interner, type_delta, normalized) == .Named(_) || types_view(program.registration_graph.interner, type_delta, normalized) == .Apply(_, _)) { return false }
+    sema_program_error_nominal(^type_delta, normalized, environment, program) && sema_error_implements_describe(^type_delta, normalized, environment, program)
 }
 
 // The body of a Prelude conversion into the default `Err`. A union passes its
 // own `Err` member through whole, code and cause kept, and describes or shows
 // any other member; a `#Error` implementing `Describe` calls `self.detail()`;
 // every other source gives its message.
-sema_prelude_conversion_body: fn(source: Type, leaf: String, environment: SemaScopeEnvironment, program: SemaProgramTables) -> String {
-    if source == .Union(members) {
+sema_prelude_conversion_body: fn(type_delta: ^[InternerDelta], source: TypeID, leaf: String, environment: SemaScopeEnvironment, program: SemaProgramTables) -> String {
+    if types_view(program.registration_graph.interner, type_delta, source) == .Union(members) {
         ^arms: ""
         loop member in members {
-            member_tag: sema_pattern_union_tag(members, member)
-            arms = if member_tag == "Err" { "{arms}        .Err(inner) -> inner\n" } else if sema_error_auto_lifts_via_describe(member, environment, program) { "{arms}        .{member_tag}(member) -> Err(member.detail())\n" } else { "{arms}        .{member_tag}(member) -> Err(\"{{member}}\")\n" }
+            member_tag: sema_pattern_union_tag(program.registration_graph.interner, type_delta, members, member)
+            arms = if member_tag == "Err" { "{arms}        .Err(inner) -> inner\n" } else if sema_error_auto_lifts_via_describe(^type_delta, member, environment, program) { "{arms}        .{member_tag}(member) -> Err(member.detail())\n" } else { "{arms}        .{member_tag}(member) -> Err(\"{{member}}\")\n" }
         }
         return "    converted: if self == {{\n{arms}    }}\n    return converted\n"
     }
-    if sema_error_auto_lifts_via_describe(source, environment, program) {
+    if sema_error_auto_lifts_via_describe(^type_delta, source, environment, program) {
         return "    return Err(self.detail())\n"
     }
     "    return Err(\"{sema_prelude_conversion_message(leaf)}\")\n"
@@ -321,7 +335,7 @@ SemaCatchAllErr: struct {
 
 SEMA_CATCH_ALL_ERR_PREFIX: "__caught_"
 
-sema_catch_all_err_arm: fn(tables: ASTTables, cond: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaCatchAllErr? {
+sema_catch_all_err_arm: fn(type_delta: ^[InternerDelta], tables: ASTTables, cond: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaCatchAllErr? {
     if ast_over_expr_kind(tables, check.tables_own, cond) == .PatternTest {
         pattern_test_view: ast_over_expr_pattern_test(tables, check.tables_own, cond)
         subject: pattern_test_view.subject
@@ -330,13 +344,13 @@ sema_catch_all_err_arm: fn(tables: ASTTables, cond: ExprNode, program: SemaProgr
         node: pattern_test_view.id
         if pattern == .Err(name, name_span, inner, pattern_span) {
             if inner == None {
-                return sema_catch_all_err_rewrite(tables, subject, name, name_span, pattern_span, span, node, program, environment, ^check)
+                return sema_catch_all_err_rewrite(^type_delta, tables, subject, name, name_span, pattern_span, span, node, program, environment, ^check)
             }
         }
         if pattern == .Variant(variant, slots, leading_dot, pattern_span) {
             if variant == "Err" && leading_dot && slots.len() == 1 {
                 if slots[0] == .Bind(name, name_span) {
-                    return sema_catch_all_err_rewrite(tables, subject, name, name_span, pattern_span, span, node, program, environment, ^check)
+                    return sema_catch_all_err_rewrite(^type_delta, tables, subject, name, name_span, pattern_span, span, node, program, environment, ^check)
                 }
             }
         }
@@ -344,7 +358,7 @@ sema_catch_all_err_arm: fn(tables: ASTTables, cond: ExprNode, program: SemaProgr
     None
 }
 
-sema_catch_all_err_rewrite: fn(tables: ASTTables, subject: ExprNode, name: String, name_span: Span, pattern_span: Span, span: Span, node: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaCatchAllErr? {
+sema_catch_all_err_rewrite: fn(type_delta: ^[InternerDelta], tables: ASTTables, subject: ExprNode, name: String, name_span: Span, pattern_span: Span, span: Span, node: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaCatchAllErr? {
     if name == "_" || name.starts_with(SEMA_CATCH_ALL_ERR_PREFIX) { return None }
     ^index: Int?{None}
     if ast_over_expr_kind(tables, check.tables_own, subject) == .Ident {
@@ -353,16 +367,16 @@ sema_catch_all_err_rewrite: fn(tables: ASTTables, subject: ExprNode, name: Strin
         index = sema_scope_resolve_index(check.scopes, subject_name)
     }
     found: index ?? return None
-    carrier: sema_expr_unwrap_tag(check.scopes.bindings[found].symbol.ty ?? return None)
-    failure: if carrier == .Result(_, error) { sema_expr_unwrap_tag(error) } else {
+    carrier: sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, if check.scopes.bindings[found].symbol.ty == .Val(written) { types_intern_syntax(program.registration_graph.interner, ^type_delta, written) } else { return None })
+    failure: if types_view(program.registration_graph.interner, type_delta, carrier) == .Result(_, error) { sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, error) } else {
         return None
     }
-    if failure == .Union(members) {
+    if types_view(program.registration_graph.interner, type_delta, failure) == .Union(members) {
         ^open: false
         loop member in members {
-            if sema_expr_unwrap_tag(member) == (Type.Named{name: "Err"}) { open = true }
+            if types_view(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, member)) == .Named("Err") { open = true }
         }
-        if !open || !sema_error_source_reaches_err(failure, environment, program) {
+        if !open || !sema_error_source_reaches_err(^type_delta, failure, environment, program) {
             return None
         }
         hidden: "{SEMA_CATCH_ALL_ERR_PREFIX}{name}"
@@ -373,18 +387,18 @@ sema_catch_all_err_rewrite: fn(tables: ASTTables, subject: ExprNode, name: Strin
         ^position: members.len() - 1
         loop position >= 0 {
             ^value: ast_add_expr_ident(^check.tables_own, "{payload}", name_span, AST_NODE_GENERATED)
-            if sema_expr_unwrap_tag(members[position]) != (Type.Named{name: "Err"}) {
-                shown: if sema_error_auto_lifts_via_describe(members[position], environment, program) { ast_add_expr_method_call(^check.tables_own, value, "detail", name_span, [Type]{}, [Type]{}, [CallArg]{}, AST_NODE_GENERATED) } else { ast_add_expr_str(^check.tables_own, [StrPart]{StrPart.Interp{expr: value, format: None}}, name_span, AST_NODE_GENERATED) }
+            if types_view(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, members[position])) != (TypeView.Named{name: "Err"}) {
+                shown: if sema_error_auto_lifts_via_describe(^type_delta, members[position], environment, program) { ast_add_expr_method_call(^check.tables_own, value, "detail", name_span, [Type]{}, [Type]{}, [CallArg]{}, AST_NODE_GENERATED) } else { ast_add_expr_str(^check.tables_own, [StrPart]{StrPart.Interp{expr: value, format: None}}, name_span, AST_NODE_GENERATED) }
                 argument: CallArg{convention: AccessConvention.Read, expr: shown, span: name_span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
                 value = ast_add_expr_call(^check.tables_own, Call{name: "Err", name_span: name_span, type_args: [Type]{}, args: [CallArg]{argument}}, AST_NODE_GENERATED)
             }
             pattern_test_subject: ast_add_expr_ident(^check.tables_own, "{hidden}", name_span, AST_NODE_GENERATED)
-            pattern_test_pattern: ast_add_pattern_variant(^check.tables_own, sema_pattern_union_tag(members, members[position]), [PatSlot]{PatSlot.Bind{name: "{payload}", span: name_span}}, true, name_span)
+            pattern_test_pattern: ast_add_pattern_variant(^check.tables_own, sema_pattern_union_tag(program.registration_graph.interner, type_delta, members, members[position]), [PatSlot]{PatSlot.Bind{name: "{payload}", span: name_span}}, true, name_span)
             test: ast_add_expr_pattern_test(^check.tables_own, pattern_test_subject, pattern_test_pattern, name_span, AST_NODE_GENERATED)
             chain = ast_add_expr_if(^check.tables_own, test, [Stmt]{}, value, [Stmt]{}, chain, name_span, AST_NODE_GENERATED)
             position -= 1
         }
-        bind: ast_add_stmt_val(^check.tables_own, Binding{mutable: false, markers: [Marker]{}, reactive_upgrade: false, meta: None, name: "{name}", name_span: name_span, sigil_span: None, pattern: None, ty: Val(Type.Named{name: "Err"}), ty_span: None, init: chain, is_comptime: false, ct: None, uninit: false, arena_view: false, string_view: false})
+        bind: ast_add_stmt_val(^check.tables_own, Binding{mutable: false, markers: [Marker]{}, reactive_upgrade: false, meta: None, name: "{name}", name_span: name_span, sigil_span: None, pattern: None, ty: Val(types_syntax(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "Err"}))), ty_span: None, init: chain, is_comptime: false, ct: None, uninit: false, arena_view: false, string_view: false})
         pattern_test_pattern_2: ast_add_pattern_err(^check.tables_own, hidden, name_span, None, pattern_span)
         test: ast_add_expr_pattern_test(^check.tables_own, subject.copy(), pattern_test_pattern_2, span, node)  // copy: the written condition keeps its subject
         return Val(SemaCatchAllErr{cond: test, bind: [Stmt]{bind}})
@@ -394,10 +408,10 @@ sema_catch_all_err_rewrite: fn(tables: ASTTables, subject: ExprNode, name: Strin
 
 // A catch-all arm's body, checked in the arm's open scope behind the `Err`
 // binding it starts with (SemaCatchAllErr).
-sema_catch_all_err_check_body: fn(tables: ASTTables, caught: SemaCatchAllErr, body: [StmtNode], return_type: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, loop_depth: Int) -> SemaStatementResult {
-    ^bound: sema_check_statements(tables, caught.bind, return_type, program, environment, ^check, loop_depth)
+sema_catch_all_err_check_body: fn(type_delta: ^[InternerDelta], tables: ASTTables, caught: SemaCatchAllErr, body: [StmtNode], return_type: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, loop_depth: Int) -> SemaStatementResult {
+    ^bound: sema_check_statements(^type_delta, tables, caught.bind, return_type, program, environment, ^check, loop_depth)
     if !bound.complete { return bound }
-    rest: sema_check_statements(tables, body, return_type, program, environment, ^check, loop_depth)
+    rest: sema_check_statements(^type_delta, tables, body, return_type, program, environment, ^check, loop_depth)
     loop statement in rest.value { bound.value.push(statement) }
     bound.complete = rest.complete
     bound
@@ -417,7 +431,7 @@ SemaFailureErrCoercion: struct {
     value: TExpr?,
 }
 
-sema_failure_err_coercion: fn(tables: ASTTables, expr: ExprNode, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaFailureErrCoercion {
+sema_failure_err_coercion: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr: ExprNode, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaFailureErrCoercion {
     unhandled: SemaFailureErrCoercion{handled: false, value: None}
     if ast_over_expr_kind(tables, check.tables_own, expr) == .Field {
         field_view: ast_over_expr_field(tables, check.tables_own, expr)
@@ -427,60 +441,63 @@ sema_failure_err_coercion: fn(tables: ASTTables, expr: ExprNode, expected: Type?
         id: field_view.id
         // Only `Err`'s own fields can be answered through the conversion.
         if member != "message" && member != "code" && member != "cause" { return unhandled }
-        set: sema_failure_set_value(tables, base, program, environment, check) ?? return unhandled
-        if sema_failure_set_reads_field(set, member, program, environment, ^check) { return unhandled }
-        converted: sema_failure_set_into_err(tables, base, set, ast_over_expr_span(tables, check.tables_own, base), program, environment, ^check) ?? return SemaFailureErrCoercion{handled: true, value: None}
+        set: sema_failure_set_value(^type_delta, tables, base, program, environment, check)
+        if type_is_none(set) { return unhandled }
+        if sema_failure_set_reads_field(^type_delta, set, member, program, environment, ^check) { return unhandled }
+        converted: sema_failure_set_into_err(^type_delta, tables, base, set, ast_over_expr_span(tables, check.tables_own, base), program, environment, ^check) ?? return SemaFailureErrCoercion{handled: true, value: None}
         read: ast_add_expr_field(^check.tables_own, converted, member, span, id)
-        return SemaFailureErrCoercion{handled: true, value: sema_check_expression(tables, read, expected, program, environment, ^check)}
+        return SemaFailureErrCoercion{handled: true, value: sema_check_expression(^type_delta, tables, read, expected, program, environment, ^check)}
     }
     if !(ast_over_expr_kind(tables, check.tables_own, expr) == .Ident) { return unhandled }
-    wanted: expected ?? return unhandled
+    wanted: TypeID{id: expected.id}
+    if type_is_none(wanted) { return unhandled }
     // An optional `Err` place (`^last: Err?{None}`, then `last = err`) takes
     // the failure as its present value.
-    place: if sema_expr_unwrap_tag(wanted) == .Option(inner) { sema_expr_unwrap_tag(inner) } else { sema_expr_unwrap_tag(wanted) }
-    if place != (Type.Named{name: "Err"}) { return unhandled }
-    set: sema_failure_set_value(tables, expr, program, environment, check) ?? return unhandled
-    converted: sema_failure_set_into_err(tables, expr, set, ast_over_expr_span(tables, check.tables_own, expr), program, environment, ^check) ?? return SemaFailureErrCoercion{handled: true, value: None}
-    SemaFailureErrCoercion{handled: true, value: sema_check_expression(tables, converted, expected, program, environment, ^check)}
+    place: if types_view(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, wanted)) == .Option(inner) { sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, inner) } else { sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, wanted) }
+    if types_view(program.registration_graph.interner, type_delta, place) != TypeView.Named{name: "Err"} { return unhandled }
+    set: sema_failure_set_value(^type_delta, tables, expr, program, environment, check)
+    if type_is_none(set) { return unhandled }
+    converted: sema_failure_set_into_err(^type_delta, tables, expr, set, ast_over_expr_span(tables, check.tables_own, expr), program, environment, ^check) ?? return SemaFailureErrCoercion{handled: true, value: None}
+    SemaFailureErrCoercion{handled: true, value: sema_check_expression(^type_delta, tables, converted, expected, program, environment, ^check)}
 }
 
 // The failure type a bare name holds: an `#Error` type, a Core error, or a
 // set of them (with or without `Err` itself). `Err` alone is no set.
-sema_failure_set_value: fn(tables: ASTTables, expr: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Type? {
+sema_failure_set_value: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TypeID {
     if ast_over_expr_kind(tables, check.tables_own, expr) == .Ident {
         ident_view: ast_over_expr_ident(tables, check.tables_own, expr)
         name: ident_view.name
-        index: sema_scope_resolve_index(check.scopes, name) ?? return None
-        ty: sema_expr_unwrap_tag(check.scopes.bindings[index].symbol.ty ?? return None)
-        if sema_failure_set_type(ty, program, environment, check) { return Val(ty) }
+        index: sema_scope_resolve_index(check.scopes, name) ?? return type_none()
+        ty: sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, if check.scopes.bindings[index].symbol.ty == .Val(written) { types_intern_syntax(program.registration_graph.interner, ^type_delta, written) } else { return type_none() })
+        if sema_failure_set_type(^type_delta, ty, program, environment, check) { return ty }
     }
-    None
+    type_none()
 }
 
-sema_failure_set_type: fn(ty: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
-    if ty == (Type.Named{name: "Err"}) { return false }
-    if ty == .Union(members) {
+sema_failure_set_type: fn(type_delta: ^[InternerDelta], ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+    if types_view(program.registration_graph.interner, type_delta, ty) == TypeView.Named{name: "Err"} { return false }
+    if types_view(program.registration_graph.interner, type_delta, ty) == .Union(members) {
         if members.len() == 0 { return false }
         loop member in members {
-            if sema_expr_unwrap_tag(member) == (Type.Named{name: "Err"}) { skip }
-            if !sema_failure_set_type(sema_expr_unwrap_tag(member), program, environment, check) { return false }
+            if types_view(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, member)) == TypeView.Named{name: "Err"} { skip }
+            if !sema_failure_set_type(^type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, member), program, environment, check) { return false }
         }
         return true
     }
-    if ty == .Named(_) || ty == .Apply(_, _) {
-        return sema_core_error_family_source(ty) || sema_program_error_nominal(ty, environment, program)
+    if types_view(program.registration_graph.interner, type_delta, ty) == .Named(_) || types_view(program.registration_graph.interner, type_delta, ty) == .Apply(_, _) {
+        return sema_core_error_family_source(program.registration_graph.interner, type_delta, ty) || sema_program_error_nominal(^type_delta, ty, environment, program)
     }
     false
 }
 
 // Whether `member` is a field the failure type declares itself: a struct's
 // field or an enum's shared field. A set has no fields of its own.
-sema_failure_set_reads_field: fn(set: Type, member: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+sema_failure_set_reads_field: fn(type_delta: ^[InternerDelta], set: TypeID, member: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     ^name: ""
-    if set == .Named(owner) { name = owner }
-    if set == .Apply(owner, _) { name = owner }
+    if types_view(program.registration_graph.interner, type_delta, set) == .Named(owner) { name = owner }
+    if types_view(program.registration_graph.interner, type_delta, set) == .Apply(owner, _) { name = owner }
     if name == "" { return false }
-    owner: sema_expression_type_symbol(^check.scopes, environment, program, name) ?? sema_expression_carrier_type_symbol(environment, program, name) ?? return true
+    owner: sema_expression_type_symbol(^type_delta, ^check.scopes, environment, program, name) ?? sema_expression_carrier_type_symbol(environment, program, name) ?? return true
     if sema_scope_declaration_struct(environment, program, owner.id) == .Val(definition) {
         loop field in definition.fields {
             if field.name == member { return true }
@@ -499,8 +516,8 @@ sema_failure_set_reads_field: fn(set: Type, member: String, program: SemaProgram
 // `value` (a bare name holding `set`) as an `Err`: one member's conversion
 // applied to it, or for a set a table whose arm per member applies that
 // member's. None, reported, when a member has no conversion into `Err`.
-sema_failure_set_into_err: fn(tables: ASTTables, value: ExprNode, set: Type, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> ExprNode? {
-    if set == .Union(members) {
+sema_failure_set_into_err: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, set: TypeID, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> ExprNode? {
+    if types_view(program.registration_graph.interner, type_delta, set) == .Union(members) {
         subject: if ast_over_expr_kind(tables, check.tables_own, value) == .Ident { ast_over_expr_ident(tables, check.tables_own, value).name } else {
             return None
         }
@@ -509,20 +526,20 @@ sema_failure_set_into_err: fn(tables: ASTTables, value: ExprNode, set: Type, spa
         ^position: members.len() - 1
         loop position >= 0 {
             held: ast_add_expr_ident(^check.tables_own, "{payload}", span, AST_NODE_GENERATED)
-            converted: sema_failure_member_into_err(held, members[position], span, program, environment, ^check) ?? {
-                check.diagnostics.push(sema_failure_set_unconverted(set, members[position], span))
+            converted: sema_failure_member_into_err(^type_delta, held, members[position], span, program, environment, ^check) ?? {
+                check.diagnostics.push(sema_failure_set_unconverted(program.registration_graph.interner, type_delta, set, members[position], span))
                 return None
             }
             pattern_test_subject: ast_add_expr_ident(^check.tables_own, "{subject}", span, AST_NODE_GENERATED)
-            pattern_test_pattern: ast_add_pattern_variant(^check.tables_own, sema_pattern_union_tag(members, members[position]), [PatSlot]{PatSlot.Bind{name: "{payload}", span: span}}, true, span)
+            pattern_test_pattern: ast_add_pattern_variant(^check.tables_own, sema_pattern_union_tag(program.registration_graph.interner, type_delta, members, members[position]), [PatSlot]{PatSlot.Bind{name: "{payload}", span: span}}, true, span)
             test: ast_add_expr_pattern_test(^check.tables_own, pattern_test_subject, pattern_test_pattern, span, AST_NODE_GENERATED)
             chain = ast_add_expr_if(^check.tables_own, test, [Stmt]{}, converted, [Stmt]{}, chain, span, AST_NODE_GENERATED)
             position -= 1
         }
         return Val(chain)
     }
-    converted: sema_failure_member_into_err(value.copy(), set, span, program, environment, ^check) ?? {  // copy: the written read keeps its node
-        check.diagnostics.push(sema_failure_set_unconverted(set, set, span))
+    converted: sema_failure_member_into_err(^type_delta, value.copy(), set, span, program, environment, ^check) ?? {  // copy: the written read keeps its node
+        check.diagnostics.push(sema_failure_set_unconverted(program.registration_graph.interner, type_delta, set, set, span))
         return None
     }
     Val(converted)
@@ -534,15 +551,15 @@ sema_failure_set_into_err: fn(tables: ASTTables, value: ExprNode, set: Type, spa
 // Prelude's), checked as the host method that keeps the failure on the Err
 // (FAILURE_INTO_ERR_METHOD). A conversion that takes the value takes a copy,
 // so the failure stays readable after the read.
-sema_failure_member_into_err: fn(value: ^^ExprNode, member: Type, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> ExprNode? {
-    normalized: sema_expr_unwrap_tag(member)
+sema_failure_member_into_err: fn(type_delta: ^[InternerDelta], value: ^^ExprNode, member: TypeID, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> ExprNode? {
+    normalized: sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, member)
     taken: ast_add_expr_copy(^check.tables_own, value, span, AST_NODE_GENERATED)
-    if normalized == (Type.Named{name: "Err"}) { return Val(taken) }
-    if normalized == Type.String { return Val(sema_failure_err_call(^check.tables_own, "Err", taken, span)) }
-    target: Type.Named{name: "Err"}
-    key: sema_failure_declared_conversion(member, target, environment, program, check.scopes) ?? sema_prelude_error_conversion_key(member, target, environment, program) ?? return None
+    if types_view(program.registration_graph.interner, type_delta, normalized) == TypeView.Named{name: "Err"} { return Val(taken) }
+    if normalized == TYPE_ID_STRING { return Val(sema_failure_err_call(^check.tables_own, "Err", taken, span)) }
+    target: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "Err"})
+    key: sema_failure_declared_conversion(^type_delta, member, target, environment, program, check.scopes) ?? sema_prelude_error_conversion_key(^type_delta, member, target, environment, program) ?? return None
     // copy: the literal holds its own `member`; the caller keeps `member`.
-    Val(ast_add_expr_method_call(^check.tables_own, taken, "{FAILURE_INTO_ERR_METHOD}{key}", span, [Type]{}, [Type]{member.copy()}, [CallArg]{}, AST_NODE_GENERATED))
+    Val(ast_add_expr_method_call(^check.tables_own, taken, "{FAILURE_INTO_ERR_METHOD}{key}", span, [Type]{}, [Type]{types_syntax(program.registration_graph.interner, type_delta, member)}, [CallArg]{}, AST_NODE_GENERATED))
 }
 
 // The host method a read of a failure value as `Err` checks as
@@ -550,10 +567,10 @@ sema_failure_member_into_err: fn(value: ^^ExprNode, member: Type, span: Span, pr
 // routine the method names, from the failure value. Its one argument is the
 // failure type as the set names it (`source`), the spelling the routine's
 // key is made from, so the Prelude demand walk injects that routine.
-sema_failure_into_err_check: fn(receiver_value: TExpr, method: String, source: Type, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    named: sema_node(^check.context, Type.String, NodeKind.TypePath{ty: source}, span)
-    value: sema_tree_node(Type.Named{name: "Err"}, TExprKind.HostCall{call: THostCall.Method{receiver: receiver_value, method: method, args: [TExpr]{named}}}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected_owned(value, expected, environment, program, ^check.diagnostics)}
+sema_failure_into_err_check: fn(type_delta: ^[InternerDelta], receiver_value: TExpr, method: String, source: TypeID, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+    named: sema_node(program.registration_graph.interner, ^check.context, TYPE_ID_STRING, NodeKind.TypePath{ty: source}, span)
+    value: sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "Err"}), TExprKind.HostCall{call: THostCall.Method{receiver: receiver_value, method: method, args: [TExpr]{named}}}, span)
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected_owned(^type_delta, value, expected, environment, program, ^check.diagnostics)}
 }
 
 sema_failure_err_call: fn(tables: ^ASTTables, name: String, argument: ExprNode, span: Span) -> ExprNode {
@@ -563,10 +580,10 @@ sema_failure_err_call: fn(tables: ^ASTTables, name: String, argument: ExprNode, 
 
 // E2402 at a place that reads a failure value as `Err` when a member of its
 // type has no conversion into `Err`.
-sema_failure_set_unconverted: fn(set: Type, member: Type, span: Span) -> Diagnostic {
-    name: type_name(member)
-    written: if sema_expr_unwrap_tag(member) == .Apply(head, _) { sema_error_conversion_leaf(head) } else { name }
-    sema_error("E2402", span, "This `{type_name(set)}` failure is read as `Err`, but can't convert `{name}` into `Err` — no conversion exists", "a failure reads as `Err` through each of its types' `impl Err.From(…)`, declared or the Prelude's, and `{name}` has neither", "add `impl Err.From({written}) {{ … }}`, or match the failure by its cases before reading it as `Err`")
+sema_failure_set_unconverted: fn(type_table: Interner, type_delta: [InternerDelta], set: TypeID, member: TypeID, span: Span) -> Diagnostic {
+    name: type_name(types_syntax(type_table, type_delta, member))
+    written: if types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, member)) == .Apply(head, _) { sema_error_conversion_leaf(head) } else { name }
+    sema_error("E2402", span, "This `{type_name(types_syntax(type_table, type_delta, set))}` failure is read as `Err`, but can't convert `{name}` into `Err` — no conversion exists", "a failure reads as `Err` through each of its types' `impl Err.From(…)`, declared or the Prelude's, and `{name}` has neither", "add `impl Err.From({written}) {{ … }}`, or match the failure by its cases before reading it as `Err`")
 }
 
 // An arm for a failure type the subject can no longer fail with: its failure
@@ -581,7 +598,7 @@ SemaGoneFailure: struct {
     head: Span,
 }
 
-sema_gone_failure_arm: fn(tables: ASTTables, cond: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> SemaGoneFailure? {
+sema_gone_failure_arm: fn(type_delta: ^[InternerDelta], tables: ASTTables, cond: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> SemaGoneFailure? {
     if ast_over_expr_kind(tables, check.tables_own, cond) == .PatternTest {
         pattern_test_view: ast_over_expr_pattern_test(tables, check.tables_own, cond)
         subject: pattern_test_view.subject
@@ -594,20 +611,20 @@ sema_gone_failure_arm: fn(tables: ASTTables, cond: ExprNode, program: SemaProgra
             index = sema_scope_resolve_index(check.scopes, subject_name)
         }
         found: index ?? return None
-        carrier: sema_expr_unwrap_tag(check.scopes.bindings[found].symbol.ty ?? return None)
-        failure: if carrier == .Result(_, error) { sema_expr_unwrap_tag(error) } else {
+        carrier: sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, if check.scopes.bindings[found].symbol.ty == .Val(written) { types_intern_syntax(program.registration_graph.interner, ^type_delta, written) } else { return None })
+        failure: if types_view(program.registration_graph.interner, type_delta, carrier) == .Result(_, error) { sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, error) } else {
             return None
         }
-        if failure == .Union(members) {
+        if types_view(program.registration_graph.interner, type_delta, failure) == .Union(members) {
             // A name a member's own tag spells, even one two members share,
             // is no gone failure.
             loop member in members {
-                if type_union_member_tag(sema_pattern_unwrap_tags(member)) == name { return None }
+                if type_union_member_tag(types_syntax(program.registration_graph.interner, type_delta, sema_pattern_unwrap_tags(program.registration_graph.interner, type_delta, member))) == name { return None }
             }
-            if sema_pattern_flat_union_owner(failure, name, program, environment, check, sema_pattern_span(tables, check.tables_own, pattern)) != None {
+            if !type_is_none(sema_pattern_flat_union_owner(^type_delta, failure, name, program, environment, check, sema_pattern_span(tables, check.tables_own, pattern))) {
                 return None
             }
-            if sema_stmt_type_switch_resolve(name, environment, program) == None {
+            if type_is_none(sema_stmt_type_switch_resolve(^type_delta, name, environment, program)) {
                 return None
             }
             return Val(SemaGoneFailure{name: name, head: sema_pattern_span(tables, check.tables_own, pattern)})
@@ -649,13 +666,13 @@ sema_gone_failure_member: fn(tables: ASTTables, own: ASTTables, member: PatternN
 // reports none. A table left with no arm and no `else` keeps them all, and
 // each reports its E0305; so does an arm a `#Through` runs into or out of.
 // The arms are read in place: binding one copies its body.
-sema_gone_failure_arms: fn(tables: ASTTables, arms: [SwitchArm], else_body: [StmtNode]?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> [SwitchArm]? {
+sema_gone_failure_arms: fn(type_delta: ^[InternerDelta], tables: ASTTables, arms: [SwitchArm], else_body: [StmtNode]?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> [SwitchArm]? {
     ^gone: [SemaGoneFailure]{}
     ^gone_at: [Int]{}
     ^index: 0
     loop index < arms.len() {
         through: arms[index].through != None || (index > 0 && arms[index - 1].through != None)
-        if !through && sema_gone_failure_arm(tables, arms[index].cond, program, environment, check) == .Val(found) {
+        if !through && sema_gone_failure_arm(^type_delta, tables, arms[index].cond, program, environment, check) == .Val(found) {
             gone.push(found)
             gone_at.push(index)
         }
@@ -848,10 +865,11 @@ sema_error_conversion_local_types: fn(items: [Item]) -> [String] {
 // `errconv_Source_to_Target: fn(value: Source) -> Target Never!`, its source
 // named `param_name`: a conversion cannot itself fail, and `Err(...)` in its
 // body builds the default error value.
-sema_error_conversion_function: fn(name: String, param_name: String, from_span: Span, to_ty: String, to_span: Span, source: Type, body: [StmtNode], body_span: Span) -> Func {
+sema_error_conversion_function: fn(type_table: Interner, type_delta: ^[InternerDelta], name: String, param_name: String, from_span: Span, to_ty: String, to_span: Span, source: TypeID, body: [StmtNode], body_span: Span) -> Func {
     ^function: ast_func(name, from_span, Span{start: from_span.start, end: body_span.end})
-    function.params = [Param]{Param{convention: AccessConvention.Move, root: false, name: param_name, name_span: from_span, public_label: None, zone: ParamZone.Either, ty: source, ty_span: from_span, default: None, variadic: false, variadic_bound_list: None, declared_view_from_names: None, declared_footprint: None}}
-    function.return_type = Val(Type.Result{ok: Type.Named{name: to_ty}, err: Type.Never})
+    function.params = [Param]{Param{convention: AccessConvention.Move, root: false, name: param_name, name_span: from_span, public_label: None, zone: ParamZone.Either, ty: types_syntax(type_table, type_delta, source), ty_span: from_span, default: None, variadic: false, variadic_bound_list: None, declared_view_from_names: None, declared_footprint: None}}
+    named_id: types_make(type_table, ^type_delta, TypeView.Named{name: to_ty})
+    function.return_type = Val(types_syntax(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.Result{ok: named_id, err: TYPE_ID_NEVER})))
     function.return_type_span = Val(to_span)
     function.body = body
     function
@@ -872,10 +890,10 @@ sema_is_error_conversion_function: fn(func: Func) -> Bool {
 // `package_types` are the names a sibling member file of the same package
 // declares that this file reaches: types of the package itself for the orphan
 // rule (S28).
-sema_error_conversion_items: fn(tables: ^ASTTables, items: ^[Item], facts: ^[AppliedRuleApplication], package_types: [String], diagnostics: ^[Diagnostic]) {
+sema_error_conversion_items: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ^ASTTables, items: ^[Item], facts: ^[AppliedRuleApplication], package_types: [String], diagnostics: ^[Diagnostic]) {
     plain_types: sema_error_conversion_plain_types(items)
     has_conversion: loop index in 0..<items.len() {
-        if items[index] == .ErrorConv(_) || sema_error_conversion_from_route(plain_types, items[index]) != None || sema_error_conversion_nested_routes(plain_types, items[index]).len() > 0 {
+        if items[index] == .ErrorConv(_) || sema_error_conversion_from_route(type_table, ^type_delta, plain_types, items[index]) != None || sema_error_conversion_nested_routes(type_table, ^type_delta, plain_types, items[index]).len() > 0 {
             break true
         }
     } ?? false
@@ -891,10 +909,10 @@ sema_error_conversion_items: fn(tables: ^ASTTables, items: ^[Item], facts: ^[App
         if item == .ErrorConv(definition) {
             conversion_params.push(sema_error_conversion_type_params(items, definition.from_ty))
         }
-        if sema_error_conversion_from_route(plain_types, item) == .Val(route) {
+        if sema_error_conversion_from_route(type_table, ^type_delta, plain_types, item) == .Val(route) {
             conversion_params.push(sema_error_conversion_type_params(items, route.from_ty))
         }
-        loop nested in sema_error_conversion_nested_routes(plain_types, item) {
+        loop nested in sema_error_conversion_nested_routes(type_table, ^type_delta, plain_types, item) {
             conversion_params.push(sema_error_conversion_type_params(items, nested.route.from_ty))
         }
     }
@@ -911,11 +929,11 @@ sema_error_conversion_items: fn(tables: ^ASTTables, items: ^[Item], facts: ^[App
                 facts.push(AppliedRuleApplication{marker: marker, target: Val(definition.from_span), site: Val(RuleSite.Impl)})
             }
             type_params: conversion_params.pop() ?? [TypeParam]{}
-            routine: sema_error_conversion_routine(definition, "self", AccessConvention.Move, type_params, declared_types, package_types, ^edges, ^diagnostics) ?? skip
+            routine: sema_error_conversion_routine(type_table, ^type_delta, definition, "self", AccessConvention.Move, type_params, declared_types, package_types, ^edges, ^diagnostics) ?? skip
             output.push(routine)
             skip
         }
-        if sema_error_conversion_from_route(plain_types, item) == .Val(route) {
+        if sema_error_conversion_from_route(type_table, ^type_delta, plain_types, item) == .Val(route) {
             type_params: conversion_params.pop() ?? [TypeParam]{}
             // A target this file declares keeps its impl, so `AppErr.from(e)`
             // and `AppErr{e}` call the hook, whose body becomes a call of the
@@ -932,7 +950,7 @@ sema_error_conversion_items: fn(tables: ^ASTTables, items: ^[Item], facts: ^[App
                         facts.push(AppliedRuleApplication{marker: marker, target: Val(route.from_span), site: Val(RuleSite.Impl)})
                     }
                 }
-                routine: sema_error_conversion_routine(route, param_name, convention, type_params, declared_types, package_types, ^edges, ^diagnostics) ?? skip
+                routine: sema_error_conversion_routine(type_table, ^type_delta, route, param_name, convention, type_params, declared_types, package_types, ^edges, ^diagnostics) ?? skip
                 if kept {
                     ^hooked: definition.copy()
                     hooked.methods[0].body = sema_error_conversion_hook_body(^tables, route, hooked.methods[0])
@@ -945,7 +963,7 @@ sema_error_conversion_items: fn(tables: ^ASTTables, items: ^[Item], facts: ^[App
         // A From impl nested in its target's body keeps its block, its hook
         // calling the routine as a kept top-level one's does; a rejected
         // route drops its block.
-        nested_routes: sema_error_conversion_nested_routes(plain_types, item)
+        nested_routes: sema_error_conversion_nested_routes(type_table, ^type_delta, plain_types, item)
         if nested_routes.len() == 0 {
             output.push(item)
             skip
@@ -954,7 +972,7 @@ sema_error_conversion_items: fn(tables: ^ASTTables, items: ^[Item], facts: ^[App
         ^dropped: [Int]{}
         loop nested in nested_routes {
             type_params: conversion_params.pop() ?? [TypeParam]{}
-            routine: sema_error_conversion_routine(nested.route, nested.param_name, nested.convention, type_params, declared_types, package_types, ^edges, ^diagnostics) ?? {
+            routine: sema_error_conversion_routine(type_table, ^type_delta, nested.route, nested.param_name, nested.convention, type_params, declared_types, package_types, ^edges, ^diagnostics) ?? {
                 dropped.push(nested.index)
                 skip
             }
@@ -1016,10 +1034,11 @@ SemaErrorConversionNestedRoute: struct {
 // domain (no name in `plain_types`), so `impl AppErr.From(IOError)` is the
 // route from `IOError` to `AppErr` that `?` takes. The route's body is the
 // hook's own.
-sema_error_conversion_from_route: fn(plain_types: [String], item: Item) -> ErrorConvDef? {
+sema_error_conversion_from_route: fn(type_table: Interner, type_delta: ^[InternerDelta], plain_types: [String], item: Item) -> ErrorConvDef? {
     if item == .Impl(definition) {
         trait_name: definition.trait_name ?? return None
-        return sema_error_conversion_hook_route(plain_types, definition.type_name, definition.type_span, trait_name, definition.trait_span, definition.operator_rhs, definition.methods, definition.markers)
+        operator_rhs_id: if definition.operator_rhs == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() }
+        return sema_error_conversion_hook_route(type_table, ^type_delta, plain_types, definition.type_name, definition.type_span, trait_name, definition.trait_span, operator_rhs_id, definition.methods, definition.markers)
     }
     None
 }
@@ -1027,12 +1046,13 @@ sema_error_conversion_from_route: fn(plain_types: [String], item: Item) -> Error
 // The routes of the From impls nested in a struct's or enum's body, in
 // order: `AppErr: enum { … impl From(IOError) { … } }` routes as
 // `impl AppErr.From(IOError)` does.
-sema_error_conversion_nested_routes: fn(plain_types: [String], item: Item) -> [SemaErrorConversionNestedRoute] {
+sema_error_conversion_nested_routes: fn(type_table: Interner, type_delta: ^[InternerDelta], plain_types: [String], item: Item) -> [SemaErrorConversionNestedRoute] {
     ^routes: [SemaErrorConversionNestedRoute]{}
     if item == .Struct(definition) {
         loop index in 0..<definition.trait_impls.len() {
             block: definition.trait_impls[index]
-            if sema_error_conversion_hook_route(plain_types, definition.name, definition.name_span, block.trait_name, Val(block.trait_span), block.operator_rhs, block.methods, block.markers) == .Val(route) {
+            operator_rhs_id: if block.operator_rhs == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() }
+            if sema_error_conversion_hook_route(type_table, ^type_delta, plain_types, definition.name, definition.name_span, block.trait_name, Val(block.trait_span), operator_rhs_id, block.methods, block.markers) == .Val(route) {
                 routes.push(SemaErrorConversionNestedRoute{index: index, param_name: block.methods[0].params[0].name, convention: block.methods[0].params[0].convention, route: route})
             }
         }
@@ -1040,7 +1060,8 @@ sema_error_conversion_nested_routes: fn(plain_types: [String], item: Item) -> [S
     if item == .Enum(definition) {
         loop index in 0..<definition.trait_impls.len() {
             block: definition.trait_impls[index]
-            if sema_error_conversion_hook_route(plain_types, definition.name, definition.name_span, block.trait_name, Val(block.trait_span), block.operator_rhs, block.methods, block.markers) == .Val(route) {
+            operator_rhs_id2: if block.operator_rhs == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() }
+            if sema_error_conversion_hook_route(type_table, ^type_delta, plain_types, definition.name, definition.name_span, block.trait_name, Val(block.trait_span), operator_rhs_id2, block.methods, block.markers) == .Val(route) {
                 routes.push(SemaErrorConversionNestedRoute{index: index, param_name: block.methods[0].params[0].name, convention: block.methods[0].params[0].convention, route: route})
             }
         }
@@ -1051,9 +1072,10 @@ sema_error_conversion_nested_routes: fn(plain_types: [String], item: Item) -> [S
 // The route of one From impl on `target`, written at top level or nested in
 // the target's body: `trait_span` is the trait name's, and `methods` the
 // impl's members.
-sema_error_conversion_hook_route: fn(plain_types: [String], target: String, target_span: Span, trait_name: String, trait_span: Span?, operator_rhs: Type?, methods: [Func], markers: [Marker]) -> ErrorConvDef? {
+sema_error_conversion_hook_route: fn(type_table: Interner, type_delta: ^[InternerDelta], plain_types: [String], target: String, target_span: Span, trait_name: String, trait_span: Span?, operator_rhs: TypeID, methods: [Func], markers: [Marker]) -> ErrorConvDef? {
     if !owned_trait_conversion(trait_name) || methods.len() != 1 { return None }
-    source: operator_rhs ?? return None
+    source: TypeID{id: operator_rhs.id}
+    if type_is_none(source) { return None }
     hook: methods[0]
     if hook.params.len() == 0 || hook.params[0].name == "self" { return None }
     if hook.return_type == .Val(returned) {
@@ -1061,10 +1083,10 @@ sema_error_conversion_hook_route: fn(plain_types: [String], target: String, targ
             if failure != (Type.Never) { return None }
         }
     }
-    if plain_types.contains(target) || !(foundation_named_type(target) == .Named(_)) || sema_registration_builtin_scalar(target) != None {
+    if plain_types.contains(target) || !(foundation_named_type(target) == .Named(_)) || !type_is_none(sema_registration_builtin_scalar(type_table, ^type_delta, target)) {
         return None
     }
-    written: type_name(source)
+    written: type_name(types_syntax(type_table, type_delta, source))
     // No `<`, or one leading the name, has no type arguments to drop.
     open: textparse.find(written, "<") ?? 0
     from_ty: if open > 0 { foundation_byte_text(written.bytes(), 0, open) } else { written }
@@ -1136,7 +1158,7 @@ sema_error_conversion_type_params: fn(items: [Item], name: String) -> [TypeParam
 // rejected; an accepted conversion's route joins `edges`. The routine takes
 // its source as `param_name`, by `convention`. A source with `type_params`
 // makes the routine generic over them (`value: Unsent<T>`).
-sema_error_conversion_routine: fn(definition: ErrorConvDef, param_name: String, convention: AccessConvention, type_params: ^^[TypeParam], local_types: [String], package_types: [String], edges: ^[SemaErrorConversionEdge], diagnostics: ^[Diagnostic]) -> Item? {
+sema_error_conversion_routine: fn(type_table: Interner, type_delta: ^[InternerDelta], definition: ErrorConvDef, param_name: String, convention: AccessConvention, type_params: ^^[TypeParam], local_types: [String], package_types: [String], edges: ^[SemaErrorConversionEdge], diagnostics: ^[Diagnostic]) -> Item? {
     from_ty: definition.from_ty
     to_ty: definition.to_ty
     span: definition.from_span
@@ -1177,8 +1199,8 @@ sema_error_conversion_routine: fn(definition: ErrorConvDef, param_name: String, 
     }
     // The source is a written type name; a primitive name is that primitive
     // (`impl Err.From(String)` takes a `String` value).
-    source: if type_params.len() == 0 { foundation_named_type(from_ty) } else { sema_derive_owner_type(from_ty, type_params) }
-    ^routine: sema_error_conversion_function(sema_error_conversion_routine_name(definition), param_name, definition.from_span, to_ty, definition.to_span, source, definition.body, definition.body_span)
+    source: if type_params.len() == 0 { types_make(type_table, ^type_delta, TypeView.Named{name: from_ty}) } else { sema_derive_owner_type(type_table, ^type_delta, from_ty, type_params) }
+    ^routine: sema_error_conversion_function(type_table, ^type_delta, sema_error_conversion_routine_name(definition), param_name, definition.from_span, to_ty, definition.to_span, source, definition.body, definition.body_span)
     routine.params[0].convention = convention
     routine.type_params = type_params
     Val(Item.Func{value: routine})
@@ -1191,16 +1213,19 @@ sema_error_conversion_routine: fn(definition: ErrorConvDef, param_name: String, 
 // propagation site recorded. The routine keeps the declaration's own
 // Prelude/Errors.jet spans: its `self` parameter is declared before every use
 // in its body, so span-ordered name resolution finds it.
-sema_prelude_error_conversion: fn(source: Type, environment: SemaScopeEnvironment, program: SemaProgramTables, diagnostics: ^[Diagnostic]) -> Func? {
-    leaf: sema_prelude_conversion_spelling(source)
-    parsed: parse_source("impl {leaf} -> Err {{\n{sema_prelude_conversion_body(source, leaf, environment, program)}}}\n".bytes()) !! return None
+sema_prelude_error_conversion: fn(type_delta: ^[InternerDelta], source: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables, diagnostics: ^[Diagnostic]) -> Func? {
+    leaf: sema_prelude_conversion_spelling(program.registration_graph.interner, type_delta, source)
+    parsed: parse_source("impl {leaf} -> Err {{\n{sema_prelude_conversion_body(^type_delta, source, leaf, environment, program)}}}\n".bytes()) !! return None
     if parsed.diagnostics.len() != 0 {
         loop diagnostic in parsed.diagnostics { diagnostics.push(diagnostic) }
         return None
     }
     if parsed.program.items.len() != 1 { return None }
     if parsed.program.items[0] == {
-        .ErrorConv(definition) -> Val(sema_error_conversion_function(sema_failure_conversion_function_name(source, Type.Named{name: definition.to_ty}), "self", definition.from_span, definition.to_ty, definition.to_span, source, definition.body, definition.body_span))
+        .ErrorConv(definition) -> {
+            _tid_1223: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: definition.to_ty})
+            Val(sema_error_conversion_function(program.registration_graph.interner, ^type_delta, sema_failure_conversion_function_name(program.registration_graph.interner, type_delta, source, _tid_1223), "self", definition.from_span, definition.to_ty, definition.to_span, source, definition.body, definition.body_span))
+        }
         .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> None
     }
 }
@@ -1215,17 +1240,17 @@ sema_module_no_prelude: fn(environment: SemaScopeEnvironment, program: SemaProgr
 // by itself (sema_error_source_reaches_err) with no module-declared
 // conversion. The routine key is the one
 // `sema_inject_prelude_error_conversions` checks after the module's bodies.
-sema_prelude_error_conversion_key: fn(error: Type, target: Type, environment: SemaScopeEnvironment, program: SemaProgramTables) -> String? {
-    if target != (Type.Named{name: "Err"}) { return None }
-    if sema_module_no_prelude(environment, program) || !sema_error_source_reaches_err(error, environment, program) {
+sema_prelude_error_conversion_key: fn(type_delta: ^[InternerDelta], error: TypeID, target: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> String? {
+    if types_view(program.registration_graph.interner, type_delta, target) != TypeView.Named{name: "Err"} { return None }
+    if sema_module_no_prelude(environment, program) || !sema_error_source_reaches_err(^type_delta, error, environment, program) {
         return None
     }
-    Val(symbol_key_text(SymbolKind.Function, sema_scope_environment_module_text(environment, program), "", sema_failure_conversion_function_name(error, target)))
+    Val(symbol_key_text(SymbolKind.Function, sema_scope_environment_module_text(environment, program), "", sema_failure_conversion_function_name(program.registration_graph.interner, type_delta, error, target)))
 }
 
 SemaPreludeConversionDemand: struct {
     key: String,
-    source: Type,
+    source: TypeID,
     site: Span,
 }
 
@@ -1254,37 +1279,37 @@ sema_prelude_tree_has_try: fn(tree: BodyTree) -> Bool {
     false
 }
 
-sema_prelude_conversion_check_conversion: fn(state: ^SemaPreludeDemandWalk, value: TTryConvert, span: Span) {
+sema_prelude_conversion_check_conversion: fn(type_table: Interner, type_delta: [InternerDelta], state: ^SemaPreludeDemandWalk, value: TTryConvert, span: Span) {
     if value == .Typed(key, source, target) {
-        sema_prelude_conversion_demand_add(^state, key, source, target, span)
+        sema_prelude_conversion_demand_add(type_table, type_delta, ^state, key, source, target, span)
     } else if value == .TypedIntoUnion(key, source, target, _, _) {
-        sema_prelude_conversion_demand_add(^state, key, source, target, span)
+        sema_prelude_conversion_demand_add(type_table, type_delta, ^state, key, source, target, span)
     }
 }
 
-sema_prelude_conversion_walk_expr: fn(state: ^SemaPreludeDemandWalk, tree: BodyTree, expression: Int) {
+sema_prelude_conversion_walk_expr: fn(type_table: Interner, type_delta: [InternerDelta], state: ^SemaPreludeDemandWalk, tree: BodyTree, expression: Int) {
     idx: body_node_index(tree, expression)
     if failure_into_err_node(tree, tree.nodes[idx].kind) == .Val(read) {
         sema_prelude_conversion_demand_push(^state, read.key, read.source, tree.nodes[idx].span)
     }
     if tree.nodes[idx].kind == {
         .Try(_, value, _) -> {
-            sema_prelude_conversion_check_conversion(^state, value, tree.nodes[idx].span)
+            sema_prelude_conversion_check_conversion(type_table, type_delta, ^state, value, tree.nodes[idx].span)
         }
         .TryWithContext(_, _, value, _, _, _) -> {
-            sema_prelude_conversion_check_conversion(^state, value, tree.nodes[idx].span)
+            sema_prelude_conversion_check_conversion(type_table, type_delta, ^state, value, tree.nodes[idx].span)
         }
         .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {}
     }
-    body_each_expr_child(tree, tree.nodes[idx], fn(child: Int) { sema_prelude_conversion_walk_expr(^state, tree, child) })
+    body_each_expr_child(tree, tree.nodes[idx], fn(child: Int) { sema_prelude_conversion_walk_expr(type_table, type_delta, ^state, tree, child) })
 }
 
 // A declared conversion under the routine's key is a module function, which
 // the injection keeps (sema_inject_prelude_error_conversions), so the key
 // alone selects the demand.
-sema_prelude_conversion_demand_add: fn(state: ^SemaPreludeDemandWalk, key: String, source: Type, target: Type, site: Span) {
-    expected: symbol_key_text(SymbolKind.Function, state.module_identity, "", sema_failure_conversion_function_name(source, target))
-    if key != expected || target != (Type.Named{name: "Err"}) {
+sema_prelude_conversion_demand_add: fn(type_table: Interner, type_delta: [InternerDelta], state: ^SemaPreludeDemandWalk, key: String, source: TypeID, target: TypeID, site: Span) {
+    expected: symbol_key_text(SymbolKind.Function, state.module_identity, "", sema_failure_conversion_function_name(type_table, type_delta, source, target))
+    if key != expected || types_view(type_table, type_delta, target) != TypeView.Named{name: "Err"} {
         return
     }
     loop demand in state.demands {
@@ -1297,7 +1322,7 @@ sema_prelude_conversion_demand_add: fn(state: ^SemaPreludeDemandWalk, key: Strin
 
 // A failure read as `Err` carries the routine key its check made
 // (sema_failure_member_into_err), so the key is the demand as written.
-sema_prelude_conversion_demand_push: fn(state: ^SemaPreludeDemandWalk, key: String, source: Type, site: Span) {
+sema_prelude_conversion_demand_push: fn(state: ^SemaPreludeDemandWalk, key: String, source: TypeID, site: Span) {
     loop demand in state.demands {
         if demand.key == key {
             return
@@ -1324,14 +1349,14 @@ sema_prelude_conversion_demand_keep: fn(demands: ^[SemaPreludeConversionDemand],
 // (made on the compiler thread that checked it), and keeping each in order
 // unless an earlier function demanded its routine gives what walking it here
 // would.
-sema_prelude_conversion_demands: fn(module_identity: String, functions: [FnBody], walked: [Int:[SemaPreludeConversionDemand]]) -> [SemaPreludeConversionDemand] {
+sema_prelude_conversion_demands: fn(type_table: Interner, type_delta: [InternerDelta], module_identity: String, functions: [FnBody], walked: [Int:[SemaPreludeConversionDemand]]) -> [SemaPreludeConversionDemand] {
     ^out: [SemaPreludeConversionDemand]{}
     loop (position, function) in functions {
         if walked.get(position) == .Val(demands) {
             loop demand in demands { sema_prelude_conversion_demand_keep(^out, demand) }
             skip
         }
-        sema_prelude_function_demands(module_identity, function, ^out)
+        sema_prelude_function_demands(type_table, type_delta, module_identity, function, ^out)
     }
     out
 }
@@ -1339,13 +1364,13 @@ sema_prelude_conversion_demands: fn(module_identity: String, functions: [FnBody]
 // Keeps into `out` the prelude conversions `function` demands, in body
 // order, unless `out` holds their routine already
 // (sema_prelude_conversion_demands for one function).
-sema_prelude_function_demands: fn(module_identity: String, function: FnBody, out: ^[SemaPreludeConversionDemand]) {
+sema_prelude_function_demands: fn(type_table: Interner, type_delta: [InternerDelta], module_identity: String, function: FnBody, out: ^[SemaPreludeConversionDemand]) {
     if !sema_prelude_tree_has_try(function.tree) {
         return
     }
     ^walk: SemaPreludeDemandWalk{module_identity: module_identity, demands: [SemaPreludeConversionDemand]{}}
     loop statement in function.body {
-        body_each_stmt_child(function.tree, function.tree.stmts[statement], fn(child: Int) { sema_prelude_conversion_walk_expr(^walk, function.tree, child) })
+        body_each_stmt_child(function.tree, function.tree.stmts[statement], fn(child: Int) { sema_prelude_conversion_walk_expr(type_table, type_delta, ^walk, function.tree, child) })
     }
     loop demand in walk.demands {
         sema_prelude_conversion_demand_keep(^out, demand)
@@ -1360,7 +1385,7 @@ sema_prelude_function_demands: fn(module_identity: String, function: FnBody, out
 // demands of the functions a compiler thread walked, by position in `functions`
 // (sema_prelude_conversion_demands).
 sema_inject_prelude_error_conversions: fn(tables: ASTTables, module_identity: String, environment: ^SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, host_hooks: SemaHostServices, functions: ^[FnBody], walked: [Int:[SemaPreludeConversionDemand]], type_delta: ^[InternerDelta], diagnostics: ^[Diagnostic], call_facts: ^[SemaCallSiteFact], comptime_requests: ^[SemaComptimeRequest], name_references: ^[SemaNameReferenceFact], reasons: ^[String], keep_going: Bool) -> Bool {
-    demands: sema_prelude_conversion_demands(module_identity, functions, walked)
+    demands: sema_prelude_conversion_demands(program.registration_graph.interner, type_delta, module_identity, functions, walked)
     ^complete: true
     loop demand in demands {
         ^present: false
@@ -1372,16 +1397,16 @@ sema_inject_prelude_error_conversions: fn(tables: ASTTables, module_identity: St
         // key, so it serves the site even where `functions` holds only the
         // bodies of one check (a compile-time closure's) and not the declared
         // routine.
-        if sema_scope_resolve_index(scopes, sema_failure_conversion_function_name(demand.source, Type.Named{name: "Err"})) == .Val(index) {
+        if sema_scope_resolve_index(scopes, sema_failure_conversion_function_name(program.registration_graph.interner, type_delta, demand.source, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "Err"}))) == .Val(index) {
             if scopes.bindings[index].key == demand.key { skip }
         }
-        label: "prelude error conversion `impl Err.From({type_name(demand.source)})`"
-        conversion: sema_prelude_error_conversion(demand.source, environment, program, ^diagnostics) ?? {
+        label: "prelude error conversion `impl Err.From({type_name(types_syntax(program.registration_graph.interner, type_delta, demand.source))})`"
+        conversion: sema_prelude_error_conversion(^type_delta, demand.source, environment, program, ^diagnostics) ?? {
             complete = false
             reasons.push("{label}: its Prelude declaration did not parse into one conversion")
             skip
         }
-        ^symbol: sema_item_symbol(tables, Item.Func{value: conversion}, environment.module_identity, module_identity, environment.source_file, environment.source_origin, environment.source_segments) ?? {
+        ^symbol: sema_item_symbol(program.registration_graph.interner, ^type_delta, tables, Item.Func{value: conversion}, environment.module_identity, module_identity, environment.source_file, environment.source_origin, environment.source_segments) ?? {
             complete = false
             reasons.push("{label}: its routine has no module symbol")
             skip
@@ -1399,7 +1424,7 @@ sema_inject_prelude_error_conversions: fn(tables: ASTTables, module_identity: St
         references_before: name_references.len()
         requests_before: comptime_requests.len()
         scopes.type_delta = [InternerDelta]{}
-        ^checked: sema_function_check(tables, conversion, key, TFuncKind.TopLevel, false, ^environment, program, ^scopes, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
+        ^checked: sema_function_check(^type_delta, tables, conversion, key, TFuncKind.TopLevel, false, ^environment, program, ^scopes, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
         // The routine is the shipped Prelude declaration checked under this
         // module's name: its spans are offsets into that generated text, not
         // into anything the author wrote, so its warnings and lints are dropped.
@@ -1407,7 +1432,7 @@ sema_inject_prelude_error_conversions: fn(tables: ASTTables, module_identity: St
         if !checked.complete {
             complete = false
             if keep_going {
-                ^trap: sema_keep_going_trap_references(^name_references, references_before, checked, sema_keep_going_stub(tables, conversion, symbol.id, TFuncKind.TopLevel, false, ^environment, program, ^scopes, host_hooks))
+                ^trap: sema_keep_going_trap_references(^name_references, references_before, checked, sema_keep_going_stub(^type_delta, tables, conversion, symbol.id, TFuncKind.TopLevel, false, ^environment, program, ^scopes, host_hooks))
                 if trap.in_place() == .Val(trapped) {
                     sema_drain_scope_delta(program, ^type_delta, ^scopes, ^trapped, ^comptime_requests, requests_before)
                 } else { scopes.type_delta = [InternerDelta]{} }
@@ -1449,7 +1474,7 @@ sema_failure_keep_errors_since: fn(diagnostics: ^[Diagnostic], start: Int) {
 // error, a type marked `#Error`, an all-error union, or `Never`.
 // `seen` holds the aliases the check passed through, each as
 // (module id << 32) | item row.
-sema_failure_items_nominal_is_error: fn(items: [Item], module_identity: ModuleID, leaf: String, seen: [Int], environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool? {
+sema_failure_items_nominal_is_error: fn(type_delta: ^[InternerDelta], items: [Item], module_identity: ModuleID, leaf: String, seen: [Int], environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool? {
     loop (row, item) in items {
         if item == {
             .Struct(definition) -> {
@@ -1478,10 +1503,11 @@ sema_failure_items_nominal_is_error: fn(items: [Item], module_identity: ModuleID
                     // its target from the alias's own module, never this
                     // module's leaf.
                     if definition.target == .Named(target_name) && (target_name.contains(".") || target_name.contains(".")) {
-                        home: sema_failure_alias_target_is_error(target_name, module_identity, inner, environment, program)
+                        home: sema_failure_alias_target_is_error(^type_delta, target_name, module_identity, inner, environment, program)
                         if home != None { return home }
                     }
-                    return Val(sema_failure_domain_is_error(definition.target, inner, environment, program))
+                    target_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, definition.target)
+                    return Val(sema_failure_domain_is_error(^type_delta, target_id, inner, environment, program))
                 }
             }
             .Func(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
@@ -1492,34 +1518,34 @@ sema_failure_items_nominal_is_error: fn(items: [Item], module_identity: ModuleID
 
 // The declaration a qualified alias target names, resolved from the module
 // that declares the alias.
-sema_failure_alias_target_is_error: fn(target_name: String, module_identity: ModuleID, seen: [Int], environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool? {
+sema_failure_alias_target_is_error: fn(type_delta: ^[InternerDelta], target_name: String, module_identity: ModuleID, seen: [Int], environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool? {
     graph: program.registration_graph
-    resolved: sema_type_graph_lookup_symbol(graph, module_identity, target_name) ?? return None
+    resolved: sema_type_graph_lookup_symbol(^type_delta, graph, module_identity, target_name) ?? return None
     row: sema_type_graph_resolved_nominal_row(graph, resolved) ?? return None
     home: graph.modules[row.module_index]
-    sema_failure_items_nominal_is_error(home.program.items, home.module_identity, sema_error_conversion_leaf(target_name), seen, environment, program)
+    sema_failure_items_nominal_is_error(^type_delta, home.program.items, home.module_identity, sema_error_conversion_leaf(target_name), seen, environment, program)
 }
 
 // The declaring module wins, then a name it imports
 // (`use core.encoding.[HexError]`); other graph modules supply the rest.
-sema_failure_nominal_is_error: fn(leaf: String, seen: [Int], environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool? {
+sema_failure_nominal_is_error: fn(type_delta: ^[InternerDelta], leaf: String, seen: [Int], environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool? {
     graph: program.registration_graph
     ^caller_index: -1
     if sema_scope_caller_index(environment, graph) == .Val(module_index) {
         caller_index = module_index
         if sema_registration_lookup_name(graph, environment.module_identity, leaf) != None {
-            local: sema_failure_items_nominal_is_error(graph.modules[module_index].program.items, environment.module_identity, leaf, seen, environment, program)
+            local: sema_failure_items_nominal_is_error(^type_delta, graph.modules[module_index].program.items, environment.module_identity, leaf, seen, environment, program)
             if local != None { return local }
         }
     }
-    named: sema_failure_alias_target_is_error(leaf, environment.module_identity, seen, environment, program)
+    named: sema_failure_alias_target_is_error(^type_delta, leaf, environment.module_identity, seen, environment, program)
     if named != None { return named }
     ^last_module: -1
     loop reference in sema_registration_nominal_rows_named(graph, leaf) {
         module_row_index: reference.module_index
         if module_row_index == caller_index || module_row_index == last_module { skip }
         last_module = module_row_index
-        imported: sema_failure_items_nominal_is_error(graph.modules[module_row_index].program.items, graph.modules[module_row_index].module_identity, leaf, seen, environment, program)
+        imported: sema_failure_items_nominal_is_error(^type_delta, graph.modules[module_row_index].program.items, graph.modules[module_row_index].module_identity, leaf, seen, environment, program)
         if imported != None { return imported }
     }
     None
@@ -1532,31 +1558,31 @@ sema_failure_markers_name_error: fn(markers: [Marker]) -> Bool {
     false
 }
 
-sema_failure_domain_is_error: fn(ty: Type, seen: [Int], environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
-    if ty == {
+sema_failure_domain_is_error: fn(type_delta: ^[InternerDelta], ty: TypeID, seen: [Int], environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
+    if types_view(program.registration_graph.interner, type_delta, ty) == {
         .Never -> return true
         .Named(name) -> {
             if name == "Err" { return true }
-            declared: sema_failure_nominal_is_error(sema_error_conversion_leaf(name), seen, environment, program)
+            declared: sema_failure_nominal_is_error(^type_delta, sema_error_conversion_leaf(name), seen, environment, program)
             if declared == .Val(value) { return value }
             return sema_core_error_type(name)
         }
         .Apply(name, _) -> {
-            declared: sema_failure_nominal_is_error(sema_error_conversion_leaf(name), seen, environment, program)
+            declared: sema_failure_nominal_is_error(^type_delta, sema_error_conversion_leaf(name), seen, environment, program)
             if declared == .Val(value) { return value }
             return sema_core_error_type(name)
         }
-        .Tagged(_, inner) | .Case(_, inner) -> return sema_failure_domain_is_error(inner, seen, environment, program)
+        .Tagged(_, inner) | .Case(_, inner) -> return sema_failure_domain_is_error(^type_delta, inner, seen, environment, program)
         .Union(members) -> {
             if members.len() == 0 { return false }
             loop member in members {
-                if !sema_failure_domain_is_error(member, seen, environment, program) { return false }
+                if !sema_failure_domain_is_error(^type_delta, member, seen, environment, program) { return false }
             }
             return true
         }
         // A list of errors is one failure that carries every fault found
         // (`[FieldError]`, a checked-text check's faults).
-        .List(inner) -> return inner == Type.Named{name: "FieldError"} || sema_failure_domain_is_error(inner, seen, environment, program)
+        .List(inner) -> return types_view(program.registration_graph.interner, type_delta, inner) == TypeView.Named{name: "FieldError"} || sema_failure_domain_is_error(^type_delta, inner, seen, environment, program)
         .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> return false
     }
 }
@@ -1564,8 +1590,8 @@ sema_failure_domain_is_error: fn(ty: Type, seen: [Int], environment: SemaScopeEn
 // The declared-type walk for failure contracts: E2417 for a non-error `!`
 // domain and E2422 for `Never` in a value position. `in_return` admits `Never`
 // as a callable's success slot.
-sema_check_failure_contract_type: fn(ty: Type, span: Span, in_return: Bool, generic_names: [String], environment: SemaScopeEnvironment, program: SemaProgramTables, diagnostics: ^[Diagnostic]) {
-    if ty == {
+sema_check_failure_contract_type: fn(type_delta: ^[InternerDelta], ty: TypeID, span: Span, in_return: Bool, generic_names: [String], environment: SemaScopeEnvironment, program: SemaProgramTables, diagnostics: ^[Diagnostic]) {
+    if types_view(program.registration_graph.interner, type_delta, ty) == {
         .Never -> {
             if !in_return {
                 diagnostics.push(sema_error("E2422", span, "`Never` cannot be used in a value position.", "`Never` has no values; only a function return slot or function-type return slot may promise it.", "Move `Never` to a function return type, or use `()`/another value type."))
@@ -1599,9 +1625,9 @@ sema_check_failure_contract_type: fn(ty: Type, span: Span, in_return: Bool, gene
             if unresolved && !generic_names.contains(name) {
                 diagnostics.push(sema_unknown_type_name(name, span, sema_failure_declared_type_names(environment, program), sema_call_source_word_span(environment, program, span, name)))
             }
-            if !unresolved && !private_core && sema_failure_written_name_unknown(name, generic_names, environment, program) {
+            if !unresolved && !private_core && sema_failure_written_name_unknown(^type_delta, name, generic_names, environment, program) {
                 diagnostics.push(sema_unknown_type_name(name, span, sema_failure_declared_type_names(environment, program), sema_call_source_word_span(environment, program, span, name)))
-            } else if !unresolved && !private_core && sema_failure_core_leaf_ambiguity(name, generic_names, span, environment, program) == .Val(ambiguous) {
+            } else if !unresolved && !private_core && sema_failure_core_leaf_ambiguity(^type_delta, name, generic_names, span, environment, program) == .Val(ambiguous) {
                 diagnostics.push(ambiguous)
             }
         }
@@ -1609,87 +1635,88 @@ sema_check_failure_contract_type: fn(ty: Type, span: Span, in_return: Bool, gene
         // `Maybe<T>: T?` is `Int??`, which has no meaning.
         .Option(inner) -> {
             graph: program.registration_graph
-            if !(inner == .Option(_)) {
-                resolved: sema_type_resolve_declared_recursive(graph, inner, sema_scope_caller_row(environment, graph), environment.generic_params)
-                if resolved == .Option(_) {
-                    diagnostics.push(sema_error("E0309", span, "an optional type can't hold another optional type", "`{type_name(resolved)}?` isn't supported — use one `?` only", "drop the inner `?` or unwrap before wrapping again"))
+            if !(types_view(program.registration_graph.interner, type_delta, inner) == .Option(_)) {
+                resolved: sema_type_resolve_declared_recursive(^type_delta, graph, inner, sema_scope_caller_row(environment, graph), environment.generic_params)
+                if types_view(program.registration_graph.interner, type_delta, resolved) == .Option(_) {
+                    diagnostics.push(sema_error("E0309", span, "an optional type can't hold another optional type", "`{type_name(types_syntax(program.registration_graph.interner, type_delta, resolved))}?` isn't supported — use one `?` only", "drop the inner `?` or unwrap before wrapping again"))
                 }
             }
-            sema_check_failure_contract_type(inner, span, false, generic_names, environment, program, ^diagnostics)
+            sema_check_failure_contract_type(^type_delta, inner, span, false, generic_names, environment, program, ^diagnostics)
         }
         .List(inner) | .Shared(inner) | .Tagged(_, inner) | .FixedList(inner, _) | .InlineRange(inner, _, _) | .Quantity(inner, _) | .Case(_, inner) -> {
-            sema_check_failure_contract_type(inner, span, false, generic_names, environment, program, ^diagnostics)
+            sema_check_failure_contract_type(^type_delta, inner, span, false, generic_names, environment, program, ^diagnostics)
         }
         .Map(key, _, value) -> {
-            sema_check_failure_contract_type(key, span, false, generic_names, environment, program, ^diagnostics)
-            sema_check_failure_contract_type(value, span, false, generic_names, environment, program, ^diagnostics)
+            sema_check_failure_contract_type(^type_delta, key, span, false, generic_names, environment, program, ^diagnostics)
+            sema_check_failure_contract_type(^type_delta, value, span, false, generic_names, environment, program, ^diagnostics)
         }
         .Result(ok, error) -> {
-            sema_check_failure_contract_type(ok, span, in_return, generic_names, environment, program, ^diagnostics)
+            sema_check_failure_contract_type(^type_delta, ok, span, in_return, generic_names, environment, program, ^diagnostics)
             // A body's written `Err!` names no domain to check: its errors
             // are inferred.
-            if type_is_failure_inferred_mark(error) { return }
+            if type_is_failure_inferred_mark(types_syntax(program.registration_graph.interner, type_delta, error)) { return }
             // A failure union may name the function's type parameters beside
             // its errors (`(ShopError | E)!`): a call binds each to its
             // callback's failure and reads the union again
             // (sema_inference_failure_union). Every other member is an error.
-            if error == .Union(members) && sema_failure_union_names_generic(members, generic_names) {
+            if types_view(program.registration_graph.interner, type_delta, error) == .Union(members) && sema_failure_union_names_generic(program.registration_graph.interner, type_delta, members, generic_names) {
                 loop member in members {
-                    if member == .Named(name) && generic_names.contains(name) { skip }
-                    sema_check_failure_contract_type(member, span, true, generic_names, environment, program, ^diagnostics)
-                    if !sema_failure_domain_is_error(member, [Int]{}, environment, program) {
-                        diagnostics.push(sema_error("E2417", span, "Explicit failure domain {sema_type_show_quoted(error)} is not an Error type", "A `!` contract may name `Err`, a Core error, a type marked `#Error`, an all-error union, or `Never`; arbitrary value types do not describe failures.", "use a Core error, add `#Error` to a local error type, or remove the explicit error contract."))
+                    if types_view(program.registration_graph.interner, type_delta, member) == .Named(name) && generic_names.contains(name) { skip }
+                    sema_check_failure_contract_type(^type_delta, member, span, true, generic_names, environment, program, ^diagnostics)
+                    if !sema_failure_domain_is_error(^type_delta, member, [Int]{}, environment, program) {
+                        diagnostics.push(sema_error("E2417", span, "Explicit failure domain {sema_type_show_quoted(program.registration_graph.interner, type_delta, error)} is not an Error type", "A `!` contract may name `Err`, a Core error, a type marked `#Error`, an all-error union, or `Never`; arbitrary value types do not describe failures.", "use a Core error, add `#Error` to a local error type, or remove the explicit error contract."))
                     }
                 }
                 return
             }
-            sema_check_failure_contract_type(error, span, true, generic_names, environment, program, ^diagnostics)
+            sema_check_failure_contract_type(^type_delta, error, span, true, generic_names, environment, program, ^diagnostics)
             ^generic: false
-            if error == .Named(name) {
+            if types_view(program.registration_graph.interner, type_delta, error) == .Named(name) {
                 loop generic_name in generic_names {
                     if generic_name == name { generic = true }
                 }
             }
-            hole: error == (Type.Named{name: "_"})
+            hole: types_view(program.registration_graph.interner, type_delta, error) == TypeView.Named{name: "_"}
             if hole { diagnostics.push(sema_type_hole(span)) }
-            if !hole && !generic && !sema_failure_domain_is_error(error, [Int]{}, environment, program) {
-                diagnostics.push(sema_error("E2417", span, "Explicit failure domain {sema_type_show_quoted(error)} is not an Error type", "A `!` contract may name `Err`, a Core error, a type marked `#Error`, an all-error union, or `Never`; arbitrary value types do not describe failures.", "use a Core error, add `#Error` to a local error type, or remove the explicit error contract."))
+            if !hole && !generic && !sema_failure_domain_is_error(^type_delta, error, [Int]{}, environment, program) {
+                diagnostics.push(sema_error("E2417", span, "Explicit failure domain {sema_type_show_quoted(program.registration_graph.interner, type_delta, error)} is not an Error type", "A `!` contract may name `Err`, a Core error, a type marked `#Error`, an all-error union, or `Never`; arbitrary value types do not describe failures.", "use a Core error, add `#Error` to a local error type, or remove the explicit error contract."))
             }
         }
         .Fn(params, ret, _, _, _, _) -> {
             loop param in params {
-                sema_check_failure_contract_type(param, span, false, generic_names, environment, program, ^diagnostics)
+                sema_check_failure_contract_type(^type_delta, param, span, false, generic_names, environment, program, ^diagnostics)
             }
-            if ret == .Val(value) {
-                sema_check_failure_contract_type(value, span, true, generic_names, environment, program, ^diagnostics)
+            if !type_is_none(ret) {
+                value: ret
+                sema_check_failure_contract_type(^type_delta, value, span, true, generic_names, environment, program, ^diagnostics)
             }
         }
         .Apply(name, args) -> {
             sema_check_private_module_type(name, span, environment, program, ^diagnostics)
-            if sema_failure_written_name_unknown(name, generic_names, environment, program) {
+            if sema_failure_written_name_unknown(^type_delta, name, generic_names, environment, program) {
                 sema_unknown_generic_type_name(name, span, ^diagnostics)
-            } else if sema_failure_core_leaf_ambiguity(name, generic_names, span, environment, program) == .Val(ambiguous) {
+            } else if sema_failure_core_leaf_ambiguity(^type_delta, name, generic_names, span, environment, program) == .Val(ambiguous) {
                 diagnostics.push(ambiguous)
             }
-            sema_check_expiring_secret_declared_type(ty, span, generic_names, environment, program, ^diagnostics)
+            sema_check_expiring_secret_declared_type(^type_delta, ty, span, generic_names, environment, program, ^diagnostics)
             loop arg in args {
-                sema_check_failure_contract_type(arg, span, false, generic_names, environment, program, ^diagnostics)
+                sema_check_failure_contract_type(^type_delta, arg, span, false, generic_names, environment, program, ^diagnostics)
             }
         }
         // E0363: only concrete closed member types, and no named case that
         // another member's name takes (sema_type_union_case_conflicts).
         .Union(members) -> {
-            sema_type_union_case_conflicts_in(members, environment, program, span, ^diagnostics)
+            sema_type_union_case_conflicts_in(type_delta, members, environment, program, span, ^diagnostics)
             loop member in members {
-                if sema_union_member_open(member, generic_names) {
-                    diagnostics.push(sema_error("E0363", span, "`{type_name(member)}` can't be a union member", "anonymous unions hold concrete closed types — not type parameters, trait objects, or function types", "use a named enum when a member needs an open shape"))
+                if sema_union_member_open(program.registration_graph.interner, type_delta, member, generic_names) {
+                    diagnostics.push(sema_error("E0363", span, "`{type_name(types_syntax(program.registration_graph.interner, type_delta, member))}` can't be a union member", "anonymous unions hold concrete closed types — not type parameters, trait objects, or function types", "use a named enum when a member needs an open shape"))
                 }
-                sema_check_failure_contract_type(member, span, false, generic_names, environment, program, ^diagnostics)
+                sema_check_failure_contract_type(^type_delta, member, span, false, generic_names, environment, program, ^diagnostics)
             }
         }
         .Tuple(fields) -> {
             loop field in fields {
-                sema_check_failure_contract_type(field.ty, span, false, generic_names, environment, program, ^diagnostics)
+                sema_check_failure_contract_type(^type_delta, field.ty, span, false, generic_names, environment, program, ^diagnostics)
             }
         }
         .Int | .Float | .Bool | .String | .Char | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> {}
@@ -1697,9 +1724,9 @@ sema_check_failure_contract_type: fn(ty: Type, span: Span, in_return: Bool, gene
 }
 
 // Whether a failure union names one of the function's type parameters.
-sema_failure_union_names_generic: fn(members: [Type], generic_names: [String]) -[]> Bool {
+sema_failure_union_names_generic: fn(type_table: Interner, type_delta: [InternerDelta], members: [TypeID], generic_names: [String]) -[]> Bool {
     loop member in members {
-        if member == .Named(name) && generic_names.contains(name) { return true }
+        if types_view(type_table, type_delta, member) == .Named(name) && generic_names.contains(name) { return true }
     }
     false
 }
@@ -1725,23 +1752,23 @@ sema_check_private_module_type: fn(name: String, span: Span, environment: SemaSc
 // that declares the wrapper names it over its own formal `T`, as any module
 // writes its own generic type. The bare wrapper name resolves to no
 // declaration, so its member is resolved on its own.
-sema_check_expiring_secret_declared_type: fn(ty: Type, span: Span, generic_names: [String], environment: SemaScopeEnvironment, program: SemaProgramTables, diagnostics: ^[Diagnostic]) {
+sema_check_expiring_secret_declared_type: fn(type_delta: ^[InternerDelta], ty: TypeID, span: Span, generic_names: [String], environment: SemaScopeEnvironment, program: SemaProgramTables, diagnostics: ^[Diagnostic]) {
     ^resolved: ty
     graph: program.registration_graph
-    resolved = sema_type_resolve_declared_recursive(graph, ty, sema_scope_caller_row(environment, graph), environment.generic_params)
-    if resolved == .Apply(name, args) {
+    resolved = sema_type_resolve_declared_recursive(^type_delta, graph, ty, sema_scope_caller_row(environment, graph), environment.generic_params)
+    if types_view(program.registration_graph.interner, type_delta, resolved) == .Apply(name, args) {
         if !sema_is_expiring_secret_name(name) {
             return
         }
         if args.len() == 1 {
-            if sema_is_expiring_secret_member_type(args[0]) {
+            if sema_is_expiring_secret_member_type(program.registration_graph.interner, type_delta, args[0]) {
                 return
             }
             caller: sema_scope_caller_row(environment, graph)
-            if sema_is_expiring_secret_member_type(sema_type_resolve_declared_recursive(graph, args[0], caller, environment.generic_params)) {
+            if sema_is_expiring_secret_member_type(program.registration_graph.interner, type_delta, sema_type_resolve_declared_recursive(^type_delta, graph, args[0], caller, environment.generic_params)) {
                 return
             }
-            if args[0] == .Named(formal) && generic_names.contains(formal) && sema_expiring_secret_declared_by(graph, caller) {
+            if types_view(program.registration_graph.interner, type_delta, args[0]) == .Named(formal) && generic_names.contains(formal) && sema_expiring_secret_declared_by(graph, caller) {
                 return
             }
         }
@@ -1887,44 +1914,44 @@ sema_unknown_generic_type_name: fn(name: String, span: Span, diagnostics: ^[Diag
 
 // Whether signature type name `name` names nothing (#6294), judged on the
 // pass's registration graph, which the program tables carry.
-sema_failure_written_name_unknown: fn(name: String, generic_names: [String], environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
+sema_failure_written_name_unknown: fn(type_delta: ^[InternerDelta], name: String, generic_names: [String], environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
     graph: program.registration_graph
-    sema_type_written_name_unknown(graph, sema_scope_caller_row(environment, graph), name, generic_names)
+    sema_type_written_name_unknown(^type_delta, graph, sema_scope_caller_row(environment, graph), name, generic_names)
 }
 
 // E0179 for signature type name `name` when more than one Core declaration
 // answers its bare spelling (sema_type_core_leaf_ambiguity).
-sema_failure_core_leaf_ambiguity: fn(name: String, generic_names: [String], span: Span, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Diagnostic? {
+sema_failure_core_leaf_ambiguity: fn(type_delta: ^[InternerDelta], name: String, generic_names: [String], span: Span, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Diagnostic? {
     graph: program.registration_graph
-    sema_type_core_leaf_ambiguity(graph, sema_scope_caller_row(environment, graph), name, generic_names, span)
+    sema_type_core_leaf_ambiguity(^type_delta, graph, sema_scope_caller_row(environment, graph), name, generic_names, span)
 }
 
 // Whether signature type name `name` is a bare Core name no one Core
 // declaration answers (sema_type_core_leaf_unanswered).
-sema_failure_core_leaf_unanswered: fn(name: String, generic_names: [String], environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
+sema_failure_core_leaf_unanswered: fn(type_delta: ^[InternerDelta], name: String, generic_names: [String], environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
     graph: program.registration_graph
-    sema_type_core_leaf_unanswered(graph, sema_scope_caller_row(environment, graph), name, generic_names) != None
+    sema_type_core_leaf_unanswered(^type_delta, graph, sema_scope_caller_row(environment, graph), name, generic_names) != None
 }
 
 // A member with an open shape, or a member that mentions one of the
 // signature's type parameters.
-sema_union_member_open: fn(ty: Type, generic_names: [String]) -> Bool {
-    if ty == {
+sema_union_member_open: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, generic_names: [String]) -> Bool {
+    if types_view(type_table, type_delta, ty) == {
         .TraitObject(_) | .Fn(_, _, _, _, _, _) -> true
         .Never -> generic_names.contains("Never")
         .Named(name) -> generic_names.contains(name)
-        .List(inner) | .Shared(inner) | .Option(inner) | .Tagged(_, inner) | .FixedList(inner, _) | .Case(_, inner) -> sema_union_member_open(inner, generic_names)
-        .Map(key, _, value) -> sema_union_member_open(key, generic_names) || sema_union_member_open(value, generic_names)
-        .Result(ok, error) -> sema_union_member_open(ok, generic_names) || sema_union_member_open(error, generic_names)
+        .List(inner) | .Shared(inner) | .Option(inner) | .Tagged(_, inner) | .FixedList(inner, _) | .Case(_, inner) -> sema_union_member_open(type_table, type_delta, inner, generic_names)
+        .Map(key, _, value) -> sema_union_member_open(type_table, type_delta, key, generic_names) || sema_union_member_open(type_table, type_delta, value, generic_names)
+        .Result(ok, error) -> sema_union_member_open(type_table, type_delta, ok, generic_names) || sema_union_member_open(type_table, type_delta, error, generic_names)
         .Apply(_, args) | .Union(args) -> {
             loop arg in args {
-                if sema_union_member_open(arg, generic_names) { return true }
+                if sema_union_member_open(type_table, type_delta, arg, generic_names) { return true }
             }
             false
         }
         .Tuple(fields) -> {
             loop field in fields {
-                if sema_union_member_open(field.ty, generic_names) { return true }
+                if sema_union_member_open(type_table, type_delta, field.ty, generic_names) { return true }
             }
             false
         }
@@ -1933,52 +1960,55 @@ sema_union_member_open: fn(ty: Type, generic_names: [String]) -> Bool {
 }
 
 // Checks one named callable's declared signature (E2417/E2422).
-sema_check_function_failure_contracts: fn(func: Func, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_names: [String], diagnostics: ^[Diagnostic]) -> Bool {
+sema_check_function_failure_contracts: fn(type_delta: ^[InternerDelta], func: Func, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_names: [String], diagnostics: ^[Diagnostic]) -> Bool {
     before: diagnostics.len()
     loop param_index in 0..<func.params.len() {
-        sema_check_failure_contract_type(func.params[param_index].ty, func.params[param_index].ty_span, false, generic_names, environment, program, ^diagnostics)
+        ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, func.params[param_index].ty)
+        sema_check_failure_contract_type(^type_delta, ty_id, func.params[param_index].ty_span, false, generic_names, environment, program, ^diagnostics)
     }
     if func.return_type == .Val(return_type) {
         // A return with no written span is projected from inference: its
         // failure domain is the callees', each checked where it is written.
         if func.return_type_span == None && return_type == .Result(success, _) {
-            sema_check_failure_contract_type(success, func.name_span, true, generic_names, environment, program, ^diagnostics)
+            success_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, success)
+            sema_check_failure_contract_type(^type_delta, success_id, func.name_span, true, generic_names, environment, program, ^diagnostics)
         } else {
-            sema_check_failure_contract_type(return_type, func.return_type_span ?? func.name_span, true, generic_names, environment, program, ^diagnostics)
+            return_type_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, return_type)
+            sema_check_failure_contract_type(^type_delta, return_type_id, func.return_type_span ?? func.name_span, true, generic_names, environment, program, ^diagnostics)
         }
     }
     diagnostics.len() == before
 }
 
 // Every nominal name a declared type mentions, in walk order.
-sema_public_failure_collect_named: fn(ty: Type, out: ^[String]) {
-    if ty == {
+sema_public_failure_collect_named: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, out: ^[String]) {
+    if types_view(type_table, type_delta, ty) == {
         .Never -> { out.push("Never") }
         .Named(name) -> { out.push(name.copy()) }
         .Apply(name, args) -> {
             out.push(name.copy())
-            loop arg in args { sema_public_failure_collect_named(arg, ^out) }
+            loop arg in args { sema_public_failure_collect_named(type_table, type_delta, arg, ^out) }
         }
         .List(inner) | .Shared(inner) | .Option(inner) | .FixedList(inner, _) | .Tagged(_, inner) | .Case(_, inner) | .InlineRange(inner, _, _) | .Quantity(inner, _) -> {
-            sema_public_failure_collect_named(inner, ^out)
+            sema_public_failure_collect_named(type_table, type_delta, inner, ^out)
         }
         .Map(key, _, value) -> {
-            sema_public_failure_collect_named(key, ^out)
-            sema_public_failure_collect_named(value, ^out)
+            sema_public_failure_collect_named(type_table, type_delta, key, ^out)
+            sema_public_failure_collect_named(type_table, type_delta, value, ^out)
         }
         .Result(ok, error) -> {
-            sema_public_failure_collect_named(ok, ^out)
-            sema_public_failure_collect_named(error, ^out)
+            sema_public_failure_collect_named(type_table, type_delta, ok, ^out)
+            sema_public_failure_collect_named(type_table, type_delta, error, ^out)
         }
         .Tuple(fields) -> {
-            loop field in fields { sema_public_failure_collect_named(field.ty, ^out) }
+            loop field in fields { sema_public_failure_collect_named(type_table, type_delta, field.ty, ^out) }
         }
         .Fn(params, ret, _, _, _, _) -> {
-            loop param in params { sema_public_failure_collect_named(param, ^out) }
-            if ret == .Val(value) { sema_public_failure_collect_named(value, ^out) }
+            loop param in params { sema_public_failure_collect_named(type_table, type_delta, param, ^out) }
+            if !type_is_none(ret) { sema_public_failure_collect_named(type_table, type_delta, ret, ^out) }
         }
         .Union(members) -> {
-            loop member in members { sema_public_failure_collect_named(member, ^out) }
+            loop member in members { sema_public_failure_collect_named(type_table, type_delta, member, ^out) }
         }
         .Int | .Float | .Bool | .String | .Char | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> {}
     }
@@ -1988,20 +2018,21 @@ sema_public_failure_collect_named: fn(ty: Type, out: ^[String]) {
 // every nominal the carrier names, and every field of a carrier struct, must
 // be public. Names resolve from the function's own module; a spelling whose
 // leaf the owner does not declare (an import alias) is skipped.
-sema_check_public_failure_carrier: fn(func: Func, environment: SemaScopeEnvironment, program: SemaProgramTables, diagnostics: ^[Diagnostic]) {
+sema_check_public_failure_carrier: fn(type_delta: ^[InternerDelta], func: Func, environment: SemaScopeEnvironment, program: SemaProgramTables, diagnostics: ^[Diagnostic]) {
     if !func.is_pub {
         return
     }
     return_type: func.return_type ?? return
     if return_type == .Result(_, error_type) {
         graph: program.registration_graph
-        sema_check_public_failure_carrier_graph(func.name, error_type, graph, environment.module_identity, ^diagnostics)
+        error_type_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, error_type)
+        sema_check_public_failure_carrier_graph(^type_delta, func.name, error_type_id, graph, environment.module_identity, ^diagnostics)
     }
 }
 
-sema_check_public_failure_carrier_graph: fn(function: String, error_type: Type, graph: SemaRegistrationGraph, module_identity: ModuleID, diagnostics: ^[Diagnostic]) {
+sema_check_public_failure_carrier_graph: fn(type_delta: ^[InternerDelta], function: String, error_type: TypeID, graph: SemaRegistrationGraph, module_identity: ModuleID, diagnostics: ^[Diagnostic]) {
     ^pending: [String]{}
-    sema_public_failure_collect_named(error_type, ^pending)
+    sema_public_failure_collect_named(graph.interner, type_delta, error_type, ^pending)
     // Each carrier's leaf and member names; a checked carrier is its module
     // index (high half) and its leaf's id, a reported member its (leaf,
     // field) pair slot (name_pair_slot).
@@ -2012,7 +2043,8 @@ sema_check_public_failure_carrier_graph: fn(function: String, error_type: Type, 
     loop pending.len() > 0 {
         carrier: pending.pop() ?? break
         leaf: sema_error_conversion_leaf(carrier)
-        row: sema_type_resolve_nominal_row(graph, Type.Named{name: carrier}, module_identity) ?? skip
+        named_id: types_make(graph.interner, ^type_delta, TypeView.Named{name: carrier})
+        row: sema_type_resolve_nominal_row(^type_delta, graph, named_id, module_identity) ?? skip
         leaf_id: name_index(name_intern(^names, leaf))
         key: (row.module_index << 32) | leaf_id
         if checked.get(key) != None { skip }
@@ -2032,7 +2064,7 @@ sema_check_public_failure_carrier_graph: fn(function: String, error_type: Type, 
             skip
         }
         loop field in nominal.fields {
-            sema_public_failure_collect_named(field.ty, ^pending)
+            sema_public_failure_collect_named(graph.interner, type_delta, field.ty, ^pending)
             member: name_pair_slot(^names, leaf, field.symbol.name)
             if field.symbol.visibility >= 2 || reported_members.get(member) != None { skip }
             reported_members[member] = true
@@ -2083,7 +2115,7 @@ SemaDropStatement: struct {
     value: TStmt?,
 }
 
-sema_stmt_check_drop: fn(tables: ASTTables, expr: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDropStatement {
+sema_stmt_check_drop: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDropStatement {
     if ast_over_expr_kind(tables, check.tables_own, expr) == {
         .MethodCall -> {
             method_call_view: ast_over_expr_method_call(tables, check.tables_own, expr)
@@ -2096,11 +2128,11 @@ sema_stmt_check_drop: fn(tables: ASTTables, expr: ExprNode, program: SemaProgram
             if reason == .Val(problem) {
                 check.diagnostics.push(sema_error("E0407", method_span, problem.what, problem.why, problem.fix))
             }
-            checked: sema_check_expression_carrier(tables, receiver, None, program, environment, ^check) ?? return SemaDropStatement{handled: true, value: None}
+            checked: sema_check_expression_carrier(^type_delta, tables, receiver, type_none(), program, environment, ^check) ?? return SemaDropStatement{handled: true, value: None}
             // `.drop()` on a `#SingleUse` value throws it away with its job
             // undone (E0140); `consume` in an audited region is the discard.
-            if sema_single_use_type(checked.ty, environment, program) {
-                check.diagnostics.push(sema_single_use_diag_discarded(sema_single_use_duty_methods(checked.ty), "`.drop()`", ast_over_expr_span(tables, check.tables_own, expr)))
+            if sema_single_use_type(^type_delta, checked.ty, environment, program) {
+                check.diagnostics.push(sema_single_use_diag_discarded(sema_single_use_duty_methods(program.registration_graph.interner, type_delta, checked.ty), "`.drop()`", ast_over_expr_span(tables, check.tables_own, expr)))
             }
             SemaDropStatement{handled: true, value: Val(TStmt.ExprStmt{value: checked, span: ast_over_expr_span(tables, check.tables_own, expr)})}
         }
@@ -2142,13 +2174,14 @@ sema_drop_reason_problem: fn(tables: ASTTables, own: ASTTables, args: [CallArg])
 
 // E2424/E2425: a declared `Never` success slot has no successful
 // return; the one legal exit of `-> Never E!` is an explicit `Err(...)`.
-sema_stmt_never_return_rejected: fn(tables: ASTTables, own: ASTTables, value: ExprNode?, return_type: Type?, function_name: String, span: Span, diagnostics: ^[Diagnostic]) -> Bool {
-    declared: return_type ?? return false
+sema_stmt_never_return_rejected: fn(type_table: Interner, type_delta: [InternerDelta], tables: ASTTables, own: ASTTables, value: ExprNode?, return_type: TypeID, function_name: String, span: Span, diagnostics: ^[Diagnostic]) -> Bool {
+    declared: TypeID{id: return_type.id}
+    if type_is_none(declared) { return false }
     ^allows_failure: false
-    never_success: if sema_expr_unwrap_tag(declared) == {
+    never_success: if types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, declared)) == {
         .Never -> true
         .Result(ok, _) -> {
-            allows_failure = ok == Type.Never
+            allows_failure = ok == TYPE_ID_NEVER
             allows_failure
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
@@ -2184,22 +2217,24 @@ sema_never_return_is_err: fn(tables: ASTTables, own: ASTTables, value: ExprNode)
 // E2423: the declared bottom contract must have no normal exit. `panic`, and a
 // call whose resolved callee promises `Never` (a direct call, or a member
 // called through a module alias).
-sema_never_expr_diverges: fn(tables: ASTTables, expr: ExprNode, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable) -> Bool {
+sema_never_expr_diverges: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr: ExprNode, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable) -> Bool {
     if ast_expr_kind(tables, expr) == {
         .Paren -> {
             paren_view: ast_expr_paren(tables, expr)
             inner: paren_view.value
-            sema_never_expr_diverges(tables, inner, environment, program, scopes)
+            sema_never_expr_diverges(^type_delta, tables, inner, environment, program, scopes)
         }
         .Call -> {
             call_view: ast_expr_call(tables, expr)
             call: call_view.call
             if call.name == "panic" { return true }
             index: sema_scope_resolve_index(scopes, call.name) ?? return false
-            if sema_scope_binding_type(environment, scopes, index) == .Val(symbol_type) {
-                if symbol_type == .Fn(_, ret, _, _, _, _) {
-                    declared: ret ?? return false
-                    return sema_never_callee_return_diverges(declared)
+            symbol_type: sema_scope_binding_type(program.registration_graph.interner, ^type_delta, environment, scopes, index)
+            if !type_is_none(symbol_type) {
+                if types_view(program.registration_graph.interner, type_delta, symbol_type) == .Fn(_, ret, _, _, _, _) {
+                    declared: ret
+                    if type_is_none(declared) { return false }
+                    return sema_never_callee_return_diverges(program.registration_graph.interner, type_delta, declared)
                 }
             }
             false
@@ -2208,7 +2243,7 @@ sema_never_expr_diverges: fn(tables: ASTTables, expr: ExprNode, environment: Sem
             method_call_view: ast_expr_method_call(tables, expr)
             receiver: method_call_view.receiver
             method: method_call_view.method
-            sema_never_module_call_diverges(tables, receiver, method, environment, program, scopes)
+            sema_never_module_call_diverges(^type_delta, tables, receiver, method, environment, program, scopes)
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> sema_stmt_refutable_expr_diverges(tables, tables, expr)
     }
@@ -2216,10 +2251,10 @@ sema_never_expr_diverges: fn(tables: ASTTables, expr: ExprNode, environment: Sem
 
 // A callee's declared return: `Never Never!` has no failure route, so its call
 // diverges like `Never`; a fallible `Never E!` call can still return its `Err`.
-sema_never_callee_return_diverges: fn(ret: Type) -> Bool {
-    never: Type.Never
-    declared: sema_expr_unwrap_tag(ret)
-    if declared == {
+sema_never_callee_return_diverges: fn(type_table: Interner, type_delta: [InternerDelta], ret: TypeID) -> Bool {
+    never: TYPE_ID_NEVER
+    declared: sema_expr_unwrap_tag(type_table, type_delta, ret)
+    if types_view(type_table, type_delta, declared) == {
         .Result(ok, err) -> ok == never && err == never
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> declared == never
     }
@@ -2228,7 +2263,7 @@ sema_never_callee_return_diverges: fn(ret: Type) -> Bool {
 // `alias.member(...)` (or `alias.leaf.member(...)` into a Core submodule)
 // through a visible, unshadowed Core or source module alias diverges when the
 // member it resolves to promises `Never` (`cli_process.exit(code)`).
-sema_never_module_call_diverges: fn(tables: ASTTables, receiver: ExprNode, method: String, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable) -> Bool {
+sema_never_module_call_diverges: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, method: String, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable) -> Bool {
     path: sema_expr_core_module_receiver_path(tables, tables, receiver) ?? return false
     if !sema_expr_core_module_alias_visible(path.alias, scopes) { return false }
     nested: path.leaves.len() > 0
@@ -2252,10 +2287,10 @@ sema_never_module_call_diverges: fn(tables: ASTTables, receiver: ExprNode, metho
     if module_is_none(module_identity) { return false }
     graph: program.registration_graph
     module_index: sema_registration_module_index(graph, module_identity) ?? return false
-    export: sema_registration_resolve_export(graph, module_index, member, environment.module_identity, environment.package_identity) ?? return false
+    export: sema_registration_resolve_export(^type_delta, graph, module_index, member, environment.module_identity, environment.package_identity) ?? return false
     row: sema_call_export_function_row(environment, program, export) ?? return false
     declared: graph.modules[row.module_index].functions[row.row].declaration.return_type ?? return false
-    sema_never_callee_return_diverges(declared)
+    sema_never_callee_return_diverges(program.registration_graph.interner, type_delta, types_intern_syntax(program.registration_graph.interner, ^type_delta, declared))
 }
 
 // A function whose written success type is `Never`: bare, or as the success of a fallible return.
@@ -2268,13 +2303,13 @@ sema_function_promises_never: fn(func: Func) -> Bool {
     }
 }
 
-sema_check_never_fallthrough: fn(tables: ASTTables, func: Func, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) -> Bool {
+sema_check_never_fallthrough: fn(type_delta: ^[InternerDelta], tables: ASTTables, func: Func, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) -> Bool {
     if !sema_function_promises_never(func) { return true }
     loop statement in func.body {
         if statement == .Expr(expr) {
-            if sema_never_expr_diverges(tables, expr, environment, program, scopes) { return true }
+            if sema_never_expr_diverges(^type_delta, tables, expr, environment, program, scopes) { return true }
         }
-        if sema_stmt_refutable_statement_exits(tables, tables, statement) { return true }
+        if sema_stmt_refutable_statement_exits(program.registration_graph.interner, ^type_delta, tables, tables, statement) { return true }
     }
     ^span: func.return_type_span ?? func.name_span
     if func.body.len() > 0 { span = sema_compiler_index_stmt_span(func.body[func.body.len() - 1]) }
@@ -2312,8 +2347,8 @@ sema_fallback_err_denied: fn(code: String, span: Span) -> Diagnostic {
 // The `err` denial a fallback establishes for its subject carrier: a Result
 // fallback names its failure, an optional has none (E0408), and any other
 // subject is a pure shape miss (E0409).
-sema_fallback_err_denial_for: fn(subject: Type) -> String? {
-    if sema_expr_unwrap_tag(subject) == {
+sema_fallback_err_denial_for: fn(type_table: Interner, type_delta: [InternerDelta], subject: TypeID) -> String? {
+    if types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, subject)) == {
         .Result(_, _) -> None
         .Option(_) -> Val("E0408")
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> Val("E0409")

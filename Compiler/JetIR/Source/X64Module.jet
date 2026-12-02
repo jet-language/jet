@@ -6,7 +6,7 @@
 // big-integer decimals); the debug files and types; and per IR function its
 // name, file, line and debug variables.
 use {
-    jet_foundation.[interner_empty, CompilerThreads, CompilerTraceSink, FnBody, Name, NameTable, TConstantDef, TImplDef, TTypeDef, Type, compiler_apply_order, compiler_take_rows, compiler_threads_admit, compiler_threads_failure_text, compiler_threads_joined, compiler_threads_taken, compiler_threads_heaviest_first, compiler_threads_single, compiler_transfer_rows, module_none, name_count, name_find, name_index, name_intern, name_table_sized, sha256_hex, symbol_table]
+    jet_foundation.[interner_empty, CompilerThreads, CompilerTraceSink, FnBody, Name, NameTable, TConstantDef, TImplDef, TTypeDef, Type, compiler_apply_order, compiler_take_rows, compiler_threads_admit, compiler_threads_failure_text, compiler_threads_joined, compiler_threads_taken, compiler_threads_heaviest_first, compiler_threads_single, compiler_transfer_rows, module_none, name_count, name_find, name_index, name_intern, name_table_sized, sha256_hex, symbol_table, TYPE_ID_BOOL, TYPE_ID_I64, TYPE_ID_INT, TYPE_ID_STRING, TypeID, TypeView, type_carrier_identity, interner, type_make]
     jet_sema.[sema_inline_member_module, sema_inline_member_source_name]
     jet_backend.[
         X64CompiledFunction,
@@ -390,18 +390,18 @@ ir_x64_debug_type: fn(m: IRModule, tables: ^IRX64Tables, shared: ^IRX64DebugRows
             // (IRModule.list_elements) from its payload word. The debugger
             // shows the cell, its one unnamed member, as `Shared{value}`.
             written: ir_module_row_ty(m, row)
-            if ir_untag(written) == .Shared(_) {
+            if ir_module_type_view(m, ir_module_untag(m, written)) == .Shared(_) {
                 value: ir_x64_debug_pointer(^tables, m.list_elements.get(row) ?? -1)
                 first: ir_x64_debug_member(^tables, "", IR_X64_SHARED_PAYLOAD, value)
                 cell: ir_x64_debug_add(^tables, X64DebugType{name: "Shared", size: IR_X64_SHARED_PAYLOAD + 8, kind: X64DebugTypeKind.Struct, first: first, count: 1})
-                return X64DebugType{name: ir_type_name(written), size: 8, kind: X64DebugTypeKind.Typedef, target: ir_x64_debug_pointer(^tables, cell)}
+                return X64DebugType{name: ir_module_tid_carrier_identity(m, written), size: 8, kind: X64DebugTypeKind.Typedef, target: ir_x64_debug_pointer(^tables, cell)}
             }
             // Any other runtime handle (a task's, a channel endpoint's,
             // Bytes, a Clock): named as Jet spells it, a typedef of the
             // runtime state's pointer, which the debugger reads by that name
             // (JetDebug Native.jet native_debug_runtime_handle).
-            if ir_task_element(written) != None || ir_channel_element(written, "Sender") != None || ir_channel_element(written, "Receiver") != None || ir_runtime_handle(ir_nominal_name(ir_untag(written)) ?? "") != None {
-                return X64DebugType{name: ir_type_name(written), size: 8, kind: X64DebugTypeKind.Typedef, target: shared.pointer}
+            if ir_module_is_opaque_handle(m, written) {
+                return X64DebugType{name: ir_module_tid_carrier_identity(m, written), size: 8, kind: X64DebugTypeKind.Typedef, target: shared.pointer}
             }
             X64DebugType{name: "Pointer", size: 8, kind: X64DebugTypeKind.Pointer}
         }
@@ -411,7 +411,7 @@ ir_x64_debug_type: fn(m: IRModule, tables: ^IRX64Tables, shared: ^IRX64DebugRows
             // word, or up to 23 bytes held in the value (JetRuntime
             // Text.jet); the debugger reads both (JetDebug Native.jet
             // native_debug_value_text).
-            if ir_untag(written) == .String {
+            if ir_module_type_view(m, ir_module_untag(m, written)) == .String {
                 if shared.string < 0 {
                     data: ir_x64_debug_pointer(^tables, shared.byte)
                     first: ir_x64_debug_member(^tables, "data", 0, data)
@@ -421,18 +421,18 @@ ir_x64_debug_type: fn(m: IRModule, tables: ^IRX64Tables, shared: ^IRX64DebugRows
                 }
                 return X64DebugType{name: "String", size: 24, kind: X64DebugTypeKind.Typedef, target: shared.string}
             }
-            if ir_untag(written) == .List(_) || ir_untag(written) == .Map(_, _, _) {
+            if ir_module_type_view(m, ir_module_untag(m, written)) == .List(_) || ir_module_type_view(m, ir_module_untag(m, written)) == .Map(_, _, _) {
                 target: m.list_elements.get(row) ?? -1
                 data: ir_x64_debug_pointer(^tables, target)
                 first: ir_x64_debug_member(^tables, "len", 0, shared.word)
                 ir_x64_debug_member(^tables, "cap", 8, shared.word)
                 ir_x64_debug_member(^tables, "data", 16, data)
-                return X64DebugType{name: ir_type_name(written), size: ty.size, kind: X64DebugTypeKind.Struct, first: first, count: 3}
+                return X64DebugType{name: ir_module_tid_carrier_identity(m, written), size: ty.size, kind: X64DebugTypeKind.Struct, first: first, count: 3}
             }
             list: m.debug_members.get(row) ?? -1
             if list >= 0 {
                 first: ir_x64_debug_members(m, ^tables, shared, list)
-                return X64DebugType{name: ir_type_name(written), size: ty.size, kind: X64DebugTypeKind.Struct, first: first, count: m.member_count[list]}
+                return X64DebugType{name: ir_module_tid_carrier_identity(m, written), size: ty.size, kind: X64DebugTypeKind.Struct, first: first, count: m.member_count[list]}
             }
             X64DebugType{name: "Aggregate", size: ty.size, kind: X64DebugTypeKind.Opaque}
         }
@@ -466,7 +466,7 @@ ir_x64_debug_variants: fn(m: IRModule, tables: ^IRX64Tables, shared: IRX64DebugR
     if list < 0 { return None }
     described: m.variant_lists[list]
     end: described.first + described.count
-    name: ir_type_name(ir_module_row_ty(m, row))
+    name: ir_module_tid_carrier_identity(m, ir_module_row_ty(m, row))
     ^payload_free: described.selector == .Word
     loop at in described.first..<end {
         if m.variants[at].selector < 0 || m.member_count[m.variants[at].members] > 0 { payload_free = false }
@@ -1461,7 +1461,7 @@ ir_x64_fast_module_new: fn(m: IRModule, use_indexed_rt: Bool) -> IRX64FastModule
         }
         ^is_alloc: false
         if m.alloc_types {
-            if ir_box_row(m, row) { is_alloc = true } else if ir_module_row_ty(m, row) == .Apply(aname, _) {
+            if ir_box_row(m, row) { is_alloc = true } else if ir_module_type_view(m, ir_module_row_ty(m, row)) == .Apply(aname, _) {
                 if aname == IR_ALLOC_TYPE { is_alloc = true }
             }
         }
@@ -2320,17 +2320,17 @@ ir_x64_member_name: fn(name: String) -> String? {
 // Int's row.
 #Test("A Shared handle's debug type reaches its value through its cell's payload word") {
     ^m: ir_module_new()
-    int_row: ir_scalar_type_row(^m, Type.Int)
+    int_row: ir_scalar_type_row(^m, TYPE_ID_INT)
     handle: Type.Shared{inner: Type.Int}
     handle_tid: ir_module_intern_tid(^m, handle)
     drop: ir_name_of(^m, "jet_rt_native_shared_drop")
     clone: ir_name_of(^m, "jet_rt_native_shared_clone")
-    row: ir_intern_type(^m, ir_type_name(handle), ir_owned_layout(IRTypeKind.Pointer, handle_tid, drop, clone))
+    row: ir_intern_type(^m, type_carrier_identity(handle), ir_owned_layout(IRTypeKind.Pointer, handle_tid, drop, clone))
     m.list_elements[row] = int_row
     ^tables: ir_x64_tables_start(m)
     ir_x64_debug_types(m, ^tables)
     described: tables.debug_types[row]
-    assert_eq(described.name, ir_type_name(handle))
+    assert_eq(described.name, type_carrier_identity(handle))
     to_cell: if described.kind == .Typedef { described.target } else { -1 }
     assert(to_cell >= 0, "the handle is a typedef of a pointer")
     cell: if tables.debug_types[to_cell].kind == .Pointer { tables.debug_types[to_cell].target } else { -1 }
@@ -2349,9 +2349,6 @@ ir_x64_member_name: fn(name: String) -> String? {
 // named by one spelling whichever reached it first, so the parts' rows
 // describe the same types and their `.debug_info` is the same bytes.
 #Test("a type row's debug name does not depend on which spelling reached it first") {
-    members: [Type]{Type.Int, Type.String}
-    defs: [TTypeDef]{ir_union_def(module_none(), ir_union_key(Type.Union{members: members}), members)}
-    p: ir_program_declared(defs, [TImplDef]{}, [TConstantDef]{}, [FnBody]{}, symbol_table(), interner_empty())
     spellings: [[Type]]{
         [Type]{Type.Named{name: "FileReader"}, Type.Named{name: "<corelib>/core.files.FileReader"}},
         [Type]{Type.Union{members: [Type]{Type.Int, Type.String}}, Type.Union{members: [Type]{Type.String, Type.Int}}},
@@ -2359,14 +2356,20 @@ ir_x64_member_name: fn(name: String) -> String? {
     ^names: [[String]]{}
     ^infos: [[U8]]{}
     loop later in 0..<2 {
+        ^table: interner()
+        union_tid: type_make(^table, TypeView.Union{members: [TypeID]{TYPE_ID_INT, TYPE_ID_STRING}})
+        defs: [TTypeDef]{ir_union_def(table, module_none(), ir_union_key_in(table, union_tid), [TypeID]{TYPE_ID_INT, TYPE_ID_STRING})}
+        p: ir_program_declared(defs, [TImplDef]{}, [TConstantDef]{}, [FnBody]{}, symbol_table(), table)
         ^m: ir_module_new()
         order: [Int]{1 - later, later}
         loop pair in spellings {
             loop at in order {
-                _: ir_value_type(^m, p, pair[at]) ?? panic("{ir_type_name(pair[at])} has no row")
+                tid: ir_intern_tid(^m, p, pair[at])
+                _: ir_value_type(^m, p, tid) ?? panic("{type_carrier_identity(pair[at])} has no row")
             }
         }
-        named: [loop row in 0..<m.types.len() { ir_type_name(ir_module_row_ty(m, row)) }]
+        ir_module_finalize_interner(^m, p.interner.move())
+        named: [loop row in 0..<m.types.len() { ir_module_tid_carrier_identity(m, ir_module_row_ty(m, row)) }]
         names.push(named)
         ^tables: ir_x64_tables_start(m)
         ir_x64_debug_types(m, ^tables)
@@ -2386,14 +2389,18 @@ ir_x64_member_name: fn(name: String) -> String? {
 // reached it first, keyed or bare, so the debugger's handle types are found
 // by the row, never by its type's name.
 #Test("a precise number's or a Duration's row is described as its handle by either spelling") {
-    p: ir_program_declared([TTypeDef]{}, [TImplDef]{}, [TConstantDef]{}, [FnBody]{}, symbol_table(), interner_empty())
+    p: ir_program_declared([TTypeDef]{}, [TImplDef]{}, [TConstantDef]{}, [FnBody]{}, symbol_table(), interner())
     spellings: [Type]{Type.Named{name: "<corelib>/core.math.Fraction"}, Type.Named{name: "Fraction"}, Type.Named{name: "<corelib>/core.math.Decimal"}, Type.Named{name: "Decimal"}, Type.Named{name: "Duration"}}
     shown: [String]{"Fraction", "Fraction", "Decimal", "Decimal", "Duration"}
     runtimes: [String]{"JetFraction", "JetFraction", "JetDecimal", "JetDecimal", "Duration"}
     ^m: ir_module_new()
-    rows: [loop ty in spellings { ir_value_type(^m, p, ty) ?? panic("{ir_type_name(ty)} has no row") }]
+    rows: [loop ty in spellings {
+        tid: ir_intern_tid(^m, p, ty)
+        ir_value_type(^m, p, tid) ?? panic("{type_carrier_identity(ty)} has no row")
+    }]
     assert_eq(rows[0], rows[1])
     assert_eq(rows[2], rows[3])
+    ir_module_finalize_interner(^m, p.interner.move())
     ^tables: ir_x64_tables_start(m)
     ir_x64_debug_types(m, ^tables)
     loop (at, row) in rows {
@@ -2411,8 +2418,8 @@ ir_x64_member_name: fn(name: String) -> String? {
 #Test("a fast O0 module's tail call is a jump") {
     ^m: ir_module_new()
     m.fast_o0 = true
-    word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
-    bool_row: ir_scalar_type_row(^m, Type.Bool)
+    word: ir_scalar_type_row(^m, TYPE_ID_I64)
+    bool_row: ir_scalar_type_row(^m, TYPE_ID_BOOL)
     ^f: ir_function_new(^m, "walk", "test:walk.jet.walk", "", "walk.jet", 1)
     n: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
     acc: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "acc"), 1)

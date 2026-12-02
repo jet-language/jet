@@ -31,7 +31,15 @@ use {
         ast_stmt_kind,
         ast_over_expr_enum_lit,
         ast_over_expr_kind,
-    ]
+        TypeID,
+        Interner,
+        InternerDelta,
+        interner,
+        type_syntax,
+        type_view,
+        types_view,
+    types_syntax,
+]
     jet_parser.[
         parse_generated_source,
     ]
@@ -48,9 +56,9 @@ sema_call_histories_is_call: fn(target: SemaCallDirectTarget, program: SemaProgr
 }
 
 // The call's arguments followed by the hidden ones.
-sema_call_histories_args: fn(tables: ASTTables, args: [CallArg], type_args: [Type], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> [CallArg] {
+sema_call_histories_args: fn(type_delta: ^[InternerDelta], tables: ASTTables, args: [CallArg], type_args: [TypeID], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> [CallArg] {
     ^written: ""
-    if type_args.len() == 1 && type_args[0] == .Named(name) { written = name.copy() }
+    if type_args.len() == 1 && types_view(program.registration_graph.interner, type_delta, type_args[0]) == .Named(name) { written = name.copy() }
     command_type: sema_serde_named_leaf(written)
     graph: program.registration_graph
     caller_index: sema_scope_caller_index(environment, graph)
@@ -102,9 +110,9 @@ sema_call_histories_args: fn(tables: ASTTables, args: [CallArg], type_args: [Typ
     // command type with no derived strategy, passes both empty. A derived
     // constructor is pure, as Core's `__make` row says.
     ^variants_text: "[String]{{}}"
-    ^make_text: "[fn(Int, [Int], [Bool], [String]) -[]> {type_name(type_args[0])}]{{}}"
+    ^make_text: "[fn(Int, [Int], [Bool], [String]) -[]> {type_name(types_syntax(program.registration_graph.interner, type_delta, type_args[0]))}]{{}}"
     if !has_strategy {
-        derived: sema_call_histories_derive(written, command_type, program, environment, check)
+        derived: sema_call_histories_derive(^type_delta, written, command_type, program, environment, check)
         if derived.unsupported != "" {
             call_args.push(sema_call_devtools_text_arg(^check.tables_own, "__unsupported", derived.unsupported, span))
         } else {
@@ -182,8 +190,8 @@ sema_call_histories_unsupported: fn(reason: String) -> SemaHistoriesDerived {
     SemaHistoriesDerived{variants: [String]{}, make: "", unsupported: reason}
 }
 
-priv sema_call_histories_push_field: fn(ty: Type, kinds: ^[String], values: ^[String], counts: ^[Int]) -> Bool {
-    kind: sema_call_histories_kind(ty)
+priv sema_call_histories_push_field: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, kinds: ^[String], values: ^[String], counts: ^[Int]) -> Bool {
+    kind: sema_call_histories_kind(type_table, type_delta, ty)
     if kind < 0 { return false }
     kinds.push([String]{"i", "b", "s"}[kind])
     values.push("{[String]{"__ints", "__bools", "__texts"}[kind]}[{counts[kind]}]")
@@ -195,10 +203,10 @@ priv sema_call_histories_push_field: fn(ty: Type, kinds: ^[String], values: ^[St
 // `Bool` or `String` values: one `name:kinds` row per variant (its wire name,
 // then `i`, `b` or `s` per payload field) and the source of the lambda that
 // builds a command from a row position and its payload values.
-sema_call_histories_derive: fn(written: String, command_type: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> SemaHistoriesDerived {
+sema_call_histories_derive: fn(type_delta: ^[InternerDelta], written: String, command_type: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> SemaHistoriesDerived {
     no_schema: "core.testing.histories command type `{command_type}` has no checked enum schema"
     if written == "" { return sema_call_histories_unsupported(no_schema) }
-    definition: sema_serde_type_definition(environment, program, written) ?? return sema_call_histories_unsupported(no_schema)
+    definition: sema_serde_type_definition(^type_delta, environment, program, written) ?? return sema_call_histories_unsupported(no_schema)
     if definition.generic_params.len() > 0 { return sema_call_histories_unsupported(no_schema) }
     if definition.kind == .Enum(variants, _) {
         if variants.len() == 0 { return sema_call_histories_unsupported(no_schema) }
@@ -216,13 +224,13 @@ sema_call_histories_derive: fn(written: String, command_type: String, program: S
             if variant.payload == {
                 .Unit -> {}
                 .Single(ty) -> {
-                    if !sema_call_histories_push_field(ty, ^kinds, ^values, ^counts) { return unsupported }
+                    if !sema_call_histories_push_field(program.registration_graph.interner, type_delta, ty, ^kinds, ^values, ^counts) { return unsupported }
                     constructor = "{constructor}({values[0]})"
                 }
                 .Named(declared) -> {
                     ^labeled: [String]{}
                     loop field in declared {
-                        if !sema_call_histories_push_field(field.ty, ^kinds, ^values, ^counts) { return unsupported }
+                        if !sema_call_histories_push_field(program.registration_graph.interner, type_delta, field.ty, ^kinds, ^values, ^counts) { return unsupported }
                         labeled.push("{field.name}: {values[values.len() - 1]}")
                     }
                     constructor = "{constructor}{{{labeled.join(", ")}}}"
@@ -256,8 +264,8 @@ sema_call_histories_make_text: fn(body: String) -> String {
 
 // 0 for `Int`, 1 for `Bool`, 2 for `String`, -1 for a payload the derived
 // strategy cannot generate.
-sema_call_histories_kind: fn(ty: Type) -> Int {
-    if ty == {
+sema_call_histories_kind: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Int {
+    if types_view(type_table, type_delta, ty) == {
         .Int -> 0
         .Bool -> 1
         .String -> 2

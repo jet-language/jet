@@ -59,6 +59,23 @@ use jet_foundation.[
     ast_over_expr_paren,
     ast_over_expr_span,
     ast_over_expr_unary,
+    TYPE_ID_INT,
+    TYPE_ID_UNIT,
+    TypeID,
+    Interner,
+    InternerDelta,
+    interner,
+    type_or,
+    type_syntax,
+    type_view,
+    TYPE_ID_FLOAT,
+    TypeIDTupleField,
+    TypeView,
+    types_make,
+    types_intern_syntax,
+    types_syntax,
+    types_view,
+    type_is_none,
 ]
 
 SemaComputeModelsSpecialCheck: struct {
@@ -72,7 +89,7 @@ SemaComputeModelsSpecialCheck: struct {
 // window reads, `^tensor[range]` writes through, and element access and
 // bounds follow the list window law. The window reads the tensor twice
 // (storage and shape), so it must start from a place (spec.md:1306, E0213).
-sema_call_compute_tensor_window: fn(tables: ASTTables, base: ExprNode, tensor: TExpr, range: TExpr, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_call_compute_tensor_window: fn(type_delta: ^[InternerDelta], tables: ASTTables, base: ExprNode, tensor: TExpr, range: TExpr, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     if !sema_expression_is_place(tables, check.tables_own, base) {
         check.diagnostics.push(sema_error("E0213", span, "a window must start from a place", "a borrowed place needs stable storage", "bind a temporary before taking a place"))
         return None
@@ -82,26 +99,29 @@ sema_call_compute_tensor_window: fn(tables: ASTTables, base: ExprNode, tensor: T
         return None
     }
     ^owner: "Tensor"
-    if sema_expr_unwrap_tag(tensor.ty) == .Named(name) { owner = name }
-    data_ty: core_record_field(owner, "data") ?? Type.List{element: Type.Float}
-    data: sema_tree_node(data_ty, TExprKind.Field{receiver: tensor.copy(), field: TFieldRef{owner: None, name: "data", ty: data_ty, boxed: false}}, span)
+    if types_view(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, tensor.ty)) == .Named(name) { owner = name }
+    owner_id: if core_record_field(owner, "data") == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
+    data_ty: type_or(owner_id, types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: TYPE_ID_FLOAT}))
+    data: sema_tree_node(program.registration_graph.interner, type_delta, data_ty, TExprKind.Field{receiver: tensor.copy(), field: TFieldRef{owner: None, name: "data", ty: data_ty, boxed: false}}, span)
     window: sema_call_compute_role_name("TensorWindow", span, program, environment, ^check) ?? return None
-    flat: sema_call_core_source("core.compute", window, [TExpr]{tensor, range}, Type.Named{name: "Range"}, true, span, program, environment, ^check) ?? return None
-    zero_start: sema_tree_node(Type.Int, TExprKind.IntLit{value: 0, width: None}, span)
-    zero_end: sema_tree_node(Type.Int, TExprKind.IntLit{value: 0, width: None}, span)
-    Val(sema_tree_node(data_ty, TExprKind.Slice{base: data, start: zero_start, end: zero_end, range: Val(flat), location: sema_expression_panic_location(environment, program, check.scopes, span)}, span))
+    named_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "Range"})
+    flat: sema_call_core_source(^type_delta, "core.compute", window, [TExpr]{tensor, range}, named_id, true, span, program, environment, ^check) ?? return None
+    zero_start: sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_INT, TExprKind.IntLit{value: 0, width: None}, span)
+    zero_end: sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_INT, TExprKind.IntLit{value: 0, width: None}, span)
+    Val(sema_tree_node(program.registration_graph.interner, type_delta, data_ty, TExprKind.Slice{base: data, start: zero_start, end: zero_end, range: Val(flat), location: sema_expression_panic_location(environment, program, check.scopes, span)}, span))
 }
 
 // `tensor[range].copy()` (`~place`): the checked window
 // `value`'s slabs as an independent Tensor on the owner's device and
 // profile, not a list copy. Unhandled for any other copied value.
-sema_call_compute_window_copy: fn(value: TExpr, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaComputeModelsSpecialCheck {
+sema_call_compute_window_copy: fn(type_delta: ^[InternerDelta], value: TExpr, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaComputeModelsSpecialCheck {
     if value.kind == .Slice(data, _, _, window, _) {
-        if data.kind == .Field(tensor, field) && field.name == "data" && is_compute_tensor_family(tensor.ty) && window == .Val(flat) {
+        if data.kind == .Field(tensor, field) && field.name == "data" && is_compute_tensor_family(types_syntax(program.registration_graph.interner, type_delta, tensor.ty)) && window == .Val(flat) {
             if flat.kind == .Call(_, _, window_args) && window_args.len() == 2 {
                 window_copy: sema_call_compute_role_name("TensorWindowCopy", span, program, environment, ^check) ?? return SemaComputeModelsSpecialCheck{handled: true, value: None}
-                copied: sema_call_core_source("core.compute", window_copy, [TExpr]{tensor, window_args[1].value, value}, Type.Named{name: SEMA_CORE_TENSOR}, true, span, program, environment, ^check) ?? return SemaComputeModelsSpecialCheck{handled: true, value: None}
-                return SemaComputeModelsSpecialCheck{handled: true, value: sema_expr_expected_owned(copied, expected, environment, program, ^check.diagnostics)}
+                named_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: SEMA_CORE_TENSOR})
+                copied: sema_call_core_source(^type_delta, "core.compute", window_copy, [TExpr]{tensor, window_args[1].value, value}, named_id, true, span, program, environment, ^check) ?? return SemaComputeModelsSpecialCheck{handled: true, value: None}
+                return SemaComputeModelsSpecialCheck{handled: true, value: sema_expr_expected_owned(^type_delta, copied, expected, environment, program, ^check.diagnostics)}
             }
         }
     }
@@ -142,16 +162,17 @@ sema_call_compute_tape_roles: fn(span: Span, program: SemaProgramTables, environ
     Val(SemaComputeTape{enter: enter, exit: exit, leaf: leaf, value: value, gradient: gradient, pull: pull, tangent: tangent})
 }
 
-sema_call_compute_gradient_value_type: fn(output: Type) -> Type? {
-    if is_compute_tensor_family(output) { return Val(Type.Named{name: SEMA_CORE_TENSOR}) }
-    return if output == {
+sema_call_compute_gradient_value_type: fn(type_table: Interner, type_delta: ^[InternerDelta], output: TypeID) -> TypeID {
+    if is_compute_tensor_family(types_syntax(type_table, type_delta, output)) { return types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_CORE_TENSOR}) }
+    return if types_view(type_table, type_delta, output) == {
         .Tuple(fields) -> {
             loop field in fields {
-                if !is_compute_tensor_family(field.ty) { return None }
+                if !is_compute_tensor_family(types_syntax(type_table, type_delta, field.ty)) { return type_none() }
             }
-            Val(Type.Tuple{fields: [loop field in fields { TypeTupleField{name: field.name, ty: Type.Named{name: SEMA_CORE_TENSOR}} }]})
+            named_id: types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_CORE_TENSOR})
+            types_make(type_table, ^type_delta, TypeView.Tuple{fields: [loop field in fields { TypeIDTupleField{name: field.name, ty: named_id} }]})
         }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> type_none()
     }
 }
 
@@ -184,31 +205,31 @@ sema_call_compute_literal_int: fn(tables: ASTTables, own: ASTTables, expression:
 
 // The Tensor result type of `compute.vec` (member "vec") or `compute.matrix`
 // (any other member: sema_call_try_compute_alias admits only these two).
-sema_call_compute_alias_type: fn(tables: ASTTables, own: ASTTables, member: String, args: [CallArg]) -> Type {
-    error: Type.Named{name: SEMA_CORE_COMPUTE_ERROR}
+sema_call_compute_alias_type: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, member: String, args: [CallArg]) -> TypeID {
+    error: types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_CORE_COMPUTE_ERROR})
     if member == "vec" {
         ^length: Int?{None}
         if args.len() > 0 { length = sema_call_compute_literal_int(tables, own, args[0].expr) }
-        ^output: Type.Apply{name: "Vec", args: [Type]{Type.Int}}
-        if length == .Val(value) && value >= 0 { output = compute_shape_type("Vec", [Int]{value}) }
-        return Type.Result{ok: output, err: error}
+        ^output: types_make(type_table, ^type_delta, TypeView.Apply{name: "Vec", args: [TypeID]{TYPE_ID_INT}})
+        if length == .Val(value) && value >= 0 { output = types_intern_syntax(type_table, ^type_delta, compute_shape_type("Vec", [Int]{value})) }
+        return types_make(type_table, ^type_delta, TypeView.Result{ok: output, err: error})
     }
     ^rows: Int?{None}
     ^cols: Int?{None}
     if args.len() > 0 { rows = sema_call_compute_literal_int(tables, own, args[0].expr) }
     if args.len() > 1 { cols = sema_call_compute_literal_int(tables, own, args[1].expr) }
-    ^output: Type.Apply{name: "Matrix", args: [Type]{Type.Int, Type.Int}}
+    ^output: types_make(type_table, ^type_delta, TypeView.Apply{name: "Matrix", args: [TypeID]{TYPE_ID_INT, TYPE_ID_INT}})
     if rows == .Val(row) && cols == .Val(col) && row >= 0 && col >= 0 {
-        output = compute_shape_type("Matrix", [Int]{row, col})
+        output = types_intern_syntax(type_table, ^type_delta, compute_shape_type("Matrix", [Int]{row, col}))
     }
-    Type.Result{ok: output, err: error}
+    types_make(type_table, ^type_delta, TypeView.Result{ok: output, err: error})
 }
 
 sema_call_compute_arity_error: fn(member: String, expected: Int, actual: Int, span: Span, diagnostics: ^[Diagnostic]) {
     diagnostics.push(sema_error("E0104", span, "`{member}` expects {expected} argument{if expected == 1 { "" } else { "s" }}, got {actual}", "this Core operation has a fixed argument shape", "pass exactly {expected} argument{if expected == 1 { "" } else { "s" }}"))
 }
 
-sema_call_compute_explicit_type_args: fn(member: String, type_args: [Type], expected: Int, span: Span, diagnostics: ^[Diagnostic]) -> Bool {
+sema_call_compute_explicit_type_args: fn(member: String, type_args: [TypeID], expected: Int, span: Span, diagnostics: ^[Diagnostic]) -> Bool {
     if type_args.len() == expected { return true }
     diagnostics.push(sema_call_generic_count_diagnostic("core.compute.{member}", expected, type_args.len(), span))
     return false
@@ -217,7 +238,7 @@ sema_call_compute_explicit_type_args: fn(member: String, type_args: [Type], expe
 // `compute.vec` / `compute.matrix` check through their Core source
 // constructors; the Tensor result takes the Vec/Matrix alias type, which
 // carries the literal extents as shape facts.
-sema_call_try_compute_alias: fn(tables: ASTTables, module_name: String, member: String, target: SemaCallDirectTarget, type_args: [Type], args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaComputeModelsSpecialCheck {
+sema_call_try_compute_alias: fn(type_delta: ^[InternerDelta], tables: ASTTables, module_name: String, member: String, target: SemaCallDirectTarget, type_args: [TypeID], args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaComputeModelsSpecialCheck {
     if module_name != "core.compute" || (member != "vec" && member != "matrix") {
         return SemaComputeModelsSpecialCheck{handled: false, value: None}
     }
@@ -227,17 +248,17 @@ sema_call_try_compute_alias: fn(tables: ASTTables, module_name: String, member: 
     }
     arity: if member == "vec" { 2 } else { 3 }
     if args.len() != arity {
-        loop argument in args { ^_: sema_check_expression(tables, argument.expr, None, program, environment, ^check) }
+        loop argument in args { ^_: sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check) }
         sema_call_compute_arity_error(member, arity, args.len(), span, ^check.diagnostics)
         return SemaComputeModelsSpecialCheck{handled: true, value: None}
     }
     check.scopes.ownership_call_depth += 1
-    value: sema_call_core_check_source_owned(tables, target, "core.compute.{member}", [Type]{}, args, span, None, program, environment, ^check)
+    value: sema_call_core_check_source_owned(^type_delta, tables, target, "core.compute.{member}", [TypeID]{}, args, span, type_none(), program, environment, ^check)
     check.scopes.ownership_call_depth -= 1
     ^checked: value ?? return SemaComputeModelsSpecialCheck{handled: true, value: None}
-    checked.ty = sema_call_compute_alias_type(tables, check.tables_own, member, args)
+    checked.ty = sema_call_compute_alias_type(program.registration_graph.interner, ^type_delta, tables, check.tables_own, member, args)
     checked.type_id = type_none()
-    return SemaComputeModelsSpecialCheck{handled: true, value: sema_expr_expected(checked, expected, environment, program, ^check.diagnostics)}
+    return SemaComputeModelsSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, checked, expected, environment, program, ^check.diagnostics)}
 }
 
 sema_call_compute_wrt_name: fn(tables: ASTTables, own: ASTTables, item: ExprNode) -> String? {
@@ -276,8 +297,8 @@ sema_call_compute_wrt_names: fn(tables: ASTTables, own: ASTTables, expression: E
     }
 }
 
-sema_call_compute_function_type_names: fn(ty: Type) -> [String]? {
-    if ty == {
+sema_call_compute_function_type_names: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> [String]? {
+    if types_view(type_table, type_delta, ty) == {
         .Fn(params, _, _, contract, metadata, _) -> {
             if metadata == .Val(value) && value.names.len() == params.len() {
                 return Val(value.names)
@@ -291,18 +312,18 @@ sema_call_compute_function_type_names: fn(ty: Type) -> [String]? {
     return None
 }
 
-sema_call_compute_function_names: fn(tables: ASTTables, own: ASTTables, expression: ExprNode, ty: Type, scopes: SemaScopeTable) -> [String]? {
+sema_call_compute_function_names: fn(type_table: Interner, type_delta: [InternerDelta], tables: ASTTables, own: ASTTables, expression: ExprNode, ty: TypeID, scopes: SemaScopeTable) -> [String]? {
     if ast_over_expr_kind(tables, own, expression) == {
         .Paren -> {
             paren_view: ast_over_expr_paren(tables, own, expression)
             inner: paren_view.value
-            return sema_call_compute_function_names(tables, own, inner, ty, scopes)
+            return sema_call_compute_function_names(type_table, type_delta, tables, own, inner, ty, scopes)
         }
         .Lambda -> {
             lambda_view: ast_over_expr_lambda(tables, own, expression)
             lambda: lambda_view.lambda
             params: [loop parameter in lambda.params { parameter.name }]
-            if ty == {
+            if types_view(type_table, type_delta, ty) == {
                 .Fn(types, _, _, _, _, _) -> {
                     if types.len() == params.len() { return Val(params) }
                 }
@@ -314,7 +335,7 @@ sema_call_compute_function_names: fn(tables: ASTTables, own: ASTTables, expressi
             call: call_view.call
             if call.name == "gradient" || call.name == "value_and_gradient" || call.name == "vjp" || call.name == "jvp" {
                 if call.args.len() > 0 {
-                    return sema_call_compute_function_names(tables, own, call.args[0].expr, ty, scopes)
+                    return sema_call_compute_function_names(type_table, type_delta, tables, own, call.args[0].expr, ty, scopes)
                 }
             }
         }
@@ -324,7 +345,7 @@ sema_call_compute_function_names: fn(tables: ASTTables, own: ASTTables, expressi
             args: method_call_view.args
             if method == "gradient" || method == "value_and_gradient" || method == "vjp" || method == "jvp" {
                 if args.len() > 0 {
-                    return sema_call_compute_function_names(tables, own, args[0].expr, ty, scopes)
+                    return sema_call_compute_function_names(type_table, type_delta, tables, own, args[0].expr, ty, scopes)
                 }
             }
         }
@@ -332,12 +353,12 @@ sema_call_compute_function_names: fn(tables: ASTTables, own: ASTTables, expressi
             ident_view: ast_over_expr_ident(tables, own, expression)
             name: ident_view.name
             if sema_scope_resolve(scopes, name) == .Val(symbol) && symbol.kind == SymbolKind.Function {
-                return sema_call_compute_function_type_names(ty)
+                return sema_call_compute_function_type_names(type_table, type_delta, ty)
             }
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> {}
     }
-    return sema_call_compute_function_type_names(ty)
+    return sema_call_compute_function_type_names(type_table, type_delta, ty)
 }
 
 sema_call_compute_function_identity: fn(tables: ASTTables, own: ASTTables, expression: ExprNode, scopes: SemaScopeTable) -> String? {
@@ -367,16 +388,16 @@ sema_call_compute_function_identity: fn(tables: ASTTables, own: ASTTables, expre
     }
 }
 
-sema_call_compute_tensor_value: fn(tables: ASTTables, argument: CallArg, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    value: sema_check_expression(tables, argument.expr, None, program, environment, ^check) ?? return None
-    if !is_compute_tensor_family(value.ty) {
+sema_call_compute_tensor_value: fn(type_delta: ^[InternerDelta], tables: ASTTables, argument: CallArg, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    value: sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check) ?? return None
+    if !is_compute_tensor_family(types_syntax(program.registration_graph.interner, type_delta, value.ty)) {
         check.diagnostics.push(sema_error("E0112", argument.span, "this autodiff argument should be `Tensor`", "autodiff transforms record Tensor values, not scalar policy arguments", "pass a Tensor value"))
         return None
     }
     Val(value)
 }
 
-sema_call_compute_transform: fn(tables: ASTTables, member: String, alias: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaComputeModelsSpecialCheck {
+sema_call_compute_transform: fn(type_delta: ^[InternerDelta], tables: ASTTables, member: String, alias: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaComputeModelsSpecialCheck {
     if args.len() == 0 {
         sema_call_compute_arity_error(member, 1, 0, span, ^check.diagnostics)
         return SemaComputeModelsSpecialCheck{handled: true, value: None}
@@ -391,8 +412,8 @@ sema_call_compute_transform: fn(tables: ASTTables, member: String, alias: String
     }
     direct: value_indexes.len() > 0
     if member == "jvp" && direct {
-        ^_: sema_check_expression_with_lambda_escapes(tables, args[0].expr, None, program, environment, ^check, Val(false))
-        loop index in value_indexes { ^_: sema_check_expression(tables, args[index].expr, None, program, environment, ^check) }
+        ^_: sema_check_expression_with_lambda_escapes(^type_delta, tables, args[0].expr, type_none(), program, environment, ^check, Val(false))
+        loop index in value_indexes { ^_: sema_check_expression(^type_delta, tables, args[index].expr, type_none(), program, environment, ^check) }
         check.diagnostics.push(sema_error("E0112", span, "`compute.jvp` is a function transform, not a direct call", "the ratified JVP surface returns a callable that accepts primal and tangent values", "bind `d_f: compute.jvp(f)`, then call `d_f(primal..., tangent...)`"))
         return SemaComputeModelsSpecialCheck{handled: true, value: None}
     }
@@ -407,17 +428,17 @@ sema_call_compute_transform: fn(tables: ASTTables, member: String, alias: String
         check.diagnostics.push(sema_error("E0112", ast_over_expr_span(tables, check.tables_own, expression), "`wrt:` for `compute.{member}` must list parameter names", "the differentiation target is selected by the function parameter name", "write `wrt: [parameter]`"))
         valid = false
     }
-    function_value: sema_check_expression_with_lambda_escapes(tables, args[0].expr, None, program, environment, ^check, Val(!direct)) ?? {
-        loop index in value_indexes { ^_: sema_check_expression(tables, args[index].expr, None, program, environment, ^check) }
+    function_value: sema_check_expression_with_lambda_escapes(^type_delta, tables, args[0].expr, type_none(), program, environment, ^check, Val(!direct)) ?? {
+        loop index in value_indexes { ^_: sema_check_expression(^type_delta, tables, args[index].expr, type_none(), program, environment, ^check) }
         return SemaComputeModelsSpecialCheck{handled: true, value: None}
     }
-    is_function: if function_value.ty == {
+    is_function: if types_view(program.registration_graph.interner, type_delta, function_value.ty) == {
         .Fn(_, _, _, _, _, _) -> true
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
     if !is_function {
         check.diagnostics.push(sema_error("E0112", span, "`compute.{member}` expects a function value", "autodiff transforms differentiate a function over Tensor arguments", "bind a Tensor function before passing it to the transform"))
-        loop index in value_indexes { ^_: sema_check_expression(tables, args[index].expr, None, program, environment, ^check) }
+        loop index in value_indexes { ^_: sema_check_expression(^type_delta, tables, args[index].expr, type_none(), program, environment, ^check) }
         return SemaComputeModelsSpecialCheck{handled: true, value: None}
     }
     ^params: [Type]{}
@@ -425,10 +446,10 @@ sema_call_compute_transform: fn(tables: ASTTables, member: String, alias: String
     ^effect_bound: [EffectRowEntry]?{None}
     ^param_contract: [CallContractRow]?{None}
     ^call_metadata: FunctionCallMetadata?{None}
-    if function_value.ty == {
+    if types_view(program.registration_graph.interner, type_delta, function_value.ty) == {
         .Fn(found_params, found_ret, found_effects, found_contract, found_metadata, _) -> {
-            params = found_params
-            ret = found_ret
+            params = [loop each_type in found_params { types_syntax(program.registration_graph.interner, type_delta, each_type) }]
+            ret = if type_is_none(found_ret) { Type?{None} } else { Val(types_syntax(program.registration_graph.interner, type_delta, found_ret)) }
             effect_bound = found_effects
             param_contract = found_contract
             call_metadata = found_metadata
@@ -443,14 +464,14 @@ sema_call_compute_transform: fn(tables: ASTTables, member: String, alias: String
         check.diagnostics.push(sema_error("E0112", span, "`compute.{member}` needs a pure Tensor function", "autodiff records only pure Tensor operations and cannot carry an effectful callable", "remove the effect row from the differentiated function or differentiate a pure Tensor function"))
         valid = false
     }
-    ^output: ret.map(fn(value) { value }) ?? Type.Named{name: "Unit"}
-    output = if output == {
-        .Result(ok, _) -> ok
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> output
+    ^output: if ret == .Val(value) { types_intern_syntax(program.registration_graph.interner, ^type_delta, value) } else { TYPE_ID_UNIT }
+    if types_view(program.registration_graph.interner, type_delta, output) == .Result(ok, _) {
+        output = ok
     }
-    gradient_value_type: sema_call_compute_gradient_value_type(output)
-    gradient_output: member == "gradient" && gradient_value_type != None
-    if !is_compute_tensor_family(output) && !gradient_output {
+    output_id: output
+    gradient_value_type: sema_call_compute_gradient_value_type(program.registration_graph.interner, ^type_delta, output_id)
+    gradient_output: member == "gradient" && !type_is_none(gradient_value_type)
+    if !is_compute_tensor_family(types_syntax(program.registration_graph.interner, type_delta, output)) && !gradient_output {
         check.diagnostics.push(sema_error("E0112", span, "`compute.{member}` needs a function returning `Tensor`", "the reverse and forward transforms have one Tensor output and keep Tensor storage law", "return a Tensor from the differentiated function"))
         valid = false
     }
@@ -462,16 +483,16 @@ sema_call_compute_transform: fn(tables: ASTTables, member: String, alias: String
         check.diagnostics.push(sema_error("E0112", span, "`compute.{member}` needs Tensor function arguments", "autodiff records only pure Tensor operations", "use a function whose parameters are all `Tensor`"))
         valid = false
     }
-    names_value: sema_call_compute_function_names(tables, check.tables_own, args[0].expr, function_value.ty, check.scopes)
+    names_value: sema_call_compute_function_names(program.registration_graph.interner, type_delta, tables, check.tables_own, args[0].expr, function_value.ty, check.scopes)
     if names_value == None {
         check.diagnostics.push(sema_error("E0112", span, "`compute.{member}` needs named Tensor parameters", "named gradient fields come from the differentiated function signature", "pass a named Tensor function or lambda"))
-        loop index in value_indexes { ^_: sema_check_expression(tables, args[index].expr, None, program, environment, ^check) }
+        loop index in value_indexes { ^_: sema_check_expression(^type_delta, tables, args[index].expr, type_none(), program, environment, ^check) }
         return SemaComputeModelsSpecialCheck{handled: true, value: None}
     }
     names: names_value
     if names.len() != params.len() {
         check.diagnostics.push(sema_error("E0112", span, "`compute.{member}` needs named Tensor parameters", "named gradient fields come from the differentiated function signature", "pass a callable with named Tensor parameters"))
-        loop index in value_indexes { ^_: sema_check_expression(tables, args[index].expr, None, program, environment, ^check) }
+        loop index in value_indexes { ^_: sema_check_expression(^type_delta, tables, args[index].expr, type_none(), program, environment, ^check) }
         return SemaComputeModelsSpecialCheck{handled: true, value: None}
     }
     if direct {
@@ -484,7 +505,7 @@ sema_call_compute_transform: fn(tables: ASTTables, member: String, alias: String
     }
     if direct {
         loop index in value_indexes {
-            if sema_call_compute_tensor_value(tables, args[index], program, environment, ^check) == None { valid = false }
+            if sema_call_compute_tensor_value(^type_delta, tables, args[index], program, environment, ^check) == None { valid = false }
         }
     }
     ^selected: [Int]{}
@@ -523,14 +544,17 @@ sema_call_compute_transform: fn(tables: ASTTables, member: String, alias: String
     }
     if !valid { return SemaComputeModelsSpecialCheck{handled: true, value: None} }
     gradient_names: ([loop index in selected { names[index] }])
-    gradient_value: gradient_value_type ?? Type.Named{name: SEMA_CORE_TENSOR}
-    gradient_fields: [loop name in gradient_names { TypeTupleField{name: name, ty: gradient_value.copy()} }]
+    gradient_value: type_or(gradient_value_type, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: SEMA_CORE_TENSOR}))
+    gradient_fields: [loop name in gradient_names { TypeIDTupleField{name: name, ty: gradient_value} }]
     // The members are in the order the expanded transforms' tuple literals
     // write them.
-    gradient_type: Type.Tuple{fields: gradient_fields}
-    value_and_gradient_type: Type.Tuple{fields: [TypeTupleField]{TypeTupleField{name: "value", ty: Type.Named{name: SEMA_CORE_TENSOR}}, TypeTupleField{name: "gradients", ty: gradient_type}}}
-    jvp_type: Type.Tuple{fields: [TypeTupleField]{TypeTupleField{name: "value", ty: Type.Named{name: SEMA_CORE_TENSOR}}, TypeTupleField{name: "tangent", ty: Type.Named{name: SEMA_CORE_TENSOR}}}}
-    run_type: Type.Apply{name: SEMA_CORE_VJP_RUN, args: [Type]{gradient_type}}
+    gradient_type: types_make(program.registration_graph.interner, ^type_delta, TypeView.Tuple{fields: gradient_fields})
+    named_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: SEMA_CORE_TENSOR})
+    value_and_gradient_type: types_make(program.registration_graph.interner, ^type_delta, TypeView.Tuple{fields: [TypeIDTupleField]{TypeIDTupleField{name: "value", ty: named_id}, TypeIDTupleField{name: "gradients", ty: gradient_type}}})
+    named_id2: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: SEMA_CORE_TENSOR})
+    named_id3: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: SEMA_CORE_TENSOR})
+    jvp_type: types_make(program.registration_graph.interner, ^type_delta, TypeView.Tuple{fields: [TypeIDTupleField]{TypeIDTupleField{name: "value", ty: named_id2}, TypeIDTupleField{name: "tangent", ty: named_id3}}})
+    run_type: types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: SEMA_CORE_VJP_RUN, args: [TypeID]{gradient_type}})
     direct_return: if {
         member == "gradient" -> gradient_type
         member == "value_and_gradient" -> value_and_gradient_type
@@ -572,27 +596,29 @@ sema_call_compute_transform: fn(tables: ASTTables, member: String, alias: String
             member == "vjp" -> run_type
             else -> jvp_type
         }
-        result_type = Type.Fn{params: transform_params, ret: Val(transform_return), effect_bound: effect_bound, param_contract: transform_contract, call_metadata: transform_metadata, return_view_provenance: None}
+        transform_params_id: [loop each_type in transform_params { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
+        result_type = types_make(program.registration_graph.interner, ^type_delta, TypeView.Fn{params: transform_params_id, ret: transform_return, effect_bound: effect_bound, param_contract: transform_contract, call_metadata: transform_metadata, return_view_provenance: None})
     }
     fallible: if ret == .Val(.Result(_, _)) { true } else { false }
     ^output_fields: [String]{}
-    if gradient_output && output == .Tuple(fields) {
+    if gradient_output && types_view(program.registration_graph.interner, type_delta, output) == .Tuple(fields) {
         loop field in fields { output_fields.push(field.name) }
     }
     values: [loop index in value_indexes { args[index] }]
     helpers: sema_call_compute_tape_roles(span, program, environment, ^check) ?? return SemaComputeModelsSpecialCheck{handled: true, value: None}
-    tape: sema_call_compute_tape(tables, member, alias, helpers, args[0].expr, params, names, selected, output_fields, gradient_type, fallible, values, span, ^check)
+    params_id: [loop each_type in params { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
+    tape: sema_call_compute_tape(program.registration_graph.interner, ^type_delta, tables, member, alias, helpers, args[0].expr, params_id, names, selected, output_fields, gradient_type, fallible, values, span, ^check)
     // The callable is checked against the transform's signature, so it
     // keeps the differentiated function's parameter names (they name the
     // gradients of a transform over it) and calling conventions.
-    tape_expected: if direct { Type?{None} } else { Val(result_type) }
-    checked: sema_check_expression_with_lambda_escapes(tables, tape, tape_expected, program, environment, ^check, Val(!direct)) ?? return SemaComputeModelsSpecialCheck{handled: true, value: None}
-    SemaComputeModelsSpecialCheck{handled: true, value: sema_expr_expected(checked, expected, environment, program, ^check.diagnostics)}
+    tape_expected: if direct { type_none() } else { result_type }
+    checked: sema_check_expression_with_lambda_escapes(^type_delta, tables, tape, tape_expected, program, environment, ^check, Val(!direct)) ?? return SemaComputeModelsSpecialCheck{handled: true, value: None}
+    SemaComputeModelsSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, checked, expected, environment, program, ^check.diagnostics)}
 }
 
 // `compute.gradient`, `value_and_gradient`, `vjp` and `jvp` have no Core row:
 // sema types the transform after the import resolves, before the registry route.
-sema_call_try_compute_transform: fn(tables: ASTTables, module_name: String, member: String, alias: String, alias_span: Span, args: [CallArg], type_args: [Type], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
+sema_call_try_compute_transform: fn(type_delta: ^[InternerDelta], tables: ASTTables, module_name: String, member: String, alias: String, alias_span: Span, args: [CallArg], type_args: [TypeID], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
     if module_name != "core.compute" { return SemaDirectSpecialCheck{handled: false, value: None} }
     if member != "gradient" && member != "value_and_gradient" && member != "vjp" && member != "jvp" {
         return SemaDirectSpecialCheck{handled: false, value: None}
@@ -605,7 +631,7 @@ sema_call_try_compute_transform: fn(tables: ASTTables, module_name: String, memb
     if !sema_call_core_check_type_args("core.compute", member, 0, false, type_args, span, ^check.diagnostics) {
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
-    checked: sema_call_compute_transform(tables, member, alias, args, span, expected, program, environment, ^check)
+    checked: sema_call_compute_transform(^type_delta, tables, member, alias, args, span, expected, program, environment, ^check)
     SemaDirectSpecialCheck{handled: true, value: checked.value}
 }
 
@@ -626,7 +652,7 @@ sema_call_try_compute_transform: fn(tables: ASTTables, module_name: String, memb
 // parameter after the primals and returns `(value:, tangent:)` from the
 // tangent helper. `vjp` returns a `VJPRun` whose `pull` replays `f` on its
 // own tape over copies of the primals, since the run outlives this one.
-sema_call_compute_tape: fn(tables: ASTTables, member: String, alias: String, helpers: SemaComputeTape, function: ExprNode, params: [Type], names: [String], selected: [Int], output_fields: [String], gradient_type: Type, fallible: Bool, values: ^^[CallArg], span: Span, check: ^SemaBodyCheck) -> ExprNode {
+sema_call_compute_tape: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, member: String, alias: String, helpers: SemaComputeTape, function: ExprNode, params: [TypeID], names: [String], selected: [Int], output_fields: [String], gradient_type: TypeID, fallible: Bool, values: ^^[CallArg], span: Span, check: ^SemaBodyCheck) -> ExprNode {
     ^body: sema_call_compute_tape_forward(tables, member, alias, helpers, function, params.len(), selected, "__ad_", "__ad_p", fallible, span, ^check)
     out: sema_call_compute_tape_ident("__ad_out", span, ^check)
     ^gradients: [TupleField]{}
@@ -674,11 +700,12 @@ sema_call_compute_tape: fn(tables: ASTTables, member: String, alias: String, hel
         }
         "vjp" -> {
             value_read: sema_call_compute_tape_ident("__ad_primal", span, ^check)
-            pull: sema_call_compute_tape_pull(tables, alias, helpers, function, params.len(), names, fallible, span, ^check)
+            pull: sema_call_compute_tape_pull(type_table, ^type_delta, tables, alias, helpers, function, params.len(), names, fallible, span, ^check)
             gradient_tuple: ast_add_expr_tuple_lit(^check.tables_own, gradients, span, None, AST_NODE_GENERATED)
             run_fields: [ExprField]{ExprField{name: "value", name_span: span, value: value_read}, ExprField{name: "pull", name_span: span, value: pull}, ExprField{name: "grads", name_span: span, value: gradient_tuple}}
-            run_type_args: [Type]{gradient_type}
-            ast_add_expr_struct_lit(^check.tables_own, "VJPRun", run_type_args, None, None, run_fields, false, span, AST_NODE_GENERATED)
+            run_type_args: [Type]{types_syntax(type_table, type_delta, gradient_type)}
+            run_type_args_id: [loop each_type in run_type_args { types_intern_syntax(type_table, ^type_delta, each_type) }]
+            ast_add_expr_struct_lit(^check.tables_own, "VJPRun", [loop each_type in run_type_args_id { types_syntax(type_table, type_delta, each_type) }], None, None, run_fields, false, span, AST_NODE_GENERATED)
         }
         else -> ast_add_expr_tuple_lit(^check.tables_own, gradients, span, None, AST_NODE_GENERATED)
     }
@@ -689,11 +716,11 @@ sema_call_compute_tape: fn(tables: ASTTables, member: String, alias: String, hel
     body.push(ast_add_stmt_expr(^check.tables_own, result))
     ^lambda_params: [LambdaParam]{}
     loop (index, ty) in params {
-        lambda_params.push(LambdaParam{name: "__ad_p{index}", name_span: span, ty: Val(ty), ty_span: None, convention: AccessConvention.Read})
+        lambda_params.push(LambdaParam{name: "__ad_p{index}", name_span: span, ty: Val(types_syntax(type_table, type_delta, ty)), ty_span: None, convention: AccessConvention.Read})
     }
     if member == "jvp" {
         loop (index, ty) in params {
-            lambda_params.push(LambdaParam{name: "__ad_t{index}", name_span: span, ty: Val(ty), ty_span: None, convention: AccessConvention.Read})
+            lambda_params.push(LambdaParam{name: "__ad_t{index}", name_span: span, ty: Val(types_syntax(type_table, type_delta, ty)), ty_span: None, convention: AccessConvention.Read})
         }
     }
     transform_lambda: Lambda{take_names: [NamedSpan]{}, params: lambda_params, effects: None, body: LambdaBody.Block{body: body}, span: span, meta: ast_empty_lambda_meta()}
@@ -742,7 +769,7 @@ sema_call_compute_tape_forward: fn(tables: ASTTables, member: String, alias: Str
 //         alias.<exit>()
 //         (p0: __ad_pull_g0, ...)
 //     }
-sema_call_compute_tape_pull: fn(tables: ASTTables, alias: String, helpers: SemaComputeTape, function: ExprNode, count: Int, names: [String], fallible: Bool, span: Span, check: ^SemaBodyCheck) -> ExprNode {
+sema_call_compute_tape_pull: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, alias: String, helpers: SemaComputeTape, function: ExprNode, count: Int, names: [String], fallible: Bool, span: Span, check: ^SemaBodyCheck) -> ExprNode {
     every: ([loop index in 0..<count { index }])
     ^body: sema_call_compute_tape_forward(tables, "vjp", alias, helpers, function, count, every, "__ad_pull_", "__ad_k", fallible, span, ^check)
     gradients: [loop index in every {
@@ -759,7 +786,7 @@ sema_call_compute_tape_pull: fn(tables: ASTTables, alias: String, helpers: SemaC
     gradient_tuple: ast_add_expr_tuple_lit(^check.tables_own, gradients, span, None, AST_NODE_GENERATED)
     body.push(ast_add_stmt_expr(^check.tables_own, gradient_tuple))
     takes: ([loop index in every { NamedSpan{name: "__ad_k{index}", span: span} }])
-    seed: LambdaParam{name: "__ad_seed", name_span: span, ty: Val(Type.Named{name: SEMA_CORE_TENSOR}), ty_span: None, convention: AccessConvention.Read}
+    seed: LambdaParam{name: "__ad_seed", name_span: span, ty: Val(types_syntax(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_CORE_TENSOR}))), ty_span: None, convention: AccessConvention.Read}
     pull_lambda: Lambda{take_names: takes, params: [LambdaParam]{seed}, effects: None, body: LambdaBody.Block{body: body}, span: span, meta: ast_empty_lambda_meta()}
     ast_add_expr_lambda(^check.tables_own, pull_lambda, AST_NODE_GENERATED)
 }

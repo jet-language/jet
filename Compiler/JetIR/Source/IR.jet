@@ -95,7 +95,8 @@
 // selector; runtime symbols are the old backend's, so a program behaves the
 // same on both paths.
 use {
-    jet_foundation.[Interner, InternerDelta, NAME_COLUMN_UNBOUND, Name, NameTable, TComptimeValue, Type, TypeID, TypeKind, delta_has_rows, effect_vocabulary_view_count, interner, interner_merge_delta, name_column, name_column_at, name_column_get, name_column_get_hashed, name_column_set, name_column_set_hashed, name_column_table, name_column_value, name_empty, name_find_hashed, name_intern_hashed, name_table, name_table_sized, name_text, name_text_hash, sha256_bytes, sha256_hex, sha256_hex_bytes, stable_id, type_id_carrier_identity, type_id_name, type_id_remap, type_id_well_known_kind, type_id_well_known_syntax, type_intern_syntax, type_kind, type_name, type_syntax]
+    jet_foundation.[Interner, InternerDelta, NAME_COLUMN_UNBOUND, Name, NameTable, TComptimeValue, Type, TypeID, TypeKind, delta_has_rows, effect_vocabulary_view_count, interner, interner_merge_delta, name_column, name_column_at, name_column_get, name_column_get_hashed, name_column_set, name_column_set_hashed, name_column_table, name_column_value, name_empty, name_find_hashed, name_intern_hashed, name_table, name_table_sized, name_text, name_text_hash, sha256_bytes, sha256_hex, sha256_hex_bytes, stable_id, type_id_carrier_identity, type_id_name, type_id_remap, type_id_well_known_kind, type_id_well_known_syntax, type_intern_syntax, type_kind, type_name, type_syntax, type_carrier_identity, type_none]
+    jet_foundation.[TypeView, type_id_well_known_view, type_make, type_view]
     jet_backend.[X64DebugSource]
 }
 
@@ -846,15 +847,19 @@ ir_module_new: fn() -> IRModule {
     IRModule{types: [IRType]{}, type_key: [Name]{}, type_next_key: [Int]{}, data_bytes: [U8]{}, data_start: [Int]{}, data_len: [Int]{}, reloc_start: [Int]{}, reloc_count: [Int]{}, relocs: [IRDataReloc]{}, functions: [IRFunction]{}, entry: -1, layout_low: 0, members: [IRMember]{}, member_start: [Int]{}, member_count: [Int]{}, close_free: [Int:Bool]{}, scalar_rows: [Int]{}, ids: [Int]{}, queue: [IRQueued]{}, lambdas: [IRLambdaJob]{}}
 }
 
-// Whether `table` holds the compilation's rows (interner()), rather than
-// only interner_empty()'s row 0.
-ir_interner_live: fn(table: Interner) -> Bool { table.types.kind.len() > 1 }
+// Whether `table` holds the compilation's rows (interner(), 18 well-known
+// types), rather than interner_empty()'s 6 placeholder rows.
+ir_interner_live: fn(table: Interner) -> Bool { table.types.kind.len() > 17 }
+
+ir_module_ensure_interner: fn(m: ^IRModule) {
+    if m.interner.len() == 0 { m.interner.push(interner()) }
+}
 
 // Interns `ty` directly into a standalone IRModule's interner (used by IR
 // unit tests and post-merge helpers that have no IRProgram), giving the
 // module the compilation's rows first.
 ir_module_intern_tid: fn(m: ^IRModule, ty: Type) -> TypeID {
-    if m.interner.len() == 0 { m.interner.push(interner()) }
+    ir_module_ensure_interner(^m)
     type_intern_syntax(^m.interner[0], ty)
 }
 
@@ -863,8 +868,8 @@ ir_module_intern_tid: fn(m: ^IRModule, ty: Type) -> TypeID {
 // ir_type_row (BuildTypes.jet) builds a layout for each of these without
 // IRProgram, an IntN of those widths taking its well-known type id
 // (type_id_well_known), so it never gives None for them.
-ir_scalar_type_row: fn(m: ^IRModule, ty: Type) -> Int {
-    ir_type_row(^m, ty) ?? panic("{ir_type_name(ty)} has no row")
+ir_scalar_type_row: fn(m: ^IRModule, ty: TypeID) -> Int {
+    ir_type_row(^m, ty) ?? panic("{ir_module_tid_name(m, ty)} has no row")
 }
 
 // The written Type of `tid` in `m`'s own interner. A standalone module whose
@@ -881,6 +886,18 @@ ir_module_tid_kind: fn(m: IRModule, tid: TypeID) -> TypeKind {
     type_id_well_known_kind(tid) ?? panic("type {tid.id} is not in the module's interner (kind)")
 }
 
+// The view of `tid` in `m`'s own interner (ir_module_tid_syntax).
+ir_module_type_view: fn(m: IRModule, tid: TypeID) -> TypeView {
+    if m.interner.len() > 0 { return type_view(m.interner[0], tid) }
+    type_id_well_known_view(tid) ?? panic("type {tid.id} is not in the module's interner (view)")
+}
+
+// The id of `view` in a standalone `m`'s own interner (ir_module_intern_tid).
+ir_module_type_make: fn(m: ^IRModule, view: TypeView) -> TypeID {
+    if m.interner.len() == 0 { m.interner.push(interner()) }
+    type_make(^m.interner[0], view)
+}
+
 // The display name of `tid` in `m`'s own interner (ir_module_tid_syntax).
 ir_module_tid_name: fn(m: IRModule, tid: TypeID) -> String {
     if m.interner.len() > 0 { return type_id_name(m.interner[0], tid) }
@@ -888,8 +905,8 @@ ir_module_tid_name: fn(m: IRModule, tid: TypeID) -> String {
 }
 
 // Written Type of `m.types[row].ty` in `m`'s own interner (post-merge / standalone).
-ir_module_row_ty: fn(m: IRModule, row: Int) -> Type {
-    ir_module_tid_syntax(m, m.types[row].ty)
+ir_module_row_ty: fn(m: IRModule, row: Int) -> TypeID {
+    m.types[row].ty
 }
 
 // Display name of `m.types[row].ty` in `m`'s own interner.
@@ -897,11 +914,95 @@ ir_module_row_type_name: fn(m: IRModule, row: Int) -> String {
     ir_module_tid_name(m, m.types[row].ty)
 }
 
+// Carrier identity (ir_type_name) of `tid` in `m`'s own interner.
+ir_module_tid_carrier_identity: fn(m: IRModule, tid: TypeID) -> String {
+    if m.interner.len() > 0 { return type_id_carrier_identity(m.interner[0], tid) }
+    type_carrier_identity(ir_module_tid_syntax(m, tid))
+}
+
 // Carrier identity (ir_type_name) of `m.types[row].ty` in `m`'s own interner.
 ir_module_row_identity: fn(m: IRModule, row: Int) -> String {
-    tid: m.types[row].ty
-    if m.interner.len() > 0 { return type_id_carrier_identity(m.interner[0], tid) }
-    ir_type_name(ir_module_tid_syntax(m, tid))
+    ir_module_tid_carrier_identity(m, m.types[row].ty)
+}
+
+// Strips Tagged wrappers from `tid` using `m`'s own interner.
+ir_module_untag: fn(m: IRModule, tid: TypeID) -> TypeID {
+    ^cur: tid
+    loop {
+        if ir_module_type_view(m, cur) == .Tagged(_, inner) { cur = inner } else { return cur }
+    }
+    cur
+}
+
+// Nominal head name of `tid` using `m`'s own interner.
+ir_module_nominal_name: fn(m: IRModule, tid: TypeID) -> String? {
+    if ir_module_type_view(m, tid) == {
+        .Never -> Val("Never")
+        .Named(name) -> Val(name)
+        .Apply(name, _) -> Val(name)
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+    }
+}
+
+// Strips Tagged wrappers from `tid` using `table`.
+ir_interner_untag: fn(table: Interner, tid: TypeID) -> TypeID {
+    ^cur: tid
+    loop {
+        if type_view(table, cur) == .Tagged(_, inner) { cur = inner } else { return cur }
+    }
+    cur
+}
+
+// Nominal head name of `tid` using `table`.
+ir_interner_nominal_name: fn(table: Interner, tid: TypeID) -> String? {
+    if type_view(table, tid) == {
+        .Never -> Val("Never")
+        .Named(name) -> Val(name)
+        .Apply(name, _) -> Val(name)
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+    }
+}
+
+// Type arguments of `tid` using `table`.
+ir_interner_type_args: fn(table: Interner, tid: TypeID) -> [TypeID] {
+    if type_view(table, ir_interner_untag(table, tid)) == .Apply(_, args) { return args }
+    [TypeID]{}
+}
+
+// Whether `tid` is Unit (`Unit`, `()`, or empty tuple) in `table`.
+ir_interner_unit_type: fn(table: Interner, tid: TypeID) -> Bool {
+    if type_view(table, tid) == {
+        .Never -> false
+        .Named(name) -> name == "Unit" || name == "()"
+        .Tuple(fields) -> fields.len() == 0
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    }
+}
+
+// Whether `tid` is Never in `table`.
+ir_interner_never_type: fn(table: Interner, tid: TypeID) -> Bool {
+    if type_view(table, ir_interner_untag(table, tid)) == {
+        .Never -> true
+        .Named(name) -> name == "Never"
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    }
+}
+
+// Success type of a `T Never!` carrier in `table`, or type_none().
+ir_interner_never_carrier_success: fn(table: Interner, tid: TypeID) -> TypeID {
+    if type_view(table, ir_interner_untag(table, tid)) == .Result(ok, err) {
+        if ir_interner_never_type(table, err) { return ok }
+    }
+    type_none()
+}
+
+// Whether `tid` is an opaque runtime handle (Task, Sender, Receiver, or registered handle).
+ir_module_is_opaque_handle: fn(m: IRModule, tid: TypeID) -> Bool {
+    untagged: ir_module_untag(m, tid)
+    if ir_module_type_view(m, untagged) == .Apply(name, args) {
+        if args.len() == 1 && (name == "Task" || name == "Sender" || name == "Receiver") { return true }
+    }
+    ir_runtime_handle(ir_module_nominal_name(m, untagged) ?? "") != None
 }
 
 // Finalizes a single-module IR build: the program's interner `base` becomes
@@ -1474,7 +1575,7 @@ ir_op_code: fn(op: IROp) -> Int {
 // structured nesting. Names and data resolve through `m`, so the text is
 // the function's content.
 ir_function_text: fn(m: IRModule, f: IRFunction) -> String {
-    result: if f.result >= 0 { ir_type_name(ir_module_row_ty(m, f.result)) } else { "none" }
+    result: if f.result >= 0 { ir_module_tid_carrier_identity(m, ir_module_row_ty(m, f.result)) } else { "none" }
     ^lines: [String]{"fn {ir_name(m, f.name)} [{ir_name(m, f.key)}] params={f.param_count} result={result}"}
     if f.asm {
         code: [loop byte in f.asm_code { "{byte}" }]

@@ -93,6 +93,13 @@ use jet_foundation.[
     compiler_threads_joined,
     compiler_threads_partition,
     compiler_transfer_rows,
+    TYPE_ID_NEVER,
+    InternerDelta,
+    delta_has_rows,
+    fn_body_remap_types,
+    interner_merge_delta,
+    type_is_none,
+    types_view,
 ]
 
 // The rows of one module result that its function checks fill, moved out so
@@ -453,10 +460,10 @@ SemaLocalSpliceSlot: struct {
 // (sema_web_partition_check). The fresh body's types are its finalized
 // check's, less those of the replaced initializers, so it carries a fixed tag
 // only when the finalized body did.
-sema_local_splice_settle: fn(interner: Interner, body: ^FnBody, finalized: FnBody) {
-    if finalized.ret == .Val(.Result(_, err)) {
-        never: Type.Never
-        if err == never && body.ret != finalized.ret { sema_failure_reconcile_function(^body) }
+sema_local_splice_settle: fn(type_delta: ^[InternerDelta], interner: Interner, body: ^FnBody, finalized: FnBody) {
+    if (!type_is_none(finalized.ret) && types_view(interner, type_delta, finalized.ret) == .Result(_, err)) {
+        never: TYPE_ID_NEVER
+        if err == never && body.ret != finalized.ret { sema_failure_reconcile_function(interner, ^type_delta, ^body) }
     }
     body.effects = finalized.effects.copy()
     body.effect_scope = finalized.effect_scope.copy()
@@ -536,8 +543,8 @@ SemaLocalSpliceSites: struct {
 // rows compare on up to `threads` threads (sema_local_splice_hold); the
 // reasons are then taken here, owner modules last first, as one thread
 // would.
-sema_local_splice_holds: fn(interner: Interner, modules: [SemaGraphModuleResult], owner_modules: [Int], sites: SemaLocalSpliceSites, replayed: ^^[String], earlier: ^^[SemaModuleBodyRows], after: [SemaModuleBodyRows], into: SemaLocalSpliceInto, dropped: ^[[String]], aside: ^[SemaModuleBodyRows], threads: CompilerThreads) -> String? {
-    ^holds: sema_local_splice_hold_all(interner, modules, owner_modules, sites, earlier.move(), after, into, threads)
+sema_local_splice_holds: fn(type_delta: ^[InternerDelta], interner: Interner, modules: [SemaGraphModuleResult], owner_modules: [Int], sites: SemaLocalSpliceSites, replayed: ^^[String], earlier: ^^[SemaModuleBodyRows], after: [SemaModuleBodyRows], into: SemaLocalSpliceInto, dropped: ^[[String]], aside: ^[SemaModuleBodyRows], threads: CompilerThreads) -> String? {
+    ^holds: sema_local_splice_hold_all(^type_delta, interner, modules, owner_modules, sites, earlier.move(), after, into, threads)
     ^unclaimed: replayed.move()
     ^settled_owners: 0
     loop holds.len() > 0 {
@@ -600,7 +607,7 @@ SEMA_LOCAL_SPLICE_HOLD_NODES_PER_THREAD: 32768
 // check's, which move in) against `after`, in owner module order: in
 // consecutive parts, one per admitted thread, weighed by the earlier rows'
 // body nodes.
-sema_local_splice_hold_all: fn(interner: Interner, modules: [SemaGraphModuleResult], owner_modules: [Int], sites: SemaLocalSpliceSites, before: ^^[SemaModuleBodyRows], after: [SemaModuleBodyRows], into: SemaLocalSpliceInto, threads: CompilerThreads) -> [SemaLocalSpliceHold] {
+sema_local_splice_hold_all: fn(type_delta: ^[InternerDelta], interner: Interner, modules: [SemaGraphModuleResult], owner_modules: [Int], sites: SemaLocalSpliceSites, before: ^^[SemaModuleBodyRows], after: [SemaModuleBodyRows], into: SemaLocalSpliceInto, threads: CompilerThreads) -> [SemaLocalSpliceHold] {
     ^rows: before.move()
     ^weights: [Int]{}
     ^work: 0
@@ -623,7 +630,7 @@ sema_local_splice_hold_all: fn(interner: Interner, modules: [SemaGraphModuleResu
         loop rows.len() <= bounds[part_index] { part_index -= 1 }
         parts[part_index].rows.push(rows.pop() ?? break)
     }
-    ^done: sema_local_splice_hold_parts(interner, modules, owner_modules, sites, after, into, parts)
+    ^done: sema_local_splice_hold_parts(^type_delta, interner, modules, owner_modules, sites, after, into, parts)
     ^holds: [SemaLocalSpliceHold]{}
     loop done_index in 0..<done.len() {
         compiler_transfer_rows<SemaLocalSpliceHold>(^holds, ^done[done_index].holds)
@@ -634,7 +641,7 @@ sema_local_splice_hold_all: fn(interner: Interner, modules: [SemaGraphModuleResu
 // Compares `parts` (sema_local_splice_hold_part), in part order: the last
 // part on its own thread, the ones before it the same way, and the first on
 // this one.
-sema_local_splice_hold_parts: fn(interner: Interner, modules: [SemaGraphModuleResult], owner_modules: [Int], sites: SemaLocalSpliceSites, after: [SemaModuleBodyRows], into: SemaLocalSpliceInto, parts: ^^[SemaLocalSpliceHoldPart]) -> [SemaLocalSpliceHoldPart] {
+sema_local_splice_hold_parts: fn(type_delta: ^[InternerDelta], interner: Interner, modules: [SemaGraphModuleResult], owner_modules: [Int], sites: SemaLocalSpliceSites, after: [SemaModuleBodyRows], into: SemaLocalSpliceInto, parts: ^^[SemaLocalSpliceHoldPart]) -> [SemaLocalSpliceHoldPart] {
     ^rest: parts.move()
     last: rest.pop() ?? return rest
     if rest.len() == 0 {
@@ -644,7 +651,7 @@ sema_local_splice_hold_parts: fn(interner: Interner, modules: [SemaGraphModuleRe
     ^done: [SemaLocalSpliceHoldPart]{}
     task.group sema_local_splice_hold_threads {
         head: task sema_local_splice_hold_part(interner, modules, owner_modules, sites, after, into, last.move())
-        done = sema_local_splice_hold_parts(interner, modules, owner_modules, sites, after, into, rest.move())
+        done = sema_local_splice_hold_parts(^type_delta, interner, modules, owner_modules, sites, after, into, rest.move())
         done.push(compiler_threads_joined(head))
     }
     done
@@ -653,11 +660,12 @@ sema_local_splice_hold_parts: fn(interner: Interner, modules: [SemaGraphModuleRe
 // One part's comparisons, its rows taken from the last (its first owner
 // module) on.
 sema_local_splice_hold_part: fn(interner: Interner, modules: [SemaGraphModuleResult], owner_modules: [Int], sites: SemaLocalSpliceSites, after: [SemaModuleBodyRows], into: SemaLocalSpliceInto, part: ^^SemaLocalSpliceHoldPart) -> SemaLocalSpliceHoldPart {
+    ^type_delta: [InternerDelta]{}
     ^pending: part.move()
     ^position: pending.first
     loop {
         old: pending.rows.pop() ?? break
-        pending.holds.push(sema_local_splice_hold(interner, modules[owner_modules[position]], sites, old.move(), after[position], into))
+        pending.holds.push(sema_local_splice_hold(^type_delta, interner, modules[owner_modules[position]], sites, old.move(), after[position], into))
         position += 1
     }
     pending
@@ -670,7 +678,7 @@ sema_local_splice_hold_part: fn(interner: Interner, modules: [SemaGraphModuleRes
 // weighs, then in order a call inside a computed site's initializer
 // (`inner_call`), the sites left (`sources`), and the bodies (`bodies`,
 // `finalized_bodies`).
-sema_local_splice_hold: fn(interner: Interner, owner: SemaGraphModuleResult, sites: SemaLocalSpliceSites, old: ^^SemaModuleBodyRows, new: SemaModuleBodyRows, into: SemaLocalSpliceInto) -> SemaLocalSpliceHold {
+sema_local_splice_hold: fn(type_delta: ^[InternerDelta], interner: Interner, owner: SemaGraphModuleResult, sites: SemaLocalSpliceSites, old: ^^SemaModuleBodyRows, new: SemaModuleBodyRows, into: SemaLocalSpliceInto) -> SemaLocalSpliceHold {
     ^rows: old.move()
     difference: sema_module_body_rows_difference(rows, new)
     differ: rows.diagnostics != new.diagnostics
@@ -683,7 +691,7 @@ sema_local_splice_hold: fn(interner: Interner, owner: SemaGraphModuleResult, sit
         module_texts = sema_local_splice_diagnostic_texts(owner.diagnostics)
     }
     ^settled: 0
-    refusal: sema_local_splice_hold_bodies(interner, owner.functions, sites, ^rows, new, into, ^settled)
+    refusal: sema_local_splice_hold_bodies(^type_delta, interner, owner.functions, sites, ^rows, new, into, ^settled)
     SemaLocalSpliceHold{rows: rows.move(), difference: difference, diagnostics_differ: differ, old_texts: old_texts.move(), new_texts: new_texts.move(), module_texts: module_texts.move(), refusal: refusal, settled: settled}
 }
 
@@ -691,7 +699,7 @@ sema_local_splice_hold: fn(interner: Interner, owner: SemaGraphModuleResult, sit
 // the pass check's `new` and the module's finalized bodies `finalized`
 // (sema_local_splice_hold), counting in `settled` the owner bodies that
 // stand.
-sema_local_splice_hold_bodies: fn(interner: Interner, finalized: [FnBody], sites: SemaLocalSpliceSites, rows: ^SemaModuleBodyRows, new: SemaModuleBodyRows, into: SemaLocalSpliceInto, settled: ^Int) -> String? {
+sema_local_splice_hold_bodies: fn(type_delta: ^[InternerDelta], interner: Interner, finalized: [FnBody], sites: SemaLocalSpliceSites, rows: ^SemaModuleBodyRows, new: SemaModuleBodyRows, into: SemaLocalSpliceInto, settled: ^Int) -> String? {
     stamped: sema_local_splice_stamped(into)
     // A value keeps only the effects of the call at its own span. A
     // failure keeps the initializer as run-time code, calls and all.
@@ -711,7 +719,7 @@ sema_local_splice_hold_bodies: fn(interner: Interner, finalized: [FnBody], sites
         }
         slot: sema_comptime_key_row(slots, rows.functions[index].key) ?? -1
         if slot < 0 { return Val("bodies") }
-        if stamped { sema_local_splice_settle(interner, ^rows.functions[index], finalized[slot]) }
+        if stamped { sema_local_splice_settle(^type_delta, interner, ^rows.functions[index], finalized[slot]) }
         if rows.functions[index] != finalized[slot] { return Val("finalized_bodies") }
         settled += 1
     }
@@ -859,9 +867,9 @@ sema_local_splice_binding_failed: fn(landed: [SemaComptimeItemSource], values: [
 // (sema_compiler_host_value_held). The compiler that made it answers it,
 // and a landed value would leave that compiler behind, so its pass
 // finalizes again.
-sema_local_splice_holds_host_value: fn(values: [SemaComptimeItemValue], landed: SemaComptimeKeySet) -> Bool {
+sema_local_splice_holds_host_value: fn(type_table: Interner, type_delta: [InternerDelta], values: [SemaComptimeItemValue], landed: SemaComptimeKeySet) -> Bool {
     loop value in values {
-        if sema_comptime_key_set_has(landed, value.module_identity, value.key) && sema_compiler_host_value_held(value.ty) != None {
+        if sema_comptime_key_set_has(landed, value.module_identity, value.key) && sema_compiler_host_value_held(type_table, type_delta, value.ty) != None {
             return true
         }
     }
@@ -873,7 +881,7 @@ sema_local_splice_holds_host_value: fn(values: [SemaComptimeItemValue], landed: 
 // the file comment's conditions hold. The graph moves in and comes back with
 // its edits on `trail`, as sema_finalize_graph's do. `landed` are the pass's
 // sites; `values` and `comptime_functions` the pass's results.
-sema_local_value_splice: fn(
+sema_local_value_splice: fn(type_delta: ^[InternerDelta],
     resolved: ^^SemaRegistrationGraph,
     trail: ^SemaGraphTrail,
     finalized: ^SemaGraphResult,
@@ -900,11 +908,11 @@ sema_local_value_splice: fn(
     if earlier_complete != pass_complete || sema_local_splice_kept_diagnostics(earlier_diagnostics, own_check: graph.core_own_check) != sema_local_splice_kept_diagnostics(pass_diagnostics, own_check: graph.core_own_check) {
         return sema_local_splice_none(graph)
     }
-    if sema_local_splice_demands_core(graph, comptime_functions) || sema_local_splice_holds_host_value(values, landed_keys) || sema_local_splice_binding_failed(landed, values) {
+    if sema_local_splice_demands_core(graph, comptime_functions) || sema_local_splice_holds_host_value(graph.interner, type_delta, values, landed_keys) || sema_local_splice_binding_failed(landed, values) {
         return sema_local_splice_none(graph)
     }
     ^facts: [SemaPassFacts]{}
-    splice: sema_local_splice_owners(graph, ^trail, ^finalized.modules, landed_keys, SemaLocalSpliceInto.Finalized, earlier_values, earlier_functions, values, comptime_functions, host_hooks, ^core_cache, threads, trace_sink, ^facts)!
+    splice: sema_local_splice_owners(^type_delta, graph, ^trail, ^finalized.modules, landed_keys, SemaLocalSpliceInto.Finalized, earlier_values, earlier_functions, values, comptime_functions, host_hooks, ^core_cache, threads, trace_sink, ^facts)!
     if splice.spliced {
         ^aside: sema_local_splice_aside()
         sema_local_splice_unlanded(^finalized.comptime_body_sources, splice.valued, ^aside.sources)
@@ -947,7 +955,7 @@ sema_local_values_blocked: fn(diagnostics: [Diagnostic]) -> Bool {
 // describe the graph and both owner checks take them; when `carried` is
 // empty, the first check computes them. The graph moves in and comes back
 // with its edits on `trail`; `landed` are the pass's sites.
-sema_local_value_land: fn(
+sema_local_value_land: fn(type_delta: ^[InternerDelta],
     resolved: ^^SemaRegistrationGraph,
     trail: ^SemaGraphTrail,
     modules: ^[SemaGraphModuleResult],
@@ -966,7 +974,7 @@ sema_local_value_land: fn(
     graph: resolved.move()
     if landed.len() == 0 { return sema_local_splice_none(graph) }
     landed_keys: sema_local_splice_landed_keys(landed) ?? return sema_local_splice_none(graph)
-    if sema_local_splice_holds_host_value(values, landed_keys) {
+    if sema_local_splice_holds_host_value(graph.interner, type_delta, values, landed_keys) {
         sema_local_splice_refused(trace_sink, "host_value", sema_comptime_key_set_len(landed_keys))
         return sema_local_splice_none(graph)
     }
@@ -974,7 +982,7 @@ sema_local_value_land: fn(
         sema_local_splice_refused(trace_sink, "binding_failed", sema_comptime_key_set_len(landed_keys))
         return sema_local_splice_none(graph)
     }
-    sema_local_splice_owners(graph, ^trail, ^modules, landed_keys, into, earlier_values, earlier_functions, values, comptime_functions, host_hooks, ^core_cache, threads, trace_sink, ^carried)!
+    sema_local_splice_owners(^type_delta, graph, ^trail, ^modules, landed_keys, into, earlier_values, earlier_functions, values, comptime_functions, host_hooks, ^core_cache, threads, trace_sink, ^carried)!
 }
 
 // Checks the owner functions of the landed sites (`landed`, by module and
@@ -984,7 +992,7 @@ sema_local_value_land: fn(
 // the pass facts of `facts`, its one row, and leave them there; an empty
 // `facts` gets the ones the first check computes. The graph moves in and
 // comes back with its edits on `trail`.
-sema_local_splice_owners: fn(
+sema_local_splice_owners: fn(type_delta: ^[InternerDelta],
     resolved: ^^SemaRegistrationGraph,
     trail: ^SemaGraphTrail,
     modules: ^[SemaGraphModuleResult],
@@ -1073,12 +1081,12 @@ sema_local_splice_owners: fn(
     finalized_demand: sema_local_splice_demand_swap(^graph, earlier_start)
     // Both checks run over the same graph rows, so the pass facts the first
     // one takes (sema_finalize_pass_open) carry to the second.
-    earlier_graph: sema_finalize_check_modules(graph, earlier_values, earlier_functions, checked_types, owner_modules, true, host_hooks, ^core_cache, threads, "sema.local_values", trace_sink, ^facts, ^modules)!
+    earlier_graph: sema_finalize_check_modules(^type_delta, graph, earlier_values, earlier_functions, checked_types, owner_modules, true, host_hooks, ^core_cache, threads, "sema.local_values", trace_sink, ^facts, ^modules)!
     graph = earlier_graph.move()
     before: sema_module_body_rows_take(^modules, owner_modules)
     pass_start: sema_local_splice_demand_empty()
     ^earlier_demand: sema_local_splice_demand_swap(^graph, pass_start)
-    pass_graph: sema_finalize_check_modules(graph, values, comptime_functions, checked_types, owner_modules, true, host_hooks, ^core_cache, threads, "sema.local_values", trace_sink, ^facts, ^modules)!
+    pass_graph: sema_finalize_check_modules(^type_delta, graph, values, comptime_functions, checked_types, owner_modules, true, host_hooks, ^core_cache, threads, "sema.local_values", trace_sink, ^facts, ^modules)!
     graph = pass_graph.move()
     ^pass_demand: sema_local_splice_demand_swap(^graph, finalized_demand)
     ^after: sema_module_body_rows_take(^modules, owner_modules)
@@ -1105,7 +1113,7 @@ sema_local_splice_owners: fn(
     refusal: if {
         !same_named -> Val("named_core")
         !same_demand -> Val("demand")
-        else -> sema_local_splice_holds(graph.interner, modules, owner_modules, sites, sema_local_splice_diagnostic_texts(replayed_diagnostics), before, after, into, ^dropped, ^aside.rows, threads)
+        else -> sema_local_splice_holds(^type_delta, graph.interner, modules, owner_modules, sites, sema_local_splice_diagnostic_texts(replayed_diagnostics), before, after, into, ^dropped, ^aside.rows, threads)
     }
     if trace_sink == .Val(sink) {
         sink.end("sema.local_values.compare", name_count(sites.owners) - 1)
@@ -1145,7 +1153,7 @@ sema_local_splice_owners: fn(
             slot: sema_comptime_key_row(slots, function.key) ?? -1
             if slot < 0 { panic("a spliced local value lost its owner function") }
             if stamped {
-                sema_local_splice_settle(graph.interner, ^function, spliced[slot].finalized)
+                sema_local_splice_settle(^type_delta, graph.interner, ^function, spliced[slot].finalized)
             }
             spliced[slot].owner = Val(function.move())
         }
@@ -1164,6 +1172,17 @@ sema_local_splice_owners: fn(
         aside.rows.push(rows.move())
         sema_local_splice_drop_diagnostics(^modules[module_index].diagnostics, dropped[row])
         sema_local_splice_unlanded(^modules[module_index].comptime_body_sources, sites.valued, ^aside.sources)
+    }
+    if type_delta.pop() == .Val(d) {
+        ^mut_d: d
+        if delta_has_rows(mut_d) {
+            remap: interner_merge_delta(^graph.interner, ^mut_d)
+            loop owner_index in owner_modules {
+                loop fi in 0..<modules[owner_index].functions.len() {
+                    fn_body_remap_types(^modules[owner_index].functions[fi], remap)
+                }
+            }
+        }
     }
     sema_local_splice_release(aside, threads)
     if trace_sink == .Val(sink) {

@@ -67,12 +67,21 @@ use jet_foundation.[
     ast_expr_kind,
     ast_expr_span,
     ast_expr_str,
+    TYPE_ID_BOOL,
+    TYPE_ID_INT,
+    TYPE_ID_STRING,
+    TypeID,
+    Interner,
+    InternerDelta,
+    interner,
+    types_intern_syntax,
+    types_syntax,
 ]
 
 // A field of a struct effect, which a value of the effect gives a literal.
 SemaLibraryEffectField: struct {
     name: String,
-    ty: Type,
+    ty: TypeID,
 }
 
 SemaLibraryEffect: struct {
@@ -325,7 +334,7 @@ sema_library_effect_declared_access: fn(items: [Item], name: String) -> EffectAc
     EffectAccess.Reads
 }
 
-sema_library_effect_collect: fn(tables: ASTTables, effects: ^[SemaLibraryEffect], graph: SemaRegistrationGraph, package_identity: String, module_index: Int, items: [Item]) {
+sema_library_effect_collect: fn(type_delta: ^[InternerDelta], tables: ASTTables, effects: ^[SemaLibraryEffect], graph: SemaRegistrationGraph, package_identity: String, module_index: Int, items: [Item]) {
     loop item in items {
         if item == {
             .Struct(definition) -> {
@@ -336,7 +345,7 @@ sema_library_effect_collect: fn(tables: ASTTables, effects: ^[SemaLibraryEffect]
                         parent = declared.parent
                         explicit_access = declared.access != None
                     }
-                    fields: [loop field in definition.fields { SemaLibraryEffectField{name: field.name, ty: field.ty} }]
+                    fields: [loop field in definition.fields { SemaLibraryEffectField{name: field.name, ty: types_intern_syntax(graph.interner, ^type_delta, field.ty)} }]
                     effects.push(SemaLibraryEffect{package_identity: package_identity, module_index: module_index, name: definition.name, cases: [String]{}, kernel: sema_library_effect_kernel_list(definition.cap), parent: parent, fields: fields, access: sema_library_effect_declared_access(items, definition.name), has_explicit_access: explicit_access})
                 }
             }
@@ -357,8 +366,9 @@ sema_library_effect_collect: fn(tables: ASTTables, effects: ^[SemaLibraryEffect]
                         if sema_is_prelude_emit_trait(definition) {
                             pkg_id = "core.prelude"
                             if definition.methods.len() > 0 && definition.methods[0].params.len() >= 2 {
-                                item_ty: sema_type_resolve_declared_recursive(graph, definition.methods[0].params[1].ty, module_index, [TGenericParam]{})
-                                canon_token = "core.prelude/Emit<{type_carrier_identity(item_ty)}>"
+                                ty_id: types_intern_syntax(graph.interner, ^type_delta, definition.methods[0].params[1].ty)
+                                item_ty: sema_type_resolve_declared_recursive(^type_delta, graph, ty_id, module_index, [TGenericParam]{})
+                                canon_token = "core.prelude/Emit<{type_carrier_identity(types_syntax(graph.interner, type_delta, item_ty))}>"
                             }
                         }
                         effects.push(SemaLibraryEffect{
@@ -409,11 +419,11 @@ sema_library_effect_access: fn(effects: [SemaLibraryEffect], name: String) -> Ef
 
 // Every library effect the graph's source modules declare, each package
 // effect's parent resolved (sema_library_effect_resolve).
-sema_library_effects: fn(graph: SemaRegistrationGraph) -> [SemaLibraryEffect] {
+sema_library_effects: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph) -> [SemaLibraryEffect] {
     ^effects: [SemaLibraryEffect]{}
     loop (module_index, module_row) in graph.modules {
         if module_row.module_identity == graph.canonical_effect_module_identity { skip }
-        sema_library_effect_collect(module_row.program.tables, ^effects, graph, module_row.package_identity, module_index, module_row.program.items)
+        sema_library_effect_collect(^type_delta, module_row.program.tables, ^effects, graph, module_row.package_identity, module_index, module_row.program.items)
     }
     ^states: ([loop _ in effects { 0 }])
     loop index in 0..<effects.len() { sema_library_effect_resolve(^effects, graph, ^states, index) }
@@ -622,10 +632,10 @@ sema_library_effect_value: fn(fields: [SemaLibraryEffectField], written: String)
 // The literal a field of type `ty` holds in an effect value, worded for a
 // report (a text, an integer, a `true` or `false`), or "" for a type no
 // literal spells.
-sema_library_effect_field_kind: fn(ty: Type) -> String {
-    if ty == Type.String { return "a text" }
-    if ty == Type.Int { return "an integer" }
-    if ty == Type.Bool { return "a `true` or `false`" }
+sema_library_effect_field_kind: fn(ty: TypeID) -> String {
+    if ty == TYPE_ID_STRING { return "a text" }
+    if ty == TYPE_ID_INT { return "an integer" }
+    if ty == TYPE_ID_BOOL { return "a `true` or `false`" }
     ""
 }
 
@@ -642,7 +652,7 @@ sema_library_effect_literal_kind: fn(literal: String) -> String {
 // fields, a field left out or unknown, or a literal of another type. None
 // when `written` holds no value, or names no effect at all (the caller's
 // unknown-effect report).
-sema_library_effect_value_problem: fn(view: [SemaLibraryEffectName], written: String, span: Span) -> Diagnostic? {
+sema_library_effect_value_problem: fn(type_table: Interner, type_delta: [InternerDelta], view: [SemaLibraryEffectName], written: String, span: Span) -> Diagnostic? {
     if !effect_value_is_valued(written) { return None }
     base: effect_value_base(written)
     if sema_effect_parse_name(base) != None {
@@ -662,13 +672,13 @@ sema_library_effect_value_problem: fn(view: [SemaLibraryEffectName], written: St
             if candidate.name == entry.name {
                 break candidate
             }
-        } ?? return Val(sema_error("E0119", span, "`{base}` has no field `{entry.name}`", "a value gives the fields `{base}` declares", "give the fields of `{base}`: {sema_library_effect_field_list(declared.fields)}"))
+        } ?? return Val(sema_error("E0119", span, "`{base}` has no field `{entry.name}`", "a value gives the fields `{base}` declares", "give the fields of `{base}`: {sema_library_effect_field_list(type_table, type_delta, declared.fields)}"))
         wanted: sema_library_effect_field_kind(field.ty)
         if wanted == "" {
-            return Val(sema_error("E0119", span, "the field `{field.name}` of `{base}` is a `{type_name(field.ty)}`, which no effect value holds", "an effect value is fixed when the program is checked, so its fields are `String`, `Int` or `Bool` literals", "make `{field.name}` a `String`, `Int` or `Bool`, or name every value with `{base}`"))
+            return Val(sema_error("E0119", span, "the field `{field.name}` of `{base}` is a `{type_name(types_syntax(type_table, type_delta, field.ty))}`, which no effect value holds", "an effect value is fixed when the program is checked, so its fields are `String`, `Int` or `Bool` literals", "make `{field.name}` a `String`, `Int` or `Bool`, or name every value with `{base}`"))
         }
         if sema_library_effect_literal_kind(entry.value) != wanted {
-            return Val(sema_error("E0119", span, "`{entry.name}` in `{written}` needs {wanted} literal", "the field `{field.name}` of `{base}` is a `{type_name(field.ty)}`", "write {wanted} literal for `{entry.name}`"))
+            return Val(sema_error("E0119", span, "`{entry.name}` in `{written}` needs {wanted} literal", "the field `{field.name}` of `{base}` is a `{type_name(types_syntax(type_table, type_delta, field.ty))}`", "write {wanted} literal for `{entry.name}`"))
         }
     }
     loop field in declared.fields {
@@ -688,8 +698,8 @@ sema_library_effect_value_gives: fn(given: [EffectValueField], name: String) -> 
 }
 
 // The fields of a struct effect as `name: Type`, for a fix.
-sema_library_effect_field_list: fn(fields: [SemaLibraryEffectField]) -> String {
-    shown: [loop field in fields { "`{field.name}: {type_name(field.ty)}`" }]
+sema_library_effect_field_list: fn(type_table: Interner, type_delta: [InternerDelta], fields: [SemaLibraryEffectField]) -> String {
+    shown: [loop field in fields { "`{field.name}: {type_name(types_syntax(type_table, type_delta, field.ty))}`" }]
     shown.join(", ")
 }
 

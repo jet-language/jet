@@ -70,6 +70,15 @@ use jet_foundation.[
     ast_over_expr_index,
     ast_over_expr_kind,
     ast_over_expr_paren,
+    TypeID,
+    Interner,
+    InternerDelta,
+    interner,
+    type_none,
+    type_syntax,
+    type_view,
+    types_syntax,
+    types_view,
 ]
 
 sema_expr_copy_string_view: fn(tables: ASTTables, own: ASTTables, value: ExprNode, scopes: ^SemaScopeTable) -> Bool {
@@ -95,22 +104,22 @@ sema_expr_copy_name_string_view: fn(name: String, scopes: SemaScopeTable) -> Boo
 
 // `share`: a share site (sema_expr_check_shared_identifier),
 // whose copy IR records with the Share fact, not the authored `.copy()`.
-sema_expr_check_copy_typed: fn(checked: TExpr, span: Span, expected: Type?, environment: SemaScopeEnvironment, program: SemaProgramTables, context: ^SemaCheckContext, diagnostics: ^[Diagnostic], string_view: Bool, share: Bool) -> TExpr? {
-    facts: sema_copy_classify(checked.ty, SemaCopyIntent.Explicit, environment, program, context.generic_params, string_view)
+sema_expr_check_copy_typed: fn(type_delta: ^[InternerDelta], checked: TExpr, span: Span, expected: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables, context: ^SemaCheckContext, diagnostics: ^[Diagnostic], string_view: Bool, share: Bool) -> TExpr? {
+    facts: sema_copy_classify(^type_delta, checked.ty, SemaCopyIntent.Explicit, environment, program, context.generic_params, string_view)
     effect_name: sema_copy_effect_name(facts)
     if effect_name != None { context.copy_events.push(SemaCopyEvent{span: span, facts: facts}) }
     if !facts.accepted {
         // A refused copy reports E0211 and keeps the copy's type, so the
         // binding it initializes still opens its views (E0212).
-        report: sema_copy_refusal(facts, span, environment, program) ?? {
-            sema_check_unsupported(^context, "the copy of `{type_name(checked.ty)}` at offset {span.start} has incomplete copy facts")
+        report: sema_copy_refusal(^type_delta, facts, span, environment, program) ?? {
+            sema_check_unsupported(^context, "the copy of `{type_name(types_syntax(program.registration_graph.interner, type_delta, checked.ty))}` at offset {span.start} has incomplete copy facts")
             return None
         }
         diagnostics.push(report)
         ty: checked.ty
-        return sema_expr_expected_owned(sema_tree_node(ty, TExprKind.ExplicitCopy{value: checked}, span), expected, environment, program, ^diagnostics)
+        return sema_expr_expected_owned(^type_delta, sema_tree_node(program.registration_graph.interner, type_delta, ty, TExprKind.ExplicitCopy{value: checked}, span), expected, environment, program, ^diagnostics)
     }
-    if sema_copy_memory_operation(facts) != None && effect_name == None {
+    if sema_copy_memory_operation(program.registration_graph.interner, type_delta, facts) != None && effect_name == None {
         context.copy_events.push(SemaCopyEvent{span: span, facts: facts})
     }
     share_fact: sema_copy_hidden_fact(facts, CopyFact.Share)
@@ -122,10 +131,10 @@ sema_expr_check_copy_typed: fn(checked: TExpr, span: Span, expected: Type?, envi
         .MaterializeView -> { result_kind = TExprKind.MaterializeView{value: checked} }
         .ExplicitCopy -> {}
     }
-    sema_expr_expected_owned(sema_tree_node(facts.target, result_kind.move(), span), expected, environment, program, ^diagnostics)
+    sema_expr_expected_owned(^type_delta, sema_tree_node(program.registration_graph.interner, type_delta, facts.target, result_kind.move(), span), expected, environment, program, ^diagnostics)
 }
 
-sema_expr_check_copy: fn(tables: ASTTables, value: ExprNode, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_expr_check_copy: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     user_code: !module_is_core(environment.module_identity)
     previous_borrow: check.context.borrow_ctx
     previous_string_view_read: check.context.allow_string_view_read
@@ -138,51 +147,51 @@ sema_expr_check_copy: fn(tables: ASTTables, value: ExprNode, span: Span, expecte
         check.context.borrow_ctx = true
         check.context.allow_string_view_read = true
         ^probe_diagnostics: [Diagnostic]{}
-        probed: sema_probe_expression(tables, value, None, program, environment, ^check, ^probe_diagnostics)
+        probed: sema_probe_expression(^type_delta, tables, value, type_none(), program, environment, ^check, ^probe_diagnostics)
         check.context.borrow_ctx = previous_borrow
         check.context.allow_string_view_read = previous_string_view_read
         if probed == .Val(found) {
-            if !sema_has_error_since(probe_diagnostics, 0) && sema_expr_copy_forks_holder(found.ty, program, environment, check) {
-                sema_expr_copy_record_clock(found.ty, span, program, environment, ^check)
-                return sema_expr_copy_fork(tables, value, found.ty, span, expected, program, environment, ^check)
+            if !sema_has_error_since(probe_diagnostics, 0) && sema_expr_copy_forks_holder(^type_delta, found.ty, program, environment, check) {
+                sema_expr_copy_record_clock(^type_delta, found.ty, span, program, environment, ^check)
+                return sema_expr_copy_fork(^type_delta, tables, value, found.ty, span, expected, program, environment, ^check)
             }
         }
     }
     check.context.borrow_ctx = true
     check.context.allow_string_view_read = true
-    checked_value: sema_check_expression(tables, value, None, program, environment, ^check)
+    checked_value: sema_check_expression(^type_delta, tables, value, type_none(), program, environment, ^check)
     check.context.borrow_ctx = previous_borrow
     check.context.allow_string_view_read = previous_string_view_read
     checked: checked_value ?? return None
-    sema_expr_copy_record_clock(checked.ty, span, program, environment, ^check)
+    sema_expr_copy_record_clock(^type_delta, checked.ty, span, program, environment, ^check)
     // A Manual clock owns its timeline, so its semantic copy is a fork
     // (Clock.__fork) that ticks on its own, never a second handle on the
     // shared state. Core's Clock declares the fork itself.
-    if sema_call_is_clock_type(checked.ty) && user_code {
+    if sema_call_is_clock_type(program.registration_graph.interner, type_delta, checked.ty) && user_code {
         // copy: `ast_add_expr_method_call` stores its own `value`; the caller keeps `value`.
         fork: ast_add_expr_method_call(^check.tables_own, value.copy(), "__fork", span, [Type]{}, [Type]{}, [CallArg]{}, AST_NODE_GENERATED)
-        return sema_check_expression(tables, fork, expected, program, environment, ^check)
+        return sema_check_expression(^type_delta, tables, fork, expected, program, environment, ^check)
     }
-    if user_code && sema_expr_copy_forks_holder(checked.ty, program, environment, check) {
-        return sema_expr_copy_fork(tables, value, checked.ty, span, expected, program, environment, ^check)
+    if user_code && sema_expr_copy_forks_holder(^type_delta, checked.ty, program, environment, check) {
+        return sema_expr_copy_fork(^type_delta, tables, value, checked.ty, span, expected, program, environment, ^check)
     }
     // A type's generated fork function is called only by a copy that forks,
     // so for any other type its body is never reached.
     if sema_expr_copy_in_fork_function(tables, check.tables_own, value, check.context) {
         unreached: sema_expr_copy_fork_unreached(span, ^check)
-        return sema_check_expression(tables, unreached, expected, program, environment, ^check)
+        return sema_check_expression(^type_delta, tables, unreached, expected, program, environment, ^check)
     }
-    window_copy: sema_call_compute_window_copy(checked, span, expected, program, environment, ^check)
+    window_copy: sema_call_compute_window_copy(^type_delta, checked, span, expected, program, environment, ^check)
     if window_copy.handled { return window_copy.value }
-    sema_expr_check_copy_typed(checked, span, expected, environment, program, ^check.context, ^check.diagnostics, sema_expr_copy_string_view(tables, check.tables_own, value, ^check.scopes), false)
+    sema_expr_check_copy_typed(^type_delta, checked, span, expected, environment, program, ^check.context, ^check.diagnostics, sema_expr_copy_string_view(tables, check.tables_own, value, ^check.scopes), false)
 }
 
 // Copying a value that holds an observable Clock reads ambient time (E3403
 // `Clock copy` in a pure body). A part's copy inside a rebuild, or inside a
 // type's generated fork function, is the same copy as the one that called it,
 // already recorded there.
-sema_expr_copy_record_clock: fn(ty: Type, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
-    if check.context.fork_copy_rebuilding.len() > 0 || sema_expr_in_fork_function(check.context) || !sema_copy_observable_clock(ty, program, environment, check, check.context.generic_params) {
+sema_expr_copy_record_clock: fn(type_delta: ^[InternerDelta], ty: TypeID, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+    if check.context.fork_copy_rebuilding.len() > 0 || sema_expr_in_fork_function(check.context) || !sema_copy_observable_clock(^type_delta, ty, program, environment, check, check.context.generic_params) {
         return
     }
     ^_: sema_effect_record_intrinsic_effects(program, environment, ^check, "Clock copy", span, [EffectRowEntry]{EffectRowEntry{name: "Time", span: span}})
@@ -213,11 +222,11 @@ sema_expr_copy_fork_unreached: fn(span: Span, check: ^SemaBodyCheck) -> ExprNode
 // Whether a copy of `ty` is a rebuild: a holder, not a Clock itself, that
 // holds a Clock at any depth and whose copy Jet accepts. A copy Jet refuses
 // keeps its own refusal.
-sema_expr_copy_forks_holder: fn(ty: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
-    if sema_call_is_clock_type(ty) || !sema_copy_holds_fork(ty, program, environment, check, check.context.generic_params) {
+sema_expr_copy_forks_holder: fn(type_delta: ^[InternerDelta], ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+    if sema_call_is_clock_type(program.registration_graph.interner, type_delta, ty) || !sema_copy_holds_fork(^type_delta, ty, program, environment, check, check.context.generic_params) {
         return false
     }
-    sema_copy_classify(ty, SemaCopyIntent.Explicit, environment, program, check.context.generic_params, false).accepted
+    sema_copy_classify(^type_delta, ty, SemaCopyIntent.Explicit, environment, program, check.context.generic_params, false).accepted
 }
 
 // A compiler-generated body, and the rebuild of a copied value from its
@@ -234,43 +243,43 @@ FORK_COPY_DEPTH: 32
 // A type the rebuild reaches inside itself is refused, and so is a rebuild
 // nested past FORK_COPY_DEPTH (a generic type that holds itself at a growing
 // type argument): neither has a fixed set of parts to rebuild.
-sema_expr_copy_fork: fn(tables: ASTTables, value: ExprNode, ty: Type, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_expr_copy_fork: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, ty: TypeID, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     place: sema_expr_copy_fork_place(tables, check.tables_own, value)
-    row: sema_copy_fork_row(ty, program, environment, check)
+    row: sema_copy_fork_row(^type_delta, ty, program, environment, check)
     if sema_expr_copy_fork_function(row, program) && !sema_expr_copy_in_fork_function(tables, check.tables_own, value, check.context) {
         // copy: `ast_add_expr_method_call` stores its own `value`; the caller keeps `value`.
         call: ast_add_expr_method_call(^check.tables_own, value.copy(), FORK_METHOD_NAME, span, [Type]{}, [Type]{}, [CallArg]{}, AST_NODE_GENERATED)
-        return sema_check_expression(tables, call, expected, program, environment, ^check)
+        return sema_check_expression(^type_delta, tables, call, expected, program, environment, ^check)
     }
-    ^key: type_name(ty)
+    ^key: type_name(types_syntax(program.registration_graph.interner, type_delta, ty))
     if row == .Val(found) {
         graph: program.registration_graph
         key = "{graph.modules[found.module_index].nominals[found.row].identity_key}<{key}>"
     }
     if check.context.fork_copy_rebuilding.contains(key) || check.context.fork_copy_rebuilding.len() >= FORK_COPY_DEPTH {
-        check.diagnostics.push(sema_expr_copy_fork_refused(ty, span, "`{type_name(ty)}` holds a Clock through a part of its own type, and only a non-generic struct or enum that names the Clock in its own module gets the fork function that copies such a type"))
+        check.diagnostics.push(sema_expr_copy_fork_refused(program.registration_graph.interner, type_delta, ty, span, "`{type_name(types_syntax(program.registration_graph.interner, type_delta, ty))}` holds a Clock through a part of its own type, and only a non-generic struct or enum that names the Clock in its own module gets the fork function that copies such a type"))
         return None
     }
     hidden: pipe_value_name(span.start)
     depth: check.context.fork_copy_rebuilding.len()
     forked: if {
-        place -> sema_expr_copy_fork_body(value, ty, row, depth, span, program, ^check)
+        place -> sema_expr_copy_fork_body(type_delta, value, ty, row, depth, span, program, ^check)
         else -> {
             hidden_read: sema_expr_copy_fork_name(hidden, span, ^check)
-            sema_expr_copy_fork_body(hidden_read, ty, row, depth, span, program, ^check)
+            sema_expr_copy_fork_body(type_delta, hidden_read, ty, row, depth, span, program, ^check)
         }
     }
     body: forked ?? {
-        check.diagnostics.push(sema_expr_copy_fork_refused(ty, span, "a copy forks every Clock the value holds, and Jet rebuilds only a list, fixed list, option, map value, result, tuple, union, struct or enum part by part"))
+        check.diagnostics.push(sema_expr_copy_fork_refused(program.registration_graph.interner, type_delta, ty, span, "a copy forks every Clock the value holds, and Jet rebuilds only a list, fixed list, option, map value, result, tuple, union, struct or enum part by part"))
         return None
     }
     // copy: `ast_add_expr_pipe` stores its own `value`; the caller keeps `value`.
     whole: if place { body } else { ast_add_expr_pipe(^check.tables_own, value.copy(), [PipeStep]{PipeStep{name: hidden, value: body, reads: 1, span: span}}, span, AST_NODE_GENERATED) }
     check.context.fork_copy_rebuilding.push(key)
-    rebuilt: sema_check_expression(tables, whole, Val(ty), program, environment, ^check)
+    rebuilt: sema_check_expression(^type_delta, tables, whole, ty, program, environment, ^check)
     ^_: check.context.fork_copy_rebuilding.pop()
     result: rebuilt ?? return None
-    sema_expr_expected_owned(result, expected, environment, program, ^check.diagnostics)
+    sema_expr_expected_owned(^type_delta, result, expected, environment, program, ^check.diagnostics)
 }
 
 // Whether the nominal `row` has its generated fork function.
@@ -285,8 +294,8 @@ sema_expr_copy_fork_function: fn(row: SemaRegistrationRowRef?, program: SemaProg
     false
 }
 
-sema_expr_copy_fork_refused: fn(ty: Type, span: Span, why: String) -> Diagnostic {
-    sema_error("E0211", span, "`{type_name(ty)}` can't be copied", why, "copy the parts you need one by one, or hold the Clock in `Shared<Clock>` so every copy shares one timeline")
+sema_expr_copy_fork_refused: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, span: Span, why: String) -> Diagnostic {
+    sema_error("E0211", span, "`{type_name(types_syntax(type_table, type_delta, ty))}` can't be copied", why, "copy the parts you need one by one, or hold the Clock in `Shared<Clock>` so every copy shares one timeline")
 }
 
 // A name, or a field or index path over names and integer literals, reads
@@ -307,8 +316,8 @@ sema_expr_copy_fork_place: fn(tables: ASTTables, own: ASTTables, value: ExprNode
 // The rebuild of `subject`, a value of `ty`, from each part's semantic copy;
 // None for a holder that is not rebuilt part by part. `depth` keeps the
 // names a nested rebuild binds apart from the enclosing one's.
-sema_expr_copy_fork_body: fn(subject: ExprNode, ty: Type, row: SemaRegistrationRowRef?, depth: Int, span: Span, program: SemaProgramTables, check: ^SemaBodyCheck) -> ExprNode? {
-    if ty == {
+sema_expr_copy_fork_body: fn(type_delta: [InternerDelta], subject: ExprNode, ty: TypeID, row: SemaRegistrationRowRef?, depth: Int, span: Span, program: SemaProgramTables, check: ^SemaBodyCheck) -> ExprNode? {
+    if types_view(program.registration_graph.interner, type_delta, ty) == {
         .List(_) | .Option(_) -> {
             item: "__fork_item{depth}"
             item_read: sema_expr_copy_fork_name(item, span, ^check)
@@ -360,7 +369,7 @@ sema_expr_copy_fork_body: fn(subject: ExprNode, ty: Type, row: SemaRegistrationR
             }]
             Val(ast_add_expr_list_lit(^check.tables_own, elements, span, AST_NODE_GENERATED))
         }
-        .Union(members) -> Val(sema_expr_copy_fork_union(subject, members, depth, span, ^check))
+        .Union(members) -> Val(sema_expr_copy_fork_union(program.registration_graph.interner, type_delta, subject, members, depth, span, ^check))
         .Named(_) | .Never | .Apply(_, _) -> {
             found: row ?? return None
             graph: program.registration_graph
@@ -396,18 +405,18 @@ sema_expr_copy_fork_map: fn(subject: ExprNode, depth: Int, span: Span, check: ^S
 // each arm's copy widens to the union as it is stored; a named case wraps
 // its payload's copy back in the case:
 // `(() -> { ^made: u; if u == { .A(member) -> made = member.copy() … } made })()`.
-sema_expr_copy_fork_union: fn(subject: ExprNode, members: [Type], depth: Int, span: Span, check: ^SemaBodyCheck) -> ExprNode {
+sema_expr_copy_fork_union: fn(type_table: Interner, type_delta: [InternerDelta], subject: ExprNode, members: [TypeID], depth: Int, span: Span, check: ^SemaBodyCheck) -> ExprNode {
     made: "__fork_union{depth}"
     member: "__fork_member{depth}"
     arms: [loop member_type in members {
         // copy: the literal holds its own `member`; `member` is used again below.
-        pattern: ast_add_pattern_variant(^check.tables_own, type_union_member_tag_in(members, member_type), [PatSlot]{PatSlot.Bind{name: member.copy(), span: span}}, true, span)
+        pattern: ast_add_pattern_variant(^check.tables_own, type_union_member_tag_in([loop each_type in members { types_syntax(type_table, type_delta, each_type) }], types_syntax(type_table, type_delta, member_type)), [PatSlot]{PatSlot.Bind{name: member.copy(), span: span}}, true, span)
         // copy: `ast_add_expr_pattern_test` stores its own `subject`; the caller keeps `subject`.
         test: ast_add_expr_pattern_test(^check.tables_own, subject.copy(), pattern, span, AST_NODE_GENERATED)
         member_read: sema_expr_copy_fork_name(member, span, ^check)
         copied: sema_expr_copy_fork_part(member_read, span, ^check)
         // copy: `ast_add_expr_enum_lit` stores its own `case_name`; `case_name` is bound from a borrowed value.
-        value: if member_type == .Case(case_name, _) { ast_add_expr_enum_lit(^check.tables_own, "", case_name.copy(), None, [EnumLitArg]{EnumLitArg.Positional{value: copied}}, true, span, AST_NODE_GENERATED) } else { copied }
+        value: if types_view(type_table, type_delta, member_type) == .Case(case_name, _) { ast_add_expr_enum_lit(^check.tables_own, "", case_name.copy(), None, [EnumLitArg]{EnumLitArg.Positional{value: copied}}, true, span, AST_NODE_GENERATED) } else { copied }
         // copy: the literal holds its own `made`; `made` is used again below.
         place: ast_add_expr_ident(^check.tables_own, made.copy(), span, AST_NODE_GENERATED)
         write: ast_add_stmt_assign(^check.tables_own, place, None, span, value)
@@ -495,14 +504,14 @@ sema_expr_copy_fork_part: fn(part: ^^ExprNode, span: Span, check: ^SemaBodyCheck
 // An unmarked move site that a later use reached is a
 // share. It checks like the authored copy `name.copy()`; IR records it as a Share
 // copy, the clone the checked-tree read paths can elide like any sema-inserted copy.
-sema_expr_check_shared_identifier: fn(tables: ASTTables, name: String, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_expr_check_shared_identifier: fn(type_delta: ^[InternerDelta], tables: ASTTables, name: String, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     previous_borrow: check.context.borrow_ctx
     previous_string_view_read: check.context.allow_string_view_read
     check.context.borrow_ctx = true
     check.context.allow_string_view_read = true
-    checked_value: sema_expr_check_identifier(tables, name, span, None, program, environment, ^check)
+    checked_value: sema_expr_check_identifier(^type_delta, tables, name, span, type_none(), program, environment, ^check)
     check.context.borrow_ctx = previous_borrow
     check.context.allow_string_view_read = previous_string_view_read
     checked: checked_value ?? return None
-    sema_expr_check_copy_typed(checked, span, expected, environment, program, ^check.context, ^check.diagnostics, sema_expr_copy_name_string_view(name, check.scopes), true)
+    sema_expr_check_copy_typed(^type_delta, checked, span, expected, environment, program, ^check.context, ^check.diagnostics, sema_expr_copy_name_string_view(name, check.scopes), true)
 }

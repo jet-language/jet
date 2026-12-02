@@ -86,6 +86,10 @@ use jet_foundation.[
     delta_type_kind,
     delta_type_syntax,
     delta_type_id_identity_equal,
+    TypeView,
+    delta_type_make,
+    type_find_view,
+    types_view,
     ModuleID,
     module_find,
     module_none,
@@ -102,6 +106,10 @@ use jet_foundation.[
     ast_over_expr_paren,
     ast_over_expr_place,
     ast_over_expr_slice,
+    types_make,
+    type_is_none,
+    types_intern_syntax,
+    types_syntax,
 ]
 
 SemaKnowledgePlane: enum {
@@ -445,7 +453,7 @@ SemaLoopValueKind: enum {
 SemaLoopValueFrame: struct {
     label: String?,
     kind: SemaLoopValueKind,
-    ty: Type?,
+    ty: TypeID,
     moved_before: [SemaOwnershipMovedPlace],
     scope_depth: Int,
 }
@@ -453,23 +461,23 @@ SemaLoopValueFrame: struct {
 SemaPendingLoopValue: struct {
     label: String?,
     kind: SemaLoopValueKind,
-    ty: Type?,
+    ty: TypeID,
 }
 
 SemaLoopBreakFlows: struct {
     paths: [SemaOwnershipState],
 }
 
-sema_loop_value_set_pending_type: fn(context: ^SemaCheckContext, kind: SemaLoopValueKind, label: String?, ty: Type?) {
+sema_loop_value_set_pending_type: fn(context: ^SemaCheckContext, kind: SemaLoopValueKind, label: String?, ty: TypeID) {
     context.pending_loop_value = Val(SemaPendingLoopValue{kind: kind, label: label, ty: ty})
 }
 
-sema_loop_value_push_frame: fn(context: ^SemaCheckContext, label: String?, entry: SemaOwnershipFork) {
+sema_loop_value_push_frame: fn(type_table: Interner, context: ^SemaCheckContext, label: String?, entry: SemaOwnershipFork) {
     pending: context.pending_loop_value
     context.pending_loop_value = None
     ^kind: SemaLoopValueKind.Effect
     ^resolved_label: label
-    ^result_type: Type?{None}
+    ^result_type: type_none()
     if pending == .Val(value) {
         kind = value.kind
         if value.label != None { resolved_label = value.label }
@@ -508,11 +516,11 @@ sema_loop_value_record_break: fn(check: ^SemaBodyCheck, frame_index: Int) {
     check.context.loop_break_flows[frame_index].paths.push(sema_ownership_state_snapshot(check.state))
 }
 
-sema_loop_value_set_result_type: fn(context: ^SemaCheckContext, frame_index: Int, ty: Type) {
+sema_loop_value_set_result_type: fn(context: ^SemaCheckContext, frame_index: Int, ty: TypeID) {
     if frame_index < 0 || frame_index >= context.loop_value_frames.len() {
         return
     }
-    context.loop_value_frames[frame_index].ty = Val(ty)
+    context.loop_value_frames[frame_index].ty = ty
 }
 
 sema_loop_value_break_flows: fn(context: SemaCheckContext, frame_index: Int) -> [SemaOwnershipState] {
@@ -523,24 +531,24 @@ sema_loop_value_break_flows: fn(context: SemaCheckContext, frame_index: Int) -> 
 }
 
 sema_loop_value_push_collecting_type: fn(context: ^SemaCheckContext) {
-    context.collect_item_types.push(None)
+    context.collect_item_types.push(type_none())
 }
 
-sema_loop_value_pop_collecting_type: fn(context: ^SemaCheckContext) -> Type? {
-    if context.collect_item_types.len() == 0 { return None }
-    context.collect_item_types.pop() ?? None
+sema_loop_value_pop_collecting_type: fn(type_table: Interner, context: ^SemaCheckContext) -> TypeID {
+    if context.collect_item_types.len() == 0 { return type_none() }
+    context.collect_item_types.pop() ?? type_none()
 }
 
-sema_loop_value_collecting_type: fn(context: SemaCheckContext) -> Type? {
-    if context.collect_item_types.len() == 0 { return None }
+sema_loop_value_collecting_type: fn(context: SemaCheckContext) -> TypeID {
+    if context.collect_item_types.len() == 0 { return type_none() }
     context.collect_item_types[context.collect_item_types.len() - 1]
 }
 
-sema_loop_value_set_collecting_type: fn(context: ^SemaCheckContext, ty: Type) {
+sema_loop_value_set_collecting_type: fn(type_table: Interner, context: ^SemaCheckContext, ty: TypeID) {
     if context.collect_item_types.len() == 0 {
         return
     }
-    context.collect_item_types[context.collect_item_types.len() - 1] = Val(ty)
+    context.collect_item_types[context.collect_item_types.len() - 1] = ty
 }
 
 SemaScopeLoopLabel: struct {
@@ -594,7 +602,7 @@ SemaDSLEvaluation: struct {
     source_expression: Expr,
     // The checked literal's flat form (sema_publish_expression) and its type.
     expression: BodyExpr,
-    ty: Type,
+    ty: TypeID,
     reachable_function_keys: [String],
     dependencies: [String],
     span: Span,
@@ -616,7 +624,7 @@ SemaComptimeRequest: struct {
 // finished value as it does in the owner body.
 SemaComptimePreparedLocal: struct {
     name: String,
-    ty: Type,
+    ty: TypeID,
     value: TComptimeValue,
     span: Span,
 }
@@ -633,7 +641,7 @@ SemaComptimeBodySource: struct {
     destination_key: String,
     name: String,
     expression: Expr,
-    expected_type: Type,
+    expected_type: TypeID,
     span: Span,
     site_span: Span,
     prepared: [SemaComptimePreparedLocal],
@@ -713,7 +721,7 @@ SemaComptimeBodyValue: struct {
     key: String,
     destination_key: String,
     value: TComptimeValue,
-    ty: Type,
+    ty: TypeID,
     // Where a body-level site's value lands; None for one no body check
     // reads (a value computed ahead, a rule batch).
     place: SemaComptimeBodyPlace?{None},
@@ -936,7 +944,7 @@ SemaComptimeWaitingSource: enum {
 // end of its declaration, where E2404 offers a conversion `impl`.
 SemaFailureRepair: struct {
     return_span: Span,
-    success: Type,
+    success: TypeID,
     declaration_end: Int,
 }
 
@@ -1024,7 +1032,7 @@ SemaCheckContext: struct {
     // The type parameter each `T.reflect()` read checked in this body
     // reflects, in order: a compile-time site that reads one is answered
     // per instance (sema_comptime_generic_site_params).
-    generic_reflections: [Type]{[Type]{}},
+    generic_reflections: [TypeID]{[TypeID]{}},
     // A generic body's compile-time site is being checked: a fact read of a
     // type parameter's record types its code (sema_fact_type_param_read).
     generic_site: Bool{false},
@@ -1043,13 +1051,13 @@ SemaCheckContext: struct {
     loop_value_frames: [SemaLoopValueFrame],
     loop_break_flows: [SemaLoopBreakFlows],
     pending_loop_value: SemaPendingLoopValue?,
-    collect_item_types: [Type?],
+    collect_item_types: [TypeID],
     // Resolved `T` element types from the enclosing function's `-[Emit<T>]>` effect row.
-    declared_emit_types: [Type]{[Type]{}},
+    declared_emit_types: [TypeID]{[TypeID]{}},
     // The value-if a collecting loop yields as its item, while it is checked:
     // its arms are the loop's item paths, so their mismatch is E0074.
     collect_item_if: Span?,
-    last_loop_result_type: Type?,
+    last_loop_result_type: TypeID,
     arrow_loop_body: Bool,
     reactive_upgrades: [String],
     reactive_upgrade_names: [String],
@@ -1087,7 +1095,7 @@ SemaCheckContext: struct {
     // its `return value` has no slot until a propagated fallible call gives it
     // that call's carrier as its row (`callback_return_row`).
     callback_return_open: Bool{false},
-    callback_return_row: Type?{None},
+    callback_return_row: TypeID{TypeID{id: U32{0}}},
     // An expected callback whose return row is a plain value (`fn(T, T) ->
     // Ordering`): it has no failure route, so a call of an unannotated
     // function in it is a failure obligation the bundle solve settles, as in
@@ -1159,7 +1167,7 @@ SemaCheckContext: struct {
     // (`Err(.NotFound(n))`), the unannotated callees whose failures pass up,
     // and whether the general `Err` reaches it. The bundle failure-union
     // solve joins these rows (FailureUnion.jet).
-    failure_union_members: [Type]{[Type]{}},
+    failure_union_members: [TypeID]{[TypeID]{}},
     failure_union_cases: [SemaFailureCase]{[SemaFailureCase]{}},
     failure_union_edges: [String]{[String]{}},
     failure_union_general: Bool{false},
@@ -1272,9 +1280,6 @@ SemaCheckContext: struct {
     // earliest one decides (Expressions/NumberNames.jet).
     number_retypes_known: [SemaNumberRetype]{[SemaNumberRetype]{}},
     number_retypes_found: [SemaNumberRetype]{[SemaNumberRetype]{}},
-    // Worker-local zero-copy type interner delta forked from the program's
-    // shared Interner on first non-well-known type intern.
-    type_delta: [InternerDelta]{[InternerDelta]{}},
     // True on a nested snapshot context (sema_check_context_snapshot): its
     // delta-local ids are not merged back, so only shared/well-known TypeIDs
     // escape onto TExprs.
@@ -1315,7 +1320,7 @@ SemaBodyCheck: struct {
 // at `use_span` needs where its default type is refused.
 SemaNumberRetype: struct {
     binding: Span,
-    ty: Type,
+    ty: TypeID,
     use_span: Span,
 }
 
@@ -1342,7 +1347,7 @@ SemaScopeTable: struct {
     base_binding_count: Int{0},
     loop_labels: [SemaScopeLoopLabel],
     current: Int,
-    return_type: Type?,
+    return_type: TypeID,
     failure_carrier: TFailureCarrier?,
     knowledge_gate: SemaKnowledgeGate?,
     loop_depth: Int,
@@ -1438,7 +1443,7 @@ SemaScopeMark: struct {
     loop_labels: [SemaScopeLoopLabel],
     current: Int,
     knowledge_gate: SemaKnowledgeGate?,
-    return_type: Type?,
+    return_type: TypeID,
     failure_carrier: TFailureCarrier?,
     loop_depth: Int,
     ownership_call_depth: Int,
@@ -1488,58 +1493,6 @@ sema_program_fork_delta: fn(program: SemaProgramTables) -> InternerDelta {
 
 // Looks up `ty` in the program's immutable shared `Interner` with zero heap
 // allocation, lazily forking a worker-local `InternerDelta` only on the first
-// miss. On a nested snapshot context, only shared/well-known IDs escape.
-sema_intern_type: fn(program: SemaProgramTables, context: ^SemaCheckContext, ty: Type) -> TypeID {
-    wk: type_id_well_known(ty)
-    if wk.id != 0 { return wk }
-    graph: program.registration_graph
-    shared: type_find_syntax(graph.interner, ty)
-    if shared.id != 0 { return shared }
-    if context.is_snapshot { return type_none() }
-    if context.type_delta.len() == 0 { context.type_delta.push(sema_program_fork_delta(program)) }
-    delta_type_intern_syntax(graph.interner, ^context.type_delta[0], ty)
-}
-
-// Always interns `ty` into a non-zero TypeID in `(program, context.type_delta)`,
-// even on a snapshot context (used when flattening checked bodies/expressions).
-sema_intern_type_force: fn(program: SemaProgramTables, context: ^SemaCheckContext, ty: Type) -> TypeID {
-    wk: type_id_well_known(ty)
-    if wk.id != 0 { return wk }
-    graph: program.registration_graph
-    shared: type_find_syntax(graph.interner, ty)
-    if shared.id != 0 { return shared }
-    if context.type_delta.len() == 0 { context.type_delta.push(sema_program_fork_delta(program)) }
-    delta_type_intern_syntax(graph.interner, ^context.type_delta[0], ty)
-}
-
-// Written form of `id` in `(program, context.type_delta)`.
-sema_type_syntax_in: fn(program: SemaProgramTables, context: SemaCheckContext, id: TypeID) -> Type {
-    graph: program.registration_graph
-    if context.type_delta.len() > 0 {
-        return delta_type_syntax(graph.interner, context.type_delta[0], id)
-    }
-    type_syntax(graph.interner, id)
-}
-
-// Kind byte of `id` in `(program, context.type_delta)` without allocating a Type.
-sema_type_kind_in: fn(program: SemaProgramTables, context: SemaCheckContext, id: TypeID) -> TypeKind {
-    graph: program.registration_graph
-    if context.type_delta.len() > 0 {
-        return delta_type_kind(graph.interner, context.type_delta[0], id)
-    }
-    type_kind(graph.interner, id)
-}
-
-// O(1) identity equality on interned TypeIDs (using canonical columns).
-sema_type_id_equal: fn(program: SemaProgramTables, context: SemaCheckContext, left: TypeID, right: TypeID) -> Bool {
-    if left.id == right.id { return true }
-    graph: program.registration_graph
-    if context.type_delta.len() > 0 {
-        return delta_type_id_identity_equal(graph.interner, context.type_delta[0], left, right)
-    }
-    type_id_identity_equal(graph.interner, left, right)
-}
-
 // The run-wide id of `key`, if a registration holds it.
 sema_symbol_find: fn(program: SemaProgramTables, key: String) -> SymbolID? {
     symbol_find(program.registration_graph.symbols, key)
@@ -1600,17 +1553,17 @@ sema_program_decl_key: fn(program: SemaProgramTables, id: DeclID) -> String {
     decl_table_key(graph.decls, graph.symbols, id)
 }
 
-sema_program_tables_init: fn(graph: ^^SemaRegistrationGraph, checked_types: [TTypeDef]) -> SemaProgramTables {
-    boxed_edges: sema_checked_program_boxed_edges(graph)
-    copy_facts: sema_copy_facts_table(graph)
+sema_program_tables_init: fn(type_delta: ^[InternerDelta], graph: ^^SemaRegistrationGraph, checked_types: [TTypeDef]) -> SemaProgramTables {
+    boxed_edges: sema_checked_program_boxed_edges(^type_delta, graph)
+    copy_facts: sema_copy_facts_table(^type_delta, graph)
     sema_program_tables_with(graph, checked_types, boxed_edges, copy_facts)
 }
 
 // The tables of a snapshot check: its empty graph
 // (sema_registration_graph_snapshot) and no checked types. With no
 // registered struct to rule one out, any struct may have a computed field.
-sema_program_tables_snapshot: fn() -> SemaProgramTables {
-    ^tables: sema_program_tables_init(sema_registration_graph_snapshot(), [TTypeDef]{})
+sema_program_tables_snapshot: fn(type_delta: ^[InternerDelta]) -> SemaProgramTables {
+    ^tables: sema_program_tables_init(^type_delta, sema_registration_graph_snapshot(), [TTypeDef]{})
     tables.has_computed_fields = true
     tables
 }
@@ -1790,7 +1743,7 @@ sema_scope_caller_index: fn(environment: SemaScopeEnvironment, graph: SemaRegist
     sema_registration_module_index(graph, environment.module_identity)
 }
 
-sema_scope_environment_boxed_edge: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, owner: SymbolID, edge: String) -> Bool {
+sema_scope_environment_boxed_edge: fn(type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, program: SemaProgramTables, owner: SymbolID, edge: String) -> Bool {
     graph: program.registration_graph
     row: sema_type_graph_nominal_row(graph, owner) ?? return false
     module_identity: graph.modules[row.module_index].module_identity
@@ -1807,7 +1760,7 @@ sema_scope_environment_boxed_edge: fn(environment: SemaScopeEnvironment, program
             edges: program.boxed_edges.get(owner.id) ?? return false
             return edges.contains(edge)
         }
-        return sema_checked_boxed_edges(graph, program.boxed_edges, module_identity, definition).contains(edge)
+        return sema_checked_boxed_edges(^type_delta, graph, program.boxed_edges, module_identity, definition).contains(edge)
     }
     false
 }
@@ -1857,9 +1810,9 @@ sema_check_context_init: fn() -> SemaCheckContext {
         loop_value_frames: [SemaLoopValueFrame]{},
         loop_break_flows: [SemaLoopBreakFlows]{},
         pending_loop_value: None,
-        collect_item_types: [Type?]{},
+        collect_item_types: [TypeID]{},
         collect_item_if: None,
-        last_loop_result_type: None,
+        last_loop_result_type: type_none(),
         reactive_upgrades: [String]{},
         reactive_upgrade_names: [String]{},
         reactive_local_ids: [SymbolID]{},
@@ -2134,9 +2087,9 @@ SemaCheckContextSaved: struct {
     loop_value_frames: [SemaLoopValueFrame],
     loop_break_flows: [SemaLoopBreakFlows],
     pending_loop_value: SemaPendingLoopValue?,
-    collect_item_types: [Type?],
+    collect_item_types: [TypeID],
     collect_item_if: Span?,
-    last_loop_result_type: Type?,
+    last_loop_result_type: TypeID,
     arrow_loop_body: Bool,
     reactive_upgrades: [String],
     reactive_upgrade_names: [String],
@@ -2149,7 +2102,7 @@ SemaCheckContextSaved: struct {
     inferred_failure_carrier: TFailureCarrier?,
     callback_return_open: Bool,
     callback_return_closed: Bool,
-    callback_return_row: Type?,
+    callback_return_row: TypeID,
     failure_contract_source: String,
     failure_repair: SemaFailureRepair?,
     unwritten_failure_at: Int,
@@ -2236,7 +2189,7 @@ sema_check_context_save: fn(context: SemaCheckContext) -> SemaCheckContextMark {
             loop_value_frames: if context.loop_value_frames.len() == 0 { [SemaLoopValueFrame]{} } else { context.loop_value_frames.copy() },
             loop_break_flows: if context.loop_break_flows.len() == 0 { [SemaLoopBreakFlows]{} } else { sema_loop_break_flows_snapshot(context.loop_break_flows) },
             pending_loop_value: context.pending_loop_value,
-            collect_item_types: if context.collect_item_types.len() == 0 { [Type?]{} } else { context.collect_item_types.copy() },
+            collect_item_types: if context.collect_item_types.len() == 0 { [TypeID]{} } else { context.collect_item_types.copy() },
             collect_item_if: context.collect_item_if,
             last_loop_result_type: context.last_loop_result_type,
             arrow_loop_body: context.arrow_loop_body,
@@ -2603,7 +2556,7 @@ sema_scope_init: fn(module_identity: ModuleID) -> SemaScopeTable {
         name_positions: [[Int]]{},
         loop_labels: [SemaScopeLoopLabel]{},
         current: 0,
-        return_type: None,
+        return_type: type_none(),
         failure_carrier: None,
         knowledge_gate: None,
         loop_depth: 0,
@@ -3370,7 +3323,7 @@ sema_scope_resolve_key: fn(table: SemaScopeTable, name: String) -> String? {
 // index stays shared in `base_name_slots` / `base_name_positions` with zero
 // copy, and each row's function type stays in `source` (read through
 // `environment.module_scope` via sema_scope_binding_type).
-sema_scope_light_copy: fn(source: SemaScopeTable) -> SemaScopeTable {
+sema_scope_light_copy: fn(type_table: Interner, type_delta: ^[InternerDelta], source: SemaScopeTable) -> SemaScopeTable {
     if source.base_binding_count > 0 && source.light_types.len() == source.bindings.len() {
         return SemaScopeTable{
             module_identity: source.module_identity,
@@ -3418,7 +3371,7 @@ sema_scope_light_copy: fn(source: SemaScopeTable) -> SemaScopeTable {
                 SemaScopeBinding{
                     frame: source.bindings[i].frame,
                     // Every light row gets the empty function type without copying the real signature.
-                    symbol: Symbol{id: source.bindings[i].symbol.id, kind: source.bindings[i].symbol.kind, name: source.bindings[i].symbol.name, module_identity: source.bindings[i].symbol.module_identity, owner: source.bindings[i].symbol.owner, span: source.bindings[i].symbol.span, ty: Val(sema_scope_light_function_type()), visibility: source.bindings[i].symbol.visibility},
+                    symbol: Symbol{id: source.bindings[i].symbol.id, kind: source.bindings[i].symbol.kind, name: source.bindings[i].symbol.name, module_identity: source.bindings[i].symbol.module_identity, owner: source.bindings[i].symbol.owner, span: source.bindings[i].symbol.span, ty: Val(types_syntax(type_table, type_delta, sema_scope_light_function_type(type_table, ^type_delta))), visibility: source.bindings[i].symbol.visibility},
                     key: source.bindings[i].key,
                     mutable: source.bindings[i].mutable,
                     access: source.bindings[i].access,
@@ -3469,8 +3422,8 @@ sema_scope_light_copy: fn(source: SemaScopeTable) -> SemaScopeTable {
 
 // The function type a light row holds in place of its own
 // (sema_scope_light_copy): no parameters, result, effects or metadata.
-sema_scope_light_function_type: fn() -> Type {
-    Type.Fn{params: [Type]{}, ret: None, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}
+sema_scope_light_function_type: fn(type_table: Interner, type_delta: ^[InternerDelta]) -> TypeID {
+    types_make(type_table, ^type_delta, TypeView.Fn{params: [TypeID]{}, ret: type_none(), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
 }
 
 // True when row `index` of `table` left its type in the environment's
@@ -3480,13 +3433,13 @@ sema_scope_binding_is_light: fn(table: SemaScopeTable, index: Int) -> Bool {
 }
 
 // The checked type of row `index`, wherever the row keeps it.
-sema_scope_binding_type: fn(environment: SemaScopeEnvironment, table: SemaScopeTable, index: Int) -> Type? {
+sema_scope_binding_type: fn(type_table: Interner, type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, table: SemaScopeTable, index: Int) -> TypeID {
     if sema_scope_binding_is_light(table, index) {
         // The module scope is read in place; only the row's type leaves it.
-        if environment.module_scope == .Val(source) { return source.bindings[index].symbol.ty }
+        if environment.module_scope == .Val(source) { return if source.bindings[index].symbol.ty == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() } }
         panic("a body thread read a module function type outside its parallel pass")
     }
-    table.bindings[index].symbol.ty
+    if table.bindings[index].symbol.ty == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() }
 }
 
 // Row `index`'s symbol with its checked type.
@@ -3500,12 +3453,13 @@ sema_scope_binding_symbol: fn(environment: SemaScopeEnvironment, table: SemaScop
 }
 
 // Row `index` with its checked type.
-sema_scope_binding_row: fn(environment: SemaScopeEnvironment, table: SemaScopeTable, index: Int) -> SemaScopeBinding {
+sema_scope_binding_row: fn(type_table: Interner, type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, table: SemaScopeTable, index: Int) -> SemaScopeBinding {
     // copy: the returned row may get its checked type filled in, while `table` is the caller's
     // scope table (a read parameter) and keeps its light row.
     ^row: table.bindings[index].copy()
     if sema_scope_binding_is_light(table, index) {
-        row.symbol.ty = sema_scope_binding_type(environment, table, index)
+        resolved_ty: sema_scope_binding_type(type_table, ^type_delta, environment, table, index)
+        row.symbol.ty = if type_is_none(resolved_ty) { None } else { Val(types_syntax(type_table, type_delta, resolved_ty)) }
     }
     row
 }
@@ -3519,28 +3473,28 @@ sema_scope_binding_row: fn(environment: SemaScopeEnvironment, table: SemaScopeTa
 // roots are the body's to write: a `:` local bound to a new cell
 // (SemaScopeBinding.own_cell), and a `^` parameter, whose caller lends the
 // place for writing and sees the write in the signature.
-sema_scope_storage_non_sendable: fn(ty: Type, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable, context: SemaCheckContext) -> Bool {
-    sema_ownership_crossing_problem(ty, SemaSendCrossing.TaskCapture, true, environment, program, scopes, context) != None
+sema_scope_storage_non_sendable: fn(type_delta: [InternerDelta], ty: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable, context: SemaCheckContext) -> Bool {
+    sema_ownership_crossing_problem(type_delta, ty, SemaSendCrossing.TaskCapture, true, environment, program, scopes, context) != None
 }
 
-sema_scope_record_module_storage_write: fn(symbol: Symbol, name: String, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+sema_scope_record_module_storage_write: fn(type_delta: ^[InternerDelta], symbol: Symbol, name: String, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     if sema_scope_module_storage_binding(environment, program, symbol) == None {
         return false
     }
     ^_: sema_taskgroup_check_global_opener_write(^check, symbol.id, name, span)
-    non_sendable: if symbol.ty == .Val(ty) { sema_scope_storage_non_sendable(ty, environment, program, check.scopes, check.context) } else { false }
+    non_sendable: if symbol.ty == .Val(ty) { sema_scope_storage_non_sendable(type_delta, types_intern_syntax(program.registration_graph.interner, ^type_delta, ty), environment, program, check.scopes, check.context) } else { false }
     check.context.module_writes.push(TEffectSpan{name: "{name}", span: span, storage: true, in_unsafe: check.context.unsafe_depth > 0, non_sendable: non_sendable})
     sema_taskgroup_note_global_access(^check.context, symbol, name, span, AccessConvention.Write)
     true
 }
 
-sema_scope_record_module_write: fn(tables: ASTTables, place: ExprNode, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+sema_scope_record_module_write: fn(type_delta: ^[InternerDelta], tables: ASTTables, place: ExprNode, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
     name: sema_scope_place_root(tables, check.tables_own, place) ?? return
     index: sema_scope_resolve_index(check.scopes, name) ?? return
     binding: check.scopes.bindings[index]
     kind: binding.symbol.kind
     if kind != SymbolKind.Parameter && kind != SymbolKind.Local {
-        if sema_scope_record_module_storage_write(binding.symbol, name, span, program, environment, ^check) { return }
+        if sema_scope_record_module_storage_write(^type_delta, binding.symbol, name, span, program, environment, ^check) { return }
         check.context.module_writes.push(TEffectSpan{name: "{name}", span: span})
         return
     }
@@ -3558,7 +3512,7 @@ sema_scope_record_module_write: fn(tables: ASTTables, place: ExprNode, span: Spa
 // A place lent to a `^` parameter: the callee's writes through it are not
 // recorded (sema_scope_record_module_write), so the caller records a module
 // root as its own write. A local or parameter it lends is its own to lend.
-sema_scope_record_lent_write: fn(tables: ASTTables, place: ExprNode, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+sema_scope_record_lent_write: fn(type_delta: ^[InternerDelta], tables: ASTTables, place: ExprNode, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
     name: sema_scope_place_root(tables, check.tables_own, place) ?? return
     index: sema_scope_resolve_index(check.scopes, name) ?? return
     binding: check.scopes.bindings[index]
@@ -3566,7 +3520,7 @@ sema_scope_record_lent_write: fn(tables: ASTTables, place: ExprNode, span: Span,
     if kind == SymbolKind.Parameter || kind == SymbolKind.Local {
         return
     }
-    if sema_scope_record_module_storage_write(binding.symbol, name, span, program, environment, ^check) { return }
+    if sema_scope_record_module_storage_write(^type_delta, binding.symbol, name, span, program, environment, ^check) { return }
     check.context.module_writes.push(TEffectSpan{name: name, span: span})
 }
 
@@ -3597,9 +3551,9 @@ sema_scope_module_storage_binding: fn(environment: SemaScopeEnvironment, program
 
 // Whether `ty` is a module-level interior-mutable holder (`Shared`, `Cell`,
 // `Atom`, or `Mutex`), unwrapping tags.
-sema_scope_type_is_changeable_holder: fn(ty: Type) -> Bool {
-    if ty == {
-        .Tagged(_, inner) -> sema_scope_type_is_changeable_holder(inner)
+sema_scope_type_is_changeable_holder: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    if types_view(type_table, type_delta, ty) == {
+        .Tagged(_, inner) -> sema_scope_type_is_changeable_holder(type_table, type_delta, inner)
         .Shared(_) -> true
         .Apply(name, _) -> name == "Cell" || name == "Atom" || name == "Mutex"
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
@@ -3612,15 +3566,15 @@ sema_scope_type_is_changeable_holder: fn(ty: Type) -> Bool {
 // `Shared` / `Cell` / `Atom` / `Mutex` holder. The body's function is
 // `location_function` on a compiler thread, else the environment's
 // `function_name`, so a body records the same reads on any thread.
-sema_scope_record_module_constant_read: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable, context: ^SemaCheckContext, symbol: Symbol, name: String, ty: Type, span: Span) {
+sema_scope_record_module_constant_read: fn(type_delta: [InternerDelta], environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable, context: ^SemaCheckContext, symbol: Symbol, name: String, ty: TypeID, span: Span) {
     if (scopes.location_function ?? environment.function_name) == "" { return }
     if sema_scope_module_storage_binding(environment, program, symbol) != None {
-        non_sendable: sema_scope_storage_non_sendable(ty, environment, program, scopes, context)
+        non_sendable: sema_scope_storage_non_sendable(type_delta, ty, environment, program, scopes, context)
         context.module_reads.push(TEffectSpan{name: name, span: span, storage: true, non_sendable: non_sendable})
         sema_taskgroup_note_global_access(^context, symbol, name, span, AccessConvention.Read)
         return
     }
-    if sema_scope_type_is_changeable_holder(ty) {
+    if sema_scope_type_is_changeable_holder(program.registration_graph.interner, type_delta, ty) {
         context.module_reads.push(TEffectSpan{name: name, span: span})
     }
 }

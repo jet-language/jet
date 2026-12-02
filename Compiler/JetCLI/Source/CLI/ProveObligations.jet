@@ -11,7 +11,7 @@
 // skipped and never guessed, so every counterexample is one the program can
 // reach.
 use {
-    jet_foundation.[BodyTree, DeclTable, FnBody, Interner, Span, SymbolID, SymbolTable, TIndexProof, TLocal, Type, body_node, body_stmt, body_type, decl_table_key]
+    jet_foundation.[type_view, BodyTree, DeclTable, FnBody, Interner, Span, SymbolID, SymbolTable, TIndexProof, TLocal, Type, body_node, body_stmt, body_type, decl_table_key]
     jet_semindex.[semindex_doc_text]
 }
 
@@ -70,8 +70,8 @@ JetCLISolverBounds: struct {
     hi: Int?,
 }
 
-jet_cli_solver_type_bounds: fn(ty: Type) -> JetCLISolverBounds {
-    if ty == {
+jet_cli_solver_type_bounds: fn(interner: Interner, ty: TypeID) -> JetCLISolverBounds {
+    if type_view(interner, ty) == {
         .Int -> JetCLISolverBounds{integer: true, lo: None, hi: None}
         .IntN(signed, bits) -> {
             if signed {
@@ -80,7 +80,7 @@ jet_cli_solver_type_bounds: fn(ty: Type) -> JetCLISolverBounds {
             JetCLISolverBounds{integer: true, lo: Val(0), hi: Val(jet_cli_solver_pow2(bits) - 1)}
         }
         .InlineRange(base, lo, hi) -> {
-            if !jet_cli_solver_type_bounds(base).integer {
+            if !jet_cli_solver_type_bounds(interner, base).integer {
                 return JetCLISolverBounds{integer: false, lo: None, hi: None}
             }
             JetCLISolverBounds{integer: true, lo: Val(lo), hi: Val(hi)}
@@ -93,10 +93,10 @@ jet_cli_solver_pow2: fn(bits: Int) -> Int { if bits > 0 { 1 << bits } else { 1 }
 
 // Fixed-width arithmetic can wrap or trap where the formula's integers
 // don't: such an obligation is `machine_overflow`. `Int` never overflows.
-jet_cli_solver_fixed_width: fn(ty: Type) -> Bool {
-    if ty == {
+jet_cli_solver_fixed_width: fn(interner: Interner, ty: TypeID) -> Bool {
+    if type_view(interner, ty) == {
         .IntN(_, _) -> true
-        .InlineRange(base, _, _) -> jet_cli_solver_fixed_width(base)
+        .InlineRange(base, _, _) -> jet_cli_solver_fixed_width(interner, base)
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
 }
@@ -134,7 +134,7 @@ jet_cli_solver_affine_of: fn(interner: Interner, tree: BodyTree, id: Int, scope:
             if op != .Neg {
                 return Err(jet_cli_solver_unsupported("an operator other than + - * and comparisons"))
             }
-            if jet_cli_solver_fixed_width(body_type(interner, tree, id)) {
+            if jet_cli_solver_fixed_width(interner, body_type(interner, tree, id)) {
                 return Err(jet_cli_solver_unknown("machine_overflow"))
             }
             jet_cli_solver_scale(jet_cli_solver_affine_of(interner, tree, operand, scope)!, -1)
@@ -143,7 +143,7 @@ jet_cli_solver_affine_of: fn(interner: Interner, tree: BodyTree, id: Int, scope:
             if op != .Add && op != .Sub && op != .Mul {
                 return Err(jet_cli_solver_unsupported("an operator other than + - * and comparisons"))
             }
-            if jet_cli_solver_fixed_width(body_type(interner, tree, id)) {
+            if jet_cli_solver_fixed_width(interner, body_type(interner, tree, id)) {
                 return Err(jet_cli_solver_unknown("machine_overflow"))
             }
             left: jet_cli_solver_affine_of(interner, tree, lhs, scope)!
@@ -173,7 +173,7 @@ jet_cli_solver_relation: fn(op: BinOp) -> String? {
 // `lhs <op> rhs` over integers; any other operand type is unsupported.
 jet_cli_solver_comparison: fn(interner: Interner, tree: BodyTree, op: BinOp, lhs: Int, rhs: Int, scope: JetCLISolverScope) -> JetCLISolverBool JetCLISolverUnknown! {
     symbol: jet_cli_solver_relation(op) ?? return Err(jet_cli_solver_unsupported("an operator other than + - * and comparisons"))
-    if !jet_cli_solver_type_bounds(body_type(interner, tree, lhs)).integer || !jet_cli_solver_type_bounds(body_type(interner, tree, rhs)).integer {
+    if !jet_cli_solver_type_bounds(interner, body_type(interner, tree, lhs)).integer || !jet_cli_solver_type_bounds(interner, body_type(interner, tree, rhs)).integer {
         return Err(jet_cli_solver_unsupported("a comparison of values that are not integers"))
     }
     jet_cli_solver_compare(jet_cli_solver_affine_of(interner, tree, lhs, scope)!, symbol, jet_cli_solver_affine_of(interner, tree, rhs, scope)!)!
@@ -227,7 +227,7 @@ jet_cli_solver_bound_facts: fn(name: String, bounds: JetCLISolverBounds, facts: 
 // `#Pre` clauses: what every obligation inside it may assume.
 jet_cli_solver_entry: fn(interner: Interner, function: FnBody, scope: ^JetCLISolverScope, facts: ^[JetCLISolverBool]) -> Bool JetCLISolverUnknown! {
     loop parameter in function.params {
-        bounds: jet_cli_solver_type_bounds(parameter.ty)
+        bounds: jet_cli_solver_type_bounds(interner, parameter.ty)
         if !bounds.integer { skip }
         if scope.names.contains(parameter.name) {
             return Err(jet_cli_solver_unsupported("a shadowed name"))
@@ -250,7 +250,7 @@ jet_cli_solver_entry: fn(interner: Interner, function: FnBody, scope: ^JetCLISol
 // is unsupported.
 jet_cli_solver_let: fn(interner: Interner, tree: BodyTree, local: TLocal, init: Int, scope: ^JetCLISolverScope, facts: ^[JetCLISolverBool]) -> Bool JetCLISolverUnknown! {
     if scope.names.contains(local.name) { return Err(jet_cli_solver_unsupported("a shadowed name")) }
-    bounds: jet_cli_solver_type_bounds(local.ty)
+    bounds: jet_cli_solver_type_bounds(interner, local.ty)
     if local.mutable || !bounds.integer { return Ok(false) }
     value: jet_cli_solver_affine_of(interner, tree, init, scope) !! return Ok(false)
     facts.push(jet_cli_solver_compare(jet_cli_solver_variable(local.name), "==", value)!)
@@ -336,7 +336,7 @@ jet_cli_solver_post_formula: fn(interner: Interner, function: FnBody, body: [Int
     ^facts: [JetCLISolverBool]{}
     jet_cli_solver_entry(interner, function, ^scope, ^facts)!
     name: if result.mode == .Direct { result.carrier_local.name } else { result.binding_local.name }
-    bounds: jet_cli_solver_type_bounds(result.binding_ty)
+    bounds: jet_cli_solver_type_bounds(interner, result.binding_ty)
     if !bounds.integer { return Err(jet_cli_solver_unsupported("a result that is not an integer")) }
     if scope.names.contains(name) { return Err(jet_cli_solver_unsupported("a shadowed name")) }
     loop (index, id) in body {

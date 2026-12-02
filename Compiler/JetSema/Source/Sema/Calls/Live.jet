@@ -57,6 +57,21 @@ use jet_foundation.[
     ast_over_expr_try,
     ast_over_stmt_expr,
     ast_over_stmt_kind,
+    TYPE_ID_UNIT,
+    TypeID,
+    InternerDelta,
+    interner,
+    type_is_none,
+    type_none,
+    type_syntax,
+    TYPE_ID_STRING,
+    TypeView,
+    types_make,
+    types_intern_syntax,
+    types_syntax,
+    types_view,
+    type_or,
+    Interner,
 ]
 
 // A live source: a named function, or, for a closure, the endpoint method
@@ -65,9 +80,9 @@ use jet_foundation.[
 SemaLiveSource: struct {
     name: String,
     wire: String,
-    params: [Type],
-    ok: Type,
-    err: Type,
+    params: [TypeID],
+    ok: TypeID,
+    err: TypeID,
     receiver: String,
     receiver_span: Span,
     receiver_id: Int,
@@ -93,9 +108,9 @@ sema_live_string: fn(tables: ^ASTTables, text: String, span: Span) -> ExprNode {
 
 // `alias.member(args)` written as a method call on the module alias, the
 // form both the Core-alias and the source-module routes resolve.
-sema_live_module_call: fn(tables: ^ASTTables, alias: String, member: String, type_args: ^^[Type], args: ^^[CallArg], span: Span) -> ExprNode {
+sema_live_module_call: fn(type_table: Interner, type_delta: [InternerDelta], tables: ^ASTTables, alias: String, member: String, type_args: ^^[TypeID], args: ^^[CallArg], span: Span) -> ExprNode {
     method_call_receiver: ast_add_expr_ident(^tables, "{alias}", span, AST_NODE_GENERATED)
-    ast_add_expr_method_call(^tables, method_call_receiver, "{member}", span, [Type]{}, type_args, args, AST_NODE_GENERATED)
+    ast_add_expr_method_call(^tables, method_call_receiver, "{member}", span, [Type]{}, [loop each_type in type_args { types_syntax(type_table, type_delta, each_type) }], args, AST_NODE_GENERATED)
 }
 
 // The `app` function that fills the jet_builtins role `role`, which a
@@ -125,7 +140,7 @@ sema_live_member: fn(module_name: String, member: String) -> Bool {
 }
 
 // A live-binding call through a Core module alias (`use app`).
-sema_call_try_live: fn(tables: ASTTables, module_name: String, member: String, alias: String, alias_span: Span, args: [CallArg], type_args: [Type], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
+sema_call_try_live: fn(type_delta: ^[InternerDelta], tables: ASTTables, module_name: String, member: String, alias: String, alias_span: Span, args: [CallArg], type_args: [TypeID], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
     if !sema_live_member(module_name, member) { return sema_live_unhandled() }
     // A nested module path (`alias.leaf.member`) names another module.
     imported_module: sema_call_core_import_module(environment, program, alias) ?? return sema_live_unhandled()
@@ -134,17 +149,17 @@ sema_call_try_live: fn(tables: ASTTables, module_name: String, member: String, a
     if !sema_call_core_record_import_reference(program, environment, ^check, imported, alias_span) {
         return sema_live_unhandled()
     }
-    sema_call_live(tables, member, alias, args, type_args, span, expected, program, environment, ^check)
+    sema_call_live(^type_delta, tables, member, alias, args, type_args, span, expected, program, environment, ^check)
 }
 
 // `alias.member(source, args...)`, where `alias` names `app`
 // and the import is already recorded.
-sema_call_live: fn(tables: ASTTables, member: String, alias: String, args: [CallArg], type_args: [Type], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
+sema_call_live: fn(type_delta: ^[InternerDelta], tables: ASTTables, member: String, alias: String, args: [CallArg], type_args: [TypeID], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
     if member == {
-        "enqueue" -> return sema_call_enqueue(tables, alias, args, span, expected, program, environment, ^check)
-        "endpoints" -> return sema_call_app_endpoints(tables, alias, type_args, args, span, expected, program, environment, ^check)
-        "url_of" | "presence" | "notify" | "go" -> return sema_call_app_address(tables, member, alias, args, type_args, span, expected, program, environment, ^check)
-        "current" -> return sema_call_app_current(tables, alias, args, type_args, span, expected, program, environment, ^check)
+        "enqueue" -> return sema_call_enqueue(^type_delta, tables, alias, args, span, expected, program, environment, ^check)
+        "endpoints" -> return sema_call_app_endpoints(^type_delta, tables, alias, type_args, args, span, expected, program, environment, ^check)
+        "url_of" | "presence" | "notify" | "go" -> return sema_call_app_address(^type_delta, tables, member, alias, args, type_args, span, expected, program, environment, ^check)
+        "current" -> return sema_call_app_current(^type_delta, tables, alias, args, type_args, span, expected, program, environment, ^check)
         else -> {}
     }
     callee: "{alias}.{member}"
@@ -175,7 +190,7 @@ sema_call_live: fn(tables: ASTTables, member: String, alias: String, args: [Call
         return sema_live_rejected()
     }
     source_span: ast_over_expr_span(tables, check.tables_own, positional[0].expr)
-    found: if member == "live" && sema_live_is_closure(tables, check.tables_own, positional[0].expr) { sema_live_remote_source(tables, positional[0].expr, positional.len() - 1, program, environment, ^check) } else { sema_live_source(tables, positional[0].expr, member, program, environment, ^check) }
+    found: if member == "live" && sema_live_is_closure(tables, check.tables_own, positional[0].expr) { sema_live_remote_source(^type_delta, tables, positional[0].expr, positional.len() - 1, program, environment, ^check) } else { sema_live_source(^type_delta, tables, positional[0].expr, member, program, environment, ^check) }
     source: found ?? return sema_live_rejected()
     // A closure's one call gives the arguments; a named source's follow it.
     ^first: 1
@@ -218,19 +233,19 @@ sema_call_live: fn(tables: ASTTables, member: String, alias: String, args: [Call
     loop index in 0..<supplied {
         argument: positional.pop() ?? break
         param_ty: source_params.pop() ?? break
-        encodes: sema_type_bound_satisfied(graph, param_ty, "Encode", environment.module_identity) == (Val(true))
-        borrowed: sema_copy_site_borrowed_param(tables, check.tables_own, argument.expr, check.scopes) != None
+        encodes: sema_type_bound_satisfied(^type_delta, graph, param_ty, "Encode", environment.module_identity) == (Val(true))
+        borrowed: sema_copy_site_borrowed_param(program.registration_graph.interner, ^type_delta, tables, check.tables_own, argument.expr, check.scopes) != None
         argument_span: argument.span
         given: argument.expr.move()
         if borrowed && encodes && !keeps_run {
-            keys.push(sema_live_module_call(^check.tables_own, alias, arg_member, [Type]{param_ty}, [CallArg]{sema_live_arg(given, argument_span)}, argument_span))
+            keys.push(sema_live_module_call(program.registration_graph.interner, type_delta, ^check.tables_own, alias, arg_member, [TypeID]{param_ty}, [CallArg]{sema_live_arg(given, argument_span)}, argument_span))
             skip
         }
         local_name: "__jet_live_{span.start}_{index}"
         init: if borrowed { ast_add_expr_copy(^check.tables_own, given, argument_span, AST_NODE_GENERATED) } else { given }
         ^binding: ast_binding(local_name, argument_span, false, init, None)
-        binding.ty = Val(param_ty)
-        statement: sema_stmt_check_binding(tables, binding, None, program, environment, ^check) ?? {
+        binding.ty = Val(types_syntax(program.registration_graph.interner, type_delta, param_ty))
+        statement: sema_stmt_check_binding(^type_delta, tables, binding, None, program, environment, ^check) ?? {
             sema_single_use_leave_scope(^check)
             return sema_live_rejected()
         }
@@ -240,7 +255,7 @@ sema_call_live: fn(tables: ASTTables, member: String, alias: String, args: [Call
         // tell bindings apart.
         if encodes {
             // copy: `sema_live_arg` stores its own `read`; `read` is used again below.
-            keys.push(sema_live_module_call(^check.tables_own, alias, arg_member, [Type]{}, [CallArg]{sema_live_arg(read.copy(), argument_span)}, argument_span))
+            keys.push(sema_live_module_call(program.registration_graph.interner, type_delta, ^check.tables_own, alias, arg_member, [TypeID]{}, [CallArg]{sema_live_arg(read.copy(), argument_span)}, argument_span))
         } else { keys.push(sema_live_string(^check.tables_own, "_", argument_span)) }
         reads.push(sema_live_arg(read, argument_span))
         takes.push(NamedSpan{name: "{local_name}", span: argument_span})
@@ -248,9 +263,9 @@ sema_call_live: fn(tables: ASTTables, member: String, alias: String, args: [Call
     wire: sema_live_string(^check.tables_own, source.wire, span)
     key_name: "__jet_live_{span.start}_key"
     ^key_binding: ast_binding(key_name, span, false, ast_add_expr_list_lit(^check.tables_own, keys, span, AST_NODE_GENERATED), None)
-    key_binding.ty = Val(Type.List{element: Type.String})
+    key_binding.ty = Val(types_syntax(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: TYPE_ID_STRING})))
     if !whole_source {
-        key_statement: sema_stmt_check_binding(tables, key_binding, None, program, environment, ^check) ?? {
+        key_statement: sema_stmt_check_binding(^type_delta, tables, key_binding, None, program, environment, ^check) ?? {
             sema_single_use_leave_scope(^check)
             return sema_live_rejected()
         }
@@ -265,8 +280,8 @@ sema_call_live: fn(tables: ASTTables, member: String, alias: String, args: [Call
         given_span: ast_over_expr_span(tables, check.tables_own, given)
         value_name: "__jet_live_{span.start}_value"
         ^value_binding: ast_binding(value_name, given_span, false, given, None)
-        value_binding.ty = Val(source.ok.copy())  // copy: the source signature keeps its value type
-        value_statement: sema_stmt_check_binding(tables, value_binding, None, program, environment, ^check) ?? {
+        value_binding.ty = Val(types_syntax(program.registration_graph.interner, type_delta, source.ok.copy()))  // copy: the source signature keeps its value type
+        value_statement: sema_stmt_check_binding(^type_delta, tables, value_binding, None, program, environment, ^check) ?? {
             sema_single_use_leave_scope(^check)
             return sema_live_rejected()
         }
@@ -288,24 +303,24 @@ sema_call_live: fn(tables: ASTTables, member: String, alias: String, args: [Call
     run: ast_add_expr_lambda(^check.tables_own, Lambda{take_names: takes, params: [LambdaParam]{}, effects: None, body: LambdaBody.Expr{value: marked}, span: span, meta: ast_empty_lambda_meta()}, AST_NODE_GENERATED)
     // Only `push` takes a value, and a push without one was refused above.
     lowered: if {
-        member == "live" -> sema_live_module_call(^check.tables_own, alias, lowered_member, [Type]{source.ok.move(), source.err.move()}, [CallArg]{sema_live_arg(wire, span), sema_live_arg(key, span), sema_live_arg(run, span)}, span)
+        member == "live" -> sema_live_module_call(program.registration_graph.interner, type_delta, ^check.tables_own, alias, lowered_member, [TypeID]{source.ok.move(), source.err.move()}, [CallArg]{sema_live_arg(wire, span), sema_live_arg(key, span), sema_live_arg(run, span)}, span)
         member == "subscribe" -> {
             every_value: every ?? ast_add_expr_absent(^check.tables_own, span, AST_NODE_GENERATED)
-            sema_live_module_call(^check.tables_own, alias, lowered_member, [Type]{source.ok.move(), source.err.move()}, [CallArg]{sema_live_arg(wire, span), sema_live_arg(key, span), sema_live_arg(every_value, span), sema_live_arg(run, span)}, span)
+            sema_live_module_call(program.registration_graph.interner, type_delta, ^check.tables_own, alias, lowered_member, [TypeID]{source.ok.move(), source.err.move()}, [CallArg]{sema_live_arg(wire, span), sema_live_arg(key, span), sema_live_arg(every_value, span), sema_live_arg(run, span)}, span)
         }
-        pushed == .Val(pushed_value) -> sema_live_module_call(^check.tables_own, alias, lowered_member, [Type]{source.ok.move()}, [CallArg]{sema_live_arg(wire, span), sema_live_arg(key, span), sema_live_arg(pushed_value, span)}, span)
-        whole_source -> sema_live_module_call(^check.tables_own, alias, lowered_member, [Type]{}, [CallArg]{sema_live_arg(wire, span)}, span)
-        else -> sema_live_module_call(^check.tables_own, alias, lowered_member, [Type]{}, [CallArg]{sema_live_arg(wire, span), sema_live_arg(key, span)}, span)
+        pushed == .Val(pushed_value) -> sema_live_module_call(program.registration_graph.interner, type_delta, ^check.tables_own, alias, lowered_member, [TypeID]{source.ok.move()}, [CallArg]{sema_live_arg(wire, span), sema_live_arg(key, span), sema_live_arg(pushed_value, span)}, span)
+        whole_source -> sema_live_module_call(program.registration_graph.interner, type_delta, ^check.tables_own, alias, lowered_member, [TypeID]{}, [CallArg]{sema_live_arg(wire, span)}, span)
+        else -> sema_live_module_call(program.registration_graph.interner, type_delta, ^check.tables_own, alias, lowered_member, [TypeID]{}, [CallArg]{sema_live_arg(wire, span), sema_live_arg(key, span)}, span)
     }
-    checked: sema_check_expression(tables, lowered, None, program, environment, ^check) ?? {
+    checked: sema_check_expression(^type_delta, tables, lowered, type_none(), program, environment, ^check) ?? {
         sema_single_use_leave_scope(^check)
         return sema_live_rejected()
     }
     result_type: checked.ty.copy()  // copy: the block's value keeps its own type
     body.push(TStmt.ExprStmt{value: checked, span: span})
     sema_single_use_leave_scope(^check)
-    lowered_value: sema_tree_node(result_type, TExprKind.InlineBlock{body: body}, span)
-    SemaDirectSpecialCheck{handled: true, value: sema_expr_expected(lowered_value, expected, environment, program, ^check.diagnostics)}
+    lowered_value: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.InlineBlock{body: body}, span)
+    SemaDirectSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, lowered_value, expected, environment, program, ^check.diagnostics)}
 }
 
 sema_live_shape: fn(member: String) -> String {
@@ -319,7 +334,7 @@ sema_live_shape: fn(member: String) -> String {
 
 // The named source function: its wire name (module path and name), parameter
 // types, and result and error types, each Encode and Decode.
-sema_live_source: fn(tables: ASTTables, expression: ExprNode, member: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaLiveSource? {
+sema_live_source: fn(type_delta: ^[InternerDelta], tables: ASTTables, expression: ExprNode, member: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaLiveSource? {
     source_span: ast_over_expr_span(tables, check.tables_own, expression)
     name: if ast_over_expr_kind(tables, check.tables_own, expression) == {
         .Ident -> {
@@ -340,8 +355,9 @@ sema_live_source: fn(tables: ASTTables, expression: ExprNode, member: String, pr
         check.diagnostics.push(sema_error("E0112", source_span, "`{name}` is a value, not a named function", "a live binding re-runs its source by name, and the source's module path names it on the wire; a closure has no such name", "declare the source as a top-level `fn` and pass its name"))
         return None
     }
-    ty: sema_scope_binding_type(environment, check.scopes, index) ?? return None
-    if ty == .Fn(params, ret, effect_bound, _, metadata, _) {
+    ty: sema_scope_binding_type(program.registration_graph.interner, ^type_delta, environment, check.scopes, index)
+    if type_is_none(ty) { return None }
+    if types_view(program.registration_graph.interner, type_delta, ty) == .Fn(params, ret, effect_bound, _, metadata, _) {
         if metadata == .Val(call) {
             loop convention in call.conventions {
                 if convention != AccessConvention.Read {
@@ -350,8 +366,8 @@ sema_live_source: fn(tables: ASTTables, expression: ExprNode, member: String, pr
                 }
             }
         }
-        result: ret ?? Type.Named{name: "Unit"}
-        if result == .Result(ok, err) {
+        result: type_or(ret, TYPE_ID_UNIT)
+        if types_view(program.registration_graph.interner, type_delta, result) == .Result(ok, err) {
             if member == "live" && !sema_live_reads_only(name, effect_bound, source_span, ^check.diagnostics) {
                 return None
             }
@@ -359,11 +375,11 @@ sema_live_source: fn(tables: ASTTables, expression: ExprNode, member: String, pr
                 return None
             }
             graph: program.registration_graph
-            if !sema_live_codable(graph, name, "result", ok, program, environment, ^check, source_span) { return None }
-            if !sema_live_codable(graph, name, "error", err, program, environment, ^check, source_span) { return None }
+            if !sema_live_codable(^type_delta, graph, name, "result", ok, program, environment, ^check, source_span) { return None }
+            if !sema_live_codable(^type_delta, graph, name, "error", err, program, environment, ^check, source_span) { return None }
             return Val(SemaLiveSource{name: name.copy(), wire: "{module_text(graph.module_table, check.scopes.bindings[index].symbol.module_identity)}.{check.scopes.bindings[index].symbol.name}", params: params.copy(), ok: ok.copy(), err: err.copy(), receiver: "", receiver_span: source_span, receiver_id: AST_NODE_GENERATED, call_span: source_span, call_id: AST_NODE_GENERATED, args: [CallArg]{}})
         }
-        check.diagnostics.push(sema_error("E0112", source_span, "`{name}` can't fail, so its binding has no error to carry", "a live binding's state is loaded or failed with the source's own error", "declare `{name}` with the error it reports: `-> {sema_type_show(result)} E!`"))
+        check.diagnostics.push(sema_error("E0112", source_span, "`{name}` can't fail, so its binding has no error to carry", "a live binding's state is loaded or failed with the source's own error", "declare `{name}` with the error it reports: `-> {sema_type_show(program.registration_graph.interner, type_delta, result)} E!`"))
         return None
     }
     check.diagnostics.push(sema_error("E0112", source_span, "`{name}` is not a function", "a live binding re-runs a named function", "pass a top-level `fn`"))
@@ -387,7 +403,7 @@ sema_live_not_remote: fn(found: String, at: Span, diagnostics: ^[Diagnostic]) ->
 // The closure `expression` given to `live`, which must take no parameters
 // and be one call, `remote.method(args)` (sema_live_remote_call). `extra`
 // counts the arguments written after it; its call gives them instead.
-sema_live_remote_source: fn(tables: ASTTables, expression: ExprNode, extra: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaLiveSource? {
+sema_live_remote_source: fn(type_delta: ^[InternerDelta], tables: ASTTables, expression: ExprNode, extra: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaLiveSource? {
     span: ast_over_expr_span(tables, check.tables_own, expression)
     if extra != 0 {
         return sema_live_not_remote("arguments follow it, but its one call gives them", span, ^check.diagnostics)
@@ -398,10 +414,10 @@ sema_live_remote_source: fn(tables: ASTTables, expression: ExprNode, extra: Int,
         if lambda.params.len() != 0 {
             return sema_live_not_remote("it takes parameters", span, ^check.diagnostics)
         }
-        if lambda.body == .Expr(value) { return sema_live_remote_call(tables, value, span, program, environment, ^check) }
+        if lambda.body == .Expr(value) { return sema_live_remote_call(^type_delta, tables, value, span, program, environment, ^check) }
         if lambda.body == .Block(statements) {
             if statements.len() == 1 {
-                if ast_over_stmt_kind(tables, check.tables_own, statements[0]) == .Expr { return sema_live_remote_call(tables, ast_over_stmt_expr(tables, check.tables_own, statements[0]).expr, span, program, environment, ^check) }
+                if ast_over_stmt_kind(tables, check.tables_own, statements[0]) == .Expr { return sema_live_remote_call(^type_delta, tables, ast_over_stmt_expr(tables, check.tables_own, statements[0]).expr, span, program, environment, ^check) }
             }
         }
         return sema_live_not_remote("its body is not one call", span, ^check.diagnostics)
@@ -413,13 +429,13 @@ sema_live_remote_source: fn(tables: ASTTables, expression: ExprNode, extra: Int,
 // arguments on a name that holds an `app.Remote<S>`. The endpoint can fail,
 // so the call is written with its plain `!` mark; the live source carries
 // that failure as the closure's own.
-sema_live_remote_call: fn(tables: ASTTables, call: ExprNode, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaLiveSource? {
+sema_live_remote_call: fn(type_delta: ^[InternerDelta], tables: ASTTables, call: ExprNode, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaLiveSource? {
     if ast_over_expr_kind(tables, check.tables_own, call) == .Try {
         try_view: ast_over_expr_try(tables, check.tables_own, call)
         inner: try_view.value
         context: try_view.context
         is_option: try_view.is_option
-        if !is_option && context == None { return sema_live_remote_call(tables, inner, span, program, environment, ^check) }
+        if !is_option && context == None { return sema_live_remote_call(^type_delta, tables, inner, span, program, environment, ^check) }
     }
     if ast_over_expr_kind(tables, check.tables_own, call) == .MethodCall {
         method_call_view: ast_over_expr_method_call(tables, check.tables_own, call)
@@ -449,14 +465,15 @@ sema_live_remote_call: fn(tables: ASTTables, call: ExprNode, span: Span, program
             return sema_live_not_remote("the receiver of `{method}` is not a name that holds an `app.Remote`", ast_over_expr_span(tables, check.tables_own, receiver), ^check.diagnostics)
         }
         index: sema_scope_resolve_index(check.scopes, holder) ?? return sema_live_not_remote("`{holder}` names nothing here", holder_span, ^check.diagnostics)
-        held: sema_scope_binding_type(environment, check.scopes, index) ?? return None
-        remote_ty: sema_call_resolved_type(held, environment, program)
-        if remote_ty == .Apply(_, remote_args) {
-            if remote_args.len() == 1 && sema_app_is_remote(remote_ty, program, environment, check) {
-                return sema_live_remote_endpoint(remote_args[0], holder, holder_span, holder_id, method, method_span, args, call_id, program, environment, ^check)
+        held: sema_scope_binding_type(program.registration_graph.interner, ^type_delta, environment, check.scopes, index)
+        if type_is_none(held) { return None }
+        remote_ty: sema_call_resolved_type(^type_delta, held, environment, program)
+        if types_view(program.registration_graph.interner, type_delta, remote_ty) == .Apply(_, remote_args) {
+            if remote_args.len() == 1 && sema_app_is_remote(^type_delta, remote_ty, program, environment, check) {
+                return sema_live_remote_endpoint(^type_delta, remote_args[0], holder, holder_span, holder_id, method, method_span, args, call_id, program, environment, ^check)
             }
         }
-        return sema_live_not_remote("`{holder}` is a {sema_type_show_quoted(remote_ty)}, not an `app.Remote`", holder_span, ^check.diagnostics)
+        return sema_live_not_remote("`{holder}` is a {sema_type_show_quoted(program.registration_graph.interner, type_delta, remote_ty)}, not an `app.Remote`", holder_span, ^check.diagnostics)
     }
     sema_live_not_remote("its body is not a method call on an `app.Remote`", span, ^check.diagnostics)
 }
@@ -467,12 +484,12 @@ sema_live_remote_call: fn(tables: ASTTables, call: ExprNode, span: Span, program
 // in its place, and each parameter type must be Encode and Decode. Its wire
 // name is the service's module path, name and method; its result and error
 // are the method's.
-sema_live_remote_endpoint: fn(service: Type, holder: String, holder_span: Span, holder_id: Int, method: String, method_span: Span, args: [CallArg], call_id: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaLiveSource? {
+sema_live_remote_endpoint: fn(type_delta: ^[InternerDelta], service: TypeID, holder: String, holder_span: Span, holder_id: Int, method: String, method_span: Span, args: [CallArg], call_id: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaLiveSource? {
     graph: program.registration_graph
-    row: sema_type_resolve_nominal_row(graph, service, environment.module_identity) ?? return None
+    row: sema_type_resolve_nominal_row(^type_delta, graph, service, environment.module_identity) ?? return None
     service_module: graph.modules[row.module_index].module_identity
     service_name: graph.modules[row.module_index].nominals[row.row].symbol.name
-    definition: sema_http_route_find_struct(program, environment, check, service, environment.module_identity) ?? return None
+    definition: sema_http_route_find_struct(^type_delta, program, environment, check, service, environment.module_identity) ?? return None
     at: loop (index, candidate) in definition.methods {
         if candidate.name != method { skip }
         endpoint: loop marker in candidate.markers {
@@ -496,34 +513,36 @@ sema_live_remote_endpoint: fn(service: Type, holder: String, holder_span: Span, 
             return sema_live_not_remote("argument {index + 1} of `{method}` is not passed in its place", argument.span, ^check.diagnostics)
         }
     }
-    ^params: [Type]{}
+    ^params: [TypeID]{}
     loop index in 1..<declaration.params.len() {
-        param: sema_type_resolve_declared(graph, declaration.params[index].ty, service_module)
+        ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, declaration.params[index].ty)
+        param: sema_type_resolve_declared(^type_delta, graph, ty_id, service_module)
         missing: loop codec in owned_trait_codec_names() {
-            if sema_type_bound_satisfied(graph, param, codec, environment.module_identity) != (Val(true)) {
+            if sema_type_bound_satisfied(^type_delta, graph, param, codec, environment.module_identity) != (Val(true)) {
                 break "{codec}"
             }
         } ?? ""
         if missing != "" {
             at_argument: if index - 1 < args.len() { args[index - 1].span } else { method_span }
-            return sema_live_not_remote("parameter `{declaration.params[index].name}` of `{service_name}.{method}` has the type {sema_type_show_quoted(param)}, which isn't `{missing}`", at_argument, ^check.diagnostics)
+            return sema_live_not_remote("parameter `{declaration.params[index].name}` of `{service_name}.{method}` has the type {sema_type_show_quoted(program.registration_graph.interner, type_delta, param)}, which isn't `{missing}`", at_argument, ^check.diagnostics)
         }
         params.push(param)
     }
-    declared: sema_type_resolve_declared(graph, declaration.return_type ?? Type.Named{name: "Unit"}, service_module)
+    return_type_id: if declaration.return_type == .Val(written) { types_intern_syntax(program.registration_graph.interner, ^type_delta, written) } else { type_none() }
+    declared: sema_type_resolve_declared(^type_delta, graph, type_or(return_type_id, TYPE_ID_UNIT), service_module)
     // As with a named source, the binding's error is the method's own.
-    if !(declared == .Result(_, _)) {
+    if !(types_view(program.registration_graph.interner, type_delta, declared) == .Result(_, _)) {
         return sema_live_not_remote("`{service_name}.{method}` can't fail, so its binding has no error of its own to carry", method_span, ^check.diagnostics)
     }
-    ^made: SemaLiveSource{name: "{method}", wire: "{module_text(graph.module_table, service_module)}.{service_name}.{method}", params: params, ok: Type.Named{name: "Unit"}, err: Type.Named{name: "Unit"}, receiver: "{holder}", receiver_span: holder_span, receiver_id: holder_id, call_span: method_span, call_id: call_id, args: args.copy()}  // copy: the written closure keeps its call's arguments
-    if declared == .Result(value, failure) {
+    ^made: SemaLiveSource{name: "{method}", wire: "{module_text(graph.module_table, service_module)}.{service_name}.{method}", params: [loop each_type in params { types_intern_syntax(program.registration_graph.interner, ^type_delta, types_syntax(program.registration_graph.interner, type_delta, each_type)) }], ok: TYPE_ID_UNIT, err: TYPE_ID_UNIT, receiver: "{holder}", receiver_span: holder_span, receiver_id: holder_id, call_span: method_span, call_id: call_id, args: args.copy()}  // copy: the written closure keeps its call's arguments
+    if types_view(program.registration_graph.interner, type_delta, declared) == .Result(value, failure) {
         made.ok = value
         made.err = failure
     }
-    if !sema_live_codable(graph, "{service_name}.{method}", "result", made.ok, program, environment, ^check, method_span) {
+    if !sema_live_codable(^type_delta, graph, "{service_name}.{method}", "result", made.ok, program, environment, ^check, method_span) {
         return None
     }
-    if !sema_live_codable(graph, "{service_name}.{method}", "error", made.err, program, environment, ^check, method_span) {
+    if !sema_live_codable(^type_delta, graph, "{service_name}.{method}", "error", made.err, program, environment, ^check, method_span) {
         return None
     }
     Val(made)
@@ -562,10 +581,10 @@ sema_live_subscribable: fn(name: String, effect_bound: [EffectRowEntry]?, span: 
     true
 }
 
-sema_live_codable: fn(graph: SemaRegistrationGraph, name: String, role: String, ty: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, span: Span) -> Bool {
+sema_live_codable: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, name: String, role: String, ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, span: Span) -> Bool {
     loop codec in owned_trait_codec_names() {
-        if sema_type_bound_satisfied(graph, ty, codec, environment.module_identity) != (Val(true)) {
-            check.diagnostics.push(sema_error("E0112", span, "`{name}`'s {role} type {sema_type_show(ty)} isn't `{codec}`", "a live binding stores and sends its source's result and error as encoded data", "derive `Encode` and `Decode` for {sema_type_show(ty)}"))
+        if sema_type_bound_satisfied(^type_delta, graph, ty, codec, environment.module_identity) != (Val(true)) {
+            check.diagnostics.push(sema_error("E0112", span, "`{name}`'s {role} type {sema_type_show(program.registration_graph.interner, type_delta, ty)} isn't `{codec}`", "a live binding stores and sends its source's result and error as encoded data", "derive `Encode` and `Decode` for {sema_type_show(program.registration_graph.interner, type_delta, ty)}"))
             return false
         }
     }

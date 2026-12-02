@@ -34,7 +34,7 @@ use {
         jet_driver_runtime_interface_sources,
     ]
     jet_eval.[JetEvalNativeSession]
-    jet_foundation.[CompilerThreads, FnBody, compiler_take_rows, compiler_threads_failure_text, compiler_threads_join, compiler_threads_leave, compiler_transfer_rows, interner_empty, symbol_table]
+    jet_foundation.[Interner, InternerDelta, CompilerThreads, FnBody, compiler_take_rows, compiler_threads_join, compiler_threads_leave, compiler_transfer_rows, interner_empty, symbol_table]
     jet_ir.[IRCoreExport, IRCoreLibrary, IRSourceTexts, ir_build_core_library, ir_core_exports_text, ir_core_facts_text, ir_lint_module, ir_opt_options, ir_optimize_module, ir_thread_exports, ir_x64_compile_module, ir_x64_library_object]
     jet_pkg_model.[JET_VERSION]
     jet_sema.[SemaCoreBody, SemaCoreCaptures, sema_core_bodies_bytes, sema_core_bodies_problem, sema_core_seal_bound]
@@ -142,7 +142,7 @@ jet_cli_core_library_lowered: fn(native: JetEvalNativeSession, compiler_threads:
     // else reads the captures.
     captures: inputs.core_bodies.move()
     inputs.core_bodies = SemaCoreCaptures{bodies: [SemaCoreBody]{}, context: ""}
-    writing: task jet_cli_core_bodies_file(captures, trace_sink)
+    bodies_file: jet_cli_core_bodies_file(inputs.interner, captures, trace_sink)
     declarations: jet_driver_checked_declarations(^inputs)
     if trace_sink == .Val(sink) { sink.begin("ir.build", "", -1, -1) }
     ^library: ir_build_core_library(inputs.functions.move(), inputs.decls, inputs.symbols.move(), inputs.interner.move(), declarations.type_defs.move(), declarations.impls.move(), inputs.sources.move(), declarations.constants.move(), declarations.foreign.move(), inputs.entry_module_identity, JET_CLI_CORE_LOWERED, compiler_threads)
@@ -164,7 +164,6 @@ jet_cli_core_library_lowered: fn(native: JetEvalNativeSession, compiler_threads:
     // it by key with no Core facts beside it.
     seal: sema_core_seal_bound(inputs.core_seal.move(), jet_cli_core_facts(ir_core_facts_text(library.facts).bytes()).sealed).join("\n")
     inputs.core_seal = [String]{}
-    bodies_file: writing.join() !! return jet_cli_core_library_stopped("the Core bodies file stopped: {compiler_threads_failure_text(err)}", threads)
     if bodies_file.problem == .Val(problem) {
         issues.push("the Core bodies file does not read back: {problem}")
     }
@@ -200,10 +199,10 @@ JetCLICoreBodiesFile: struct {
 // A compile reads only the header of the bodies file and the records it
 // looks up, so the build reads it whole: a file a compile would misread is
 // the build's error (sema_core_bodies_problem).
-jet_cli_core_bodies_file: fn(captures: ^^SemaCoreCaptures, trace_sink: JetCLITraceSink?) -> JetCLICoreBodiesFile {
+jet_cli_core_bodies_file: fn(type_table: Interner, captures: ^^SemaCoreCaptures, trace_sink: JetCLITraceSink?) -> JetCLICoreBodiesFile {
     if trace_sink == .Val(sink) { sink.begin("runtime.core.bodies", "", -1, -1) }
     held: captures.move()
-    bytes: sema_core_bodies_bytes(held.bodies.move(), held.context)
+    bytes: sema_core_bodies_bytes(type_table, [InternerDelta]{}, held.bodies.move(), held.context)
     problem: sema_core_bodies_problem(bytes)
     if trace_sink == .Val(sink) { sink.end("runtime.core.bodies", bytes.len()) }
     JetCLICoreBodiesFile{bytes: bytes, problem: problem}

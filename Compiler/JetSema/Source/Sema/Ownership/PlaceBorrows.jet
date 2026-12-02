@@ -62,6 +62,9 @@ use jet_foundation.[
     name_table_sized,
     symbol_is_none,
     symbol_none,
+    InternerDelta,
+    types_kind,
+    types_view,
 ]
 
 // The variables the body consumes or a closure names: by symbol id, and by
@@ -86,7 +89,7 @@ SemaPlaceBorrowRoots: struct {
 // Marks the place-borrowing Lets of a checked function `body`. `receiver`
 // is the symbol id of an explicit read `self` (none when absent); `arena`
 // holds the rows of the body's flat nodes (sema_node).
-sema_place_borrow_function: fn(body: ^[TStmt], params: [TParameter], receiver: SymbolID, program: SemaProgramTables, context: SemaCheckContext) {
+sema_place_borrow_function: fn(type_delta: [InternerDelta], body: ^[TStmt], params: [TParameter], receiver: SymbolID, program: SemaProgramTables, context: SemaCheckContext) {
     if body.len() == 0 {
         return
     }
@@ -100,10 +103,10 @@ sema_place_borrow_function: fn(body: ^[TStmt], params: [TParameter], receiver: S
         if param.local.symbol_id == .Val(id) { ^_: table.roots.add(id.id, true) }
     }
     if !symbol_is_none(receiver) { ^_: table.roots.add(receiver.id, true) }
-    sema_place_borrow_statements(^body, census, program, context, ^table)
+    sema_place_borrow_statements(type_delta, ^body, census, program, context, ^table)
 }
 
-sema_place_borrow_statements: fn(body: ^[TStmt], census: SemaPlaceBorrowCensus, program: SemaProgramTables, context: SemaCheckContext, table: ^SemaPlaceBorrowRoots) {
+sema_place_borrow_statements: fn(type_delta: [InternerDelta], body: ^[TStmt], census: SemaPlaceBorrowCensus, program: SemaProgramTables, context: SemaCheckContext, table: ^SemaPlaceBorrowRoots) {
     arena: context.arena.tree
     loop index in 0..<body.len() {
         ^borrow: false
@@ -113,13 +116,13 @@ sema_place_borrow_statements: fn(body: ^[TStmt], census: SemaPlaceBorrowCensus, 
                 if table.seen.get(key.id) != None { ^_: table.blocked.add(key.id, true) }
                 ^_: table.seen.add(key.id, true)
             }
-            piece: sema_place_borrow_piece_root(init, let_ty, program, context)
+            piece: sema_place_borrow_piece_root(type_delta, init, let_ty, program, context)
             if !symbol_is_none(key) && sema_place_borrow_plain_local(local, let_ty, piece) {
                 if !sema_place_borrow_consumed(census, key, local.name) {
                     root: if {
                         !symbol_is_none(piece.key) -> piece
-                        sema_place_borrow_place(init, false, program, context) -> sema_place_borrow_root(init, arena)
-                        else -> sema_place_borrow_payload_root(init, program, context)
+                        sema_place_borrow_place(type_delta, init, false, program, context) -> sema_place_borrow_root(init, arena)
+                        else -> sema_place_borrow_payload_root(type_delta, init, program, context)
                     }
                     if sema_place_borrow_lends(root, census, table) {
                         borrow = true
@@ -135,7 +138,7 @@ sema_place_borrow_statements: fn(body: ^[TStmt], census: SemaPlaceBorrowCensus, 
         if borrow {
             if body[index].in_place() == .Let(local, _, _, _) { local.place_borrow = true }
         }
-        sema_place_borrow_nested(^body[index], census, program, context, ^table)
+        sema_place_borrow_nested(type_delta, ^body[index], census, program, context, ^table)
     }
 }
 
@@ -164,28 +167,28 @@ sema_place_borrow_plain_local: fn(local: TLocal, let_ty: TLetTy, piece: SemaPlac
 // The root of a text piece Let's text (see the header), or a none id
 // for any other initializer. A string view's initializer is the view's
 // trim/after/before or slice of its text.
-sema_place_borrow_piece_root: fn(init: TExpr, let_ty: TLetTy, program: SemaProgramTables, context: SemaCheckContext) -> SemaPlaceBorrowRoot {
+sema_place_borrow_piece_root: fn(type_delta: [InternerDelta], init: TExpr, let_ty: TLetTy, program: SemaProgramTables, context: SemaCheckContext) -> SemaPlaceBorrowRoot {
     none: SemaPlaceBorrowRoot{key: symbol_none(), name: ""}
     if init.kind == .Flat(index) {
-        return sema_place_borrow_row_piece_root(program, context, index, let_ty)
+        return sema_place_borrow_row_piece_root(type_delta, program, context, index, let_ty)
     }
     if let_ty == .StrView {
         if init.kind == .BuiltinMethod(receiver, _, _) {
-            return sema_place_borrow_text_root(receiver, program, context)
+            return sema_place_borrow_text_root(type_delta, receiver, program, context)
         }
         if init.kind == .Slice(base, _, _, _, _) {
-            return sema_place_borrow_text_root(base, program, context)
+            return sema_place_borrow_text_root(type_delta, base, program, context)
         }
         return none
     }
     if init.kind == .OrFallback(value, fallback, _) {
         if fallback == .Value(_) { return none }
         if value.kind == .Flat(index) {
-            return sema_place_borrow_row_cut_root(program, context, index)
+            return sema_place_borrow_row_cut_root(type_delta, program, context, index)
         }
         if value.kind == .BuiltinMethod(receiver, operation, _) {
             if operation == .StringSplitOnce || operation == .StringCutLast {
-                return sema_place_borrow_text_root(receiver, program, context)
+                return sema_place_borrow_text_root(type_delta, receiver, program, context)
             }
         }
     }
@@ -196,15 +199,15 @@ sema_place_borrow_piece_root: fn(init: TExpr, let_ty: TLetTy, program: SemaProgr
 // fallback leaves (not a value) and binds no error. The payload is part of
 // the place, so the binding borrows it as it would the place (JetIR
 // ir_or_fallback lends it); a none id for any other initializer.
-sema_place_borrow_payload_root: fn(init: TExpr, program: SemaProgramTables, context: SemaCheckContext) -> SemaPlaceBorrowRoot {
+sema_place_borrow_payload_root: fn(type_delta: [InternerDelta], init: TExpr, program: SemaProgramTables, context: SemaCheckContext) -> SemaPlaceBorrowRoot {
     if init.kind == .Flat(index) {
-        return sema_place_borrow_row_payload_root(program, context, index)
+        return sema_place_borrow_row_payload_root(type_delta, program, context, index)
     }
     if init.kind == .OrFallback(value, fallback, ambient) {
         if fallback == .Value(_) || ambient != None {
             return SemaPlaceBorrowRoot{key: symbol_none(), name: ""}
         }
-        if sema_place_borrow_place(value, false, program, context) {
+        if sema_place_borrow_place(type_delta, value, false, program, context) {
             return sema_place_borrow_root(value, context.arena.tree)
         }
     }
@@ -212,13 +215,13 @@ sema_place_borrow_payload_root: fn(init: TExpr, program: SemaProgramTables, cont
 }
 
 // sema_place_borrow_payload_root of node row `index` of `tree`.
-sema_place_borrow_row_payload_root: fn(program: SemaProgramTables, context: SemaCheckContext, index: Int) -> SemaPlaceBorrowRoot {
+sema_place_borrow_row_payload_root: fn(type_delta: [InternerDelta], program: SemaProgramTables, context: SemaCheckContext, index: Int) -> SemaPlaceBorrowRoot {
     tree: context.arena.tree
     if tree.nodes[index - tree.node_base].kind == .OrFallback(value, fallback, ambient) {
         if fallback == .Value(_) || ambient != None {
             return SemaPlaceBorrowRoot{key: symbol_none(), name: ""}
         }
-        if sema_place_borrow_row_place(program, context, value, false) {
+        if sema_place_borrow_row_place(type_delta, program, context, value, false) {
             return sema_place_borrow_row_root(tree, value)
         }
     }
@@ -226,32 +229,32 @@ sema_place_borrow_row_payload_root: fn(program: SemaProgramTables, context: Sema
 }
 
 // sema_place_borrow_piece_root of node row `index` of `tree`.
-sema_place_borrow_row_piece_root: fn(program: SemaProgramTables, context: SemaCheckContext, index: Int, let_ty: TLetTy) -> SemaPlaceBorrowRoot {
+sema_place_borrow_row_piece_root: fn(type_delta: [InternerDelta], program: SemaProgramTables, context: SemaCheckContext, index: Int, let_ty: TLetTy) -> SemaPlaceBorrowRoot {
     tree: context.arena.tree
     none: SemaPlaceBorrowRoot{key: symbol_none(), name: ""}
     kind: tree.nodes[index - tree.node_base].kind
     if let_ty == .StrView {
         if kind == .BuiltinMethod(receiver, _, _) {
-            return sema_place_borrow_row_text_root(program, context, receiver)
+            return sema_place_borrow_row_text_root(type_delta, program, context, receiver)
         }
         if kind == .Slice(base, _, _, _, _) {
-            return sema_place_borrow_row_text_root(program, context, base)
+            return sema_place_borrow_row_text_root(type_delta, program, context, base)
         }
         return none
     }
     if kind == .OrFallback(value, fallback, _) {
         if fallback == .Value(_) { return none }
-        return sema_place_borrow_row_cut_root(program, context, value)
+        return sema_place_borrow_row_cut_root(type_delta, program, context, value)
     }
     none
 }
 
 // The root of the text a `split_once`/`cut_last` row cuts, or a none id.
-sema_place_borrow_row_cut_root: fn(program: SemaProgramTables, context: SemaCheckContext, index: Int) -> SemaPlaceBorrowRoot {
+sema_place_borrow_row_cut_root: fn(type_delta: [InternerDelta], program: SemaProgramTables, context: SemaCheckContext, index: Int) -> SemaPlaceBorrowRoot {
     tree: context.arena.tree
     if tree.nodes[index - tree.node_base].kind == .BuiltinMethod(receiver, operation, _) {
         if operation == .StringSplitOnce || operation == .StringCutLast {
-            return sema_place_borrow_row_text_root(program, context, receiver)
+            return sema_place_borrow_row_text_root(type_delta, program, context, receiver)
         }
     }
     SemaPlaceBorrowRoot{key: symbol_none(), name: ""}
@@ -259,15 +262,15 @@ sema_place_borrow_row_cut_root: fn(program: SemaProgramTables, context: SemaChec
 
 // The root of a piece's text: a keyed immutable variable itself, or a
 // place that reads one.
-sema_place_borrow_text_root: fn(text: TExpr, program: SemaProgramTables, context: SemaCheckContext) -> SemaPlaceBorrowRoot {
-    if sema_place_borrow_place(text, true, program, context) {
+sema_place_borrow_text_root: fn(type_delta: [InternerDelta], text: TExpr, program: SemaProgramTables, context: SemaCheckContext) -> SemaPlaceBorrowRoot {
+    if sema_place_borrow_place(type_delta, text, true, program, context) {
         return sema_place_borrow_root(text, context.arena.tree)
     }
     SemaPlaceBorrowRoot{key: symbol_none(), name: ""}
 }
 
-sema_place_borrow_row_text_root: fn(program: SemaProgramTables, context: SemaCheckContext, index: Int) -> SemaPlaceBorrowRoot {
-    if sema_place_borrow_row_place(program, context, index, true) {
+sema_place_borrow_row_text_root: fn(type_delta: [InternerDelta], program: SemaProgramTables, context: SemaCheckContext, index: Int) -> SemaPlaceBorrowRoot {
+    if sema_place_borrow_row_place(type_delta, program, context, index, true) {
         return sema_place_borrow_row_root(context.arena.tree, index)
     }
     SemaPlaceBorrowRoot{key: symbol_none(), name: ""}
@@ -275,33 +278,33 @@ sema_place_borrow_row_text_root: fn(program: SemaProgramTables, context: SemaChe
 
 // Whether `place` reads an immutable keyed variable through at least one
 // field or List element step (`stepped`: a step was already seen).
-sema_place_borrow_place: fn(place: TExpr, stepped: Bool, program: SemaProgramTables, context: SemaCheckContext) -> Bool {
+sema_place_borrow_place: fn(type_delta: [InternerDelta], place: TExpr, stepped: Bool, program: SemaProgramTables, context: SemaCheckContext) -> Bool {
     if place.kind == {
-        .Flat(index) -> sema_place_borrow_row_place(program, context, index, stepped)
+        .Flat(index) -> sema_place_borrow_row_place(type_delta, program, context, index, stepped)
         .Local(local) -> stepped && !local.mutable && !local.deref && local.symbol_id != None
-        .Field(receiver, _) -> sema_place_borrow_place(receiver, true, program, context)
+        .Field(receiver, _) -> sema_place_borrow_place(type_delta, receiver, true, program, context)
         .Index(base, _, kind, access, _, _) -> {
             if kind != TIndexKind.List || access != AccessConvention.Read { return false }
-            if !(base.ty == .List(_)) { return false }
-            sema_place_borrow_place(base, true, program, context)
+            if !(types_view(program.registration_graph.interner, type_delta, base.ty) == .List(_)) { return false }
+            sema_place_borrow_place(type_delta, base, true, program, context)
         }
         .IntLit(_, _) | .StrLit(_) | .InlineBlock(_) | .CtLit(_) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .FnValue(_) -> false
     }
 }
 
 // sema_place_borrow_place of node row `index` of `tree`.
-sema_place_borrow_row_place: fn(program: SemaProgramTables, context: SemaCheckContext, index: Int, stepped: Bool) -> Bool {
+sema_place_borrow_row_place: fn(type_delta: [InternerDelta], program: SemaProgramTables, context: SemaCheckContext, index: Int, stepped: Bool) -> Bool {
     tree: context.arena.tree
     if tree.nodes[index - tree.node_base].kind == {
         .Local(local) -> stepped && !local.mutable && !local.deref && local.symbol_id != None
-        .Field(receiver, _) -> sema_place_borrow_row_place(program, context, receiver, true)
+        .Field(receiver, _) -> sema_place_borrow_row_place(type_delta, program, context, receiver, true)
         .Index(base, _, kind, access, _, _) -> {
             if kind != TIndexKind.List || access != AccessConvention.Read { return false }
             base_row: base - tree.node_base
             base_tid: tree.expr_types[base_row].ty
-            is_list: if base_tid.id != 0 { sema_type_kind_in(program, context, base_tid) == TypeKind.List } else { context.arena.arena_syntax[base_row] == .List(_) }
+            is_list: if base_tid.id != 0 { types_kind(program.registration_graph.interner, type_delta, base_tid) == TypeKind.List } else { types_view(program.registration_graph.interner, type_delta, context.arena.arena_syntax[base_row]) == .List(_) }
             if !is_list { return false }
-            sema_place_borrow_row_place(program, context, base, true)
+            sema_place_borrow_row_place(type_delta, program, context, base, true)
         }
         .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> false
     }
@@ -732,78 +735,78 @@ sema_place_borrow_census_row_names: fn(tree: BodyTree, index: Int, census: ^Sema
 }
 
 // The statement bodies of `statement` that hold Lets of their own block.
-sema_place_borrow_nested: fn(statement: ^TStmt, census: SemaPlaceBorrowCensus, program: SemaProgramTables, context: SemaCheckContext, table: ^SemaPlaceBorrowRoots) {
+sema_place_borrow_nested: fn(type_delta: [InternerDelta], statement: ^TStmt, census: SemaPlaceBorrowCensus, program: SemaProgramTables, context: SemaCheckContext, table: ^SemaPlaceBorrowRoots) {
     if statement.in_place() == {
         // One arm per statement kind: an alternative pattern binds read-only.
         .ContractScope(_, body, _, _, _) -> {
-            sema_place_borrow_statements(^body, census, program, context, ^table)
+            sema_place_borrow_statements(type_delta, ^body, census, program, context, ^table)
         }
         .ForRange(_, _, _, _, _, _, body, _, _) -> {
-            sema_place_borrow_statements(^body, census, program, context, ^table)
+            sema_place_borrow_statements(type_delta, ^body, census, program, context, ^table)
         }
         .Range(_, _, _, _, _, _, _, _, body, _) -> {
-            sema_place_borrow_statements(^body, census, program, context, ^table)
+            sema_place_borrow_statements(type_delta, ^body, census, program, context, ^table)
         }
         .CountedLoop(_, _, _, _, _, body, _) -> {
-            sema_place_borrow_statements(^body, census, program, context, ^table)
+            sema_place_borrow_statements(type_delta, ^body, census, program, context, ^table)
         }
-        .Loop(_, body, _) -> { sema_place_borrow_statements(^body, census, program, context, ^table) }
+        .Loop(_, body, _) -> { sema_place_borrow_statements(type_delta, ^body, census, program, context, ^table) }
         .While(_, _, body, _) -> {
-            sema_place_borrow_statements(^body, census, program, context, ^table)
+            sema_place_borrow_statements(type_delta, ^body, census, program, context, ^table)
         }
         .ForIn(_, variable, _, _, collection, step, _, _, _, _, body, _) -> {
-            if step == None && sema_place_borrow_text_walk(collection, census, program, context, table) {
+            if step == None && sema_place_borrow_text_walk(type_delta, collection, census, program, context, table) {
                 variable.place_borrow = true
             }
             sema_place_borrow_loop_root(variable, census, ^table)
-            sema_place_borrow_statements(^body, census, program, context, ^table)
+            sema_place_borrow_statements(type_delta, ^body, census, program, context, ^table)
         }
-        .Inline(body, _) -> { sema_place_borrow_statements(^body, census, program, context, ^table) }
+        .Inline(body, _) -> { sema_place_borrow_statements(type_delta, ^body, census, program, context, ^table) }
         .DebugOnly(body, _) -> {
-            sema_place_borrow_statements(^body, census, program, context, ^table)
+            sema_place_borrow_statements(type_delta, ^body, census, program, context, ^table)
         }
         .DeepCheck(body, _) -> {
-            sema_place_borrow_statements(^body, census, program, context, ^table)
+            sema_place_borrow_statements(type_delta, ^body, census, program, context, ^table)
         }
-        .Unsafe(_, body) -> { sema_place_borrow_statements(^body, census, program, context, ^table) }
+        .Unsafe(_, body) -> { sema_place_borrow_statements(type_delta, ^body, census, program, context, ^table) }
         .UnsafeBlock(_, body, _) -> {
-            sema_place_borrow_statements(^body, census, program, context, ^table)
+            sema_place_borrow_statements(type_delta, ^body, census, program, context, ^table)
         }
         .SentryPolicy(_, body, _) -> {
-            sema_place_borrow_statements(^body, census, program, context, ^table)
+            sema_place_borrow_statements(type_delta, ^body, census, program, context, ^table)
         }
-        .Impure(body, _) -> { sema_place_borrow_statements(^body, census, program, context, ^table) }
+        .Impure(body, _) -> { sema_place_borrow_statements(type_delta, ^body, census, program, context, ^table) }
         .If(_, then_body, else_body, _, _) -> {
-            sema_place_borrow_statements(^then_body, census, program, context, ^table)
+            sema_place_borrow_statements(type_delta, ^then_body, census, program, context, ^table)
             if else_body.in_place() == .Val(statements) {
-                sema_place_borrow_statements(^statements, census, program, context, ^table)
+                sema_place_borrow_statements(type_delta, ^statements, census, program, context, ^table)
             }
         }
         .Match(_, arms, _, _) -> {
             loop arm_index in 0..<arms.len() {
-                sema_place_borrow_statements(^arms[arm_index].body, census, program, context, ^table)
+                sema_place_borrow_statements(type_delta, ^arms[arm_index].body, census, program, context, ^table)
             }
         }
         .EnumMatch(_, arms, else_body, _, _) -> {
             loop arm_index in 0..<arms.len() {
-                sema_place_borrow_statements(^arms[arm_index].body, census, program, context, ^table)
+                sema_place_borrow_statements(type_delta, ^arms[arm_index].body, census, program, context, ^table)
             }
             if else_body.in_place() == .Val(statements) {
-                sema_place_borrow_statements(^statements, census, program, context, ^table)
+                sema_place_borrow_statements(type_delta, ^statements, census, program, context, ^table)
             }
         }
         .RangeSwitch(_, arms, else_body, _) -> {
             loop arm_index in 0..<arms.len() {
-                sema_place_borrow_statements(^arms[arm_index].body, census, program, context, ^table)
+                sema_place_borrow_statements(type_delta, ^arms[arm_index].body, census, program, context, ^table)
             }
-            sema_place_borrow_statements(^else_body, census, program, context, ^table)
+            sema_place_borrow_statements(type_delta, ^else_body, census, program, context, ^table)
         }
         .MixedSwitch(_, _, arms, else_body, _) -> {
             loop arm_index in 0..<arms.len() {
-                sema_place_borrow_statements(^arms[arm_index].body, census, program, context, ^table)
+                sema_place_borrow_statements(type_delta, ^arms[arm_index].body, census, program, context, ^table)
             }
             if else_body.in_place() == .Val(statements) {
-                sema_place_borrow_statements(^statements, census, program, context, ^table)
+                sema_place_borrow_statements(type_delta, ^statements, census, program, context, ^table)
             }
         }
         .Contract(_) | .Let(_, _, _, _) | .RefutableBind(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Assign(_, _, _, _, _) | .ExprStmt(_, _) | .Return(_, _) | .TaskGroup(_, _, _, _) | .DeferClose(_, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .Reactive(_, _) | .Region(_, _) | .Layout(_, _, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .Shield(_, _) | .Defer(_, _) | .ScopeMember(_, _, _) | .Transact(_, _, _, _, _) -> {}
@@ -828,13 +831,13 @@ sema_place_borrow_loop_root: fn(variable: TLocal, census: SemaPlaceBorrowCensus,
 // moves or drops in the function (as a text piece's text, see the header).
 // The walk's pieces are frame views of the text, which then stays put for
 // the whole walk with no copy of its own.
-sema_place_borrow_text_walk: fn(collection: TExpr, census: SemaPlaceBorrowCensus, program: SemaProgramTables, context: SemaCheckContext, table: SemaPlaceBorrowRoots) -> Bool {
+sema_place_borrow_text_walk: fn(type_delta: [InternerDelta], collection: TExpr, census: SemaPlaceBorrowCensus, program: SemaProgramTables, context: SemaCheckContext, table: SemaPlaceBorrowRoots) -> Bool {
     if collection.kind == .Flat(index) {
         if context.arena.tree.nodes[index - context.arena.tree.node_base].kind == .BuiltinMethod(receiver, operation, args) {
             if !sema_place_borrow_walk_operation(operation, args.len()) { return false }
-            if !sema_place_borrow_row_walk_input(receiver, census, program, context, table) { return false }
+            if !sema_place_borrow_row_walk_input(type_delta, receiver, census, program, context, table) { return false }
             loop arg in args {
-                if !sema_place_borrow_row_walk_input(arg, census, program, context, table) { return false }
+                if !sema_place_borrow_row_walk_input(type_delta, arg, census, program, context, table) { return false }
             }
             return true
         }
@@ -842,9 +845,9 @@ sema_place_borrow_text_walk: fn(collection: TExpr, census: SemaPlaceBorrowCensus
     }
     if collection.kind == .BuiltinMethod(receiver, operation, args) {
         if !sema_place_borrow_walk_operation(operation, args.len()) { return false }
-        if !sema_place_borrow_walk_input(receiver, census, program, context, table) { return false }
+        if !sema_place_borrow_walk_input(type_delta, receiver, census, program, context, table) { return false }
         loop arg in args {
-            if !sema_place_borrow_walk_input(arg, census, program, context, table) { return false }
+            if !sema_place_borrow_walk_input(type_delta, arg, census, program, context, table) { return false }
         }
         return true
     }
@@ -857,18 +860,18 @@ sema_place_borrow_walk_operation: fn(operation: TBuiltinOp, arity: Int) -> Bool 
 
 // Whether a text walk's text or separator `input` stays put for the whole
 // walk: a string literal, or a place in a root a borrow may read from.
-sema_place_borrow_walk_input: fn(input: TExpr, census: SemaPlaceBorrowCensus, program: SemaProgramTables, context: SemaCheckContext, table: SemaPlaceBorrowRoots) -> Bool {
+sema_place_borrow_walk_input: fn(type_delta: [InternerDelta], input: TExpr, census: SemaPlaceBorrowCensus, program: SemaProgramTables, context: SemaCheckContext, table: SemaPlaceBorrowRoots) -> Bool {
     if input.kind == .Flat(index) {
-        return sema_place_borrow_row_walk_input(index, census, program, context, table)
+        return sema_place_borrow_row_walk_input(type_delta, index, census, program, context, table)
     }
     if input.kind == .StrLit(_) { return true }
-    sema_place_borrow_lends(sema_place_borrow_text_root(input, program, context), census, table)
+    sema_place_borrow_lends(sema_place_borrow_text_root(type_delta, input, program, context), census, table)
 }
 
 // sema_place_borrow_walk_input of node row `index`.
-sema_place_borrow_row_walk_input: fn(index: Int, census: SemaPlaceBorrowCensus, program: SemaProgramTables, context: SemaCheckContext, table: SemaPlaceBorrowRoots) -> Bool {
+sema_place_borrow_row_walk_input: fn(type_delta: [InternerDelta], index: Int, census: SemaPlaceBorrowCensus, program: SemaProgramTables, context: SemaCheckContext, table: SemaPlaceBorrowRoots) -> Bool {
     if context.arena.tree.nodes[index - context.arena.tree.node_base].kind == .StrLit(_) { return true }
-    sema_place_borrow_lends(sema_place_borrow_row_text_root(program, context, index), census, table)
+    sema_place_borrow_lends(sema_place_borrow_row_text_root(type_delta, program, context, index), census, table)
 }
 
 // Whether `root` names a variable a borrow may read from: a root (see the

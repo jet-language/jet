@@ -23,6 +23,13 @@ use jet_foundation.[
     symbol_key_text,
     symbol_table_key,
     compiler_threads_heaviest_first,
+    Interner,
+    InternerDelta,
+    interner,
+    type_is_none,
+    type_none,
+    type_syntax,
+    types_syntax,
 ]
 
 // A staged value's slot: its module in the high half, its constant's symbol
@@ -50,10 +57,10 @@ sema_comptime_value_for_symbol: fn(constants: [Int:SemaComptimeItemValue], modul
     constants.get(sema_comptime_value_slot(module_identity, symbol))
 }
 
-sema_comptime_symbol_apply_values: fn(symbol: ^Symbol, module_identity: ModuleID, constants: [Int:SemaComptimeItemValue]) {
+sema_comptime_symbol_apply_values: fn(type_table: Interner, type_delta: [InternerDelta], symbol: ^Symbol, module_identity: ModuleID, constants: [Int:SemaComptimeItemValue]) {
     if sema_comptime_symbol_waits(symbol) {
         value: sema_comptime_value_for_symbol(constants, module_identity, symbol.id) ?? return
-        symbol.ty = Val(value.ty)
+        symbol.ty = Val(types_syntax(type_table, type_delta, value.ty))
     }
 }
 
@@ -216,7 +223,7 @@ sema_graph_trail_undo_to: fn(graph: ^SemaRegistrationGraph, trail: ^SemaGraphTra
                 graph.modules[entry.a].symbols[entry.b].ty = None
             }
             .ConstantType -> {
-                graph.modules[entry.a].constants[entry.b].ty = None
+                graph.modules[entry.a].constants[entry.b].ty = type_none()
             }
             .ConstantSymbolType -> {
                 graph.modules[entry.a].constants[entry.b].symbol.ty = None
@@ -316,14 +323,14 @@ sema_comptime_graph_apply_values: fn(graph: ^SemaRegistrationGraph, values: [Sem
         if !sema_comptime_module_takes_values(graph.modules[module_index_value], module_name, constants, graph.symbols) {
             skip
         }
-        sema_comptime_module_apply_values(^graph.modules[module_index_value], module_index_value, module_name, constants, graph.symbols, ^trail)
+        sema_comptime_module_apply_values(graph.interner, [InternerDelta]{}, ^graph.modules[module_index_value], module_index_value, module_name, constants, graph.symbols, ^trail)
     }
     loop import_index in 0..<graph.imports.len() {
         loop binding_index in 0..<graph.imports[import_index].bindings.len() {
             if !sema_comptime_binding_takes_value(graph.imports[import_index].bindings[binding_index], constants) {
                 skip
             }
-            sema_comptime_symbol_apply_values(^graph.imports[import_index].bindings[binding_index].symbol, graph.imports[import_index].bindings[binding_index].target_module_identity, constants)
+            sema_comptime_symbol_apply_values(graph.interner, [InternerDelta]{}, ^graph.imports[import_index].bindings[binding_index].symbol, graph.imports[import_index].bindings[binding_index].target_module_identity, constants)
             trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.GraphImportType, a: import_index, b: binding_index})
         }
     }
@@ -374,7 +381,7 @@ sema_comptime_value_sites: fn(graph: SemaRegistrationGraph) -> SemaComptimeValue
         }
         loop position in 0..<graph.modules[module_index_value].constants.len() {
             constant: graph.modules[module_index_value].constants[position]
-            if constant.ty != None && constant.symbol.ty != None && constant.declaration.ty != None {
+            if !type_is_none(constant.ty) && constant.symbol.ty != None && constant.declaration.ty != None {
                 skip
             }
             sema_comptime_value_site_add(^sites, sema_comptime_value_slot(module_identity, constant.symbol.id), SemaComptimeValueSite{kind: SemaComptimeValueSiteKind.Constant, a: module_index_value, b: position})
@@ -423,16 +430,16 @@ sema_comptime_graph_apply_sites: fn(graph: ^SemaRegistrationGraph, sites: SemaCo
             if site.kind == {
                 .Symbol -> {
                     if sema_comptime_symbol_waits(graph.modules[site.a].symbols[site.b]) {
-                        graph.modules[site.a].symbols[site.b].ty = Val(value.ty)
+                        graph.modules[site.a].symbols[site.b].ty = Val(type_syntax(graph.interner, value.ty))
                         trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.SymbolType, a: site.a, b: site.b})
                     }
                 }
                 .Constant -> {
-                    sema_comptime_constant_apply_value(^graph.modules[site.a], site.a, site.b, value, ^trail)
+                    sema_comptime_constant_apply_value(graph.interner, [InternerDelta]{}, ^graph.modules[site.a], site.a, site.b, value, ^trail)
                 }
                 .ModuleImport -> {
                     if sema_comptime_symbol_waits(graph.modules[site.a].imports[site.b].bindings[site.c].symbol) {
-                        graph.modules[site.a].imports[site.b].bindings[site.c].symbol.ty = Val(value.ty)
+                        graph.modules[site.a].imports[site.b].bindings[site.c].symbol.ty = Val(type_syntax(graph.interner, value.ty))
                         trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.ModuleImportType, a: site.a, b: site.b, c: site.c})
                     }
                 }
@@ -440,7 +447,7 @@ sema_comptime_graph_apply_sites: fn(graph: ^SemaRegistrationGraph, sites: SemaCo
                     if graph.modules[site.a].program.items[site.b] == .Const(definition) {
                         if definition.ty == None {
                             ^updated_definition: definition
-                            updated_definition.ty = Val(value.ty)
+                            updated_definition.ty = Val(type_syntax(graph.interner, value.ty))
                             graph.modules[site.a].program.items[site.b] = Item.Const{value: updated_definition}
                             trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.ItemType, a: site.a, b: site.b})
                         }
@@ -448,7 +455,7 @@ sema_comptime_graph_apply_sites: fn(graph: ^SemaRegistrationGraph, sites: SemaCo
                 }
                 .GraphImport -> {
                     if sema_comptime_symbol_waits(graph.imports[site.a].bindings[site.b].symbol) {
-                        graph.imports[site.a].bindings[site.b].symbol.ty = Val(value.ty)
+                        graph.imports[site.a].bindings[site.b].symbol.ty = Val(type_syntax(graph.interner, value.ty))
                         trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.GraphImportType, a: site.a, b: site.b})
                     }
                 }
@@ -459,17 +466,17 @@ sema_comptime_graph_apply_sites: fn(graph: ^SemaRegistrationGraph, sites: SemaCo
 
 // Types the untyped parts of constant row `position` of `module_row` (graph
 // module `module_index`) with `value`, recording each on `trail`.
-sema_comptime_constant_apply_value: fn(module_row: ^SemaRegistrationModule, module_index_value: Int, position: Int, value: SemaComptimeItemValue, trail: ^SemaGraphTrail) {
-    if module_row.constants[position].ty == None {
-        module_row.constants[position].ty = Val(value.ty)
+sema_comptime_constant_apply_value: fn(type_table: Interner, type_delta: [InternerDelta], module_row: ^SemaRegistrationModule, module_index_value: Int, position: Int, value: SemaComptimeItemValue, trail: ^SemaGraphTrail) {
+    if type_is_none(module_row.constants[position].ty) {
+        module_row.constants[position].ty = value.ty
         trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.ConstantType, a: module_index_value, b: position})
     }
     if module_row.constants[position].symbol.ty == None {
-        module_row.constants[position].symbol.ty = Val(value.ty)
+        module_row.constants[position].symbol.ty = Val(types_syntax(type_table, type_delta, value.ty))
         trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.ConstantSymbolType, a: module_index_value, b: position})
     }
     if module_row.constants[position].declaration.ty == None {
-        module_row.constants[position].declaration.ty = Val(value.ty)
+        module_row.constants[position].declaration.ty = Val(types_syntax(type_table, type_delta, value.ty))
         trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.ConstantDeclarationType, a: module_index_value, b: position})
     }
 }
@@ -499,7 +506,7 @@ sema_comptime_module_takes_values: fn(module_row: SemaRegistrationModule, module
         if sema_comptime_symbol_takes_value(symbol, module_identity, constants) { return true }
     }
     loop constant in module_row.constants {
-        if constant.ty != None && constant.symbol.ty != None && constant.declaration.ty != None {
+        if !type_is_none(constant.ty) && constant.symbol.ty != None && constant.declaration.ty != None {
             skip
         }
         if sema_comptime_value_for_symbol(constants, module_identity, constant.symbol.id) != None {
@@ -523,27 +530,27 @@ sema_comptime_module_takes_values: fn(module_row: SemaRegistrationModule, module
 // rewritten, and no row's rewrite changes another row's test. `module_row`
 // is graph module `module_index`, named `module_name`; every row typed is
 // recorded on `trail`.
-sema_comptime_module_apply_values: fn(module_row: ^SemaRegistrationModule, module_index_value: Int, module_name: String, constants: [Int:SemaComptimeItemValue], symbols: SymbolTable, trail: ^SemaGraphTrail) {
+sema_comptime_module_apply_values: fn(type_table: Interner, type_delta: [InternerDelta], module_row: ^SemaRegistrationModule, module_index_value: Int, module_name: String, constants: [Int:SemaComptimeItemValue], symbols: SymbolTable, trail: ^SemaGraphTrail) {
     module_identity: module_row.module_identity
     loop symbol_index in 0..<module_row.symbols.len() {
         if !sema_comptime_symbol_takes_value(module_row.symbols[symbol_index], module_identity, constants) {
             skip
         }
-        sema_comptime_symbol_apply_values(^module_row.symbols[symbol_index], module_identity, constants)
+        sema_comptime_symbol_apply_values(type_table, type_delta, ^module_row.symbols[symbol_index], module_identity, constants)
         trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.SymbolType, a: module_index_value, b: symbol_index})
     }
     loop constant_index in 0..<module_row.constants.len() {
         value: sema_comptime_value_for_symbol(constants, module_identity, module_row.constants[constant_index].symbol.id) ?? skip
-        if module_row.constants[constant_index].ty == None {
-            module_row.constants[constant_index].ty = Val(value.ty)
+        if type_is_none(module_row.constants[constant_index].ty) {
+            module_row.constants[constant_index].ty = value.ty
             trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.ConstantType, a: module_index_value, b: constant_index})
         }
         if module_row.constants[constant_index].symbol.ty == None {
-            module_row.constants[constant_index].symbol.ty = Val(value.ty)
+            module_row.constants[constant_index].symbol.ty = Val(types_syntax(type_table, type_delta, value.ty))
             trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.ConstantSymbolType, a: module_index_value, b: constant_index})
         }
         if module_row.constants[constant_index].declaration.ty == None {
-            module_row.constants[constant_index].declaration.ty = Val(value.ty)
+            module_row.constants[constant_index].declaration.ty = Val(types_syntax(type_table, type_delta, value.ty))
             trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.ConstantDeclarationType, a: module_index_value, b: constant_index})
         }
     }
@@ -552,7 +559,7 @@ sema_comptime_module_apply_values: fn(module_row: ^SemaRegistrationModule, modul
             if !sema_comptime_binding_takes_value(module_row.imports[import_index].bindings[binding_index], constants) {
                 skip
             }
-            sema_comptime_symbol_apply_values(^module_row.imports[import_index].bindings[binding_index].symbol, module_row.imports[import_index].bindings[binding_index].target_module_identity, constants)
+            sema_comptime_symbol_apply_values(type_table, type_delta, ^module_row.imports[import_index].bindings[binding_index].symbol, module_row.imports[import_index].bindings[binding_index].target_module_identity, constants)
             trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.ModuleImportType, a: module_index_value, b: import_index, c: binding_index})
         }
     }
@@ -561,7 +568,7 @@ sema_comptime_module_apply_values: fn(module_row: ^SemaRegistrationModule, modul
         value: sema_comptime_value_for_symbol(constants, module_identity, symbol) ?? skip
         if module_row.program.items[item_index] == .Const(definition) {
             ^updated_definition: definition
-            updated_definition.ty = Val(value.ty)
+            updated_definition.ty = Val(types_syntax(type_table, type_delta, value.ty))
             module_row.program.items[item_index] = Item.Const{value: updated_definition}
             trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.ItemType, a: module_index_value, b: item_index})
         }
@@ -705,10 +712,10 @@ SEMA_PRECHECK_MIN_BYTES_PER_THREAD: 16384
 // (sema_check_comptime_item_in, sema_comptime_dependencies_from_references);
 // no earlier check walks the expression, so each comptime expression is
 // checked once.
-sema_comptime_module_sources: fn(program: SemaProgramTables, module_index_value: Int) -> [SemaComptimeItemSource] {
+sema_comptime_module_sources: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, module_index_value: Int) -> [SemaComptimeItemSource] {
     graph: program.registration_graph
-    ^sources: sema_comptime_collect_module_sources(graph, graph.modules[module_index_value])
-    sources.extend(sema_comptime_local_value_ahead_sources(graph, graph.modules[module_index_value]))
+    ^sources: sema_comptime_collect_module_sources(^type_delta, graph, graph.modules[module_index_value])
+    sources.extend(sema_comptime_local_value_ahead_sources(^type_delta, graph, graph.modules[module_index_value]))
     sources
 }
 
@@ -749,7 +756,7 @@ sema_comptime_module_sources: fn(program: SemaProgramTables, module_index_value:
 // jet_driver_comptime_function_closure); a run whose items call no function
 // never builds it. `host_hooks` are the run's own
 // (SemaComptimeScopes.host_hooks).
-sema_comptime_precheck_items: fn(environments: ^[SemaScopeEnvironment], programs: ^[SemaProgramTables], available: SemaComptimeAvailableConstants, sources: [SemaComptimeItemSource], host_hooks: SemaHostServices, threads: CompilerThreads, seed: Bool, memory_plan: ^[SemaFunctionMemoryPlan]) -> [SemaComptimeItemCheck?] Err! {
+sema_comptime_precheck_items: fn(type_delta: ^[InternerDelta], environments: ^[SemaScopeEnvironment], programs: ^[SemaProgramTables], available: SemaComptimeAvailableConstants, sources: [SemaComptimeItemSource], host_hooks: SemaHostServices, threads: CompilerThreads, seed: Bool, memory_plan: ^[SemaFunctionMemoryPlan]) -> [SemaComptimeItemCheck?] Err! {
     ^checks: [SemaComptimeItemCheck?]{}
     loop _ in 0..<sources.len() { checks.push(None) }
     // The expression sources of each module, in order of first appearance;
@@ -784,7 +791,7 @@ sema_comptime_precheck_items: fn(environments: ^[SemaScopeEnvironment], programs
     ^start: 0
     loop start < module_positions.len() {
         end: sema_comptime_precheck_wave_end(program, module_identities, start)
-        sema_comptime_precheck_wave(^environment, program, available, sources, services, module_identities, module_positions, start, end, version, threads, seed, ^checks, ^memory_plan)!
+        sema_comptime_precheck_wave(^type_delta, ^environment, program, available, sources, services, module_identities, module_positions, start, end, version, threads, seed, ^checks, ^memory_plan)!
         start = end
     }
     program.registration_graph.counting = counting
@@ -887,7 +894,7 @@ sema_comptime_precheck_enter_place: fn(entered: ^[SemaPrecheckEntered], placed: 
     }
 }
 
-sema_comptime_precheck_wave: fn(environment: ^SemaScopeEnvironment, program: SemaProgramTables, available: SemaComptimeAvailableConstants, sources: [SemaComptimeItemSource], services: SemaHostServices, module_identities: [ModuleID], module_positions: [[Int]], start: Int, end: Int, version: Int, threads: CompilerThreads, seed: Bool, checks: ^[SemaComptimeItemCheck?], memory_plan: ^[SemaFunctionMemoryPlan]) Err! {
+sema_comptime_precheck_wave: fn(type_delta: ^[InternerDelta], environment: ^SemaScopeEnvironment, program: SemaProgramTables, available: SemaComptimeAvailableConstants, sources: [SemaComptimeItemSource], services: SemaHostServices, module_identities: [ModuleID], module_positions: [[Int]], start: Int, end: Int, version: Int, threads: CompilerThreads, seed: Bool, checks: ^[SemaComptimeItemCheck?], memory_plan: ^[SemaFunctionMemoryPlan]) Err! {
     // Job j checks source positions[j] in entered wave module job_modules[j];
     // firsts[k] is wave module k's first job, its last row the job count.
     ^positions: [Int]{}
@@ -966,7 +973,7 @@ sema_comptime_precheck_wave: fn(environment: ^SemaScopeEnvironment, program: Sem
         }
         plan: SemaPrecheckPlan{positions: positions.move(), modules: job_modules.move(), order: order.move(), next: 0}
         ^done: [SemaPrecheckDone]{}
-        sema_comptime_precheck_claimers(program, available, sources, services, module_environments, module_slots, plan, threads, 0, workers, ^done, ^memory_plan)!
+        sema_comptime_precheck_claimers(^type_delta, program, available, sources, services, module_environments, module_slots, plan, threads, 0, workers, ^done, ^memory_plan)!
         loop done.len() > 0 {
             row: done.pop() ?? break
             checks[row.position] = Val(row.check.move())
@@ -1063,13 +1070,13 @@ sema_comptime_precheck_enter: fn(environment: ^SemaScopeEnvironment, program: Se
 // small rows, with the host services lent to the thread (`services`).
 // The copied scopes are prepared for the same module and version, so a
 // check's sema_comptime_scopes_prepare keeps it as it is.
-sema_comptime_precheck_thread_scopes: fn(environment: SemaScopeEnvironment, source: SemaComptimeModuleScope, services: SemaHostServices) -> SemaComptimeScopes {
+sema_comptime_precheck_thread_scopes: fn(type_table: Interner, type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, source: SemaComptimeModuleScope, services: SemaHostServices) -> SemaComptimeScopes {
     if environment.module_scope == .Val(table) {
         return SemaComptimeScopes{
             slots: [SemaComptimeModuleScope]{
                 SemaComptimeModuleScope{
                     module_identity: source.module_identity,
-                    table: sema_scope_light_copy(table),
+                    table: sema_scope_light_copy(type_table, ^type_delta, table),
                     applied: source.applied,
                     diagnostics: source.diagnostics,
                     constants: source.constants,
@@ -1088,7 +1095,7 @@ sema_comptime_precheck_thread_scopes: fn(environment: SemaScopeEnvironment, sour
 // walk on as many threads as `threads` admits. When one claimer is admitted,
 // the calling thread is that claimer and builds no plan. Nothing the threads
 // borrow is written or moved before the group joins.
-sema_comptime_precheck_claimers: fn(program: SemaProgramTables, available: SemaComptimeAvailableConstants, sources: [SemaComptimeItemSource], services: SemaHostServices, module_environments: [SemaScopeEnvironment], module_slots: [SemaComptimeModuleScope], plan: SemaPrecheckPlan, threads: CompilerThreads, from: Int, workers: Int, done: ^[SemaPrecheckDone], memory_plan: ^[SemaFunctionMemoryPlan]) Err! {
+sema_comptime_precheck_claimers: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, available: SemaComptimeAvailableConstants, sources: [SemaComptimeItemSource], services: SemaHostServices, module_environments: [SemaScopeEnvironment], module_slots: [SemaComptimeModuleScope], plan: SemaPrecheckPlan, threads: CompilerThreads, from: Int, workers: Int, done: ^[SemaPrecheckDone], memory_plan: ^[SemaFunctionMemoryPlan]) Err! {
     if workers <= 1 {
         ^claimed: sema_comptime_precheck_claimed(program, available, sources, services, module_environments, module_slots, plan)
         loop claimed.len() > 0 {
@@ -1099,13 +1106,13 @@ sema_comptime_precheck_claimers: fn(program: SemaProgramTables, available: SemaC
     }
     if from >= workers {
         if memory_plan.len() == 0 {
-            sema_comptime_precheck_memory_plan(program, threads, ^memory_plan)
+            sema_comptime_precheck_memory_plan(^type_delta, program, threads, ^memory_plan)
         }
         return
     }
     task.group sema_precheck_threads {
         head: task sema_comptime_precheck_claimed(program, available, sources, services, module_environments, module_slots, plan)
-        sema_comptime_precheck_claimers(program, available, sources, services, module_environments, module_slots, plan, threads, from + 1, workers, ^done, ^memory_plan)!
+        sema_comptime_precheck_claimers(^type_delta, program, available, sources, services, module_environments, module_slots, plan, threads, from + 1, workers, ^done, ^memory_plan)!
         ^claimed: compiler_threads_joined(head)
         loop claimed.len() > 0 {
             row: claimed.pop() ?? break
@@ -1116,9 +1123,9 @@ sema_comptime_precheck_claimers: fn(program: SemaProgramTables, available: SemaC
 
 // The function memory plan of the program tables' graph, which staged values
 // never change (sema_function_memory_plan_from_graph).
-sema_comptime_precheck_memory_plan: fn(program: SemaProgramTables, threads: CompilerThreads, memory_plan: ^[SemaFunctionMemoryPlan]) {
+sema_comptime_precheck_memory_plan: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, threads: CompilerThreads, memory_plan: ^[SemaFunctionMemoryPlan]) {
     graph: program.registration_graph
-    memory_plan.push(sema_function_memory_plan_from_graph(graph, threads))
+    memory_plan.push(sema_function_memory_plan_from_graph(^type_delta, graph, threads))
 }
 
 // One thread: checks the jobs it claims until none is left, each against its
@@ -1126,6 +1133,7 @@ sema_comptime_precheck_memory_plan: fn(program: SemaProgramTables, threads: Comp
 // scope, made when the thread claims a job of a module other than its
 // previous job's, with the host services lent to the threads.
 sema_comptime_precheck_claimed: fn(program: SemaProgramTables, available: SemaComptimeAvailableConstants, sources: [SemaComptimeItemSource], services: SemaHostServices, module_environments: [SemaScopeEnvironment], module_slots: [SemaComptimeModuleScope], plan: SemaPrecheckPlan) -> [SemaPrecheckDone] {
+    ^type_delta: [InternerDelta]{}
     ^comptime_scopes: sema_comptime_scopes_init(sema_host_services_unavailable())
     ^current: -1
     ^claimed: [SemaPrecheckDone]{}
@@ -1134,7 +1142,7 @@ sema_comptime_precheck_claimed: fn(program: SemaProgramTables, available: SemaCo
         if claim.position < 0 { break }
         if claim.wave_module != current {
             current = claim.wave_module
-            comptime_scopes = sema_comptime_precheck_thread_scopes(module_environments[current], module_slots[current], services)
+            comptime_scopes = sema_comptime_precheck_thread_scopes(program.registration_graph.interner, ^type_delta, module_environments[current], module_slots[current], services)
         }
         ^check: sema_check_comptime_item_in(program.registration_graph.modules[module_environments[current].module_row].program.tables, module_environments[current], program, ^comptime_scopes, available, sources[claim.position])
         check.folded = sema_comptime_precheck_fold(program, check, sources[claim.position])
@@ -1373,12 +1381,12 @@ sema_comptime_function_precheck_slot: fn(environment: ^SemaScopeEnvironment, pro
 // small rows, with the host services lent to the thread (`services`). It
 // is prepared for the same module and version, so a check's
 // sema_comptime_scopes_prepare keeps it as it is.
-sema_comptime_function_thread_scopes: fn(slot: SemaComptimeModuleScope, services: SemaHostServices) -> SemaComptimeScopes {
+sema_comptime_function_thread_scopes: fn(type_table: Interner, type_delta: ^[InternerDelta], slot: SemaComptimeModuleScope, services: SemaHostServices) -> SemaComptimeScopes {
     SemaComptimeScopes{
         slots: [SemaComptimeModuleScope]{
             SemaComptimeModuleScope{
                 module_identity: slot.module_identity,
-                table: sema_scope_light_copy(slot.table),
+                table: sema_scope_light_copy(type_table, ^type_delta, slot.table),
                 applied: slot.applied,
                 // Shared with the slot: a check writes only the scopes' table.
                 diagnostics: slot.diagnostics,
@@ -1411,25 +1419,25 @@ sema_comptime_function_thread_program: fn(program: SemaProgramTables) -> SemaPro
 // answer. Then a started module whose queued jobs outnumber its threads by
 // SEMA_COMPTIME_WALK_GROW_JOBS gets another task on the free threads, as a
 // free thread would take any module's queued job.
-sema_comptime_walk_spawn: fn(group: Group, inputs: SemaComptimeWalkInputs, walk: ^SemaComptimeWalk) Err! {
+sema_comptime_walk_spawn: fn(type_table: Interner, type_delta: ^[InternerDelta], group: Group, inputs: SemaComptimeWalkInputs, walk: ^SemaComptimeWalk) Err! {
     loop walk.waited < walk.waiting.len() {
         if walk.free == 0 && !sema_comptime_walk_retire(^walk) { return }
         slot: walk.waiting[walk.waited]
         walk.waited += 1
-        sema_comptime_walk_start(group, inputs, ^walk, slot, walk.pending[slot])!
+        sema_comptime_walk_start(type_table, ^type_delta, group, inputs, ^walk, slot, walk.pending[slot])!
     }
     loop slot in 0..<walk.open.len() {
         if walk.free == 0 { return }
         queued: walk.pending[slot] - walk.fanouts[slot]
         if walk.open[slot] && walk.fanouts[slot] > 0 && queued >= SEMA_COMPTIME_WALK_GROW_JOBS && walk.module_slots[walk.slot_modules[slot]] == slot {
-            sema_comptime_walk_start(group, inputs, ^walk, slot, queued)!
+            sema_comptime_walk_start(type_table, ^type_delta, group, inputs, ^walk, slot, queued)!
         }
     }
 }
 
 // Starts a task of scope row `slot`'s module in `group` on `wanted` of the
 // free threads, at most every free one and at least one.
-sema_comptime_walk_start: fn(group: Group, inputs: SemaComptimeWalkInputs, walk: ^SemaComptimeWalk, slot: Int, wanted: Int) Err! {
+sema_comptime_walk_start: fn(type_table: Interner, type_delta: ^[InternerDelta], group: Group, inputs: SemaComptimeWalkInputs, walk: ^SemaComptimeWalk, slot: Int, wanted: Int) Err! {
     ^fanout: wanted
     if fanout > walk.free { fanout = walk.free }
     if fanout < 1 { fanout = 1 }
@@ -1518,7 +1526,8 @@ sema_comptime_walk_checks: fn(inputs: SemaComptimeWalkInputs, scope: SemaComptim
     ^environment: inputs.environment.copy()
     environment.module_scope = Val(scope.table)
     program: sema_comptime_function_thread_program(inputs.program)
-    ^comptime_scopes: sema_comptime_function_thread_scopes(scope, inputs.services)
+    ^type_delta: [InternerDelta]{}
+    ^comptime_scopes: sema_comptime_function_thread_scopes(program.registration_graph.interner, ^type_delta, scope, inputs.services)
     loop {
         job: claims.receive() !! break
         check: sema_comptime_function_precheck_one(^environment, program, ^comptime_scopes, inputs.available, inputs.memory_plan, inputs.values, job)

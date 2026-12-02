@@ -16,6 +16,13 @@ use jet_foundation.[
     ast_over_expr_paren,
     ast_over_expr_place,
     ast_over_expr_span,
+    TypeID,
+    Interner,
+    InternerDelta,
+    type_is_none,
+    type_none,
+    types_intern_syntax,
+    types_view,
 ]
 
 // `pin`'s parameter is a write window, so a named place
@@ -34,29 +41,29 @@ sema_pin_check_call: fn(tables: ASTTables, own: ASTTables, args: [CallArg], diag
     false
 }
 
-sema_pin_type: fn(ty: Type) -> Bool { sema_pin_target(ty) != None }
+sema_pin_type: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool { !type_is_none(sema_pin_target(type_table, type_delta, ty)) }
 
 // The pinned type `T` of a `Pin<T>`, spelled bare (`mem.pin`'s result) or as
 // the Core nominal `<corelib>/core.mem.Pin` (a written annotation): one
 // declaration (type_nominal_heads_equal); None for any other type.
-sema_pin_target: fn(ty: Type) -> Type? {
-    if sema_expr_unwrap_tag(ty) == .Apply(name, args) {
+sema_pin_target: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> TypeID {
+    if types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, ty)) == .Apply(name, args) {
         if type_nominal_heads_equal(name, SEMA_CORE_PIN) && args.len() == 1 {
-            return Val(args[0].copy())
+            return args[0].copy()
         }
     }
-    None
+    type_none()
 }
 
 // A view fact is a pin when its carrier holds a `Pin<T>`. The carrier id was
 // resolved from the carrier's name, so only that name's binding positions can
 // hold it; the scan stays off the module-wide table.
-sema_pin_view_fact: fn(fact: SemaOwnershipViewFact, scopes: SemaScopeTable) -> Bool {
+sema_pin_view_fact: fn(type_table: Interner, type_delta: ^[InternerDelta], fact: SemaOwnershipViewFact, scopes: SemaScopeTable) -> Bool {
     slot: sema_scope_name_slot(scopes, fact.carrier) ?? return false
     loop position in scopes.name_positions[slot] {
         if scopes.bindings[position].symbol.id == fact.carrier_id {
             ty: scopes.bindings[position].symbol.ty ?? return false
-            return sema_pin_type(ty)
+            return sema_pin_type(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, ty))
         }
     }
     false
@@ -85,8 +92,8 @@ sema_pin_call_argument: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) ->
 // The view fact of `mem.pin`: `pinned: mem.pin(place)` keeps an exclusive
 // write window on `place` for as long as `pinned` lives. True when the binding
 // is a pin and its fact was recorded.
-sema_pin_record_binding: fn(tables: ASTTables, own: ASTTables, state: ^SemaOwnershipState, binding: Binding, init_ty: Type, scopes: SemaScopeTable) -> Bool {
-    if !sema_pin_type(init_ty) { return false }
+sema_pin_record_binding: fn(type_table: Interner, type_delta: [InternerDelta], tables: ASTTables, own: ASTTables, state: ^SemaOwnershipState, binding: Binding, init_ty: TypeID, scopes: SemaScopeTable) -> Bool {
+    if !sema_pin_type(type_table, type_delta, init_ty) { return false }
     argument: sema_pin_call_argument(tables, own, binding.init) ?? return false
     if !sema_pin_write_window(tables, own, argument) { return false }
     target: if ast_over_expr_kind(tables, own, argument.expr) == {
@@ -105,11 +112,11 @@ sema_pin_record_binding: fn(tables: ASTTables, own: ASTTables, state: ^SemaOwner
 
 // The exact move `place.move()` of a pinned place is E0219. Runs before the
 // moved place is read.
-sema_pin_check_move: fn(tables: ASTTables, check: ^SemaBodyCheck, expr: ExprNode) -> Bool {
+sema_pin_check_move: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, check: ^SemaBodyCheck, expr: ExprNode) -> Bool {
     loop place in sema_ownership_places_from_expr_in_state(tables, check.tables_own, expr, check.scopes, check.state) {
         if sema_ownership_conflicting_view_for_expr(tables, check.tables_own, ^check.state, place, AccessConvention.Move, expr, check.scopes) == .Val(fact) {
-            if sema_pin_view_fact(fact, check.scopes) {
-                check.diagnostics.push(sema_ownership_diag_view_change(fact, place, "be moved", ast_over_expr_span(tables, check.tables_own, expr), check.scopes))
+            if sema_pin_view_fact(type_table, ^type_delta, fact, check.scopes) {
+                check.diagnostics.push(sema_ownership_diag_view_change(type_table, ^type_delta, fact, place, "be moved", ast_over_expr_span(tables, check.tables_own, expr), check.scopes))
                 return false
             }
         }

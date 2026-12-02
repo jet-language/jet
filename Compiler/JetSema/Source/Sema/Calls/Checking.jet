@@ -67,6 +67,28 @@ use {
         ast_over_stmt_kind,
         ast_over_stmt_return,
         ast_over_stmt_val,
+        TYPE_ID_BOOL,
+        TYPE_ID_CHAR,
+        TYPE_ID_FLOAT,
+        TYPE_ID_INT,
+        TYPE_ID_STRING,
+        TYPE_ID_UNIT,
+        TypeID, TYPE_ID_NEVER,
+        Interner,
+        InternerDelta,
+        TYPE_ID_FLOAT32,
+        TypeView,
+        interner,
+        type_is_none,
+        type_none,
+        type_or,
+        type_syntax,
+        type_view,
+        types_make,
+        TYPE_ID_U8,
+        types_intern_syntax,
+        types_syntax,
+        types_view,
     ]
     jet_parser.[jfmt_expr_start]
 }
@@ -74,7 +96,7 @@ use {
 SemaCallTypedArguments: struct {
     values: [TExpr],
     slots: [Int],
-    required_types: [Type],
+    required_types: [TypeID],
     // Each argument's written position (`-1` for a default). When a default
     // reads an earlier parameter, every argument is pinned in
     // `binder_ref_<site>_<slot>` in source order.
@@ -83,46 +105,46 @@ SemaCallTypedArguments: struct {
     binder_site: Int{0},
 }
 
-sema_call_resolved_type: fn(ty: Type, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Type {
-    if ty == {
-        .Int -> return Type.Int
-        .Float -> return Type.Float
-        .Bool -> return Type.Bool
-        .String -> return Type.String
-        .Char -> return Type.Char
-        .Float32 -> return Type.Float32
-        .IntN(signed, bits) -> return Type.IntN{signed: signed, bits: bits}
+sema_call_resolved_type: fn(type_delta: ^[InternerDelta], ty: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> TypeID {
+    if types_view(program.registration_graph.interner, type_delta, ty) == {
+        .Int -> return TYPE_ID_INT
+        .Float -> return TYPE_ID_FLOAT
+        .Bool -> return TYPE_ID_BOOL
+        .String -> return TYPE_ID_STRING
+        .Char -> return TYPE_ID_CHAR
+        .Float32 -> return TYPE_ID_FLOAT32
+        .IntN(signed, bits) -> return types_make(program.registration_graph.interner, ^type_delta, TypeView.IntN{signed: signed, bits: bits})
         .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
     graph: program.registration_graph
-    sema_type_resolve_declared_recursive(graph, ty, sema_scope_caller_row(environment, graph), environment.generic_params)
+    sema_type_resolve_declared_recursive(^type_delta, graph, ty, sema_scope_caller_row(environment, graph), environment.generic_params)
 }
 
 // sema_type_alias_shown from the checked scope: how a diagnostic names a
 // written generic alias, or None for any other type.
-sema_call_alias_shown: fn(written: Type, environment: SemaScopeEnvironment, program: SemaProgramTables) -[]> String? {
+sema_call_alias_shown: fn(type_delta: ^[InternerDelta], written: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -[]> String? {
     graph: program.registration_graph
-    sema_type_alias_shown(graph, written, sema_scope_caller_row(environment, graph), environment.generic_params)
+    sema_type_alias_shown(^type_delta, graph, written, sema_scope_caller_row(environment, graph), environment.generic_params)
 }
 
-sema_call_type_assignable: fn(required: Type, offered: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool? {
+sema_call_type_assignable: fn(type_delta: ^[InternerDelta], required: TypeID, offered: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool? {
     graph: program.registration_graph
-    sema_type_assignable_in_graph_at(graph, required, offered, sema_scope_caller_row(environment, graph), environment.generic_params)
+    sema_type_assignable_in_graph_at(^type_delta, graph, required, offered, sema_scope_caller_row(environment, graph), environment.generic_params)
 }
 
-sema_call_box_as_trait: fn(required: Type, offered: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Type? {
-    required_resolved: sema_call_resolved_type(required, environment, program)
-    if required_resolved == {
+sema_call_box_as_trait: fn(type_delta: ^[InternerDelta], required: TypeID, offered: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TypeID {
+    required_resolved: sema_call_resolved_type(^type_delta, required, environment, program)
+    if types_view(program.registration_graph.interner, type_delta, required_resolved) == {
         .TraitObject(_) -> {}
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return None
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return type_none()
     }
-    offered_resolved: sema_call_resolved_type(offered, environment, program)
-    if offered_resolved == {
-        .TraitObject(_) -> return None
+    offered_resolved: sema_call_resolved_type(^type_delta, offered, environment, program)
+    if types_view(program.registration_graph.interner, type_delta, offered_resolved) == {
+        .TraitObject(_) -> return type_none()
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
-    compatible: sema_call_type_assignable(required_resolved, offered_resolved, program, environment, check) ?? return None
-    if compatible { Val(required_resolved) } else { None }
+    compatible: sema_call_type_assignable(^type_delta, required_resolved, offered_resolved, program, environment, check) ?? return type_none()
+    if compatible { required_resolved } else { type_none() }
 }
 
 sema_call_registration_defaults: fn(graph: SemaRegistrationGraph, binding: SemaCallBinding) -> [SemaCallDefaultValue]? {
@@ -148,11 +170,12 @@ sema_call_default_value: fn(reference: FunctionDefaultRef, defaults: [SemaCallDe
     None
 }
 
-sema_call_make_binder_refs: fn(params: [SemaCallParam], parameter: Int) -> [BinderRef] {
+sema_call_make_binder_refs: fn(type_table: Interner, type_delta: [InternerDelta], params: [SemaCallParam], parameter: Int) -> [BinderRef] {
     ^refs: [BinderRef]{}
     loop index in 0..<parameter {
-        if sema_call_parameter_type(params[index]) == .Val(value) {
-            refs.push(BinderRef{name: params[index].name, slot: index, ty: value})
+        value: sema_call_parameter_type(type_table, type_delta, params[index])
+        if !type_is_none(value) {
+            refs.push(BinderRef{name: params[index].name, slot: index, ty: types_syntax(type_table, type_delta, value)})
         }
     }
     refs
@@ -167,19 +190,19 @@ sema_call_mark_materialized_written: fn(arg: CallArg, source_index: Int, paramet
     result
 }
 
-sema_call_make_materialized_default: fn(value: SemaCallDefaultValue, parameter: Int, param: SemaCallParam, params: [SemaCallParam], span: Span) -> CallArg {
+sema_call_make_materialized_default: fn(type_table: Interner, type_delta: [InternerDelta], value: SemaCallDefaultValue, parameter: Int, param: SemaCallParam, params: [SemaCallParam], span: Span) -> CallArg {
     ^flags: AST_EMPTY_CALL_ARG_FLAGS
     flags.binder_slot = Val(parameter)
     flags.binder_site = Val(span.start)
     flags.binder_label = Val(param.label)
-    flags.binder_refs = sema_call_make_binder_refs(params, parameter)
+    flags.binder_refs = sema_call_make_binder_refs(type_table, type_delta, params, parameter)
     flags.run_default = value.run
     CallArg{convention: param.convention, expr: value.expression, span: span, flags: flags, label: None, spread: false}
 }
 
 // Fill only metadata defaults whose original expressions Registration resolved.
 // The returned binding keeps source indices stable for evaluation-order lowering.
-sema_call_materialize_defaults: fn(params: [SemaCallParam], binding: SemaCallBinding, args: ^[CallArg], defaults: [SemaCallDefaultValue], call_span: Span, diagnostics: ^[Diagnostic]) -> SemaCallBinding? {
+sema_call_materialize_defaults: fn(type_table: Interner, type_delta: [InternerDelta], params: [SemaCallParam], binding: SemaCallBinding, args: ^[CallArg], defaults: [SemaCallDefaultValue], call_span: Span, diagnostics: ^[Diagnostic]) -> SemaCallBinding? {
     if binding.default_refs.len() == 0 { return Val(binding) }
     loop reference in binding.default_refs {
         if sema_call_default_value(reference, defaults) == None {
@@ -215,7 +238,7 @@ sema_call_materialize_defaults: fn(params: [SemaCallParam], binding: SemaCallBin
                     diagnostics.push(sema_error("E0906", call_span, "a default argument for this call could not be resolved", "callable defaults retain their owning declaration and source identity", "make the owning declaration available to Registration before checking this call"))
                     return None
                 }
-                rewritten.push(sema_call_make_materialized_default(value, parameter, params[parameter], params, call_span))
+                rewritten.push(sema_call_make_materialized_default(type_table, type_delta, value, parameter, params[parameter], params, call_span))
             }
         }
     }
@@ -264,8 +287,8 @@ sema_call_return_view_parameter_expr: fn(parameter: Int, binding: SemaCallBindin
 // at the call, a temporary the call frees is refused whatever consumes the
 // result: a surrounding expression would read freed storage. A string literal
 // is static text that is never freed, so only a kept view refuses it.
-sema_call_return_view_facts: fn(tables: ASTTables, signature: Type, receiver: ExprNode?, args: [CallArg], binding: SemaCallBinding, check: ^SemaBodyCheck, span: Span) -> [SemaCallReturnViewFact] {
-    map: if signature == {
+sema_call_return_view_facts: fn(type_table: Interner, type_delta: [InternerDelta], tables: ASTTables, signature: TypeID, receiver: ExprNode?, args: [CallArg], binding: SemaCallBinding, check: ^SemaBodyCheck, span: Span) -> [SemaCallReturnViewFact] {
+    map: if types_view(type_table, type_delta, signature) == {
         .Fn(_, _, _, _, _, return_view_provenance) -> return_view_provenance ?? return [SemaCallReturnViewFact]{}
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
             return [SemaCallReturnViewFact]{}
@@ -342,9 +365,9 @@ priv sema_call_return_view_collect_source: fn(tables: ASTTables, expression: Exp
 
 // The value an infallible or fallible call returns on success (`T` of
 // `T Never!` / `T E!`), with user tags removed.
-sema_call_view_result_success: fn(ty: Type) -> Type {
-    if sema_expr_unwrap_tag(ty) == .Result(ok, _) { return sema_expr_unwrap_tag(ok) }
-    sema_expr_unwrap_tag(ty)
+sema_call_view_result_success: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> TypeID {
+    if types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, ty)) == .Result(ok, _) { return sema_expr_unwrap_tag(type_table, type_delta, ok) }
+    sema_expr_unwrap_tag(type_table, type_delta, ty)
 }
 
 // A string literal with no interpolation is static text: no call frees it.
@@ -400,8 +423,8 @@ sema_call_validate_binding: fn(callee: String, params: [SemaCallParam], binding:
     valid && missing == 0
 }
 
-sema_call_is_scalar: fn(ty: Type) -> Bool {
-    if ty == {
+sema_call_is_scalar: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    if types_view(type_table, type_delta, ty) == {
         .Int -> true
         .IntN(_, _) -> true
         .Float -> true
@@ -426,7 +449,7 @@ sema_call_registered_function_body: fn(program: SemaProgramTables, function: Sem
 // subset, which accepts only function values. A name that is not a
 // registered function, and a module-qualified name, are left to the
 // ordinary argument check.
-sema_call_c_callback_unsafe: fn(tables: ASTTables, argument: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+sema_call_c_callback_unsafe: fn(type_delta: ^[InternerDelta], tables: ASTTables, argument: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     if ast_over_expr_kind(tables, check.tables_own, argument) == {
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, check.tables_own, argument)
@@ -437,7 +460,7 @@ sema_call_c_callback_unsafe: fn(tables: ASTTables, argument: ExprNode, program: 
         .Lambda -> {
             lambda_view: ast_over_expr_lambda(tables, check.tables_own, argument)
             lambda: lambda_view.lambda
-            !sema_call_foreign_thread_safe_lambda(tables, check.tables_own, lambda) || sema_call_lambda_captures_local(tables, check.tables_own, environment, program, lambda, check.scopes)
+            !sema_call_foreign_thread_safe_lambda(tables, check.tables_own, lambda) || sema_call_lambda_captures_local(^type_delta, tables, check.tables_own, environment, program, lambda, check.scopes)
         }
         .Field -> {
             field_view: ast_over_expr_field(tables, check.tables_own, argument)
@@ -458,8 +481,8 @@ sema_call_c_callback_unsafe: fn(tables: ASTTables, argument: ExprNode, program: 
 // Whether the compiler hands a C callback argument to C itself
 // (ir_c_callback): a named function or a lambda written at the call, for a
 // plain function parameter.
-sema_call_c_callback_built: fn(tables: ASTTables, argument: ExprNode, declared: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
-    if declared == .Tagged(_, _) { return false }
+sema_call_c_callback_built: fn(type_delta: [InternerDelta], tables: ASTTables, argument: ExprNode, declared: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+    if types_view(program.registration_graph.interner, type_delta, declared) == .Tagged(_, _) { return false }
     if ast_over_expr_kind(tables, check.tables_own, argument) == .Lambda { return true }
     if ast_over_expr_kind(tables, check.tables_own, argument) == .Ident { return sema_http_route_find_function(program, environment, check, ast_over_expr_ident(tables, check.tables_own, argument).name) != None }
     false
@@ -469,7 +492,7 @@ sema_call_c_callback_built: fn(tables: ASTTables, argument: ExprNode, declared: 
 // same-module helper it calls, as written after `context.` (`thread`, or
 // `get(key)` for a key read). C calls the callback on a thread it chooses,
 // where no task runs, so there is no context to read.
-sema_call_c_callback_context_read: fn(environment_tables: ASTTables, argument: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> String? {
+sema_call_c_callback_context_read: fn(type_delta: ^[InternerDelta], environment_tables: ASTTables, argument: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> String? {
     ^inner: [String]{}
     ^reads: [SemaCallContextReadSite]{}
     ^callees: [String]{}
@@ -484,10 +507,10 @@ sema_call_c_callback_context_read: fn(environment_tables: ASTTables, argument: E
         // The function's own module's tables: the environment's when it is
         // that module, else its registration row's.
         if {
-            function.symbol.module_identity == environment.module_identity -> sema_call_note_context_body(environment_tables, check.tables_own, body, ^reads, ^callees)
+            function.symbol.module_identity == environment.module_identity -> sema_call_note_context_body(program.registration_graph.interner, ^type_delta, environment_tables, check.tables_own, body, ^reads, ^callees)
             else -> {
                 row: sema_registration_module_index(program.registration_graph, function.symbol.module_identity) ?? return None
-                sema_call_note_context_body(program.registration_graph.modules[row].program.tables, program.registration_graph.modules[row].program.tables, body, ^reads, ^callees)
+                sema_call_note_context_body(program.registration_graph.interner, ^type_delta, program.registration_graph.modules[row].program.tables, program.registration_graph.modules[row].program.tables, body, ^reads, ^callees)
             }
         }
     } else if ast_over_expr_kind(environment_tables, check.tables_own, argument) == .Lambda {
@@ -505,27 +528,27 @@ sema_call_c_callback_context_read: fn(environment_tables: ASTTables, argument: E
             }
         }
     }
-    if sema_call_context_read_in_sites(reads, inner, program, environment, ^check) == .Val(member) {
+    if sema_call_context_read_in_sites(^type_delta, reads, inner, program, environment, ^check) == .Val(member) {
         return Val(member)
     }
-    sema_call_c_callback_context_in_callees(environment_tables, callees, ^visited, program, environment, ^check)
+    sema_call_c_callback_context_in_callees(^type_delta, environment_tables, callees, ^visited, program, environment, ^check)
 }
 
-sema_call_context_read_in_sites: fn(reads: [SemaCallContextReadSite], inner: [String], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> String? {
+sema_call_context_read_in_sites: fn(type_delta: ^[InternerDelta], reads: [SemaCallContextReadSite], inner: [String], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> String? {
     loop read in reads {
         if inner.contains(read.root) { skip }
         if sema_scope_resolve_index(check.scopes, read.root) == .Val(found) {
             if check.scopes.bindings[found].symbol.kind != SymbolKind.Import { skip }
             imported: sema_call_core_import_target(environment, program, read.root) ?? skip
             if imported.module_name == "core.context" { return Val(read.member) }
-        } else if read.root == "context" && sema_expression_type_symbol(^check.scopes, environment, program, read.root) == None {
+        } else if read.root == "context" && sema_expression_type_symbol(^type_delta, ^check.scopes, environment, program, read.root) == None {
             return Val(read.member)
         }
     }
     None
 }
 
-sema_call_c_callback_context_in_callees: fn(environment_tables: ASTTables, callees: [String], visited: ^NameTable, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> String? {
+sema_call_c_callback_context_in_callees: fn(type_delta: ^[InternerDelta], environment_tables: ASTTables, callees: [String], visited: ^NameTable, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> String? {
     loop callee_name in callees {
         if name_find(visited, callee_name) != None { skip }
         ^_: name_intern(^visited, callee_name)
@@ -536,16 +559,16 @@ sema_call_c_callback_context_in_callees: fn(environment_tables: ASTTables, calle
         ^nested: [String]{}
         body: sema_call_registered_function_body(program, function)
         if {
-            function.symbol.module_identity == environment.module_identity -> sema_call_note_context_body(environment_tables, check.tables_own, body, ^reads, ^nested)
+            function.symbol.module_identity == environment.module_identity -> sema_call_note_context_body(program.registration_graph.interner, ^type_delta, environment_tables, check.tables_own, body, ^reads, ^nested)
             else -> {
                 row: sema_registration_module_index(program.registration_graph, function.symbol.module_identity) ?? skip
-                sema_call_note_context_body(program.registration_graph.modules[row].program.tables, program.registration_graph.modules[row].program.tables, body, ^reads, ^nested)
+                sema_call_note_context_body(program.registration_graph.interner, ^type_delta, program.registration_graph.modules[row].program.tables, program.registration_graph.modules[row].program.tables, body, ^reads, ^nested)
             }
         }
-        if sema_call_context_read_in_sites(reads, inner, program, environment, ^check) == .Val(member) {
+        if sema_call_context_read_in_sites(^type_delta, reads, inner, program, environment, ^check) == .Val(member) {
             return Val(member)
         }
-        if sema_call_c_callback_context_in_callees(environment_tables, nested, ^visited, program, environment, ^check) == .Val(member) {
+        if sema_call_c_callback_context_in_callees(^type_delta, environment_tables, nested, ^visited, program, environment, ^check) == .Val(member) {
             return Val(member)
         }
     }
@@ -560,7 +583,7 @@ SemaCallContextReadSite: struct {
 }
 
 // Each task-context read and call in `body`, a function body of `tables`.
-sema_call_note_context_body: fn(tables: ASTTables, own: ASTTables, body: [StmtNode], reads: ^[SemaCallContextReadSite], callees: ^[String]) {
+sema_call_note_context_body: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, body: [StmtNode], reads: ^[SemaCallContextReadSite], callees: ^[String]) {
     loop statement in body {
         ast_visit_statement(tables, own, statement, fn(expression: ExprNode) { sema_call_note_context_or_call(tables, own, ^reads, ^callees, expression) }, false)
     }
@@ -595,7 +618,7 @@ sema_call_c_callback_context_error: fn(tables: ASTTables, own: ASTTables, member
 
 // The first changeable module storage binding (`^name: ...`, not `Shared`)
 // touched directly or through same-module helpers by a managed C callback.
-sema_call_managed_callback_storage_touch: fn(environment_tables: ASTTables, argument: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> String? {
+sema_call_managed_callback_storage_touch: fn(type_delta: ^[InternerDelta], environment_tables: ASTTables, argument: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> String? {
     ^inner: [String]{}
     ^names: [String]{}
     ^callees: [String]{}
@@ -610,10 +633,10 @@ sema_call_managed_callback_storage_touch: fn(environment_tables: ASTTables, argu
         // The function's own module's tables: the environment's when it is
         // that module, else its registration row's.
         if {
-            function.symbol.module_identity == environment.module_identity -> sema_call_collect_storage_names(environment_tables, check.tables_own, body, ^inner, ^names, ^callees)
+            function.symbol.module_identity == environment.module_identity -> sema_call_collect_storage_names(program.registration_graph.interner, ^type_delta, environment_tables, check.tables_own, body, ^inner, ^names, ^callees)
             else -> {
                 row: sema_registration_module_index(program.registration_graph, function.symbol.module_identity) ?? return None
-                sema_call_collect_storage_names(program.registration_graph.modules[row].program.tables, program.registration_graph.modules[row].program.tables, body, ^inner, ^names, ^callees)
+                sema_call_collect_storage_names(program.registration_graph.interner, ^type_delta, program.registration_graph.modules[row].program.tables, program.registration_graph.modules[row].program.tables, body, ^inner, ^names, ^callees)
             }
         }
     } else if ast_over_expr_kind(environment_tables, check.tables_own, argument) == .Lambda {
@@ -625,17 +648,17 @@ sema_call_managed_callback_storage_touch: fn(environment_tables: ASTTables, argu
                 ast_visit_expr(environment_tables, check.tables_own, value, fn(expression: ExprNode) { sema_call_note_ident_or_call(environment_tables, check.tables_own, ^names, ^callees, expression) })
             }
             .Block(body) -> {
-                sema_call_collect_storage_names(environment_tables, check.tables_own, body, ^inner, ^names, ^callees)
+                sema_call_collect_storage_names(program.registration_graph.interner, ^type_delta, environment_tables, check.tables_own, body, ^inner, ^names, ^callees)
             }
         }
     }
     if sema_call_storage_binding_in_names(names, inner, program, environment, ^check) == .Val(found) {
         return Val(found)
     }
-    sema_call_managed_callback_storage_in_callees(environment_tables, callees, ^visited, program, environment, ^check)
+    sema_call_managed_callback_storage_in_callees(^type_delta, environment_tables, callees, ^visited, program, environment, ^check)
 }
 
-sema_call_collect_storage_names: fn(tables: ASTTables, own: ASTTables, body: [StmtNode], inner: ^[String], names: ^[String], callees: ^[String]) {
+sema_call_collect_storage_names: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, body: [StmtNode], inner: ^[String], names: ^[String], callees: ^[String]) {
     loop statement in body {
         if ast_over_stmt_kind(tables, own, statement) == .Val {
             inner.push(ast_over_stmt_val(tables, own, statement).binding.name)
@@ -665,7 +688,7 @@ sema_call_storage_binding_in_names: fn(names: [String], inner: [String], program
     None
 }
 
-sema_call_managed_callback_storage_in_callees: fn(environment_tables: ASTTables, callees: [String], visited: ^NameTable, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> String? {
+sema_call_managed_callback_storage_in_callees: fn(type_delta: ^[InternerDelta], environment_tables: ASTTables, callees: [String], visited: ^NameTable, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> String? {
     loop callee_name in callees {
         if name_find(visited, callee_name) != None { skip }
         ^_: name_intern(^visited, callee_name)
@@ -676,16 +699,16 @@ sema_call_managed_callback_storage_in_callees: fn(environment_tables: ASTTables,
         ^nested: [String]{}
         body: sema_call_registered_function_body(program, function)
         if {
-            function.symbol.module_identity == environment.module_identity -> sema_call_collect_storage_names(environment_tables, check.tables_own, body, ^inner, ^names, ^nested)
+            function.symbol.module_identity == environment.module_identity -> sema_call_collect_storage_names(program.registration_graph.interner, ^type_delta, environment_tables, check.tables_own, body, ^inner, ^names, ^nested)
             else -> {
                 row: sema_registration_module_index(program.registration_graph, function.symbol.module_identity) ?? skip
-                sema_call_collect_storage_names(program.registration_graph.modules[row].program.tables, program.registration_graph.modules[row].program.tables, body, ^inner, ^names, ^nested)
+                sema_call_collect_storage_names(program.registration_graph.interner, ^type_delta, program.registration_graph.modules[row].program.tables, program.registration_graph.modules[row].program.tables, body, ^inner, ^names, ^nested)
             }
         }
         if sema_call_storage_binding_in_names(names, inner, program, environment, ^check) == .Val(found) {
             return Val(found)
         }
-        if sema_call_managed_callback_storage_in_callees(environment_tables, nested, ^visited, program, environment, ^check) == .Val(found) {
+        if sema_call_managed_callback_storage_in_callees(^type_delta, environment_tables, nested, ^visited, program, environment, ^check) == .Val(found) {
             return Val(found)
         }
     }
@@ -700,7 +723,7 @@ sema_call_managed_callback_storage_error: fn(tables: ASTTables, own: ASTTables, 
 // A C callback lambda is capture-free: no name it reads, other than its own
 // parameters and bindings, may be a local of the enclosing function or a
 // changeable module storage binding.
-sema_call_lambda_captures_local: fn(tables: ASTTables, own: ASTTables, environment: SemaScopeEnvironment, program: SemaProgramTables, lambda: Lambda, scopes: SemaScopeTable) -> Bool {
+sema_call_lambda_captures_local: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, environment: SemaScopeEnvironment, program: SemaProgramTables, lambda: Lambda, scopes: SemaScopeTable) -> Bool {
     ^inner: ([loop parameter in lambda.params { parameter.name }])
     ^names: [String]{}
     if lambda.body == {
@@ -826,27 +849,28 @@ sema_call_foreign_thread_safe_expr: fn(tables: ASTTables, own: ASTTables, expres
     }
 }
 
-sema_call_lambda_escape_policy: fn(parameter: SemaCallParam, abi: SemaRegistrationCallableABI?) -> Bool? {
+sema_call_lambda_escape_policy: fn(type_table: Interner, type_delta: [InternerDelta], parameter: SemaCallParam, abi: SemaRegistrationCallableABI?) -> Bool? {
     if parameter.convention == AccessConvention.Move { return Val(true) }
     callable_abi: abi ?? return None
     if !callable_abi.is_extern && !callable_abi.is_c_abi && callable_abi.callback_transport == None {
-        return if parameter.ty != None { Val(false) } else { None }
+        return if !type_is_none(parameter.ty) { Val(false) } else { None }
     }
-    parameter_type: sema_call_parameter_type(parameter) ?? return None
-    Val(sema_registration_callback_boundary_param(callable_abi, parameter_type))
+    parameter_type: sema_call_parameter_type(type_table, type_delta, parameter)
+    if type_is_none(parameter_type) { return None }
+    Val(sema_registration_callback_boundary_param(type_table, type_delta, callable_abi, parameter_type))
 }
 
-sema_call_typecheck_bound_arguments: fn(tables: ASTTables, callee: String, params: [SemaCallParam], abi: SemaRegistrationCallableABI?, apply_lambda_escape_override: Bool, binding: SemaCallBinding, args: ^[CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, span: Span, report_conventions: Bool) -> SemaCallTypedArguments? {
+sema_call_typecheck_bound_arguments: fn(type_delta: ^[InternerDelta], tables: ASTTables, callee: String, params: [SemaCallParam], abi: SemaRegistrationCallableABI?, apply_lambda_escape_override: Bool, binding: SemaCallBinding, args: ^[CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, span: Span, report_conventions: Bool) -> SemaCallTypedArguments? {
     if !sema_call_validate_binding(callee, params, binding, args, span, ^check.diagnostics) {
         return None
     }
     arg_count: args.len()
     if arg_count == 0 {
-        return Val(SemaCallTypedArguments{values: [TExpr]{}, slots: [Int]{}, required_types: [Type]{}, source_indices: [Int]{}, pin_arguments: !binding.source_ordered, binder_site: span.start})
+        return Val(SemaCallTypedArguments{values: [TExpr]{}, slots: [Int]{}, required_types: [TypeID]{}, source_indices: [Int]{}, pin_arguments: !binding.source_ordered, binder_site: span.start})
     }
     ^values: [TExpr]{}
     ^slots: [Int]{}
-    ^required_types: [Type]{}
+    ^required_types: [TypeID]{}
     ^source_indices: [Int]{}
     ^reference_starts: [Int]{}
     values.try_reserve(arg_count) !! ()
@@ -892,7 +916,7 @@ sema_call_typecheck_bound_arguments: fn(tables: ASTTables, callee: String, param
             // that would change it beside the script.
             if sema_script_variable_default(tables, check.tables_own, args[index].expr, parameter) == .Val(declared) {
                 if sema_scope_resolve_index_at(check.scopes, parameter.name, span) == None {
-                    check.diagnostics.push(sema_script_unbound_variable(declared, parameter.name, span, program, environment, check))
+                    check.diagnostics.push(sema_script_unbound_variable(^type_delta, declared, parameter.name, span, program, environment, check))
                     complete = false
                     skip
                 }
@@ -904,11 +928,12 @@ sema_call_typecheck_bound_arguments: fn(tables: ASTTables, callee: String, param
                 args[index].expr = sema_script_variable_read(^check.tables_own, parameter.name, span)
             }
         }
-        required_declared: sema_call_argument_parameter_type(parameter, args[index]) ?? {
+        required_declared: sema_call_argument_parameter_type(program.registration_graph.interner, type_delta, parameter, args[index])
+        if type_is_none(required_declared) {
             check.diagnostics.push(sema_error("E0112", args[index].span, "this callable parameter has no checked type", "call checking cannot prove an argument safe without the declaration type", "register the complete callable signature"))
             return None
         }
-        required: sema_call_resolved_type(required_declared, environment, program)
+        required: sema_call_resolved_type(^type_delta, required_declared, environment, program)
         // An unmarked place a write parameter receives is its write access.
         if sema_call_unmarked_write_place(tables, check.tables_own, parameter, args[index]) {
             args[index].convention = AccessConvention.Write
@@ -935,19 +960,19 @@ sema_call_typecheck_bound_arguments: fn(tables: ASTTables, callee: String, param
         // A taken argument out of pinned storage is the move E0219, reported
         // before checking the argument reads it beside the pin (E0220). A
         // take parameter takes its plain name.
-        if !default_in_owner && (args[index].convention == AccessConvention.Move || decision == SemaCallConventionDecision.NeedsImplicitClone) && !sema_pin_check_move(tables, ^check, args[index].expr) {
+        if !default_in_owner && (args[index].convention == AccessConvention.Move || decision == SemaCallConventionDecision.NeedsImplicitClone) && !sema_pin_check_move(program.registration_graph.interner, ^type_delta, tables, ^check, args[index].expr) {
             complete = false
             skip
         }
-        ^binder_keys: if has_binder_refs && !default_in_owner { sema_call_enter_binder_refs(tables, check.tables_own, args[index].flags.binder_refs, args[index].flags.binder_site ?? span.start, environment, program, ^check.scopes, ^check.state, ^check.context, args[index].expr) } else { [SymbolID]{} }
+        ^binder_keys: if has_binder_refs && !default_in_owner { sema_call_enter_binder_refs(^type_delta, tables, check.tables_own, args[index].flags.binder_refs, args[index].flags.binder_site ?? span.start, environment, program, ^check.scopes, ^check.state, ^check.context, args[index].expr) } else { [SymbolID]{} }
         // A self-typed numeric read widens into the parameter after it is
         // checked on its own.
-        may_be_numeric: if required == {
+        may_be_numeric: if types_view(program.registration_graph.interner, type_delta, required) == {
             .Int | .Float | .Float32 | .IntN(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) -> true
             .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
         }
-        self_typed: may_be_numeric && sema_stmt_numeric_slot_self_typed(tables, args[index].expr, required, program, environment, check)
-        trait_parameter: if required == {
+        self_typed: may_be_numeric && sema_stmt_numeric_slot_self_typed(^type_delta, tables, args[index].expr, required, program, environment, check)
+        trait_parameter: if types_view(program.registration_graph.interner, type_delta, required) == {
             .TraitObject(_) -> true
             .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
         }
@@ -956,18 +981,18 @@ sema_call_typecheck_bound_arguments: fn(tables: ASTTables, callee: String, param
         borrowed_trait: trait_parameter && parameter.convention != AccessConvention.Move
         // A unit parameter checks its argument on its own, so another unit of
         // its family can convert into it below.
-        may_be_unit: if required == {
+        may_be_unit: if types_view(program.registration_graph.interner, type_delta, required) == {
             .Named(_) | .Never | .Apply(_, _) | .Tagged(_, _) | .Quantity(_, _) | .Measure(_) -> true
             .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) -> false
         }
-        unit_parameter: may_be_unit && sema_expr_unit_fact(required, environment, program) != None
+        unit_parameter: may_be_unit && sema_expr_unit_fact(type_delta, required, environment, program) != None
         // A variadic bounded by a compiler-owned trait has the trait's name as
         // its type; like a trait parameter's, its argument is checked on its
         // own and then against the bound (E1313 below).
-        owned_bound_variadic: parameter.variadic && sema_call_owned_trait_bound(required_declared) != None
+        owned_bound_variadic: parameter.variadic && sema_call_owned_trait_bound(program.registration_graph.interner, type_delta, required_declared) != None
         ^argument_expected: Type?{None}
         if !self_typed && !borrowed_trait && !unit_parameter && !owned_bound_variadic {
-            argument_expected = Val(required)
+            argument_expected = Val(types_syntax(program.registration_graph.interner, type_delta, required))
         }
         // A C callback runs on a foreign thread where no Jet task runs:
         // reading `context.*` is E3218 for both raw and managed callbacks.
@@ -976,30 +1001,42 @@ sema_call_typecheck_bound_arguments: fn(tables: ASTTables, callee: String, param
         // sendable captures checked after argument typing below, while
         // refusing unsynchronized changeable module state (E3203).
         if abi_has_boundary && !default_in_owner && abi == .Val(callable_abi) {
-            if sema_registration_callback_boundary_param(callable_abi, required_declared) {
+            if sema_registration_callback_boundary_param(program.registration_graph.interner, type_delta, callable_abi, required_declared) {
                 managed_callback: callable_abi.callback_transport == Val("managed")
-                context_read: if callable_abi.is_c_abi || managed_callback { sema_call_c_callback_context_read(tables, args[index].expr, program, environment, ^check) } else { String?{None} }
+                context_read: if callable_abi.is_c_abi || managed_callback { sema_call_c_callback_context_read(^type_delta, tables, args[index].expr, program, environment, ^check) } else { String?{None} }
                 if context_read == .Val(member) {
                     check.diagnostics.push(sema_call_c_callback_context_error(tables, check.tables_own, member, args[index].expr))
                 } else if managed_callback {
-                    if sema_call_managed_callback_storage_touch(tables, args[index].expr, program, environment, ^check) == .Val(storage_name) {
+                    if sema_call_managed_callback_storage_touch(^type_delta, tables, args[index].expr, program, environment, ^check) == .Val(storage_name) {
                         check.diagnostics.push(sema_call_managed_callback_storage_error(tables, check.tables_own, storage_name, args[index].expr))
                     }
-                } else if sema_call_c_callback_unsafe(tables, args[index].expr, program, environment, check) {
-                    check.diagnostics.push(sema_checked_foreign_type_error(required_declared, ast_over_expr_span(tables, check.tables_own, args[index].expr), true))
+                } else if sema_call_c_callback_unsafe(^type_delta, tables, args[index].expr, program, environment, check) {
+                    check.diagnostics.push(sema_checked_foreign_type_error(program.registration_graph.interner, type_delta, required_declared, ast_over_expr_span(tables, check.tables_own, args[index].expr), true))
                 }
-                if !managed_callback && callable_abi.is_c_abi && c_callback == None && !sema_call_c_callback_built(tables, args[index].expr, required_declared, program, environment, check) {
+                if !managed_callback && callable_abi.is_c_abi && c_callback == None && !sema_call_c_callback_built(type_delta, tables, args[index].expr, required_declared, program, environment, check) {
                     c_callback = Val(ast_over_expr_span(tables, check.tables_own, args[index].expr))
                 }
             }
         }
         diagnostic_start: check.diagnostics.len()
-        lambda_escapes: if apply_lambda_escape_override { sema_call_lambda_escape_policy(parameter, abi) } else { check.context.lambda_escapes }
+        lambda_escapes: if apply_lambda_escape_override { sema_call_lambda_escape_policy(program.registration_graph.interner, type_delta, parameter, abi) } else { check.context.lambda_escapes }
         checked_argument: if {
-            run_default -> sema_call_run_default(tables, args[index], values, slots, binder_keys, args, binding, argument_expected, program, environment, ^check, span)
-            default_in_owner -> sema_call_check_owner_default(tables, owner_scope, args[index], argument_expected, parameter, abi, apply_lambda_escape_override, program, environment, ^check, span, ^binder_keys)
-            apply_lambda_escape_override -> sema_check_expression_with_lambda_escapes(tables, args[index].expr, argument_expected, program, environment, ^check, lambda_escapes)
-            else -> sema_check_expression(tables, args[index].expr, argument_expected, program, environment, ^check)
+            run_default -> {
+            arg_exp_id: if argument_expected == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
+            sema_call_run_default(^type_delta, tables, args[index], values, slots, binder_keys, args, binding, arg_exp_id, program, environment, ^check, span)
+        }
+            default_in_owner -> {
+                arg_exp_id2: if argument_expected == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
+                sema_call_check_owner_default(^type_delta, tables, owner_scope, args[index], arg_exp_id2, parameter, abi, apply_lambda_escape_override, program, environment, ^check, span, ^binder_keys)
+            }
+            apply_lambda_escape_override -> {
+                arg_exp_id3: if argument_expected == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
+                sema_check_expression_with_lambda_escapes(^type_delta, tables, args[index].expr, arg_exp_id3, program, environment, ^check, lambda_escapes)
+            }
+            else -> {
+                arg_exp_id4: if argument_expected == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
+                sema_check_expression(^type_delta, tables, args[index].expr, arg_exp_id4, program, environment, ^check)
+            }
         }
         if has_binder_refs {
             if !default_in_owner { sema_scope_leave(^check.scopes, ^check.state) }
@@ -1010,17 +1047,18 @@ sema_call_typecheck_bound_arguments: fn(tables: ASTTables, callee: String, param
         }
         checked_value: checked_argument ?? {
             if !default_in_owner && !has_binder_refs && !run_default {
-                if sema_call_parameter_type_undeclared(required, program, environment, check) {
+                if sema_call_parameter_type_undeclared(^type_delta, required, program, environment, check) {
                     sema_call_argument_drop_mismatch(tables, check.tables_own, args[index].expr, diagnostic_start, ^check.diagnostics)
                 } else {
-                    sema_call_argument_replace_mismatch(tables, callee, index, required, sema_call_alias_shown(required_declared, environment, program), args[index].expr, lambda_escapes, diagnostic_start, program, environment, ^check)
+                    alias_1053: sema_call_alias_shown(^type_delta, required_declared, environment, program)
+                    sema_call_argument_replace_mismatch(^type_delta, tables, callee, index, required, alias_1053, args[index].expr, lambda_escapes, diagnostic_start, program, environment, ^check)
                 }
             }
             complete = false
             skip
         }
-        if abi_has_boundary && !default_in_owner && abi == .Val(callable_abi) && callable_abi.callback_transport == Val("managed") && sema_registration_callback_boundary_param(callable_abi, required_declared) {
-            if !sema_ownership_check_managed_foreign_callback(tables, checked_value, program, environment, ^check) {
+        if abi_has_boundary && !default_in_owner && abi == .Val(callable_abi) && callable_abi.callback_transport == Val("managed") && sema_registration_callback_boundary_param(program.registration_graph.interner, type_delta, callable_abi, required_declared) {
+            if !sema_ownership_check_managed_foreign_callback(^type_delta, tables, checked_value, program, environment, ^check) {
                 complete = false
                 skip
             }
@@ -1040,18 +1078,18 @@ sema_call_typecheck_bound_arguments: fn(tables: ASTTables, callee: String, param
         }
         // A write parameter edits its argument's storage and a marked take
         // gives it away; a computed field has none, so it is never lent.
-        if parameter.convention == AccessConvention.Write && sema_expression_refuse_computed_place(checked_value, "lent for writing", program, environment, ^check) {
+        if parameter.convention == AccessConvention.Write && sema_expression_refuse_computed_place(^type_delta, checked_value, "lent for writing", program, environment, ^check) {
             complete = false
             skip
         }
-        if args[index].convention == AccessConvention.Move && sema_expression_refuse_computed_place(checked_value, "taken", program, environment, ^check) {
+        if args[index].convention == AccessConvention.Move && sema_expression_refuse_computed_place(^type_delta, checked_value, "taken", program, environment, ^check) {
             complete = false
             skip
         }
         // E0205: a write `SharedGuard` parameter edits through the guard, so
         // only a `guard_edit()` lease or the caller's own write binding may
         // enter it.
-        if parameter.convention == AccessConvention.Write && sema_call_read_shared_guard_argument(tables, ^check, required, checked_value.ty, args[index].expr) {
+        if parameter.convention == AccessConvention.Write && sema_call_read_shared_guard_argument(program.registration_graph.interner, type_delta, tables, ^check, required, checked_value.ty, args[index].expr) {
             check.diagnostics.push(sema_error("E0205", ast_over_expr_span(tables, check.tables_own, args[index].expr), "a read `SharedGuard` cannot enter a write helper", "the helper can edit through this parameter, so its caller must hold an exclusive Shared guard", "create the guard with `guard_edit()` before passing it to the helper"))
             complete = false
             skip
@@ -1059,7 +1097,7 @@ sema_call_typecheck_bound_arguments: fn(tables: ASTTables, callee: String, param
         // A module place lent for writing is written by the callee (E3401 in
         // a pure caller); a `^` parameter does not record its own writes.
         if parameter.convention == AccessConvention.Write {
-            sema_scope_record_lent_write(tables, args[index].expr, ast_over_expr_span(tables, check.tables_own, args[index].expr), program, environment, ^check)
+            sema_scope_record_lent_write(^type_delta, tables, args[index].expr, ast_over_expr_span(tables, check.tables_own, args[index].expr), program, environment, ^check)
         }
         // A collection a loop is reading, lent for writing, can be changed by
         // the callee (cleared, refilled) while the loop still reads it.
@@ -1072,38 +1110,43 @@ sema_call_typecheck_bound_arguments: fn(tables: ASTTables, callee: String, param
         // borrowed parameter (E0201 naming `^^`) is refused for that, never
         // with a `.copy()` fix.
         taken_name: args[index].convention == AccessConvention.Move || decision == SemaCallConventionDecision.NeedsImplicitClone
-        if parameter.convention == AccessConvention.Move && decision == SemaCallConventionDecision.NeedsImplicitClone && args[index].convention != AccessConvention.Move && (!sema_copy_site_refuse_resource_copy(checked_value, program, environment, ^check) || !sema_copy_site_refuse_borrowed_copy(tables, args[index].expr, sema_ownership_callee_text(callee), program, environment, ^check)) {
+        if parameter.convention == AccessConvention.Move && decision == SemaCallConventionDecision.NeedsImplicitClone && args[index].convention != AccessConvention.Move && (!sema_copy_site_refuse_resource_copy(^type_delta, checked_value, program, environment, ^check) || !sema_copy_site_refuse_borrowed_copy(^type_delta, tables, args[index].expr, sema_ownership_callee_text(callee), program, environment, ^check)) {
             return None
         }
-        if parameter.convention == AccessConvention.Move && !sema_copy_site_check_guard_owned(tables, checked_value, program, environment, ^check, taken_name) {
+        if parameter.convention == AccessConvention.Move && !sema_copy_site_check_guard_owned(^type_delta, tables, checked_value, program, environment, ^check, taken_name) {
             return None
         }
         // A self-typed read that does not fit reports the generic E0108 at the
         // value; like any other argument, that becomes the call's E0112.
         // Integer narrowing keeps its own E0108.
         slot_start: check.diagnostics.len()
-        widened: if self_typed { sema_stmt_numeric_slot_value(checked_value, required, program, environment, ^check) } else { Val(checked_value) }
+        widened: if self_typed { sema_stmt_numeric_slot_value(^type_delta, checked_value, required, program, environment, ^check) } else { Val(checked_value) }
         ^value: widened ?? {
-            if sema_integer_narrowing_fix(required, sema_call_resolved_type(checked_value.ty, environment, program)) == None {
-                sema_call_argument_replace_mismatch(tables, callee, index, required, sema_call_alias_shown(required_declared, environment, program), args[index].expr, lambda_escapes, slot_start, program, environment, ^check)
+            res_chk_1124: sema_call_resolved_type(^type_delta, checked_value.ty, environment, program)
+            if sema_integer_narrowing_fix(program.registration_graph.interner, type_delta, required, res_chk_1124) == None {
+                alias_1125: sema_call_alias_shown(^type_delta, required_declared, environment, program)
+                sema_call_argument_replace_mismatch(^type_delta, tables, callee, index, required, alias_1125, args[index].expr, lambda_escapes, slot_start, program, environment, ^check)
             }
             return None
         }
         // A write parameter edits its argument's own storage, so a trait or
         // union parameter takes exactly its type: a member or a smaller
         // union would be widened into a temporary the callee's writes miss.
-        exact_write: parameter.convention == AccessConvention.Write && (trait_parameter || required == .Union(_))
+        exact_write: parameter.convention == AccessConvention.Write && (trait_parameter || types_view(program.registration_graph.interner, type_delta, required) == .Union(_))
         ^compatible: if {
-            exact_write -> type_identity_equal(required, sema_call_resolved_type(value.ty, environment, program))
-            sema_type_same_named(required, value.ty) -> true
-            else -> sema_call_type_assignable(required, value.ty, program, environment, check) ?? return None
+            exact_write -> {
+                res_val_1134: sema_call_resolved_type(^type_delta, value.ty, environment, program)
+                type_identity_equal(types_syntax(program.registration_graph.interner, type_delta, required), types_syntax(program.registration_graph.interner, type_delta, res_val_1134))
+            }
+            sema_type_same_named(program.registration_graph.interner, type_delta, required, value.ty) -> true
+            else -> sema_call_type_assignable(^type_delta, required, value.ty, program, environment, check) ?? return None
         }
         // A parameter whose written type names nothing reported E0119 at its
         // declaration; it takes any argument, so the call's own checks (the
         // moves, E0201) still run without a cascade E0112 (#6294).
-        if !compatible && sema_call_parameter_type_undeclared(required, program, environment, check) { compatible = true }
-        if !compatible && sema_expr_unit_implicit_applies(required, value.ty, program, environment, check) {
-            converted: sema_expr_unit_implicit_conversion(value, required, program, environment, ^check) ?? {
+        if !compatible && sema_call_parameter_type_undeclared(^type_delta, required, program, environment, check) { compatible = true }
+        if !compatible && sema_expr_unit_implicit_applies(type_delta, required, value.ty, program, environment, check) {
+            converted: sema_expr_unit_implicit_conversion(^type_delta, value, required, program, environment, ^check) ?? {
                 complete = false
                 skip
             }
@@ -1111,7 +1154,7 @@ sema_call_typecheck_bound_arguments: fn(tables: ASTTables, callee: String, param
             compatible = true
         }
         if !compatible {
-            if sema_expr_unit_coherent_value(value, required, environment, program) == .Val(coherent) {
+            if sema_expr_unit_coherent_value(^type_delta, value, required, environment, program) == .Val(coherent) {
                 value = coherent
                 compatible = true
             }
@@ -1122,20 +1165,22 @@ sema_call_typecheck_bound_arguments: fn(tables: ASTTables, callee: String, param
             // bound is accepted. A builtin trait stays a named bound after
             // resolution.
             ^bounds: [String]{}
-            if required == .TraitObject(list) { bounds = list } else if sema_call_owned_trait_bound(required_declared) == .Val(trait_name) {
+            if types_view(program.registration_graph.interner, type_delta, required) == .TraitObject(list) { bounds = list } else if sema_call_owned_trait_bound(program.registration_graph.interner, type_delta, required_declared) == .Val(trait_name) {
                 bounds = [String]{trait_name}
             }
             if parameter.variadic && !args[index].spread && bounds.len() > 0 {
-                arg_name: type_name(value.ty)
+                arg_name: type_name(types_syntax(program.registration_graph.interner, type_delta, value.ty))
                 ^unmet: false
                 loop bound in bounds {
-                    if sema_call_variadic_bound_met(bound, value.ty, program, environment, check) == (Val(true)) { skip }
+                    if sema_call_variadic_bound_met(^type_delta, bound, value.ty, program, environment, check) == (Val(true)) { skip }
                     check.diagnostics.push(sema_call_variadic_bound_unmet(arg_name, parameter.name, bound, callee, ast_over_expr_span(tables, check.tables_own, args[index].expr)))
                     unmet = true
                 }
                 if unmet { return None }
             } else {
-                check.diagnostics.push(sema_call_argument_mismatch(tables, check.tables_own, callee, index, required, sema_call_alias_shown(required_declared, environment, program), sema_call_resolved_type(value.ty, environment, program), args[index].expr, ast_over_expr_span(tables, check.tables_own, args[index].expr), program))
+                alias_1175: sema_call_alias_shown(^type_delta, required_declared, environment, program)
+                res_val_1175: sema_call_resolved_type(^type_delta, value.ty, environment, program)
+                check.diagnostics.push(sema_call_argument_mismatch(^type_delta, tables, check.tables_own, callee, index, required, alias_1175, res_val_1175, args[index].expr, ast_over_expr_span(tables, check.tables_own, args[index].expr), program))
                 complete = false
                 skip
             }
@@ -1145,7 +1190,7 @@ sema_call_typecheck_bound_arguments: fn(tables: ASTTables, callee: String, param
         // first NUL. The slot is the declaration slot the binder chose, so a
         // labeled call is checked against the parameter it actually reaches.
         if abi == .Val(callable_abi) {
-            if callable_abi.is_c_abi && required == Type.String && sema_call_literal_has_nul(tables, check.tables_own, args[index].expr) {
+            if callable_abi.is_c_abi && required == TYPE_ID_STRING && sema_call_literal_has_nul(tables, check.tables_own, args[index].expr) {
                 row: sema_diagnostic_row("E3211")
                 check.diagnostics.push(sema_error("E3211", ast_over_expr_span(tables, check.tables_own, args[index].expr), row.what, row.why, row.fix))
             }
@@ -1154,7 +1199,7 @@ sema_call_typecheck_bound_arguments: fn(tables: ASTTables, callee: String, param
         // eligible unmarked take argument at its last use.
         ^noted_take: false
         if !report_conventions && decision == SemaCallConventionDecision.NeedsImplicitClone && !has_binder_refs && !default_in_owner {
-            if sema_ownership_note_implicit_take(tables, check.tables_own, ^check.state, args[index].expr, value.ty, required, environment, program, check.context.generic_params, check.scopes) == .Val(key) {
+            if sema_ownership_note_implicit_take(^type_delta, tables, check.tables_own, ^check.state, args[index].expr, value.ty, required, environment, program, check.context.generic_params, check.scopes) == .Val(key) {
                 take_indices.push(index)
                 take_keys.push(key)
                 noted_take = true
@@ -1163,11 +1208,11 @@ sema_call_typecheck_bound_arguments: fn(tables: ASTTables, callee: String, param
         // Any other unmarked name a take parameter
         // receives is that parameter's take, as `name.move()` was. It moves out of
         // its owner here, so a later use reports the move into this call.
-        value_is_copy: sema_copy_is_copy(value.ty, environment, program, check.context.generic_params)
-        required_is_copy: sema_copy_is_copy(required, environment, program, check.context.generic_params)
+        value_is_copy: sema_copy_is_copy(^type_delta, value.ty, environment, program, check.context.generic_params)
+        required_is_copy: sema_copy_is_copy(^type_delta, required, environment, program, check.context.generic_params)
         if !noted_take && decision == SemaCallConventionDecision.NeedsImplicitClone && !has_binder_refs && !default_in_owner && !parameter.variadic && !value_is_copy && !required_is_copy && !sema_ownership_argument_is_function_item(tables, check.tables_own, args[index], check.scopes) {
             args[index].convention = AccessConvention.Move
-            if !sema_pin_check_move(tables, ^check, args[index].expr) {
+            if !sema_pin_check_move(program.registration_graph.interner, ^type_delta, tables, ^check, args[index].expr) {
                 complete = false
                 skip
             }
@@ -1183,15 +1228,15 @@ sema_call_typecheck_bound_arguments: fn(tables: ASTTables, callee: String, param
         // refill move the last-use pass proves.
         taken_convention: args[index].convention == AccessConvention.Move || noted_take
         consuming_mark: !default_in_owner && parameter.convention == AccessConvention.Move && !parameter.variadic && taken_convention && !value_is_copy
-        marked_place: consuming_mark && sema_call_marked_move_place(tables, check.tables_own, args[index].expr, value)
+        marked_place: consuming_mark && sema_call_marked_move_place(program.registration_graph.interner, ^type_delta, tables, check.tables_own, args[index].expr, value)
         // A bare `name.move()` of a read parameter is reported at the name by the
         // ownership check below, which names the consumer; a field place reports
         // at the mark.
         bare_name: ast_over_expr_kind(tables, check.tables_own, args[index].expr) == .Ident
-        if marked_place && !bare_name && sema_ownership_reject_read_param_move(tables, ^check, args[index].expr) {
+        if marked_place && !bare_name && sema_ownership_reject_read_param_move(program.registration_graph.interner, ^type_delta, tables, ^check, args[index].expr) {
             return None
         }
-        if marked_place && sema_copy_site_refuse_lent_resource_move(tables, program, environment, ^check, args[index].expr, value) {
+        if marked_place && sema_copy_site_refuse_lent_resource_move(^type_delta, tables, program, environment, ^check, args[index].expr, value) {
             return None
         }
         ^taken_place: marked_place
@@ -1201,15 +1246,16 @@ sema_call_typecheck_bound_arguments: fn(tables: ASTTables, callee: String, param
         if taken_place && ast_over_expr_kind(tables, check.tables_own, args[index].expr) == .Field {
             check.state.exact_field_takes.push(ast_over_expr_span(tables, check.tables_own, args[index].expr))
         }
-        stored: sema_call_marked_move_value(tables, program, environment, ^check, taken_place, args[index].expr, value) ?? return None
+        stored: sema_call_marked_move_value(^type_delta, tables, program, environment, ^check, taken_place, args[index].expr, value) ?? return None
         values.push(stored)
         slots.push(slot)
         required_types.push(required)
         source_indices.push(args[index].flags.source_index ?? -1)
     }
     if !complete { return None }
-    sema_call_crypto_misuse(tables, callee, params, args, values, slots, ^check)
-    sema_call_check_crossed_arguments(tables, callee, params, binding, args, slots, required_types, program, environment, ^check)
+    sema_call_crypto_misuse(program.registration_graph.interner, type_delta, tables, callee, params, args, values, slots, ^check)
+    required_types_id: [loop each_type in required_types { types_intern_syntax(program.registration_graph.interner, ^type_delta, types_syntax(program.registration_graph.interner, type_delta, each_type)) }]
+    sema_call_check_crossed_arguments(^type_delta, tables, callee, params, binding, args, slots, required_types_id, program, environment, ^check)
     // E2104: a C callback argument the compiler cannot hand to C itself (a
     // function value other than a named function or a lambda, or a tagged
     // callback parameter) is refused here, by a compile that lowers the call,
@@ -1229,18 +1275,19 @@ sema_call_typecheck_bound_arguments: fn(tables: ASTTables, callee: String, param
             sema_ownership_note_implicit_take_twice(^check.state, ast_over_expr_span(tables, check.tables_own, args[take_indices[position]].expr))
         }
     }
-    Val(SemaCallTypedArguments{values: values, slots: slots, required_types: required_types, source_indices: source_indices, pin_arguments: pin_arguments, binder_site: binder_site})
+    Val(SemaCallTypedArguments{values: values, slots: slots, required_types: [loop each_type in required_types { types_intern_syntax(program.registration_graph.interner, ^type_delta, types_syntax(program.registration_graph.interner, type_delta, each_type)) }], source_indices: source_indices, pin_arguments: pin_arguments, binder_site: binder_site})
 }
 
 // Whether an argument of type `ty` implements variadic bound `bound`: as a
 // trait value of that bound, or by the bound check generic calls use; None
 // while that check cannot decide.
-sema_call_variadic_bound_met: fn(bound: String, ty: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool? {
-    if sema_call_type_assignable(Type.TraitObject{bounds: [String]{bound}}, ty, program, environment, check) == (Val(true)) {
+sema_call_variadic_bound_met: fn(type_delta: ^[InternerDelta], bound: String, ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool? {
+    trait_object_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.TraitObject{bounds: [String]{bound}})
+    if sema_call_type_assignable(^type_delta, trait_object_id, ty, program, environment, check) == (Val(true)) {
         return Val(true)
     }
     graph: program.registration_graph
-    sema_type_bound_satisfied_with_generics(graph, ty, bound, environment.module_identity, environment.generic_params)
+    sema_type_bound_satisfied_with_generics(^type_delta, graph, ty, bound, environment.module_identity, environment.generic_params)
 }
 
 // E1313: an argument of a trait-bounded variadic `parameter` misses `bound`.
@@ -1253,8 +1300,8 @@ sema_call_variadic_bound_unmet: fn(arg_name: String, parameter: String, bound: S
 
 // The compiler-owned trait a parameter type names. Such a bound stays a
 // named type after resolution, where a declared trait becomes a trait object.
-sema_call_owned_trait_bound: fn(ty: Type) -> String? {
-    if ty == .Named(name) && sema_type_builtin_trait_symbol(name) != None { return Val(name.copy()) }
+sema_call_owned_trait_bound: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> String? {
+    if types_view(type_table, type_delta, ty) == .Named(name) && sema_type_builtin_trait_symbol(name) != None { return Val(name.copy()) }
     None
 }
 
@@ -1262,15 +1309,16 @@ sema_call_owned_trait_bound: fn(ty: Type) -> String? {
 // passed to one of its taking parameters still moves at its last use, as at
 // an ordinary call; a name a later argument of the same call also references
 // has no last use there. `values` are the checked arguments, in `args` order.
-sema_call_note_route_implicit_takes: fn(tables: ASTTables, params: [SemaCallParam], args: [CallArg], values: [TExpr], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+sema_call_note_route_implicit_takes: fn(type_delta: ^[InternerDelta], tables: ASTTables, params: [SemaCallParam], args: [CallArg], values: [TExpr], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
     loop index in 0..<args.len() {
         if index >= params.len() || index >= values.len() { break }
         if sema_call_argument_convention(tables, check.tables_own, params[index], args[index]) != SemaCallConventionDecision.NeedsImplicitClone {
             skip
         }
-        declared: params[index].ty ?? skip
-        required: sema_call_resolved_type(declared, environment, program)
-        key: sema_ownership_note_implicit_take(tables, check.tables_own, ^check.state, args[index].expr, values[index].ty, required, environment, program, check.context.generic_params, check.scopes) ?? skip
+        declared: params[index].ty
+        if type_is_none(declared) { skip }
+        required: sema_call_resolved_type(^type_delta, declared, environment, program)
+        key: sema_ownership_note_implicit_take(^type_delta, tables, check.tables_own, ^check.state, args[index].expr, values[index].ty, required, environment, program, check.context.generic_params, check.scopes) ?? skip
         ^twice: false
         target: sema_symbol_lookup(program, environment, check, key)
         loop reference in check.context.name_references {
@@ -1370,7 +1418,7 @@ sema_crypto_bounds: fn(callee: String) -> [SemaCryptoBound] {
 
 // The compiler-known length of a byte-list argument: a written list literal
 // without spreads, or a value of a fixed-length list type.
-sema_crypto_known_length: fn(tables: ASTTables, own: ASTTables, value: ExprNode, ty: Type) -> Int? {
+sema_crypto_known_length: fn(type_table: Interner, type_delta: [InternerDelta], tables: ASTTables, own: ASTTables, value: ExprNode, ty: TypeID) -> Int? {
     if ast_over_expr_kind(tables, own, value) == .ListLit {
         list_lit_view: ast_over_expr_list_lit(tables, own, value)
         elements: list_lit_view.elements
@@ -1379,7 +1427,7 @@ sema_crypto_known_length: fn(tables: ASTTables, own: ASTTables, value: ExprNode,
         }
         return Val(elements.len())
     }
-    if ty == .FixedList(_, length) {
+    if types_view(type_table, type_delta, ty) == .FixedList(_, length) {
         if length == .Literal(_, count) { return Val(count) }
     }
     None
@@ -1402,7 +1450,7 @@ sema_crypto_misuse: fn(operation: String, bound: SemaCryptoBound, expected: Stri
 // the effect solve still reads its arguments; its implicit propagation is not
 // reported again (sema_crypto_misused_call), and an error of any earlier
 // check drops every E2702 (sema_crypto_misuse_precedence).
-sema_call_crypto_misuse: fn(tables: ASTTables, callee: String, params: [SemaCallParam], args: [CallArg], values: [TExpr], slots: [Int], check: ^SemaBodyCheck) {
+sema_call_crypto_misuse: fn(type_table: Interner, type_delta: [InternerDelta], tables: ASTTables, callee: String, params: [SemaCallParam], args: [CallArg], values: [TExpr], slots: [Int], check: ^SemaBodyCheck) {
     if !callee.starts_with("core.crypto.") {
         return
     }
@@ -1421,7 +1469,7 @@ sema_call_crypto_misuse: fn(tables: ASTTables, callee: String, params: [SemaCall
     ^refused: false
     loop bound in bounds {
         index: sema_crypto_argument_index(params, slots, bound.parameter) ?? skip
-        known: if bound.bytes { sema_crypto_known_length(tables, check.tables_own, args[index].expr, values[index].ty) } else { sema_call_compute_literal_int(tables, check.tables_own, args[index].expr) }
+        known: if bound.bytes { sema_crypto_known_length(type_table, type_delta, tables, check.tables_own, args[index].expr, values[index].ty) } else { sema_call_compute_literal_int(tables, check.tables_own, args[index].expr) }
         actual: known ?? skip
         if bound.parameter == "memory_kib" {
             memory = Val(actual)
@@ -1492,7 +1540,7 @@ sema_crypto_argument_index: fn(params: [SemaCallParam], slots: [Int], parameter:
 // checked typed-text rejection. A parameter written as a generic alias is named
 // as written (`required_alias`, from sema_call_alias_shown), with its
 // expansion.
-sema_call_argument_mismatch: fn(tables: ASTTables, own: ASTTables, callee: String, index: Int, required: Type, required_alias: String?, offered: Type, value: ExprNode, span: Span, program: SemaProgramTables) -> Diagnostic {
+sema_call_argument_mismatch: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, callee: String, index: Int, required: TypeID, required_alias: String?, offered: TypeID, value: ExprNode, span: Span, program: SemaProgramTables) -> Diagnostic {
     // ("core.mem", "volatile_read" | "volatile_write"): the pointer argument is
     // not a typed pointer, or the written value is not the pointer's element
     // type.
@@ -1500,35 +1548,35 @@ sema_call_argument_mismatch: fn(tables: ASTTables, own: ASTTables, callee: Strin
         operation: sema_call_reflection_leaf_name(callee)
         if index == 0 {
             why: if operation == "volatile_read" { "a volatile read reads through a typed pointer" } else { "a volatile write writes through a typed pointer" }
-            return sema_error("E0112", span, "`{operation}` needs a `Ptr<T>`, not {sema_type_show(offered)}", why, "build a pointer first with `mem.Ptr<T>.from_addr(addr)`")
+            return sema_error("E0112", span, "`{operation}` needs a `Ptr<T>`, not {sema_type_show(program.registration_graph.interner, type_delta, offered)}", why, "build a pointer first with `mem.Ptr<T>.from_addr(addr)`")
         }
-        return sema_error("E0112", span, "`{operation}` writes a {sema_type_show(required)} through this pointer, but the value is {sema_type_show(offered)}", "a volatile write stores a value of the pointer's element type", "write a `{type_name(required)}` value")
+        return sema_error("E0112", span, "`{operation}` writes a {sema_type_show(program.registration_graph.interner, type_delta, required)} through this pointer, but the value is {sema_type_show(program.registration_graph.interner, type_delta, offered)}", "a volatile write stores a value of the pointer's element type", "write a `{type_name(types_syntax(program.registration_graph.interner, type_delta, required))}` value")
     }
-    if sema_once_fn_mismatch(required, offered, span) == .Val(once_fn) {
+    if sema_once_fn_mismatch(program.registration_graph.interner, type_delta, required, offered, span) == .Val(once_fn) {
         return once_fn
     }
-    if sema_nested_fn_failure_mismatch(required, offered, span) == .Val(nested_fn) {
+    if sema_nested_fn_failure_mismatch(program.registration_graph.interner, ^type_delta, required, offered, span) == .Val(nested_fn) {
         return nested_fn
     }
-    if sema_view_from_fn_mismatch(sema_call_reflection_leaf_name(callee), index, required, offered, span) == .Val(view_from) {
+    if sema_view_from_fn_mismatch(program.registration_graph.interner, type_delta, sema_call_reflection_leaf_name(callee), index, required, offered, span) == .Val(view_from) {
         return view_from
     }
-    if sema_typed_text_mismatch(required, offered, span, program) == .Val(typed_text) {
+    if sema_typed_text_mismatch(^type_delta, required, offered, span, program) == .Val(typed_text) {
         return typed_text
     }
-    if sema_plain_carrier_mismatch(required, offered, span) == .Val(carrier) { return carrier }
-    if sema_trait_value_unimplemented(required, offered, span) == .Val(unimplemented) {
+    if sema_plain_carrier_mismatch(program.registration_graph.interner, type_delta, required, offered, span) == .Val(carrier) { return carrier }
+    if sema_trait_value_unimplemented(program.registration_graph.interner, type_delta, required, offered, span) == .Val(unimplemented) {
         return unimplemented
     }
     leaf: sema_call_reflection_leaf_name(callee)
-    fix: if (leaf == "write" || leaf == "write_line") && required == Type.String && offered == (Type.List{element: Type.IntN{signed: false, bits: 8}}) { "`{leaf}` takes text; write bytes with `write_bytes(bytes)`" } else { sema_call_argument_fix_hint(tables, own, required, offered, value) }
-    sema_error("E0112", span, "`{leaf}` wants {required_alias ?? sema_type_show(required)} for argument {index + 1}, but this is {sema_type_show(offered)}", "every argument must match its parameter's type", fix)
+    fix: if (leaf == "write" || leaf == "write_line") && required == TYPE_ID_STRING && types_view(program.registration_graph.interner, type_delta, offered) == TypeView.List{element: TYPE_ID_U8} { "`{leaf}` takes text; write bytes with `write_bytes(bytes)`" } else { sema_call_argument_fix_hint(program.registration_graph.interner, type_delta, tables, own, required, offered, value) }
+    sema_error("E0112", span, "`{leaf}` wants {required_alias ?? sema_type_show(program.registration_graph.interner, type_delta, required)} for argument {index + 1}, but this is {sema_type_show(program.registration_graph.interner, type_delta, offered)}", "every argument must match its parameter's type", fix)
 }
 
 // A Decimal argument to a Float parameter is taught on the argument as
 // written: its literal as a Float, or its binding converted.
-sema_call_argument_fix_hint: fn(tables: ASTTables, own: ASTTables, required: Type, offered: Type, value: ExprNode) -> String {
-    if required == Type.Float && sema_type_nominal_leaf(offered) == "Decimal" {
+sema_call_argument_fix_hint: fn(type_table: Interner, type_delta: [InternerDelta], tables: ASTTables, own: ASTTables, required: TypeID, offered: TypeID, value: ExprNode) -> String {
+    if required == TYPE_ID_FLOAT && sema_type_nominal_leaf(type_table, type_delta, offered) == "Decimal" {
         if ast_over_expr_kind(tables, own, value) == {
             .Float -> {
                 float_view: ast_over_expr_float(tables, own, value)
@@ -1545,18 +1593,18 @@ sema_call_argument_fix_hint: fn(tables: ASTTables, own: ASTTables, required: Typ
             .Str | .StrMatchLit | .BinMatchLit | .Int | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
         }
     }
-    sema_type_fix_hint(required, offered)
+    sema_type_fix_hint(type_table, type_delta, required, offered)
 }
 
 // A parameter type that names nothing already has its E0119 where the
 // declaration wrote it, and one that writes a generic type bare its E0104
 // (sema_type_bare_generic_names); an argument's mismatch against it is that
 // same error again (#6294).
-sema_call_parameter_type_undeclared: fn(required: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+sema_call_parameter_type_undeclared: fn(type_delta: ^[InternerDelta], required: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     generic_names: [loop param in environment.generic_params { param.name }]
     graph: program.registration_graph
     caller: sema_scope_caller_row(environment, graph)
-    sema_type_names_undeclared(graph, caller, required, generic_names) || sema_type_names_bare_generic(graph, caller, required, generic_names)
+    sema_type_names_undeclared(^type_delta, graph, caller, required, generic_names) || sema_type_names_bare_generic(^type_delta, graph, caller, required, generic_names)
 }
 
 // Drops the generic E0108 the argument's own check reported against an
@@ -1574,7 +1622,7 @@ sema_call_argument_drop_mismatch: fn(tables: ASTTables, own: ASTTables, value: E
 // report becomes the call's E0112, with the value's own type inferred without
 // the parameter as a target. A lambda value is probed under the parameter's
 // escape policy, so its capture facts match.
-sema_call_argument_replace_mismatch: fn(tables: ASTTables, callee: String, index: Int, required: Type, required_alias: String?, value: ExprNode, lambda_escapes: Bool?, diagnostic_start: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+sema_call_argument_replace_mismatch: fn(type_delta: ^[InternerDelta], tables: ASTTables, callee: String, index: Int, required: TypeID, required_alias: String?, value: ExprNode, lambda_escapes: Bool?, diagnostic_start: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
     value_span: ast_over_expr_span(tables, check.tables_own, value)
     ^found: sema_value_mismatch_index(check.diagnostics, diagnostic_start, value_span)
     if found == None && ast_over_expr_kind(tables, check.tables_own, value) == .Lambda && ast_lambda_single_expr_span(ast_over_expr_lambda(tables, check.tables_own, value).lambda.body) == .Val(body_span) {
@@ -1584,15 +1632,15 @@ sema_call_argument_replace_mismatch: fn(tables: ASTTables, callee: String, index
     ^probe_diagnostics: [Diagnostic]{}
     previous_lambda_escapes: check.context.lambda_escapes
     check.context.lambda_escapes = lambda_escapes
-    probed: sema_probe_expression(tables, value, None, program, environment, ^check, ^probe_diagnostics)
+    probed: sema_probe_expression(^type_delta, tables, value, type_none(), program, environment, ^check, ^probe_diagnostics)
     check.context.lambda_escapes = previous_lambda_escapes
     offered: probed ?? return
-    ^offered_ty: sema_call_resolved_type(offered.ty, environment, program)
+    ^offered_ty: sema_call_resolved_type(^type_delta, offered.ty, environment, program)
     // A lambda checked against a callable keeps its plain return; the probe
     // above had no target and gave it the total `Never!` carrier, which the
     // argument never had.
-    if ast_over_expr_kind(tables, check.tables_own, value) == .Lambda && offered_ty == .Fn(lambda_params, lambda_ret, lambda_effects, lambda_contract, lambda_metadata, lambda_views) && lambda_ret == .Val(.Result(plain_ret, .Never)) {
-        offered_ty = Type.Fn{params: lambda_params, ret: Val(plain_ret), effect_bound: lambda_effects, param_contract: lambda_contract, call_metadata: lambda_metadata, return_view_provenance: lambda_views}
+    if ast_over_expr_kind(tables, check.tables_own, value) == .Lambda && types_view(program.registration_graph.interner, type_delta, offered_ty) == .Fn(lambda_params, lambda_ret, lambda_effects, lambda_contract, lambda_metadata, lambda_views) && (!type_is_none(lambda_ret) && types_view(program.registration_graph.interner, type_delta, lambda_ret) == .Result(plain_ret, err_ret) && err_ret == TYPE_ID_NEVER) {
+        offered_ty = types_make(program.registration_graph.interner, ^type_delta, TypeView.Fn{params: lambda_params, ret: plain_ret, effect_bound: lambda_effects, param_contract: lambda_contract, call_metadata: lambda_metadata, return_view_provenance: lambda_views})
     }
     // The call still checks a lambda argument's captures against its other
     // arguments; the probe's checked lambda supplies them.
@@ -1605,7 +1653,7 @@ sema_call_argument_replace_mismatch: fn(tables: ASTTables, callee: String, index
     if ast_over_expr_kind(tables, check.tables_own, value) == .Lambda && ast_lambda_single_expr_span(ast_over_expr_lambda(tables, check.tables_own, value).lambda.body) == .Val(shown_body_span) {
         shown_span = Span{start: value_span.start, end: shown_body_span.end}
     }
-    check.diagnostics[mismatch_index] = sema_call_argument_mismatch(tables, check.tables_own, callee, index, required, required_alias, offered_ty, value, shown_span, program)
+    check.diagnostics[mismatch_index] = sema_call_argument_mismatch(^type_delta, tables, check.tables_own, callee, index, required, required_alias, offered_ty, value, shown_span, program)
 }
 
 // Whether an argument after `own` references the binding `key`: arguments
@@ -1623,10 +1671,10 @@ sema_call_key_named_elsewhere: fn(key: String, own: Int, starts: [Int], program:
     false
 }
 
-sema_call_binder_ref_symbol: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, context: ^SemaCheckContext, owner: String, site: Int, slot: Int, name: String, ty: Type, span: Span) -> Symbol {
+sema_call_binder_ref_symbol: fn(type_delta: [InternerDelta], environment: SemaScopeEnvironment, program: SemaProgramTables, context: ^SemaCheckContext, owner: String, site: Int, slot: Int, name: String, ty: TypeID, span: Span) -> Symbol {
     local_module: sema_scope_environment_module_text(environment, program)
     id: sema_symbol_id(program, ^context, SymbolKind.Local, local_module, owner, "binder_ref_{site}_{slot}")
-    Symbol{id: id, kind: SymbolKind.Local, name: name, module_identity: environment.module_identity, owner: Val(owner), span: span, ty: Val(ty), visibility: 0}
+    Symbol{id: id, kind: SymbolKind.Local, name: name, module_identity: environment.module_identity, owner: Val(owner), span: span, ty: Val(types_syntax(program.registration_graph.interner, type_delta, ty)), visibility: 0}
 }
 
 // Opens the default's own frame with each earlier parameter bound to its slot
@@ -1635,12 +1683,13 @@ sema_call_binder_ref_symbol: fn(environment: SemaScopeEnvironment, program: Sema
 // unused binding. Each placeholder is declared at the default's first source
 // byte, so every read in it follows the declaration: a method chain or index
 // (`values.len()`, `values[0]`) is spanned after its base (jfmt_expr_start).
-sema_call_enter_binder_refs: fn(tables: ASTTables, own: ASTTables, refs: [BinderRef], site: Int, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, state: ^SemaOwnershipState, context: ^SemaCheckContext, default_expr: ExprNode) -> [SymbolID] {
+sema_call_enter_binder_refs: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, refs: [BinderRef], site: Int, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, state: ^SemaOwnershipState, context: ^SemaCheckContext, default_expr: ExprNode) -> [SymbolID] {
     span: Span{start: jfmt_expr_start(tables, own, default_expr), end: ast_over_expr_span(tables, own, default_expr).end}
     owner: sema_scope_function_owner_key(scopes)
     ^_: sema_scope_enter(^scopes, ^state, owner)
     ids: [loop reference in refs {
-        symbol: sema_call_binder_ref_symbol(environment, program, ^context, owner, site, reference.slot, reference.name, reference.ty, span)
+        ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, reference.ty)
+        symbol: sema_call_binder_ref_symbol(type_delta, environment, program, ^context, owner, site, reference.slot, reference.name, ty_id, span)
         ^_: sema_scope_declare_local(^scopes, symbol, sema_symbol_key(program, context, symbol.id), false, AccessConvention.Read, None, false)
         symbol.id
     }]
@@ -1663,13 +1712,13 @@ sema_call_binder_refs_read: fn(ids: [SymbolID], start: Int, context: SemaCheckCo
 // (E0640). The one staged-value evaluator computes the default once per
 // call: the first check stages it, the checked default stands in until the
 // value lands, and the check after reads the value.
-sema_call_run_default: fn(tables: ASTTables, argument: CallArg, values: [TExpr], slots: [Int], binder_keys: [SymbolID], args: [CallArg], binding: SemaCallBinding, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, call_span: Span) -> TExpr? {
-    owner_key: sema_expr_runtime_body_owner(program, environment, check) ?? return sema_check_expression(tables, argument.expr, expected, program, environment, ^check)
+sema_call_run_default: fn(type_delta: ^[InternerDelta], tables: ASTTables, argument: CallArg, values: [TExpr], slots: [Int], binder_keys: [SymbolID], args: [CallArg], binding: SemaCallBinding, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, call_span: Span) -> TExpr? {
+    owner_key: sema_expr_runtime_body_owner(program, environment, check) ?? return sema_check_expression(^type_delta, tables, argument.expr, expected, program, environment, ^check)
     loop (ref_index, reference) in argument.flags.binder_refs {
         if ref_index >= binder_keys.len() { break }
         loop value_index in 0..<values.len() {
             if slots[value_index] != reference.slot { skip }
-            known: sema_expr_comptime_value(values[value_index], check.context) ?? sema_fact_constant_path_value(values[value_index], check.context) ?? sema_call_run_default_function(tables, values[value_index].ty, reference.slot, args, binding, program, environment, ^check) ?? break
+            known: sema_expr_comptime_value(values[value_index], check.context) ?? sema_fact_constant_path_value(values[value_index], check.context) ?? sema_call_run_default_function(^type_delta, tables, values[value_index].ty, reference.slot, args, binding, program, environment, ^check) ?? break
             loop binding_index in 0..<check.scopes.bindings.len() {
                 if check.scopes.bindings[binding_index].symbol.id == binder_keys[ref_index] {
                     sema_scope_note_binding_edit(^check.scopes, binding_index)
@@ -1681,29 +1730,29 @@ sema_call_run_default: fn(tables: ASTTables, argument: CallArg, values: [TExpr],
     }
     fact_start: check.context.call_facts.len()
     check.scopes.comptime_execution_depth += 1
-    checked: sema_check_expression(tables, argument.expr, expected, program, environment, ^check)
+    checked: sema_check_expression(^type_delta, tables, argument.expr, expected, program, environment, ^check)
     check.scopes.comptime_execution_depth -= 1
     typed: checked ?? return None
     if sema_stmt_comptime_site_refused(program, environment, ^check, fact_start) { return None }
     source_span: ast_over_expr_span(tables, check.tables_own, argument.expr)
     landed: sema_comptime_body_value_find_in(check.context, environment, environment.module_identity, owner_key, source_span, call_span) ?? {
-        ^_: sema_comptime_body_capture(^check.context, environment, program, check.scopes, "default", argument.expr, typed.ty, source_span, call_span)
+        ^_: sema_comptime_body_capture(^type_delta, ^check.context, environment, program, check.scopes, "default", argument.expr, typed.ty, source_span, call_span)
         // The checked default stands in until the value lands; nothing lowers it.
         return Val(typed)
     }
-    value: sema_fact_prepared_expr(landed.value, landed.ty, call_span, environment, program, ^check.context) ?? return None
-    sema_expr_expected_owned(value, expected, environment, program, ^check.diagnostics)
+    value: sema_fact_prepared_expr(type_delta, landed.value, landed.ty, call_span, environment, program, ^check.context) ?? return None
+    sema_expr_expected_owned(^type_delta, value, expected, environment, program, ^check.diagnostics)
 }
 
 // The FunctionInfo of the function the argument bound to `slot`, of the
 // function type `ty`, names or writes (sema_rule_function_of). None for an
 // argument of another type, or one that is neither a declared function nor a
 // lambda.
-sema_call_run_default_function: fn(tables: ASTTables, ty: Type, slot: Int, args: [CallArg], binding: SemaCallBinding, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TComptimeValue? {
-    if ty == .Fn(_, _, _, _, _, _) {
+sema_call_run_default_function: fn(type_delta: ^[InternerDelta], tables: ASTTables, ty: TypeID, slot: Int, args: [CallArg], binding: SemaCallBinding, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TComptimeValue? {
+    if types_view(program.registration_graph.interner, type_delta, ty) == .Fn(_, _, _, _, _, _) {
         loop index in 0..<args.len() {
             if sema_call_bound_slot(binding, binding.sources[index], args[index]) != slot { skip }
-            function: sema_rule_function_of(tables, args[index].expr, ty, args[index].span, program, environment, ^check) ?? return None
+            function: sema_rule_function_of(^type_delta, tables, args[index].expr, ty, args[index].span, program, environment, ^check) ?? return None
             return Val(function.info)
         }
     }
@@ -1784,10 +1833,10 @@ sema_call_default_ref_module: fn(program: SemaProgramTables, reference: Function
 // place for the check. Its binder slots key under the calling function and
 // module, as sema_call_pin_binder_arguments reads them; a problem it reports
 // is anchored at the call.
-sema_call_check_owner_default: fn(tables: ASTTables, owner_scope: ^^SemaDefaultOwnerScope?, argument: CallArg, expected: Type?, parameter: SemaCallParam, abi: SemaRegistrationCallableABI?, apply_lambda_escape_override: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, call_span: Span, binder_keys: ^[SymbolID]) -> TExpr? {
+sema_call_check_owner_default: fn(type_delta: ^[InternerDelta], tables: ASTTables, owner_scope: ^^SemaDefaultOwnerScope?, argument: CallArg, expected: TypeID, parameter: SemaCallParam, abi: SemaRegistrationCallableABI?, apply_lambda_escape_override: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, call_span: Span, binder_keys: ^[SymbolID]) -> TExpr? {
     ^scope: owner_scope.move() ?? return None
     if argument.flags.binder_refs.len() > 0 {
-        binder_keys = sema_call_enter_binder_refs(tables, check.tables_own, argument.flags.binder_refs, argument.flags.binder_site ?? call_span.start, environment, program, ^scope.scopes, ^scope.state, ^check.context, argument.expr)
+        binder_keys = sema_call_enter_binder_refs(^type_delta, tables, check.tables_own, argument.flags.binder_refs, argument.flags.binder_site ?? call_span.start, environment, program, ^scope.scopes, ^scope.state, ^check.context, argument.expr)
     }
     // The default checks on a record of its own, in the owner module's
     // environment and holding the owner scope's state and table, lent this
@@ -1799,7 +1848,7 @@ sema_call_check_owner_default: fn(tables: ASTTables, owner_scope: ^^SemaDefaultO
     sema_body_check_swap_tail_store(^owner_check, ^check.tail_store)
     // The default is checked in the owner module's environment, whose row
     // names the tables its nodes index.
-    checked: if apply_lambda_escape_override { sema_check_expression_with_lambda_escapes(program.registration_graph.modules[scope.environment.module_row].program.tables, argument.expr, expected, program, scope.environment, ^owner_check, sema_call_lambda_escape_policy(parameter, abi)) } else { sema_check_expression(program.registration_graph.modules[scope.environment.module_row].program.tables, argument.expr, expected, program, scope.environment, ^owner_check) }
+    checked: if apply_lambda_escape_override { sema_check_expression_with_lambda_escapes(^type_delta, program.registration_graph.modules[scope.environment.module_row].program.tables, argument.expr, expected, program, scope.environment, ^owner_check, sema_call_lambda_escape_policy(program.registration_graph.interner, type_delta, parameter, abi)) } else { sema_check_expression(^type_delta, program.registration_graph.modules[scope.environment.module_row].program.tables, argument.expr, expected, program, scope.environment, ^owner_check) }
     sema_body_check_swap_tail_store(^owner_check, ^check.tail_store)
     sema_body_check_swap_context(^owner_check, ^check.context)
     loop diagnostic in owner_check.diagnostics {
@@ -1813,7 +1862,7 @@ sema_call_check_owner_default: fn(tables: ASTTables, owner_scope: ^^SemaDefaultO
 // so binder references read the already-passed values. Methods and Fn calls
 // pin their receiver/callee first; this helper owns only argument pins.
 // Borrowed places are pinned as borrows, fresh values retain an owned pin.
-sema_call_pin_binder_arguments: fn(typed: SemaCallTypedArguments, params: [SemaCallParam], lowered: ^[TCallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, span: Span) -> [TStmt] {
+sema_call_pin_binder_arguments: fn(type_delta: [InternerDelta], typed: SemaCallTypedArguments, params: [SemaCallParam], lowered: ^[TCallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, span: Span) -> [TStmt] {
     ^bindings: [TStmt]{}
     if !typed.pin_arguments { return bindings }
     owner: sema_scope_function_owner_key(check.scopes)
@@ -1841,36 +1890,36 @@ sema_call_pin_binder_arguments: fn(typed: SemaCallTypedArguments, params: [SemaC
         borrowed: (lowered[index].borrow || lowered[index].mut_borrow) && place_value
         if borrowed {
             access: if lowered[index].mut_borrow { AccessConvention.Write } else { AccessConvention.Read }
-            init = sema_tree_node(original.ty, TExprKind.Borrow{place: init, access: access}, original.span)
+            init = sema_tree_node(program.registration_graph.interner, type_delta, original.ty, TExprKind.Borrow{place: init, access: access}, original.span)
         }
-        symbol: sema_call_binder_ref_symbol(environment, program, ^check.context, owner, typed.binder_site, pin_slot, params[slot].name, original.ty, span)
+        symbol: sema_call_binder_ref_symbol(type_delta, environment, program, ^check.context, owner, typed.binder_site, pin_slot, params[slot].name, original.ty, span)
         ^local: checked_symbol_local("binder_ref_{typed.binder_site}_{pin_slot}", span, symbol.id, original.ty)
         local.generated = true
         local.mutable = lowered[index].mut_borrow
         local.deref = borrowed
-        local_value: sema_tree_node(original.ty, TExprKind.Local{local: local}, original.span)
+        local_value: sema_tree_node(program.registration_graph.interner, type_delta, original.ty, TExprKind.Local{local: local}, original.span)
         moves_pin: params[slot].convention == AccessConvention.Move || (params[slot].variadic && !lowered[index].spread)
-        lowered[index].value = if moves_pin { sema_tree_node(original.ty, TExprKind.Move{value: local_value}, original.span) } else { local_value }
+        lowered[index].value = if moves_pin { sema_tree_node(program.registration_graph.interner, type_delta, original.ty, TExprKind.Move{value: local_value}, original.span) } else { local_value }
         bindings.push(TStmt.Let{local: local, let_ty: TLetTy.Inferred, init: init, span: span})
     }
     bindings
 }
 
 // Places the binder pins before the call they feed.
-sema_call_with_binder_pins: fn(pins: ^^[TStmt], call_value: ^^TExpr, span: Span) -> TExpr {
+sema_call_with_binder_pins: fn(type_table: Interner, type_delta: [InternerDelta], pins: ^^[TStmt], call_value: ^^TExpr, span: Span) -> TExpr {
     if pins.len() == 0 { return call_value }
     ty: call_value.ty
     ^body: pins
     body.push(TStmt.ExprStmt{value: call_value, span: span})
-    sema_tree_node(ty, TExprKind.InlineBlock{body: body}, span)
+    sema_tree_node(type_table, type_delta, ty, TExprKind.InlineBlock{body: body}, span)
 }
 
 // The place a taken call argument moves exactly: a field read, or a
 // whole non-Copy local named by itself (a Copy value simply copies).
-sema_call_marked_move_place: fn(tables: ASTTables, own: ASTTables, expr: ExprNode, value: TExpr) -> Bool {
+sema_call_marked_move_place: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, expr: ExprNode, value: TExpr) -> Bool {
     if ast_over_expr_kind(tables, own, expr) == {
         .Field -> true
-        .Ident -> value.kind == .Local(_) && !sema_ownership_type_is_copy(value.ty)
+        .Ident -> value.kind == .Local(_) && !sema_ownership_type_is_copy(type_table, ^type_delta, value.ty)
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
     }
 }
@@ -1879,25 +1928,25 @@ sema_call_marked_move_place: fn(tables: ASTTables, own: ASTTables, expr: ExprNod
 // (`taken`) is a checked move, and the move of a match payload binding takes
 // the payload out of its subject (sema_ownership_move_pattern_payload).
 // None when the move is rejected.
-sema_call_marked_move_value: fn(tables: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, taken: Bool, expr: ExprNode, value: ^^TExpr) -> TExpr? {
+sema_call_marked_move_value: fn(type_delta: ^[InternerDelta], tables: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, taken: Bool, expr: ExprNode, value: ^^TExpr) -> TExpr? {
     if !taken { return Val(value.move()) }
     start: sema_ownership_place_root_start(tables, check.tables_own, expr) ?? ast_over_expr_span(tables, check.tables_own, expr).start
-    payload: sema_ownership_move_pattern_payload(tables, program, environment, ^check, expr, Span{start: start, end: ast_over_expr_span(tables, check.tables_own, expr).end})
+    payload: sema_ownership_move_pattern_payload(^type_delta, tables, program, environment, ^check, expr, Span{start: start, end: ast_over_expr_span(tables, check.tables_own, expr).end})
     if payload < 0 { return None }
     moved: if payload > 0 { sema_expression_payload_take(value) } else { value.move() }
-    Val(sema_tree_node(moved.ty, TExprKind.Move{value: moved}, moved.span))
+    Val(sema_tree_node(program.registration_graph.interner, type_delta, moved.ty, TExprKind.Move{value: moved}, moved.span))
 }
 
-sema_call_widen_union: fn(required: Type, offered: Type) -> Type? {
-    if required == .Union(members) {
+sema_call_widen_union: fn(type_table: Interner, type_delta: [InternerDelta], required: TypeID, offered: TypeID) -> TypeID {
+    if types_view(type_table, type_delta, required) == .Union(members) {
         loop member in members {
-            if type_identity_equal(member, offered) { return Val(required) }
+            if type_identity_equal(types_syntax(type_table, type_delta, member), types_syntax(type_table, type_delta, offered)) { return TypeID{id: required.id} }
         }
     }
-    None
+    type_none()
 }
 
-sema_call_lower_bound_arguments: fn(typed: ^SemaCallTypedArguments, params: [SemaCallParam], args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> [TCallArg] {
+sema_call_lower_bound_arguments: fn(type_delta: ^[InternerDelta], typed: ^SemaCallTypedArguments, params: [SemaCallParam], args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> [TCallArg] {
     ^lowered: [TCallArg]{}
     count: typed.values.len()
     typed.values.reverse()
@@ -1905,17 +1954,17 @@ sema_call_lower_bound_arguments: fn(typed: ^SemaCallTypedArguments, params: [Sem
         value: typed.values.pop() ?? break
         arg: args[index]
         param: params[typed.slots[index]]
-        required: if index < typed.required_types.len() { typed.required_types[index] } else { sema_call_resolved_type(sema_call_argument_parameter_type(param, arg) ?? value.ty, environment, program) }
-        widen_to_vec: if required == {
-            .List(_) -> if value.ty == {
+        required: if index < typed.required_types.len() { typed.required_types[index] } else { sema_call_resolved_type(^type_delta, type_or(sema_call_argument_parameter_type(program.registration_graph.interner, type_delta, param, arg), value.ty), environment, program) }
+        widen_to_vec: if types_view(program.registration_graph.interner, type_delta, required) == {
+            .List(_) -> if types_view(program.registration_graph.interner, type_delta, value.ty) == {
                 .FixedList(_, _) -> true
                 .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
             }
             .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
         }
-        widen_to_union: sema_call_widen_union(required, value.ty)
-        borrow: param.convention == AccessConvention.Read && !sema_call_is_scalar(value.ty)
-        box_as_trait: sema_call_box_as_trait(required, value.ty, program, environment, check)
+        widen_to_union: sema_call_widen_union(program.registration_graph.interner, type_delta, required, value.ty)
+        borrow: param.convention == AccessConvention.Read && !sema_call_is_scalar(program.registration_graph.interner, type_delta, value.ty)
+        box_as_trait: sema_call_box_as_trait(^type_delta, required, value.ty, program, environment, check)
         lowered.push(
             TCallArg{
                 value: value,
@@ -1937,7 +1986,7 @@ sema_call_lower_bound_arguments: fn(typed: ^SemaCallTypedArguments, params: [Sem
 // Normalize the checked rest slot once, before publishing the checked tree. BuildList
 // owns scalar elements; ListSpread clones spread elements through the same
 // checked Clone/effect mechanism as a written list literal.
-sema_call_prepare_variadic_elements: fn(tables: ASTTables, typed: SemaCallTypedArguments, params: [SemaCallParam], args: [CallArg], lowered: ^[TCallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+sema_call_prepare_variadic_elements: fn(type_delta: ^[InternerDelta], tables: ASTTables, typed: SemaCallTypedArguments, params: [SemaCallParam], args: [CallArg], lowered: ^[TCallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     loop index in 0..<lowered.len() {
         slot: typed.slots[index]
         if !params[slot].variadic { skip }
@@ -1947,18 +1996,18 @@ sema_call_prepare_variadic_elements: fn(tables: ASTTables, typed: SemaCallTypedA
         if lowered[index].widen_to_vec {
             // The boundary copy itself clones the fixed list's elements.
             // Do not first clone the array and then clone that copy again.
-            if !sema_expression_list_check_clone(value.ty, value.span, program, environment, ^check) { return false }
+            if !sema_expression_list_check_clone(^type_delta, value.ty, value.span, program, environment, ^check) { return false }
             if args[index].convention == AccessConvention.Move {
-                value = sema_tree_node(value.ty, TExprKind.Move{value: value}, value.span)
+                value = sema_tree_node(program.registration_graph.interner, type_delta, value.ty, TExprKind.Move{value: value}, value.span)
             }
-            value = sema_tree_node(typed.required_types[index], TExprKind.MaterializeView{value: value}, value.span)
+            value = sema_tree_node(program.registration_graph.interner, type_delta, typed.required_types[index], TExprKind.MaterializeView{value: value}, value.span)
         } else if args[index].convention == AccessConvention.Move {
-            value = sema_tree_node(value.ty, TExprKind.Move{value: value}, value.span)
+            value = sema_tree_node(program.registration_graph.interner, type_delta, value.ty, TExprKind.Move{value: value}, value.span)
         } else if lowered[index].spread {
             // A lone spread is a direct List borrow; mixed spread cloning is
             // judged below on the canonical ListSpread, not on its List root.
             skip
-        } else if sema_ownership_binding_is_expiring_secret_loan(tables, ^check, args[index].expr) {
+        } else if sema_ownership_binding_is_expiring_secret_loan(program.registration_graph.interner, ^type_delta, tables, ^check, args[index].expr) {
             // A rest slot owns its elements, so collecting an ExpiringSecret
             // loan moves it, which its callback refuses; nothing moves and
             // the call still checks.
@@ -1968,7 +2017,7 @@ sema_call_prepare_variadic_elements: fn(tables: ASTTables, typed: SemaCallTypedA
                 name_span: ident_view.span
                 check.diagnostics.push(sema_ownership_diag_expiring_secret_loan_change(name, "be moved", name_span))
             }
-        } else if !sema_copy_is_copy(value.ty, environment, program, check.context.generic_params) {
+        } else if !sema_copy_is_copy(^type_delta, value.ty, environment, program, check.context.generic_params) {
             places: sema_ownership_places_from_expr_in_state(tables, check.tables_own, args[index].expr, check.scopes, check.state)
             ^borrowed: false
             loop place in places {
@@ -1980,14 +2029,14 @@ sema_call_prepare_variadic_elements: fn(tables: ASTTables, typed: SemaCallTypedA
             }
             copies_place: places.len() > 0 && (borrowed || !sema_ownership_unmarked_moves_name(tables, check.tables_own, args[index].expr) || sema_ownership_is_share_site(check.state, args[index].span))
             if copies_place {
-                if !sema_expression_list_check_clone(value.ty, value.span, program, environment, ^check) { return false }
-                fact: sema_copy_hidden_fact_of(value.ty, CopyFact.Materialize, program, environment, check, check.context.generic_params)
-                value = sema_tree_node(value.ty, TExprKind.Clone{value: value, fact: fact}, value.span)
+                if !sema_expression_list_check_clone(^type_delta, value.ty, value.span, program, environment, ^check) { return false }
+                fact: sema_copy_hidden_fact_of(^type_delta, value.ty, CopyFact.Materialize, program, environment, check, check.context.generic_params)
+                value = sema_tree_node(program.registration_graph.interner, type_delta, value.ty, TExprKind.Clone{value: value, fact: fact}, value.span)
             } else {
-                if !sema_ownership_mark_unmarked_move(tables, check.tables_own, program, environment, ^check.state, args[index].expr, check.scopes, "the variadic list", ^check.diagnostics) {
+                if !sema_ownership_mark_unmarked_move(^type_delta, tables, check.tables_own, program, environment, ^check.state, args[index].expr, check.scopes, "the variadic list", ^check.diagnostics) {
                     return false
                 }
-                value = sema_tree_node(value.ty, TExprKind.Move{value: value}, value.span)
+                value = sema_tree_node(program.registration_graph.interner, type_delta, value.ty, TExprKind.Move{value: value}, value.span)
             }
         }
         lowered[index].value = value.move()
@@ -1998,7 +2047,7 @@ sema_call_prepare_variadic_elements: fn(tables: ASTTables, typed: SemaCallTypedA
     true
 }
 
-sema_call_pack_variadic_arguments: fn(typed: SemaCallTypedArguments, params: [SemaCallParam], lowered: [TCallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, span: Span) -> [TCallArg]? {
+sema_call_pack_variadic_arguments: fn(type_delta: ^[InternerDelta], typed: SemaCallTypedArguments, params: [SemaCallParam], lowered: [TCallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, span: Span) -> [TCallArg]? {
     ^packed: [TCallArg]{}
     loop slot in 0..<params.len() {
         if !params[slot].variadic {
@@ -2007,12 +2056,13 @@ sema_call_pack_variadic_arguments: fn(typed: SemaCallTypedArguments, params: [Se
             }
             skip
         }
-        declared: params[slot].ty ?? {
+        declared: params[slot].ty
+        if type_is_none(declared) {
             check.context.incomplete_reasons.push("checked variadic parameter has no type")
             return None
         }
-        list_ty: sema_call_resolved_type(declared, environment, program)
-        element: if list_ty == {
+        list_ty: sema_call_resolved_type(^type_delta, declared, environment, program)
+        element: if types_view(program.registration_graph.interner, type_delta, list_ty) == {
             .List(inner) -> inner
             .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
                 check.context.incomplete_reasons.push("checked variadic parameter is not a List")
@@ -2031,9 +2081,9 @@ sema_call_pack_variadic_arguments: fn(typed: SemaCallTypedArguments, params: [Se
                 break true
             }
         } ?? false
-        ^kind: TExprKind.List{values: [TExpr]{}, trait_coercion: None}
+        ^kind: TExprKind.List{values: [TExpr]{}, trait_coercion: type_none()}
         if has_spread {
-            if !sema_expression_list_check_clone(element, span, program, environment, ^check) { return None }
+            if !sema_expression_list_check_clone(^type_delta, element, span, program, environment, ^check) { return None }
             ^parts: [TListSpreadPart]{}
             loop argument in tail {
                 if argument.spread { parts.push(TListSpreadPart.Spread{value: argument.value}) } else {
@@ -2044,9 +2094,9 @@ sema_call_pack_variadic_arguments: fn(typed: SemaCallTypedArguments, params: [Se
         } else {
             ^values: [TExpr]{}
             loop argument in tail { values.push(argument.value) }
-            kind = TExprKind.List{values: values.move(), trait_coercion: None}
+            kind = TExprKind.List{values: values.move(), trait_coercion: type_none()}
         }
-        value: sema_tree_node(list_ty, kind.move(), span)
+        value: sema_tree_node(program.registration_graph.interner, type_delta, list_ty, kind.move(), span)
         packed.push(
             TCallArg{
                 value: value.move(),
@@ -2055,8 +2105,8 @@ sema_call_pack_variadic_arguments: fn(typed: SemaCallTypedArguments, params: [Se
                 mut_borrow: params[slot].convention == AccessConvention.Write,
                 fn_coerce: None,
                 widen_to_vec: false,
-                widen_to_union: None,
-                box_as_trait: None,
+                widen_to_union: type_none(),
+                box_as_trait: type_none(),
                 label: Val(params[slot].label),
                 spread: false,
             },
@@ -2069,9 +2119,9 @@ sema_call_pack_variadic_arguments: fn(typed: SemaCallTypedArguments, params: [Se
 // lowering happens only after the ownership check accepts and completes.
 // Return the lowered arguments together with the declaration-slot
 // temporaries placed before the call.
-sema_call_check_bound_arguments_owned: fn(tables: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, callee: String, params: [SemaCallParam], abi: SemaRegistrationCallableABI?, apply_lambda_escape_override: Bool, binding: SemaCallBinding, args: ^[CallArg], span: Span) -> {lowered: [TCallArg], pins: [TStmt]}? {
+sema_call_check_bound_arguments_owned: fn(type_delta: ^[InternerDelta], tables: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, callee: String, params: [SemaCallParam], abi: SemaRegistrationCallableABI?, apply_lambda_escape_override: Bool, binding: SemaCallBinding, args: ^[CallArg], span: Span) -> {lowered: [TCallArg], pins: [TStmt]}? {
     typing_start: check.diagnostics.len()
-    ^typed: sema_call_typecheck_bound_arguments(tables, callee, params, abi, apply_lambda_escape_override, binding, ^args, program, environment, ^check, span, false) ?? {
+    ^typed: sema_call_typecheck_bound_arguments(^type_delta, tables, callee, params, abi, apply_lambda_escape_override, binding, ^args, program, environment, ^check, span, false) ?? {
         // A mismatched argument type is reported and the call's argument
         // accesses are still checked (a lambda argument's captures against the
         // other arguments). The arguments are inferred in order, each one's
@@ -2080,7 +2130,7 @@ sema_call_check_bound_arguments_owned: fn(tables: ASTTables, program: SemaProgra
             mismatches: [loop index in typing_start..<check.diagnostics.len() { check.diagnostics[index] }]
             loop check.diagnostics.len() > typing_start { ^_: check.diagnostics.pop() }
             ^accesses: [Diagnostic]{}
-            ^_: sema_ownership_check_call_arguments(tables, ^check.tables_own, program, environment, ^check.state, callee, params, ^args, check.scopes, ^accesses)
+            ^_: sema_ownership_check_call_arguments(^type_delta, tables, ^check.tables_own, program, environment, ^check.state, callee, params, ^args, check.scopes, ^accesses)
             loop position in 0..args.len() {
                 loop access in accesses {
                     if sema_call_diagnostic_argument(tables, check.tables_own, access, args) == position {
@@ -2096,7 +2146,7 @@ sema_call_check_bound_arguments_owned: fn(tables: ASTTables, program: SemaProgra
         } else { sema_call_note_possible_bound_writes(tables, params, binding, args, ^check) }
         return None
     }
-    ownership: sema_ownership_check_call_arguments(tables, ^check.tables_own, program, environment, ^check.state, callee, params, ^args, check.scopes, ^check.diagnostics)
+    ownership: sema_ownership_check_call_arguments(^type_delta, tables, ^check.tables_own, program, environment, ^check.state, callee, params, ^args, check.scopes, ^check.diagnostics)
     if !ownership.accepted || !ownership.complete { return None }
     // Forwarding a `#Once fn(...)` value into another plain call-scoped `#Once`
     // parameter moves the caller's `#Once` place; a repeatable `fn(...)` passed
@@ -2104,20 +2154,20 @@ sema_call_check_bound_arguments_owned: fn(tables: ASTTables, program: SemaProgra
     ^once_ok: true
     loop index in 0..<args.len() {
         param: params[typed.slots[index]]
-        required: if index < typed.required_types.len() { typed.required_types[index] } else { Type.Named{name: "Unit"} }
+        required: if index < typed.required_types.len() { typed.required_types[index] } else { TYPE_ID_UNIT }
         offered: typed.values[index].ty
-        if param.convention == AccessConvention.Read && type_is_once_fn(required) && type_is_once_fn(offered) {
-            if !sema_ownership_forward_once_fn(tables, ^check, args[index].expr, offered, callee, ast_over_expr_span(tables, check.tables_own, args[index].expr)) {
+        if param.convention == AccessConvention.Read && type_is_once_fn(types_syntax(program.registration_graph.interner, type_delta, required)) && type_is_once_fn(types_syntax(program.registration_graph.interner, type_delta, offered)) {
+            if !sema_ownership_forward_once_fn(program.registration_graph.interner, type_delta, tables, ^check, args[index].expr, offered, callee, ast_over_expr_span(tables, check.tables_own, args[index].expr)) {
                 once_ok = false
             }
         }
     }
     if !once_ok { return None }
-    ^lowered: sema_call_lower_bound_arguments(^typed, params, args, program, environment, check)
-    if !sema_call_prepare_variadic_elements(tables, typed, params, args, ^lowered, program, environment, ^check) { return None }
-    pins: sema_call_pin_binder_arguments(typed, params, ^lowered, program, environment, ^check, span)
-    ^packed: sema_call_pack_variadic_arguments(typed, params, lowered, program, environment, ^check, span) ?? return None
-    sema_call_compiler_handoffs(callee, ^packed, program, environment, check, span)
+    ^lowered: sema_call_lower_bound_arguments(^type_delta, ^typed, params, args, program, environment, check)
+    if !sema_call_prepare_variadic_elements(^type_delta, tables, typed, params, args, ^lowered, program, environment, ^check) { return None }
+    pins: sema_call_pin_binder_arguments(type_delta, typed, params, ^lowered, program, environment, ^check, span)
+    ^packed: sema_call_pack_variadic_arguments(^type_delta, typed, params, lowered, program, environment, ^check, span) ?? return None
+    sema_call_compiler_handoffs(^type_delta, callee, ^packed, program, environment, check, span)
     Val({lowered: packed.move(), pins: pins.move()})
 }
 
@@ -2146,14 +2196,14 @@ sema_call_note_possible_arg_writes: fn(tables: ASTTables, args: [CallArg], check
 // argument becomes the value's handoff from this call's place to `callee`,
 // a new value of the same build whose chain ends with this pass, so what the
 // callee makes names each function the value went through.
-sema_call_compiler_handoffs: fn(callee: String, args: ^[TCallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, span: Span) {
+sema_call_compiler_handoffs: fn(type_delta: ^[InternerDelta], callee: String, args: ^[TCallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, span: Span) {
     loop index in 0..<args.len() {
-        if args[index].value.ty != (Type.Named{name: "Compiler"}) { skip }
+        if types_view(program.registration_graph.interner, type_delta, args[index].value.ty) != TypeView.Named{name: "Compiler"} { skip }
         location: sema_expression_panic_location(environment, program, check.scopes, span)
-        step: sema_tree_node(Type.String, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Literal{text: "`{location.function}` handed it to `{callee}` at {location.file}:{location.line}"}}}, span)
+        step: sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_STRING, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Literal{text: "`{location.function}` handed it to `{callee}` at {location.file}:{location.line}"}}}, span)
         // copy: the handoff's receiver is the argument's checked value, which is written back as the
         // handoff's result; Jet has no exchange on an element of the write-borrowed `args`.
-        handed: sema_tree_node(Type.Named{name: "Compiler"}, TExprKind.HostCall{call: THostCall.Method{receiver: args[index].value.copy(), method: "handoff", args: [TExpr]{step}}}, args[index].value.span)
+        handed: sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "Compiler"}), TExprKind.HostCall{call: THostCall.Method{receiver: args[index].value.copy(), method: "handoff", args: [TExpr]{step}}}, args[index].value.span)
         args[index].value = handed
     }
 }
@@ -2183,11 +2233,11 @@ sema_call_only_argument_mismatches: fn(diagnostics: [Diagnostic], start: Int) ->
 
 // A `SharedGuard` argument for a write parameter that is neither a
 // `guard_edit()` lease nor a binding the caller holds with write access.
-sema_call_read_shared_guard_argument: fn(tables: ASTTables, check: ^SemaBodyCheck, required: Type, offered: Type, expr: ExprNode) -> Bool {
-    if required == .Apply(guard_name, _) {
+sema_call_read_shared_guard_argument: fn(type_table: Interner, type_delta: [InternerDelta], tables: ASTTables, check: ^SemaBodyCheck, required: TypeID, offered: TypeID, expr: ExprNode) -> Bool {
+    if types_view(type_table, type_delta, required) == .Apply(guard_name, _) {
         if guard_name != "SharedGuard" { return false }
     } else { return false }
-    if offered == .Tagged(marker, _) && marker == (TagMarker.Internal{internal_tag: InternalTag.SharedGuardEdit}) {
+    if types_view(type_table, type_delta, offered) == .Tagged(marker, _) && marker == (TagMarker.Internal{internal_tag: InternalTag.SharedGuardEdit}) {
         return false
     }
     if ast_over_expr_kind(tables, check.tables_own, expr) == .Ident && sema_ownership_binding_for_expr(tables, check.tables_own, ^check.state, expr, check.scopes) == .Val(binding) && binding.access == AccessConvention.Write {
@@ -2237,11 +2287,12 @@ sema_call_source_is_written: fn(source: SemaCallArgSource) -> Bool {
 }
 
 // Whether parameter `other_slot` has the same resolved type as `bound_ty`.
-sema_call_crossed_same_type: fn(params: [SemaCallParam], other_slot: Int, slot_type_index: [Int], required_types: [Type], bound_ty: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+sema_call_crossed_same_type: fn(type_delta: ^[InternerDelta], params: [SemaCallParam], other_slot: Int, slot_type_index: [Int], required_types: [TypeID], bound_ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     other_idx: slot_type_index[other_slot]
     if other_idx >= 0 { return required_types[other_idx] == bound_ty }
-    declared: sema_call_parameter_type(params[other_slot]) ?? return false
-    resolved: sema_call_resolved_type(declared, environment, program)
+    declared: sema_call_parameter_type(program.registration_graph.interner, type_delta, params[other_slot])
+    if type_is_none(declared) { return false }
+    resolved: sema_call_resolved_type(^type_delta, declared, environment, program)
     resolved == bound_ty
 }
 
@@ -2253,7 +2304,7 @@ sema_call_crossed_same_type: fn(params: [SemaCallParam], other_slot: Int, slot_t
 // `set_header(client, "User-Agent", name)` or `sign_extend(bits, 64)`. Labeled
 // arguments opt out explicitly, positional-only parameters (`/`) are excluded,
 // and duplicating one variable (`rect(width, width)`) forms no cycle.
-sema_call_check_crossed_arguments: fn(tables: ASTTables, callee: String, params: [SemaCallParam], binding: SemaCallBinding, args: [CallArg], slots: [Int], required_types: [Type], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+sema_call_check_crossed_arguments: fn(type_delta: ^[InternerDelta], tables: ASTTables, callee: String, params: [SemaCallParam], binding: SemaCallBinding, args: [CallArg], slots: [Int], required_types: [TypeID], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
     param_count: params.len()
     arg_count: args.len()
     if param_count < 2 || arg_count < 2 { return }
@@ -2292,7 +2343,7 @@ sema_call_check_crossed_arguments: fn(tables: ASTTables, callee: String, params:
         loop other_slot in 0..<param_count {
             if other_slot == slot { skip }
             if sema_call_crossed_param_name(params[other_slot]) != arg_name { skip }
-            if sema_call_crossed_same_type(params, other_slot, slot_type_index, required_types, required_types[arg_index], program, environment, check) {
+            if sema_call_crossed_same_type(^type_delta, params, other_slot, slot_type_index, required_types, required_types[arg_index], program, environment, check) {
                 next_slot[slot] = other_slot
                 break
             }
@@ -2341,7 +2392,7 @@ sema_call_check_crossed_arguments: fn(tables: ASTTables, callee: String, params:
                 first_span: args[slot_written_index[order[0]]].span
                 last_span: args[slot_written_index[order[order.len() - 1]]].span
                 joined_span: Span{start: first_span.start, end: last_span.end}
-                shown_ty: type_name(required_types[slot_written_index[order[0]]])
+                shown_ty: type_name(types_syntax(program.registration_graph.interner, type_delta, required_types[slot_written_index[order[0]]]))
                 ^written_names: [String]{}
                 ^param_names: [String]{}
                 ^labeled_pairs: [String]{}

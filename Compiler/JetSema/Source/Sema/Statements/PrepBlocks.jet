@@ -36,6 +36,13 @@ use jet_foundation.[
     ast_over_pattern_kind,
     ast_over_pattern_or,
     ast_over_pattern_variant,
+    TYPE_ID_BOOL,
+    TypeID,
+    InternerDelta,
+    interner,
+    type_none,
+    TypeView,
+    types_make,
 ]
 
 // `#if` selects a branch while building. Its condition is compile-time
@@ -50,13 +57,13 @@ use jet_foundation.[
 // are checked, and each instance selects by the value it gives the
 // condition (sema_comptime_generic_site_read). False while the arm is
 // unselected or incomplete.
-sema_stmt_check_prep_if: fn(tables: ASTTables, cond: ExprNode, cond_span: Span, then_body: [StmtNode], else_body: [StmtNode]?, span: Span, return_type: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, loop_depth: Int, output: ^[TStmt]) -> Bool {
+sema_stmt_check_prep_if: fn(type_delta: ^[InternerDelta], tables: ASTTables, cond: ExprNode, cond_span: Span, then_body: [StmtNode], else_body: [StmtNode]?, span: Span, return_type: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, loop_depth: Int, output: ^[TStmt]) -> Bool {
     // `#if T == Int { … }` is the one-arm type test,
     // which already keeps its arm only in the `Int` instance.
     if sema_expression_type_table_param(tables, cond, program, environment, check) != None {
         arm: SwitchArm{cond: cond, body: then_body, span: cond_span}
         selected: ast_add_expr_bool(^check.tables_own, true, span, AST_NODE_GENERATED)
-        return sema_stmt_check_prep_type_table(tables, selected, [SwitchArm]{arm}, else_body, span, return_type, program, environment, ^check, loop_depth, ^output)
+        return sema_stmt_check_prep_type_table(^type_delta, tables, selected, [SwitchArm]{arm}, else_body, span, return_type, program, environment, ^check, loop_depth, ^output)
     }
     fact_start: check.context.call_facts.len()
     reference_start: check.context.name_references.len()
@@ -64,7 +71,7 @@ sema_stmt_check_prep_if: fn(tables: ASTTables, cond: ExprNode, cond_span: Span, 
     outer_site: check.context.generic_site
     check.context.generic_site = true
     check.scopes.comptime_execution_depth += 1
-    checked: sema_check_expression(tables, cond, None, program, environment, ^check)
+    checked: sema_check_expression(^type_delta, tables, cond, type_none(), program, environment, ^check)
     check.scopes.comptime_execution_depth -= 1
     check.context.generic_site = outer_site
     condition: checked ?? return false
@@ -80,13 +87,13 @@ sema_stmt_check_prep_if: fn(tables: ASTTables, cond: ExprNode, cond_span: Span, 
         check.diagnostics.push(sema_error("E0989", cond_span, "this `#if` condition can't be known at compile time", "a `#if` condition must be a known-time expression — a prepared value, a literal, or a pure function call with known arguments", "prepare the value first: `flag: #run {{ … }}`, then write `#if flag {{ … }}`"))
         return false
     }
-    if sema_expr_unwrap_tag(condition.ty) != Type.Bool {
+    if sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, condition.ty) != TYPE_ID_BOOL {
         check.diagnostics.push(sema_stmt_prep_if_not_bool(cond_span))
         return false
     }
-    params: sema_comptime_generic_site_params(check.context, reflection_start)
+    params: sema_comptime_generic_site_params(type_delta, program.registration_graph.interner, check.context, reflection_start)
     if params.len() > 0 {
-        return sema_stmt_check_generic_prep_if(tables, cond, condition.ty, params, cond_span, then_body, else_body, span, return_type, program, environment, ^check, loop_depth, ^output)
+        return sema_stmt_check_generic_prep_if(^type_delta, tables, cond, condition.ty, params, cond_span, then_body, else_body, span, return_type, program, environment, ^check, loop_depth, ^output)
     }
     ^value: sema_expr_comptime_value(condition, check.context)
     if value == None { value = sema_fact_constant_path_value(condition, check.context) }
@@ -99,7 +106,7 @@ sema_stmt_check_prep_if: fn(tables: ASTTables, cond: ExprNode, cond_span: Span, 
         }
         staged: sema_comptime_body_value_find_in(check.context, environment, environment.module_identity, sema_scope_function_owner_key(check.scopes), cond_span, span)
         if staged == .Val(body_value) { value = Val(body_value.value) } else {
-            ^_: sema_comptime_body_capture(^check.context, environment, program, check.scopes, "#if", cond, condition.ty, cond_span, span)
+            ^_: sema_comptime_body_capture(^type_delta, ^check.context, environment, program, check.scopes, "#if", cond, condition.ty, cond_span, span)
             return false
         }
     }
@@ -112,15 +119,15 @@ sema_stmt_check_prep_if: fn(tables: ASTTables, cond: ExprNode, cond_span: Span, 
     owner: "prep-if@{span.start}"
     ^nested: SemaStatementResult{value: [TStmt]{}, complete: true}
     if selected {
-        nested = sema_stmt_check_block(tables, then_body, return_type, program, environment, ^check, owner, loop_depth)
+        nested = sema_stmt_check_block(^type_delta, tables, then_body, return_type, program, environment, ^check, owner, loop_depth)
         if else_body == .Val(dropped) {
-            sema_stmt_check_dropped_prep_arm(tables, dropped, return_type, program, environment, ^check, owner, loop_depth)
+            sema_stmt_check_dropped_prep_arm(^type_delta, tables, dropped, return_type, program, environment, ^check, owner, loop_depth)
         }
     } else {
         if else_body == .Val(chosen) {
-            nested = sema_stmt_check_block(tables, chosen, return_type, program, environment, ^check, owner, loop_depth)
+            nested = sema_stmt_check_block(^type_delta, tables, chosen, return_type, program, environment, ^check, owner, loop_depth)
         }
-        sema_stmt_check_dropped_prep_arm(tables, then_body, return_type, program, environment, ^check, owner, loop_depth)
+        sema_stmt_check_dropped_prep_arm(^type_delta, tables, then_body, return_type, program, environment, ^check, owner, loop_depth)
     }
     if !nested.complete { return false }
     output.push(TStmt.Inline{body: nested.value, span: span})
@@ -130,15 +137,15 @@ sema_stmt_check_prep_if: fn(tables: ASTTables, cond: ExprNode, cond_span: Span, 
 // A `#if` of a generic body whose condition reads the records of type
 // parameters `params` (sema_stmt_check_prep_if): an ordinary `if` on the
 // value each instance gives the condition, so both arms are checked.
-sema_stmt_check_generic_prep_if: fn(tables: ASTTables, 
+sema_stmt_check_generic_prep_if: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
     cond: Expr,
-    ty: Type,
-    params: [Type],
+    ty: TypeID,
+    params: [TypeID],
     cond_span: Span,
     then_body: [Stmt],
     else_body: [Stmt]?,
     span: Span,
-    return_type: Type?,
+    return_type: TypeID,
     program: SemaProgramTables,
     environment: SemaScopeEnvironment,
     check: ^SemaBodyCheck,
@@ -149,12 +156,12 @@ sema_stmt_check_generic_prep_if: fn(tables: ASTTables,
         check.diagnostics.push(sema_runtime_only_build_time_diagnostic("This `#if` runs its condition", cond_span))
         return false
     }
-    value: sema_comptime_generic_site_read(program, environment, ^check, "#if", cond, ty, params, cond_span, span)
+    value: sema_comptime_generic_site_read(^type_delta, program, environment, ^check, "#if", cond, ty, params, cond_span, span)
     condition: sema_expression_condition_checked(SemaCheckedCondition{condition: TIfCond.Plain{value: value}, value: value, bindings: [SemaConditionBinding]{}})
     if !sema_enter_source_nesting(^check, span) { return false }
     then_unit: ast_add_expr_unit(^check.tables_own, span, AST_NODE_GENERATED)
     else_unit: ast_add_expr_unit(^check.tables_own, span, AST_NODE_GENERATED)
-    checked: sema_stmt_check_unit_if_arms(tables, condition, None, None, then_body, then_unit, else_body ?? [Stmt]{}, else_unit, span, return_type, program, environment, ^check, loop_depth)
+    checked: sema_stmt_check_unit_if_arms(^type_delta, tables, condition, None, type_none(), then_body, then_unit, else_body ?? [Stmt]{}, else_unit, span, return_type, program, environment, ^check, loop_depth)
     if !checked.complete { return false }
     output.extend(checked.value)
     true
@@ -165,7 +172,7 @@ sema_stmt_check_generic_prep_if: fn(tables: ASTTables,
 // once the run lands, the owner body is checked again and the block leaves
 // nothing behind. A failed check or a panic stops the build.
 // False while the block is staged.
-sema_stmt_check_comptime_block: fn(tables: ASTTables, body: [StmtNode], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+sema_stmt_check_comptime_block: fn(type_delta: ^[InternerDelta], tables: ASTTables, body: [StmtNode], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     if sema_runtime_policy_only(check.context.runtime_policy) {
         check.diagnostics.push(sema_runtime_only_build_time_diagnostic("This `#run` block runs its code", span))
         return false
@@ -186,13 +193,13 @@ sema_stmt_check_comptime_block: fn(tables: ASTTables, body: [StmtNode], span: Sp
     // row, so its seal is set here rather than read from a row's `jumps`.
     outer_sealed: check.scopes.sealed_body
     check.scopes.sealed_body = Val(SemaSealedFrame{construct: "#run", loop_depth: check.scopes.loop_depth, labels: check.scopes.loop_labels.len()})
-    checked: sema_check_expression(tables, block, None, program, environment, ^check)
+    checked: sema_check_expression(^type_delta, tables, block, type_none(), program, environment, ^check)
     check.scopes.sealed_body = outer_sealed
     check.scopes.comptime_execution_depth -= 1
     checked_block: checked ?? return false
     if sema_stmt_comptime_site_refused(program, environment, ^check, fact_start) { return false }
     if sema_comptime_reads_pending_local(check, reference_start) { return false }
-    ^_: sema_comptime_body_capture(^check.context, environment, program, check.scopes, "comptime block", block, checked_block.ty, span, span)
+    ^_: sema_comptime_body_capture(^type_delta, ^check.context, environment, program, check.scopes, "comptime block", block, checked_block.ty, span, span)
     false
 }
 
@@ -224,13 +231,13 @@ sema_stmt_prep_if_not_bool: fn(cond_span: Span) -> Diagnostic {
 // The dropped arm is not a path through this code.
 // It is walked for name resolution only: unknown names (E0107, E0102) are
 // reported, and nothing else it reports or does survives it.
-sema_stmt_check_dropped_prep_arm: fn(tables: ASTTables, body: [StmtNode], return_type: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, owner: String, loop_depth: Int) {
+sema_stmt_check_dropped_prep_arm: fn(type_delta: ^[InternerDelta], tables: ASTTables, body: [StmtNode], return_type: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, owner: String, loop_depth: Int) {
     scope_mark: sema_scope_mark(^check.scopes)
     context_mark: sema_check_context_mark(^check.context)
     fork: sema_ownership_fork(^check.state)
     ^arm_diagnostics: [Diagnostic]{}
     sema_body_check_swap_diagnostics(^check, ^arm_diagnostics)
-    ^_: sema_stmt_check_block(tables, body, return_type, program, environment, ^check, "{owner}.dropped", loop_depth)
+    ^_: sema_stmt_check_block(^type_delta, tables, body, return_type, program, environment, ^check, "{owner}.dropped", loop_depth)
     sema_body_check_swap_diagnostics(^check, ^arm_diagnostics)
     sema_ownership_fork_rollback(^check.state, fork)
     sema_ownership_fork_close(^check.state, fork)
@@ -245,8 +252,8 @@ sema_stmt_check_dropped_prep_arm: fn(tables: ASTTables, body: [StmtNode], return
 
 // `#run` on a type table or type test changes nothing: it is checked
 // as the plain form (sema_stmt_check_switch).
-sema_stmt_check_prep_type_table: fn(tables: ASTTables, subject: ExprNode, arms: [SwitchArm], else_body: [StmtNode]?, span: Span, return_type: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, loop_depth: Int, output: ^[TStmt]) -> Bool {
-    table: sema_stmt_check_switch(tables, subject, arms, else_body, span, return_type, program, environment, ^check, loop_depth)
+sema_stmt_check_prep_type_table: fn(type_delta: ^[InternerDelta], tables: ASTTables, subject: ExprNode, arms: [SwitchArm], else_body: [StmtNode]?, span: Span, return_type: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, loop_depth: Int, output: ^[TStmt]) -> Bool {
+    table: sema_stmt_check_switch(^type_delta, tables, subject, arms, else_body, span, return_type, program, environment, ^check, loop_depth)
     loop statement in table.value { output.push(statement) }
     table.complete
 }
@@ -259,19 +266,19 @@ sema_stmt_check_prep_type_table: fn(tables: ASTTables, subject: ExprNode, arms: 
 // whatever the target: `OS` is a closed set, so an `else` is E0641. A
 // `#build.settings.<key>` dispatch folds against the declared setting's value
 // (sema_stmt_check_setting_switch).
-sema_stmt_check_prep_switch: fn(tables: ASTTables, subject: ExprNode, arms: [SwitchArm], else_body: [StmtNode]?, span: Span, return_type: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, loop_depth: Int, output: ^[TStmt]) -> Bool {
+sema_stmt_check_prep_switch: fn(type_delta: ^[InternerDelta], tables: ASTTables, subject: ExprNode, arms: [SwitchArm], else_body: [StmtNode]?, span: Span, return_type: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, loop_depth: Int, output: ^[TStmt]) -> Bool {
     // `#if T == { … }` over a type parameter is the
     // type table, which already keeps one arm per instance.
     if sema_stmt_type_switch_param(tables, subject, program, environment, check) != None {
-        return sema_stmt_check_prep_type_table(tables, subject, arms, else_body, span, return_type, program, environment, ^check, loop_depth, ^output)
+        return sema_stmt_check_prep_type_table(^type_delta, tables, subject, arms, else_body, span, return_type, program, environment, ^check, loop_depth, ^output)
     }
     subject_span: ast_over_expr_span(tables, check.tables_own, subject)
     path: sema_fact_expr_path(tables, check.tables_own, subject)
     if path != (Val("#build.target.os")) {
         if path == .Val(text) {
             if sema_fact_build_setting_key(text) == .Val(key) {
-                setting: sema_fact_build_setting(key, subject_span, environment, program, ^check.diagnostics) ?? return false
-                return sema_stmt_check_setting_switch(tables, key, setting.value, arms, else_body, span, return_type, program, environment, ^check, loop_depth, ^output)
+                setting: sema_fact_build_setting(^type_delta, key, subject_span, environment, program, ^check.diagnostics) ?? return false
+                return sema_stmt_check_setting_switch(^type_delta, tables, key, setting.value, arms, else_body, span, return_type, program, environment, ^check, loop_depth, ^output)
             }
         }
         check.diagnostics.push(sema_error("E-OSTARGET-BUILD-CONTEXT", subject_span, "a `#if … == {{ … }}` dispatch branches on `#build.target.os`", "`#build.target.os` is the one compiler-known value this dispatch folds on — it selects the arm matching the build's target OS at compile time", "write `#if #build.target.os == {{ .Linux -> … }}` with an arm for every OS, or use a plain runtime `if` for a value that isn't known at compile time"))
@@ -318,7 +325,7 @@ sema_stmt_check_prep_switch: fn(tables: ASTTables, subject: ExprNode, arms: [Swi
     // Only an `else` arm: it always runs.
     if arms.len() == 0 {
         fallback: else_body ?? return true
-        nested: sema_stmt_check_block(tables, fallback, return_type, program, environment, ^check, "prep-switch@{span.start}", loop_depth)
+        nested: sema_stmt_check_block(^type_delta, tables, fallback, return_type, program, environment, ^check, "prep-switch@{span.start}", loop_depth)
         if !nested.complete { return false }
         output.push(TStmt.Inline{body: nested.value, span: span})
         return true
@@ -336,7 +343,7 @@ sema_stmt_check_prep_switch: fn(tables: ASTTables, subject: ExprNode, arms: [Swi
     }
     first: arms[0]
     first_selected: ast_add_expr_bool(^check.tables_own, selects[0], first.span, AST_NODE_GENERATED)
-    sema_stmt_check_prep_if(tables, first_selected, first.span, first.body, tail, first.span, return_type, program, environment, ^check, loop_depth, ^output)
+    sema_stmt_check_prep_if(^type_delta, tables, first_selected, first.span, first.body, tail, first.span, return_type, program, environment, ^check, loop_depth, ^output)
 }
 
 // Whether a setting dispatch arm head names `value`: a literal or `.Variant`
@@ -409,7 +416,7 @@ sema_stmt_setting_arm_matches: fn(tables: ASTTables, own: ASTTables, cond: ExprN
 // select the arm through the `#if` chain, as the `#build.target.os`
 // dispatch does. Over an enum setting the table is over a closed set, so an
 // `else` is E0641 (#6281); a Bool, number or text setting keeps its `else`.
-sema_stmt_check_setting_switch: fn(tables: ASTTables, key: String, value: TComptimeValue, arms: [SwitchArm], else_body: [StmtNode]?, span: Span, return_type: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, loop_depth: Int, output: ^[TStmt]) -> Bool {
+sema_stmt_check_setting_switch: fn(type_delta: ^[InternerDelta], tables: ASTTables, key: String, value: TComptimeValue, arms: [SwitchArm], else_body: [StmtNode]?, span: Span, return_type: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, loop_depth: Int, output: ^[TStmt]) -> Bool {
     ^matched: [Bool]{}
     ^valid: true
     loop arm in arms {
@@ -419,10 +426,10 @@ sema_stmt_check_setting_switch: fn(tables: ASTTables, key: String, value: TCompt
         }
     }
     if !valid { return false }
-    if else_body != None { sema_stmt_setting_switch_closed_else(tables, value, arms, span, program, environment, ^check) }
+    if else_body != None { sema_stmt_setting_switch_closed_else(^type_delta, tables, value, arms, span, program, environment, ^check) }
     if arms.len() == 0 {
         fallback: else_body ?? return true
-        nested: sema_stmt_check_block(tables, fallback, return_type, program, environment, ^check, "prep-switch@{span.start}", loop_depth)
+        nested: sema_stmt_check_block(^type_delta, tables, fallback, return_type, program, environment, ^check, "prep-switch@{span.start}", loop_depth)
         if !nested.complete { return false }
         output.push(TStmt.Inline{body: nested.value, span: span})
         return true
@@ -439,18 +446,18 @@ sema_stmt_check_setting_switch: fn(tables: ASTTables, key: String, value: TCompt
     }
     first: arms[0]
     first_matched: ast_add_expr_bool(^check.tables_own, matched[0], first.span, AST_NODE_GENERATED)
-    sema_stmt_check_prep_if(tables, first_matched, first.span, first.body, tail, first.span, return_type, program, environment, ^check, loop_depth, ^output)
+    sema_stmt_check_prep_if(^type_delta, tables, first_matched, first.span, first.body, tail, first.span, return_type, program, environment, ^check, loop_depth, ^output)
 }
 
 // E0641: the variants of an enum setting that a dispatch's `else` stands for.
-sema_stmt_setting_switch_closed_else: fn(tables: ASTTables, value: TComptimeValue, arms: [SwitchArm], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+sema_stmt_setting_switch_closed_else: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: TComptimeValue, arms: [SwitchArm], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
     ^type_name_value: ""
     if value == .Enum(held_type, _, _) { type_name_value = held_type }
     if type_name_value == "" {
         return
     }
-    ty: Type.Named{name: type_name_value}
-    if !sema_coverage_is_closed_set(ty, program, environment, check) {
+    ty: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: type_name_value})
+    if !sema_coverage_is_closed_set(^type_delta, ty, program, environment, check) {
         return
     }
     else_arm: sema_coverage_else_arm_at(environment, span.start) ?? return
@@ -459,8 +466,8 @@ sema_stmt_setting_switch_closed_else: fn(tables: ASTTables, value: TComptimeValu
         if sema_stmt_setting_arm_variant(tables, check.tables_own, arm.cond) == .Val(variant) { named.push(variant) }
     }
     ^patterns: [String]{}
-    loop name in sema_coverage_missing(ty, named, program, environment, check) {
-        patterns.push(sema_coverage_case_pattern(ty, name, program, environment, check) ?? ".{name}")
+    loop name in sema_coverage_missing(^type_delta, ty, named, program, environment, check) {
+        patterns.push(sema_coverage_case_pattern(^type_delta, ty, name, program, environment, check) ?? ".{name}")
     }
     sema_coverage_report_closed_else(else_arm, type_name_value, false, patterns, ^check.diagnostics)
 }

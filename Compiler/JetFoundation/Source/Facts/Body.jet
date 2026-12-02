@@ -130,8 +130,8 @@ body_node: fn(tree: BodyTree, id: Int) -> BodyNode { tree.nodes[body_node_index(
 }
 
 // The written checked type of node `id` from `table`.
-body_type: fn(table: Interner, tree: BodyTree, id: Int) -> Type {
-    type_syntax(table, body_type_id(tree, id))
+body_type: fn(table: Interner, tree: BodyTree, id: Int) -> TypeID {
+    body_type_id(tree, id)
 }
 
 // The interned `TypeID` of node `id`.
@@ -151,14 +151,7 @@ body_tree_remap_types: fn(tree: ^BodyTree, remap: InternerRemap) {
         row_id: Int{tree.expr_types[i].ty.id}
         if row_id >= mark { tree.expr_types[i].ty = remap.types[row_id - mark] }
     }
-    loop i in 0..<tree.nodes.len() {
-        if tree.nodes[i].kind == .CtLit(value) && !comptime_value_holds_types_from(value, mark) {
-            skip
-        }
-        if tree.nodes[i].kind.in_place() == .CtLit(value) {
-            comptime_value_remap_types(^value, remap)
-        }
-    }
+    body_tree_remap_nodes_and_stmts(^tree, remap)
 }
 
 // Statement `index`.
@@ -183,8 +176,8 @@ BodyCallArg: struct {
     mut_borrow: Bool,
     fn_coerce: TFnCoerce?,
     widen_to_vec: Bool,
-    widen_to_union: Type?,
-    box_as_trait: Type?,
+    widen_to_union: TypeID,
+    box_as_trait: TypeID,
     label: String?,
     spread: Bool,
 }
@@ -307,7 +300,7 @@ BodyContextGuard: struct {
     effect_trait: String{""},
     effect_token: String{""},
     borrowed: Bool{false},
-    concrete_type: Type?{None},
+    concrete_type: TypeID{TypeID{id: U32{0}}},
     handler_methods: [String]{[String]{}},
 }
 
@@ -348,8 +341,8 @@ TYPE_REFLECTION_TRAIT: "reflect"
 
 // The constant key of the TypeInfo record `concrete.reflect()` folds to,
 // which a `T.reflect()` read at an instance whose `T` is `concrete` reads.
-type_reflection_constant_key: fn(concrete: Type) -> String {
-    "reflect:{type_carrier_identity(concrete)}"
+type_reflection_constant_key: fn(type_table: Interner, type_delta: [InternerDelta], concrete: TypeID) -> String {
+    "reflect:{type_carrier_identity(types_syntax(type_table, type_delta, concrete))}"
 }
 
 // The trait name of a TraitConst node that reads `TypeId{T}` over a type
@@ -360,8 +353,8 @@ TYPE_ID_TRAIT: "type_id"
 
 // The constant key of the TypeId of `concrete`, which a `TypeId{T}` read at
 // an instance whose `T` is `concrete` reads.
-type_id_constant_key: fn(concrete: Type) -> String {
-    "type_id:{type_carrier_identity(concrete)}"
+type_id_constant_key: fn(type_table: Interner, type_delta: [InternerDelta], concrete: TypeID) -> String {
+    "type_id:{type_carrier_identity(types_syntax(type_table, type_delta, concrete))}"
 }
 
 // The trait name of a TraitConst node that reads the value a compile-time
@@ -374,8 +367,8 @@ COMPTIME_SITE_TRAIT: "run"
 
 // The constant key of the value site `site` takes at the instance whose
 // type parameters the site reads are the arguments of `concrete`.
-comptime_site_constant_key: fn(site: String, concrete: Type) -> String {
-    "run:{site}:{type_carrier_identity(concrete)}"
+comptime_site_constant_key: fn(type_table: Interner, type_delta: [InternerDelta], site: String, concrete: TypeID) -> String {
+    "run:{site}:{type_carrier_identity(types_syntax(type_table, type_delta, concrete))}"
 }
 
 NodeKind: enum {
@@ -390,16 +383,16 @@ NodeKind: enum {
     Uninit,
     CtLit(value: TComptimeValue),
     ConstRef(symbol: SymbolID),
-    TraitConst(owner: Type, trait_name: String, name: String),
-    NumberParam(param: Type),
+    TraitConst(owner: TypeID, trait_name: String, name: String),
+    NumberParam(param: TypeID),
     CopyPhase(owner: SymbolID, preparation: SymbolID, build: SymbolID, runtime: SymbolID),
     GlobalShared(initializer: DeclID, lifetime: SharedLifetime),
-    Call(callee: DeclID, type_args: [Type], args: [BodyCallArg]),
-    IndirectCall(callee: Int, type_args: [Type], args: [BodyCallArg], signature: Type),
-    MethodCall(receiver: Int, method: TMethodRef, type_args: [Type], args: [BodyCallArg]),
+    Call(callee: DeclID, type_args: [TypeID], args: [BodyCallArg]),
+    IndirectCall(callee: Int, type_args: [TypeID], args: [BodyCallArg], signature: TypeID),
+    MethodCall(receiver: Int, method: TMethodRef, type_args: [TypeID], args: [BodyCallArg]),
     DistinctCtor(argument: Int),
     DistinctConvert(owner: SymbolID, argument: Int, operation: TNumericOp, range: TIntegerBounds?, fallible: Bool),
-    TraitBox(value: Int, target: Type),
+    TraitBox(value: Int, target: TypeID),
     UnitConvert(argument: Int, scale: String, offset: String, rounding: BodyUnitRounding?, fallible: Bool, relative_uncertainty: Float?, file: String, line: Int),
     MathBuiltin(type_name: String, function: String, args: [Int]),
     PreciseBuiltin(type_name: String, function: String, args: [Int]),
@@ -417,7 +410,7 @@ NodeKind: enum {
     Slice(base: Int, start: Int, end: Int, range: Int?, location: TPanicLoc),
     Range(start: Int, end: Int, exclusive: Bool),
     Tuple(values: [Int]),
-    List(values: [Int], trait_coercion: Type?),
+    List(values: [Int], trait_coercion: TypeID),
     Map(entries: [BodyMapEntry]),
     EnumCtor(owner: SymbolID, variant: SymbolID, payload: BodyEnumPayload),
     Try(value: Int, conversion: TTryConvert, failure: TFailureCarrier),
@@ -426,7 +419,7 @@ NodeKind: enum {
     Borrow(place: Int, access: AccessConvention),
     RawAddressOf(place: BodyPlace),
     Deref(value: Int),
-    PtrFromAddr(address: Int, element: Type),
+    PtrFromAddr(address: Int, element: TypeID),
     LayoutLiteral(value: Int),
     LayoutCompare(op: BinOp, lhs: Int, rhs: Int),
     SharedGuardValue(guard: Int),
@@ -445,7 +438,7 @@ NodeKind: enum {
     Clone(value: Int, fact: CopyFact),
     ExplicitCopy(value: Int),
     MaterializeView(value: Int),
-    StaticCall(owner: TStaticOwner, owner_type: Type?, method: TMethodRef, type_args: [Type], args: [BodyCallArg]),
+    StaticCall(owner: TStaticOwner, owner_type: TypeID, method: TMethodRef, type_args: [TypeID], args: [BodyCallArg]),
     DecodeUnder(segment: Int, inner: Int),
     BuiltinMethod(receiver: Int, operation: TBuiltinOp, args: [Int]),
     IfExpr(cond: BodyIfCond, then_body: [Int], then_value: Int, else_body: [Int], else_value: Int),
@@ -476,8 +469,8 @@ NodeKind: enum {
     SelectWait(builder: Int, nonblocking: Bool),
     FnValue(kind: BodyFnValueKind),
     Never(reason: String, line: Int),
-    TypeTest(subject: Type, target: Type),
-    TypePath(ty: Type),
+    TypeTest(subject: TypeID, target: TypeID),
+    TypePath(ty: TypeID),
 }
 
 // `T.name` for a trait constant over a type parameter: the build reads
@@ -550,7 +543,7 @@ BodyCoreClosureKind: enum {
 
 BodyFnValueKind: enum {
     NamedFn(function: DeclID?, lambda: BodyLambda?),
-    Policy(fn_type: Type, policy_args: [BodyCallArg], policy_conventions: [AccessConvention], wrapper: DeclID?, captures: [TCapture], callee: Int),
+    Policy(fn_type: TypeID, policy_args: [BodyCallArg], policy_conventions: [AccessConvention], wrapper: DeclID?, captures: [TCapture], callee: Int),
     Call(callee: Int, args: [BodyCallArg]),
     Send(value: Int),
 }
@@ -614,7 +607,7 @@ BodyHandleOp: enum {
     DynFloat,
     DynToText,
     DynEqualUnordered,
-    DynDecode(ty: Type, stored: Bool),
+    DynDecode(ty: TypeID, stored: Bool),
     DynIndexKey(site: String, location: TPanicLoc),
     DynIndexAt(site: String, location: TPanicLoc),
     DynGetKey,
@@ -697,8 +690,8 @@ BodyLambda: struct {
     host_param_conventions: [AccessConvention]?,
     source_params: [String],
     source_param_symbols: [SymbolID],
-    param_types: [Type],
-    ret: Type?,
+    param_types: [TypeID],
+    ret: TypeID,
     is_move: Bool,
     boxed: Bool,
     rc: Bool,
@@ -749,7 +742,7 @@ FnBody: struct {
     foreign: TForeignProvenance?,
     params: [BodyParameter],
     web_param_reconstructions: [TWebParamReconstruction],
-    ret: Type?,
+    ret: TypeID,
     return_view_provenance: ViewProvenanceMap?,
     // Stated or inferred receiver field footprint (`self.[a, b]`) for a struct
     // or impl method; None for free functions, consuming receivers, or whole-self uses.
@@ -857,7 +850,7 @@ BodyParameter: struct {
     local: TLocal,
     name: String,
     span: Span,
-    ty: Type,
+    ty: TypeID,
     convention: AccessConvention,
     public_label: String,
     zone: ParamZone,

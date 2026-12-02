@@ -142,6 +142,21 @@ use jet_foundation.[
     ExprNode,
     StmtNode,
     ast_lvalue,
+    TYPE_ID_BOOL,
+    TYPE_ID_INT,
+    TYPE_ID_STRING,
+    TypeID,
+    Interner,
+    interner,
+    type_is_none,
+    type_none,
+    type_syntax,
+    type_view,
+    TypeView,
+    types_make,
+    types_intern_syntax,
+    types_syntax,
+    types_view,
 ]
 
 // `missing` names the first fact that left the index incomplete ("" when complete).
@@ -219,7 +234,7 @@ sema_compiler_index_span: fn(value: Span, file: String) -> TComptimeValue {
 
 sema_compiler_index_option_string: fn(value: String?) -> TComptimeValue {
     if value == .Val(item) { return TComptimeValue.Present{value: sema_compiler_index_string(item)} }
-    TComptimeValue.Failed{report: TComptimeReport.Clean{ty: Type.String}}
+    TComptimeValue.Failed{report: TComptimeReport.Clean{ty: TYPE_ID_STRING}}
 }
 
 sema_compiler_index_strings: fn(values: [String]) -> TComptimeValue {
@@ -403,17 +418,18 @@ sema_compiler_index_definition_kind: fn(symbol: Symbol, registration: SemaRegist
 // A type the index names, as the TypeId reflection gives it; `caller` is the
 // row of the module the type is written in. Every symbol the index describes
 // is registered in this compilation, so every type it names has a TypeId.
-sema_compiler_index_type_id_option: fn(registration: SemaRegistrationGraph, caller: Int, ty: Type?) -> TComptimeValue {
-    if ty == .Val(value) {
+sema_compiler_index_type_id_option: fn(type_delta: ^[InternerDelta], registration: SemaRegistrationGraph, caller: Int, ty: TypeID) -> TComptimeValue {
+    if !type_is_none(ty) {
+        value: TypeID{id: ty.id}
         return sema_comptime_reflection_some(sema_compiler_index_type_id(registration, caller, value))
     }
-    sema_comptime_reflection_none(Type.Named{name: "TypeId"})
+    sema_comptime_reflection_none(types_make(registration.interner, ^type_delta, TypeView.Named{name: "TypeId"}))
 }
 
 // The TypeId of `ty`, written in the module at row `caller`. The graph is
 // read-only here, so a type it has no row for keeps no handle
 // (sema_comptime_reflection_drop_types).
-sema_compiler_index_type_id: fn(registration: SemaRegistrationGraph, caller: Int, ty: Type) -> TComptimeValue {
+sema_compiler_index_type_id: fn(registration: SemaRegistrationGraph, caller: Int, ty: TypeID) -> TComptimeValue {
     ^types: [InternerDelta]{}
     ^value: sema_comptime_reflection_type_id(registration, ^types, caller, ty)
     sema_comptime_reflection_drop_types(^value, ^types)
@@ -437,23 +453,23 @@ sema_compiler_index_parameter_values: fn(registration: SemaRegistrationGraph, ca
 }
 
 // The CompilerSymbolKind of `symbol`, declared in the module at row `caller`.
-sema_compiler_index_symbol_kind: fn(registration: SemaRegistrationGraph, caller: Int, symbol: Symbol) -> TComptimeValue {
+sema_compiler_index_symbol_kind: fn(type_delta: ^[InternerDelta], registration: SemaRegistrationGraph, caller: Int, symbol: Symbol) -> TComptimeValue {
     registered_module: registration.modules[caller]
     ^params: TComptimeValue.List{values: [TComptimeValue]{}}
-    ^ret: sema_compiler_index_type_id_option(registration, caller, None)
+    ^ret: sema_compiler_index_type_id_option(^type_delta, registration, caller, type_none())
     // The owner as the index names definitions (`type:app.Shape` for a
     // variant), never as the checker's internal key.
     parent: if symbol.owner == .Val(owner) { Val(sema_compiler_identity(registration, owner)) } else { String?{None} }
     ^fields: [TComptimeValue]{}
     ^variants: [String]{}
-    mutable: TComptimeValue.Failed{report: TComptimeReport.Clean{ty: Type.Bool}}
+    mutable: TComptimeValue.Failed{report: TComptimeReport.Clean{ty: TYPE_ID_BOOL}}
     if symbol.kind == .Function {
         loop function in registered_module.functions {
             if function.symbol.id != symbol.id { skip }
             params = sema_compiler_index_parameter_values(registration, caller, function.parameters)
-            if function.signature == .Fn(_, return_type, _, _, _, _) {
-                if return_type != None {
-                    ret = sema_compiler_index_type_id_option(registration, caller, return_type)
+            if types_view(registration.interner, type_delta, function.signature) == .Fn(_, return_type, _, _, _, _) {
+                if !type_is_none(return_type) {
+                    ret = sema_compiler_index_type_id_option(^type_delta, registration, caller, return_type)
                 }
             }
         }
@@ -479,6 +495,7 @@ sema_compiler_index_symbol_kind: fn(registration: SemaRegistrationGraph, caller:
             }
         }
     }
+    sym_tid_505: if symbol.ty == .Val(each_type) { types_intern_syntax(registration.interner, ^type_delta, each_type) } else { type_none() }
     TComptimeValue.Struct{
         type_name: "CompilerSymbolKind",
         fields: [TComptimeField]{
@@ -486,7 +503,7 @@ sema_compiler_index_symbol_kind: fn(registration: SemaRegistrationGraph, caller:
             TComptimeField{name: "params", value: params},
             TComptimeField{name: "ret", value: ret},
             TComptimeField{name: "parent", value: sema_compiler_index_option_string(parent)},
-            TComptimeField{name: "type", value: sema_compiler_index_type_id_option(registration, caller, symbol.ty)},
+            TComptimeField{name: "type", value: sema_compiler_index_type_id_option(^type_delta, registration, caller, sym_tid_505)},
             TComptimeField{name: "fields", value: TComptimeValue.List{values: fields}},
             TComptimeField{name: "variants", value: sema_compiler_index_strings(variants)},
             TComptimeField{name: "mutable", value: mutable},
@@ -600,7 +617,7 @@ sema_compiler_index_view_provenance_values: fn(map: ViewProvenanceMap?) -> TComp
 // per-kind record (TypeInfo, FunctionInfo, TraitInfo, ConstantInfo) spells;
 // its `scope` is the path of the declaration that holds it, or its module's
 // name for a declaration at module scope; its `module` is that name too.
-sema_compiler_index_definition: fn(registration: SemaRegistrationGraph, key: String, caller: Int, symbol: Symbol, view_provenance: TComptimeValue) -> TComptimeValue {
+sema_compiler_index_definition: fn(type_delta: ^[InternerDelta], registration: SemaRegistrationGraph, key: String, caller: Int, symbol: Symbol, view_provenance: TComptimeValue) -> TComptimeValue {
     identity: sema_compiler_identity(registration, key)
     scope: if symbol.owner == .Val(owner) { sema_compiler_identity_path(sema_compiler_identity(registration, owner)) } else { "{registration.modules[caller].module_name}" }
     TComptimeValue.Struct{
@@ -612,7 +629,7 @@ sema_compiler_index_definition: fn(registration: SemaRegistrationGraph, key: Str
             TComptimeField{name: "name", value: sema_compiler_index_string(symbol.name)},
             TComptimeField{name: "module", value: sema_compiler_index_string(registration.modules[caller].module_name)},
             TComptimeField{name: "span", value: sema_compiler_index_span(symbol.span, registration.modules[caller].source_file)},
-            TComptimeField{name: "kind", value: sema_compiler_index_symbol_kind(registration, caller, symbol)},
+            TComptimeField{name: "kind", value: sema_compiler_index_symbol_kind(^type_delta, registration, caller, symbol)},
             TComptimeField{name: "view_provenance", value: view_provenance},
         },
     }
@@ -640,7 +657,7 @@ sema_compiler_index_reference: fn(reference: SemaNameReferenceFact, key: String?
             TComptimeField{name: "name", value: sema_compiler_index_string(reference.symbol.name)},
             TComptimeField{name: "module", value: sema_compiler_index_string(module_name)},
             TComptimeField{name: "scope_identity", value: sema_compiler_index_option_string(None)},
-            TComptimeField{name: "target", value: TComptimeValue.Present{value: sema_compiler_index_anchor(sema_compiler_index_referent_symbol(reference.symbol, None), key, registration)}},
+            TComptimeField{name: "target", value: TComptimeValue.Present{value: sema_compiler_index_anchor(sema_compiler_index_referent_symbol(registration.interner, [InternerDelta]{}, reference.symbol, type_none()), key, registration)}},
             TComptimeField{name: "span", value: sema_compiler_index_span(reference.span, file)},
         },
     }
@@ -648,32 +665,32 @@ sema_compiler_index_reference: fn(reference: SemaNameReferenceFact, key: String?
 
 // The Symbol the index describes for a reference's declaration. A reference
 // keeps no checked type; `ty` is the one its definition reports.
-sema_compiler_index_referent_symbol: fn(referent: SemaNameReferent, ty: Type?) -> Symbol {
+sema_compiler_index_referent_symbol: fn(type_table: Interner, type_delta: [InternerDelta], referent: SemaNameReferent, ty: TypeID) -> Symbol {
     owner: if referent.owner == "" { String?{None} } else { Val(referent.owner) }
-    Symbol{id: referent.id, kind: referent.kind, name: referent.name, module_identity: referent.module_identity, owner: owner, span: referent.span, ty: ty, visibility: 0}
+    Symbol{id: referent.id, kind: referent.kind, name: referent.name, module_identity: referent.module_identity, owner: owner, span: referent.span, ty: if type_is_none(ty) { Type?{None} } else { Val(types_syntax(type_table, type_delta, ty)) }, visibility: 0}
 }
 
 // The checked type of the parameter `id` of `function`, which a definition
 // first met through a reference reports as a parameter's own row does.
-sema_compiler_index_parameter_type: fn(function: FnBody, id: SymbolID) -> Type? {
+sema_compiler_index_parameter_type: fn(function: FnBody, id: SymbolID) -> TypeID {
     loop parameter in function.params {
-        if parameter.local.symbol_id == .Val(local) && local == id { return Val(parameter.ty) }
+        if parameter.local.symbol_id == .Val(local) && local == id { return parameter.ty }
     }
-    None
+    type_none()
 }
 
-sema_compiler_index_call: fn(call: SemaCallSiteFact, registration: SemaRegistrationGraph, module_name: String, file: String) -> TComptimeValue? {
+sema_compiler_index_call: fn(type_delta: ^[InternerDelta], call: SemaCallSiteFact, registration: SemaRegistrationGraph, module_name: String, file: String) -> TComptimeValue? {
     callee: call.callee ?? return None
     // A call through a local function value names no definition.
     if symbol_is_local(callee) { return None }
-    Val(sema_compiler_call_heard(sema_compiler_identity(registration, call.caller_key), sema_compiler_identity(registration, symbol_table_key(registration.symbols, callee)), module_name, call.span, file))
+    Val(sema_compiler_call_heard(registration.interner, ^type_delta, sema_compiler_identity(registration, call.caller_key), sema_compiler_identity(registration, symbol_table_key(registration.symbols, callee)), module_name, call.span, file))
 }
 
 // A CompilerCall a build watches or the semantic index lists. Its call fact
 // keeps no argument facts, so its name is the callee's own over the call's
 // span and it holds no arguments, receiver or type arguments; a call a
 // marker's `check` rule hears carries all of them (sema_rule_call_value).
-sema_compiler_call_heard: fn(caller: String, callee: String, module_name: String, span: Span, file: String) -> TComptimeValue {
+sema_compiler_call_heard: fn(type_table: Interner, type_delta: ^[InternerDelta], caller: String, callee: String, module_name: String, span: Span, file: String) -> TComptimeValue {
     path: sema_compiler_identity_path(callee)
     leaf: if path.cut_last(".") == .Val(parts) { "{parts.after}" } else { path }
     TComptimeValue.Struct{
@@ -685,8 +702,8 @@ sema_compiler_call_heard: fn(caller: String, callee: String, module_name: String
             TComptimeField{name: "span", value: sema_compiler_index_span(span, file)},
             TComptimeField{name: "name", value: TComptimeValue.Struct{type_name: "CompilerName", fields: [TComptimeField]{TComptimeField{name: "text", value: sema_compiler_index_string(leaf)}, TComptimeField{name: "span", value: sema_compiler_index_span(span, file)}}}},
             TComptimeField{name: "args", value: TComptimeValue.List{values: [TComptimeValue]{}}},
-            TComptimeField{name: "receiver", value: sema_comptime_reflection_none(Type.Named{name: "CompilerArg"})},
-            TComptimeField{name: "source", value: sema_comptime_reflection_none(Type.String)},
+            TComptimeField{name: "receiver", value: sema_comptime_reflection_none(types_make(type_table, ^type_delta, TypeView.Named{name: "CompilerArg"}))},
+            TComptimeField{name: "source", value: sema_comptime_reflection_none(TYPE_ID_STRING)},
             TComptimeField{name: "type_args", value: TComptimeValue.List{values: [TComptimeValue]{}}},
         },
     }
@@ -732,12 +749,12 @@ sema_compiler_index_effect: fn(function: FnBody, registration: SemaRegistrationG
 
 sema_compiler_index_option_int: fn(value: Int?) -> TComptimeValue {
     if value == .Val(item) { return TComptimeValue.Present{value: sema_compiler_index_int(item)} }
-    TComptimeValue.Failed{report: TComptimeReport.Clean{ty: Type.Int}}
+    TComptimeValue.Failed{report: TComptimeReport.Clean{ty: TYPE_ID_INT}}
 }
 
 sema_compiler_index_option_bool: fn(value: Bool?) -> TComptimeValue {
     if value == .Val(item) { return TComptimeValue.Present{value: sema_compiler_index_bool(item)} }
-    TComptimeValue.Failed{report: TComptimeReport.Clean{ty: Type.Bool}}
+    TComptimeValue.Failed{report: TComptimeReport.Clean{ty: TYPE_ID_BOOL}}
 }
 
 sema_compiler_index_arithmetic_mode: fn(mode: ArithmeticMode) -> String {
@@ -786,12 +803,13 @@ sema_compiler_index_output_kind: fn(kind: OutputKind) -> String {
 
 // The CompilerOutput of a resolved `output` bound by `binding` in the module at
 // row `caller`; the entry's types are written in the entry's own module.
-sema_compiler_index_output_value: fn(output: ResolvedOutput, binding: ConstDef, registration: SemaRegistrationGraph, caller: Int) -> TComptimeValue {
+sema_compiler_index_output_value: fn(type_delta: ^[InternerDelta], output: ResolvedOutput, binding: ConstDef, registration: SemaRegistrationGraph, caller: Int) -> TComptimeValue {
     registered_module: registration.modules[caller]
     target_row: if output.module_id >= 0 && output.module_id < registration.modules.len() { output.module_id } else { caller }
     target_module: registration.modules[target_row]
-    params: [loop parameter in output.params { sema_compiler_index_type_id(registration, target_row, parameter.ty) }]
+    params: [loop parameter in output.params { sema_compiler_index_type_id(registration, target_row, types_intern_syntax(registration.interner, ^type_delta, parameter.ty)) }]
     effects: output.effects
+    out_ret_tid_830: if output.return_type == .Val(each_type) { types_intern_syntax(registration.interner, ^type_delta, each_type) } else { type_none() }
     TComptimeValue.Struct{
         type_name: "CompilerOutput",
         fields: [TComptimeField]{
@@ -811,7 +829,7 @@ sema_compiler_index_output_value: fn(output: ResolvedOutput, binding: ConstDef, 
                         TComptimeField{name: "definition_span", value: sema_compiler_index_span(output.definition, target_module.source_file)},
                         TComptimeField{name: "reference_span", value: sema_compiler_index_span(output.reference, registered_module.source_file)},
                         TComptimeField{name: "params", value: TComptimeValue.List{values: params}},
-                        TComptimeField{name: "return_type", value: sema_compiler_index_type_id_option(registration, target_row, output.return_type)},
+                        TComptimeField{name: "return_type", value: sema_compiler_index_type_id_option(^type_delta, registration, target_row, out_ret_tid_830)},
                         TComptimeField{name: "failure_contract", value: sema_compiler_index_string(failure_contract_shown_name(output.failure_contract))},
                         TComptimeField{name: "failure_source", value: sema_compiler_index_string(failure_contract_source(output.failure_contract))},
                         TComptimeField{name: "authority", value: sema_compiler_index_string("safe-jet")},
@@ -1253,159 +1271,160 @@ sema_compiler_index_walk_node: fn(state: ^SemaCompilerIndexWalkState, class: Str
     Val(id)
 }
 
-sema_compiler_index_walk_expr_slot: fn(state: ^SemaCompilerIndexWalkState, tables: ASTTables, slot: String, expression: ExprNode) {
+sema_compiler_index_walk_expr_slot: fn(type_table: Interner, type_delta: ^[InternerDelta], state: ^SemaCompilerIndexWalkState, tables: ASTTables, slot: String, expression: ExprNode) {
     old_slot: state.slot
     old_list: state.slot_is_list
     state.slot = slot
     state.slot_is_list = false
-    sema_compiler_index_walk_expr(^state, tables, expression)
+    sema_compiler_index_walk_expr(type_table, ^type_delta, ^state, tables, expression)
     state.slot = old_slot
     state.slot_is_list = old_list
 }
 
-sema_compiler_index_walk_stmt_slot: fn(state: ^SemaCompilerIndexWalkState, tables: ASTTables, slot: String, statements: [StmtNode]) {
+sema_compiler_index_walk_stmt_slot: fn(type_table: Interner, type_delta: ^[InternerDelta], state: ^SemaCompilerIndexWalkState, tables: ASTTables, slot: String, statements: [StmtNode]) {
     old_slot: state.slot
     old_list: state.slot_is_list
     state.slot = slot
     state.slot_is_list = true
-    loop statement in statements { sema_compiler_index_walk_stmt(^state, tables, statement) }
+    loop statement in statements { sema_compiler_index_walk_stmt(type_table, ^type_delta, ^state, tables, statement) }
     state.slot = old_slot
     state.slot_is_list = old_list
 }
 
-sema_compiler_index_walk_call_args_slot: fn(state: ^SemaCompilerIndexWalkState, tables: ASTTables, slot: String, args: [CallArg]) {
+sema_compiler_index_walk_call_args_slot: fn(type_table: Interner, type_delta: ^[InternerDelta], state: ^SemaCompilerIndexWalkState, tables: ASTTables, slot: String, args: [CallArg]) {
     old_slot: state.slot
     old_list: state.slot_is_list
     state.slot = slot
     state.slot_is_list = true
-    loop argument in args { sema_compiler_index_walk_expr(^state, tables, argument.expr) }
+    loop argument in args { sema_compiler_index_walk_expr(type_table, ^type_delta, ^state, tables, argument.expr) }
     state.slot = old_slot
     state.slot_is_list = old_list
 }
 
-sema_compiler_index_walk_call_args: fn(state: ^SemaCompilerIndexWalkState, tables: ASTTables, args: [CallArg]) {
-    sema_compiler_index_walk_call_args_slot(^state, tables, "args", args)
+sema_compiler_index_walk_call_args: fn(type_table: Interner, type_delta: ^[InternerDelta], state: ^SemaCompilerIndexWalkState, tables: ASTTables, args: [CallArg]) {
+    sema_compiler_index_walk_call_args_slot(type_table, ^type_delta, ^state, tables, "args", args)
 }
 
-sema_compiler_index_walk_expr_list: fn(state: ^SemaCompilerIndexWalkState, tables: ASTTables, slot: String, expressions: [ExprNode]) {
+sema_compiler_index_walk_expr_list: fn(type_table: Interner, type_delta: ^[InternerDelta], state: ^SemaCompilerIndexWalkState, tables: ASTTables, slot: String, expressions: [ExprNode]) {
     old_slot: state.slot
     old_list: state.slot_is_list
     state.slot = slot
     state.slot_is_list = true
-    loop expression in expressions { sema_compiler_index_walk_expr(^state, tables, expression) }
+    loop expression in expressions { sema_compiler_index_walk_expr(type_table, ^type_delta, ^state, tables, expression) }
     state.slot = old_slot
     state.slot_is_list = old_list
 }
 
-sema_compiler_index_walk_expr_fields: fn(state: ^SemaCompilerIndexWalkState, tables: ASTTables, slot: String, fields: [ExprField]) {
+sema_compiler_index_walk_expr_fields: fn(type_table: Interner, type_delta: ^[InternerDelta], state: ^SemaCompilerIndexWalkState, tables: ASTTables, slot: String, fields: [ExprField]) {
     old_slot: state.slot
     old_list: state.slot_is_list
     state.slot = slot
     state.slot_is_list = true
-    loop field in fields { sema_compiler_index_walk_expr(^state, tables, field.value) }
+    loop field in fields { sema_compiler_index_walk_expr(type_table, ^type_delta, ^state, tables, field.value) }
     state.slot = old_slot
     state.slot_is_list = old_list
 }
 
-sema_compiler_index_walk_tuple_fields: fn(state: ^SemaCompilerIndexWalkState, tables: ASTTables, slot: String, fields: [TupleField]) {
+sema_compiler_index_walk_tuple_fields: fn(type_table: Interner, type_delta: ^[InternerDelta], state: ^SemaCompilerIndexWalkState, tables: ASTTables, slot: String, fields: [TupleField]) {
     old_slot: state.slot
     old_list: state.slot_is_list
     state.slot = slot
     state.slot_is_list = true
-    loop field in fields { sema_compiler_index_walk_expr(^state, tables, field.value) }
+    loop field in fields { sema_compiler_index_walk_expr(type_table, ^type_delta, ^state, tables, field.value) }
     state.slot = old_slot
     state.slot_is_list = old_list
 }
 
-sema_compiler_index_walk_expr_pairs: fn(state: ^SemaCompilerIndexWalkState, tables: ASTTables, slot: String, entries: [ExprPair], keys: Bool) {
+sema_compiler_index_walk_expr_pairs: fn(type_table: Interner, type_delta: ^[InternerDelta], state: ^SemaCompilerIndexWalkState, tables: ASTTables, slot: String, entries: [ExprPair], keys: Bool) {
     old_slot: state.slot
     old_list: state.slot_is_list
     state.slot = slot
     state.slot_is_list = true
     loop entry in entries {
-        if keys { sema_compiler_index_walk_expr(^state, tables, entry.key) } else {
-            sema_compiler_index_walk_expr(^state, tables, entry.value)
+        if keys { sema_compiler_index_walk_expr(type_table, ^type_delta, ^state, tables, entry.key) } else {
+            sema_compiler_index_walk_expr(type_table, ^type_delta, ^state, tables, entry.value)
         }
     }
     state.slot = old_slot
     state.slot_is_list = old_list
 }
 
-sema_compiler_index_walk_expr: fn(state: ^SemaCompilerIndexWalkState, tables: ASTTables, expression: ExprNode) {
+sema_compiler_index_walk_expr: fn(type_table: Interner, type_delta: ^[InternerDelta], state: ^SemaCompilerIndexWalkState, tables: ASTTables, expression: ExprNode) {
     id: sema_compiler_index_walk_node(^state, "expr", sema_compiler_index_expr_shape(tables, expression), sema_compiler_index_expr_structural_span(tables, expression)) ?? return
     state.parents.push(id)
     if ast_expr_kind(tables, expression) == {
-        .Call -> sema_compiler_index_walk_call_args(^state, tables, ast_expr_call(tables, expression).call.args)
+        .Call -> sema_compiler_index_walk_call_args(type_table, ^type_delta, ^state, tables, ast_expr_call(tables, expression).call.args)
         .MethodCall -> {
             method_call: ast_expr_method_call(tables, expression)
-            sema_compiler_index_walk_expr_slot(^state, tables, "receiver", method_call.receiver)
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "receiver", method_call.receiver)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_compiler_index_walk_call_args(^state, tables, method_call.args.copy())
+            sema_compiler_index_walk_call_args(type_table, ^type_delta, ^state, tables, method_call.args.copy())
         }
         .OptMethodCall -> {
             method_call: ast_expr_opt_method_call(tables, expression)
-            sema_compiler_index_walk_expr_slot(^state, tables, "receiver", method_call.receiver)
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "receiver", method_call.receiver)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_compiler_index_walk_call_args(^state, tables, method_call.args.copy())
+            sema_compiler_index_walk_call_args(type_table, ^type_delta, ^state, tables, method_call.args.copy())
         }
         .PtrFromAddr -> {
-            sema_compiler_index_walk_expr_slot(^state, tables, "address", ast_expr_ptr_from_addr(tables, expression).addr)
+            from_addr: ast_expr_ptr_from_addr(tables, expression)
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "address", from_addr.addr)
         }
         .Pipe -> {
             pipe: ast_expr_pipe(tables, expression)
-            sema_compiler_index_walk_expr_slot(^state, tables, "head", pipe.head)
-            sema_compiler_index_walk_expr_list(^state, tables, "steps", [loop step in pipe.steps { step.value }])
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "head", pipe.head)
+            sema_compiler_index_walk_expr_list(type_table, ^type_delta, ^state, tables, "steps", [loop step in pipe.steps { step.value }])
         }
         .Field -> {
-            sema_compiler_index_walk_expr_slot(^state, tables, "base", ast_expr_field(tables, expression).base)
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "base", ast_expr_field(tables, expression).base)
         }
         .OptField -> {
-            sema_compiler_index_walk_expr_slot(^state, tables, "base", ast_expr_opt_field(tables, expression).base)
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "base", ast_expr_opt_field(tables, expression).base)
         }
         .MemberSpread -> {
-            sema_compiler_index_walk_expr_slot(^state, tables, "base", ast_expr_member_spread(tables, expression).base)
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "base", ast_expr_member_spread(tables, expression).base)
         }
         .Binary -> {
             binary: ast_expr_binary(tables, expression)
-            sema_compiler_index_walk_expr_slot(^state, tables, "lhs", binary.left)
-            sema_compiler_index_walk_expr_slot(^state, tables, "rhs", binary.right)
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "lhs", binary.left)
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "rhs", binary.right)
         }
         .CompareChain -> {
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_compiler_index_walk_expr_list(^state, tables, "operands", ast_expr_compare_chain(tables, expression).operands.copy())
+            sema_compiler_index_walk_expr_list(type_table, ^type_delta, ^state, tables, "operands", ast_expr_compare_chain(tables, expression).operands.copy())
         }
         .Unary -> {
-            sema_compiler_index_walk_expr_slot(^state, tables, "operand", ast_expr_unary(tables, expression).operand)
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "operand", ast_expr_unary(tables, expression).operand)
         }
         .Deref -> {
-            sema_compiler_index_walk_expr_slot(^state, tables, "operand", ast_expr_deref(tables, expression).value)
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "operand", ast_expr_deref(tables, expression).value)
         }
         .RawOf -> {
-            sema_compiler_index_walk_expr_slot(^state, tables, "operand", ast_expr_raw_of(tables, expression).value)
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "operand", ast_expr_raw_of(tables, expression).value)
         }
         .Copy -> {
-            sema_compiler_index_walk_expr_slot(^state, tables, "operand", ast_expr_copy(tables, expression).value)
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "operand", ast_expr_copy(tables, expression).value)
         }
         .Place -> {
-            sema_compiler_index_walk_expr_slot(^state, tables, "operand", ast_expr_place(tables, expression).value)
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "operand", ast_expr_place(tables, expression).value)
         }
         .Index -> {
             index_view: ast_expr_index(tables, expression)
-            sema_compiler_index_walk_expr_slot(^state, tables, "base", index_view.base)
-            sema_compiler_index_walk_expr_slot(^state, tables, "index", index_view.index)
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "base", index_view.base)
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "index", index_view.index)
         }
         .Slice -> {
             slice: ast_expr_slice(tables, expression)
-            sema_compiler_index_walk_expr_slot(^state, tables, "base", slice.base)
-            if slice.range == .Val(value) { sema_compiler_index_walk_expr_slot(^state, tables, "range", value) } else {
-                sema_compiler_index_walk_expr_slot(^state, tables, "start", slice.start)
-                sema_compiler_index_walk_expr_slot(^state, tables, "end", slice.end)
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "base", slice.base)
+            if slice.range == .Val(value) { sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "range", value) } else {
+                sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "start", slice.start)
+                sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "end", slice.end)
             }
         }
         .Range -> {
             range: ast_expr_range(tables, expression)
-            sema_compiler_index_walk_expr_slot(^state, tables, "start", range.start)
-            sema_compiler_index_walk_expr_slot(^state, tables, "end", range.end)
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "start", range.start)
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "end", range.end)
         }
         .Str -> {
             old_slot: state.slot
@@ -1413,54 +1432,55 @@ sema_compiler_index_walk_expr: fn(state: ^SemaCompilerIndexWalkState, tables: AS
             state.slot = "interpolations"
             state.slot_is_list = true
             loop part in ast_expr_str(tables, expression).parts {
-                if part == .Interp(value, _) { sema_compiler_index_walk_expr(^state, tables, value) }
+                if part == .Interp(value, _) { sema_compiler_index_walk_expr(type_table, ^type_delta, ^state, tables, value) }
             }
             state.slot = old_slot
             state.slot_is_list = old_list
         }
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .ListLit -> { sema_compiler_index_walk_expr_list(^state, tables, "items", ast_expr_list_lit(tables, expression).elements.copy()) }
+        .ListLit -> { sema_compiler_index_walk_expr_list(type_table, ^type_delta, ^state, tables, "items", ast_expr_list_lit(tables, expression).elements.copy()) }
         .Spread -> {
-            sema_compiler_index_walk_expr_slot(^state, tables, "value", ast_expr_spread(tables, expression).value)
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "value", ast_expr_spread(tables, expression).value)
         }
         .Tainted -> {
-            sema_compiler_index_walk_expr_slot(^state, tables, "value", ast_expr_tainted(tables, expression).value)
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "value", ast_expr_tainted(tables, expression).value)
         }
         .Present -> {
-            sema_compiler_index_walk_expr_slot(^state, tables, "value", ast_expr_present(tables, expression).value)
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "value", ast_expr_present(tables, expression).value)
         }
         .Ok -> {
-            sema_compiler_index_walk_expr_slot(^state, tables, "value", ast_expr_ok(tables, expression).value)
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "value", ast_expr_ok(tables, expression).value)
         }
         .Err -> {
-            sema_compiler_index_walk_expr_slot(^state, tables, "value", ast_expr_err(tables, expression).value)
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "value", ast_expr_err(tables, expression).value)
         }
         .MapLit -> {
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
             entries: ast_expr_map_lit(tables, expression).entries.copy()
-            sema_compiler_index_walk_expr_pairs(^state, tables, "keys", entries, true)
-            sema_compiler_index_walk_expr_pairs(^state, tables, "values", entries, false)
+            sema_compiler_index_walk_expr_pairs(type_table, ^type_delta, ^state, tables, "keys", entries, true)
+            sema_compiler_index_walk_expr_pairs(type_table, ^type_delta, ^state, tables, "values", entries, false)
         }
         .TupleLit -> {
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_compiler_index_walk_tuple_fields(^state, tables, "fields", ast_expr_tuple_lit(tables, expression).fields.copy())
+            tuple_lit: ast_expr_tuple_lit(tables, expression)
+            sema_compiler_index_walk_tuple_fields(type_table, ^type_delta, ^state, tables, "fields", tuple_lit.fields.copy())
         }
         .StructLit -> {
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_compiler_index_walk_expr_fields(^state, tables, "fields", ast_expr_struct_lit(tables, expression).fields.copy())
+            sema_compiler_index_walk_expr_fields(type_table, ^type_delta, ^state, tables, "fields", ast_expr_struct_lit(tables, expression).fields.copy())
         }
         .TypedLit -> {
             if ast_expr_typed_lit(tables, expression).body == {
-                .Fields(fields) -> { sema_compiler_index_walk_expr_fields(^state, tables, "body", fields) }
-                .Elements(values) -> { sema_compiler_index_walk_expr_list(^state, tables, "body", values) }
+                .Fields(fields) -> { sema_compiler_index_walk_expr_fields(type_table, ^type_delta, ^state, tables, "body", fields) }
+                .Elements(values) -> { sema_compiler_index_walk_expr_list(type_table, ^type_delta, ^state, tables, "body", values) }
                 .Entries(entries) -> {
                     old_slot: state.slot
                     old_list: state.slot_is_list
                     state.slot = "body"
                     state.slot_is_list = true
                     loop entry in entries {
-                        sema_compiler_index_walk_expr(^state, tables, entry.key)
-                        sema_compiler_index_walk_expr(^state, tables, entry.value)
+                        sema_compiler_index_walk_expr(type_table, ^type_delta, ^state, tables, entry.key)
+                        sema_compiler_index_walk_expr(type_table, ^type_delta, ^state, tables, entry.value)
                     }
                     state.slot = old_slot
                     state.slot_is_list = old_list
@@ -1470,7 +1490,7 @@ sema_compiler_index_walk_expr: fn(state: ^SemaCompilerIndexWalkState, tables: AS
                     old_list: state.slot_is_list
                     state.slot = "body"
                     state.slot_is_list = true
-                    sema_compiler_index_walk_expr(^state, tables, value)
+                    sema_compiler_index_walk_expr(type_table, ^type_delta, ^state, tables, value)
                     state.slot = old_slot
                     state.slot_is_list = old_list
                 }
@@ -1484,8 +1504,8 @@ sema_compiler_index_walk_expr: fn(state: ^SemaCompilerIndexWalkState, tables: AS
             state.slot_is_list = true
             loop argument in ast_expr_enum_lit(tables, expression).args {
                 if argument == {
-                    .Positional(value) -> { sema_compiler_index_walk_expr(^state, tables, value) }
-                    .Named(_, value) -> sema_compiler_index_walk_expr(^state, tables, value)
+                    .Positional(value) -> { sema_compiler_index_walk_expr(type_table, ^type_delta, ^state, tables, value) }
+                    .Named(_, value) -> sema_compiler_index_walk_expr(type_table, ^type_delta, ^state, tables, value)
                 }
             }
             state.slot = old_slot
@@ -1493,90 +1513,90 @@ sema_compiler_index_walk_expr: fn(state: ^SemaCompilerIndexWalkState, tables: AS
         }
         .Try -> {
             try_view: ast_expr_try(tables, expression)
-            sema_compiler_index_walk_expr_slot(^state, tables, "value", try_view.value)
-            if try_view.context == .Val(note) { sema_compiler_index_walk_expr_slot(^state, tables, "note", note) }
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "value", try_view.value)
+            if try_view.context == .Val(note) { sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "note", note) }
         }
         .OrFallback -> {
             or_fallback: ast_expr_or_fallback(tables, expression)
-            sema_compiler_index_walk_expr_slot(^state, tables, "value", or_fallback.value)
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "value", or_fallback.value)
             if or_fallback.fallback == {
                 .Value(fallback_value) -> {
-                    sema_compiler_index_walk_expr_slot(^state, tables, "fallback", fallback_value)
+                    sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "fallback", fallback_value)
                 }
                 .Block(body, result, _) -> {
-                    sema_compiler_index_walk_stmt_slot(^state, tables, "fallback_body", body)
+                    sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "fallback_body", body)
                     if result == .Val(result_value) {
-                        sema_compiler_index_walk_expr_slot(^state, tables, "fallback", result_value)
+                        sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "fallback", result_value)
                     }
                 }
                 .Return(result, _) -> {
                     if result == .Val(result_value) {
-                        sema_compiler_index_walk_expr_slot(^state, tables, "fallback", result_value)
+                        sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "fallback", result_value)
                     }
                 }
                 .Panic(_, args) -> {
-                    sema_compiler_index_walk_call_args_slot(^state, tables, "fallback_args", args)
+                    sema_compiler_index_walk_call_args_slot(type_table, ^type_delta, ^state, tables, "fallback_args", args)
                 }
                 .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> {}
             }
         }
         .If -> {
             if_view: ast_expr_if(tables, expression)
-            sema_compiler_index_walk_expr_slot(^state, tables, "condition", if_view.cond)
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "condition", if_view.cond)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_compiler_index_walk_stmt_slot(^state, tables, "then_body", if_view.then_body.copy())
-            sema_compiler_index_walk_expr_slot(^state, tables, "then_value", if_view.then_value)
+            sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "then_body", if_view.then_body.copy())
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "then_value", if_view.then_value)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_compiler_index_walk_stmt_slot(^state, tables, "else_body", if_view.else_body.copy())
-            sema_compiler_index_walk_expr_slot(^state, tables, "else_value", if_view.else_value)
+            sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "else_body", if_view.else_body.copy())
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "else_value", if_view.else_value)
         }
         .Lambda -> {
             if ast_expr_lambda(tables, expression).lambda.body == {
-                .Expr(value) -> { sema_compiler_index_walk_expr_slot(^state, tables, "body", value) }
-                .Block(body) -> sema_compiler_index_walk_stmt_slot(^state, tables, "body", body)
+                .Expr(value) -> { sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "body", value) }
+                .Block(body) -> sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", body)
             }
         }
         .CallValue -> {
             call_value: ast_expr_call_value(tables, expression)
-            sema_compiler_index_walk_expr_slot(^state, tables, "callee", call_value.callee)
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "callee", call_value.callee)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_compiler_index_walk_call_args(^state, tables, call_value.args.copy())
+            sema_compiler_index_walk_call_args(type_table, ^type_delta, ^state, tables, call_value.args.copy())
         }
         .PatternTest -> {
-            sema_compiler_index_walk_expr_slot(^state, tables, "subject", ast_expr_pattern_test(tables, expression).subject)
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "subject", ast_expr_pattern_test(tables, expression).subject)
         }
-        .Paren -> { sema_compiler_index_walk_expr_slot(^state, tables, "inner", ast_expr_paren(tables, expression).value) }
+        .Paren -> { sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "inner", ast_expr_paren(tables, expression).value) }
         .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .Ident | .UnitLit | .Absent | .Todo | .NoElse | .ComptimeName | .TypeValue -> {}
     }
     ^_: state.parents.pop()
 }
 
-sema_compiler_index_walk_lvalue: fn(state: ^SemaCompilerIndexWalkState, tables: ASTTables, target: LValue) {
+sema_compiler_index_walk_lvalue: fn(type_table: Interner, type_delta: ^[InternerDelta], state: ^SemaCompilerIndexWalkState, tables: ASTTables, target: LValue) {
     if target == {
         .Local(_, _) -> {}
         .Index(base, index, _, _) -> {
-            sema_compiler_index_walk_expr_slot(^state, tables, "target_base", base)
-            sema_compiler_index_walk_expr_slot(^state, tables, "target_index", index)
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "target_base", base)
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "target_index", index)
         }
-        .Field(base, _, _) -> { sema_compiler_index_walk_expr_slot(^state, tables, "target_base", base) }
+        .Field(base, _, _) -> { sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "target_base", base) }
     }
 }
 
-sema_compiler_index_walk_for_kind: fn(state: ^SemaCompilerIndexWalkState, tables: ASTTables, kind: ForKind) {
+sema_compiler_index_walk_for_kind: fn(type_table: Interner, type_delta: ^[InternerDelta], state: ^SemaCompilerIndexWalkState, tables: ASTTables, kind: ForKind) {
     if kind == {
         .Range(start, end, step, _) -> {
-            sema_compiler_index_walk_expr_slot(^state, tables, "range_start", start)
-            sema_compiler_index_walk_expr_slot(^state, tables, "range_end", end)
-            if step == .Val(value) { sema_compiler_index_walk_expr_slot(^state, tables, "range_step", value) }
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "range_start", start)
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "range_end", end)
+            if step == .Val(value) { sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "range_step", value) }
         }
         .In(collection, step, _) | .InMut(collection, step, _) -> {
-            sema_compiler_index_walk_expr_slot(^state, tables, "source", collection)
-            if step == .Val(value) { sema_compiler_index_walk_expr_slot(^state, tables, "stride", value) }
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "source", collection)
+            if step == .Val(value) { sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "stride", value) }
         }
     }
 }
 
-sema_compiler_index_walk_arms: fn(state: ^SemaCompilerIndexWalkState, tables: ASTTables, arms: [SwitchArm]) {
+sema_compiler_index_walk_arms: fn(type_table: Interner, type_delta: ^[InternerDelta], state: ^SemaCompilerIndexWalkState, tables: ASTTables, arms: [SwitchArm]) {
     old_slot: state.slot
     old_list: state.slot_is_list
     state.slot = "arms"
@@ -1584,15 +1604,15 @@ sema_compiler_index_walk_arms: fn(state: ^SemaCompilerIndexWalkState, tables: AS
     loop arm in arms {
         id: sema_compiler_index_walk_node(^state, "arm", "switch_arm", arm.span) ?? skip
         state.parents.push(id)
-        sema_compiler_index_walk_expr_slot(^state, tables, "condition", arm.cond)
-        sema_compiler_index_walk_stmt_slot(^state, tables, "body", arm.body)
+        sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "condition", arm.cond)
+        sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", arm.body)
         ^_: state.parents.pop()
     }
     state.slot = old_slot
     state.slot_is_list = old_list
 }
 
-sema_compiler_index_walk_stmt: fn(state: ^SemaCompilerIndexWalkState, tables: ASTTables, statement: StmtNode) {
+sema_compiler_index_walk_stmt: fn(type_table: Interner, type_delta: ^[InternerDelta], state: ^SemaCompilerIndexWalkState, tables: ASTTables, statement: StmtNode) {
     id: sema_compiler_index_walk_node(^state, "stmt", sema_compiler_index_stmt_shape(tables, statement), sema_compiler_index_stmt_span(statement)) ?? return
     state.parents.push(id)
     if ast_stmt_kind(tables, statement) == {
@@ -1601,115 +1621,115 @@ sema_compiler_index_walk_stmt: fn(state: ^SemaCompilerIndexWalkState, tables: AS
             if binding.ty_span == .Val(span) {
                 sema_compiler_index_walk_type_slot(^state, "type", span, false)
             }
-            sema_compiler_index_walk_expr_slot(^state, tables, "initializer", binding.init)
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "initializer", binding.init)
         }
         .Expr -> {
-            sema_compiler_index_walk_expr_slot(^state, tables, "value", ast_stmt_expr(tables, statement).expr)
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "value", ast_stmt_expr(tables, statement).expr)
         }
         .Yield -> {
-            sema_compiler_index_walk_expr_slot(^state, tables, "value", ast_stmt_yield(tables, statement).value)
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "value", ast_stmt_yield(tables, statement).value)
         }
-        .DeferClose -> { sema_compiler_index_walk_expr_slot(^state, tables, "close", ast_stmt_defer_close(tables, statement).close) }
+        .DeferClose -> { sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "close", ast_stmt_defer_close(tables, statement).close) }
         .Assign -> {
             assign: ast_stmt_assign(tables, statement)
-            sema_compiler_index_walk_lvalue(^state, tables, ast_lvalue(tables, assign.place))
-            sema_compiler_index_walk_expr_slot(^state, tables, "value", assign.value)
+            sema_compiler_index_walk_lvalue(type_table, ^type_delta, ^state, tables, ast_lvalue(tables, assign.place))
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "value", assign.value)
         }
         .Return -> {
             value: ast_stmt_return(tables, statement).value
-            if value == .Val(expr) { sema_compiler_index_walk_expr_slot(^state, tables, "value", expr) }
+            if value == .Val(expr) { sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "value", expr) }
         }
-        .BreakValue -> { sema_compiler_index_walk_expr_slot(^state, tables, "value", ast_stmt_break_value(tables, statement).value) }
+        .BreakValue -> { sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "value", ast_stmt_break_value(tables, statement).value) }
         .BreakLabelValue -> {
-            sema_compiler_index_walk_expr_slot(^state, tables, "value", ast_stmt_break_label_value(tables, statement).value)
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "value", ast_stmt_break_label_value(tables, statement).value)
         }
         .While -> {
             while_view: ast_stmt_while(tables, statement)
-            sema_compiler_index_walk_expr_slot(^state, tables, "condition", while_view.cond)
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "condition", while_view.cond)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_compiler_index_walk_stmt_slot(^state, tables, "body", while_view.body.copy())
+            sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", while_view.body.copy())
         }
         .For -> {
             for_view: ast_stmt_for(tables, statement)
-            sema_compiler_index_walk_for_kind(^state, tables, for_view.kind)
+            sema_compiler_index_walk_for_kind(type_table, ^type_delta, ^state, tables, for_view.kind)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_compiler_index_walk_stmt_slot(^state, tables, "body", for_view.body.copy())
+            sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", for_view.body.copy())
         }
         .Switch -> {
             switch_view: ast_stmt_switch(tables, statement)
-            sema_compiler_index_walk_expr_slot(^state, tables, "subject", switch_view.subject)
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "subject", switch_view.subject)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_compiler_index_walk_arms(^state, tables, switch_view.arms.copy())
+            sema_compiler_index_walk_arms(type_table, ^type_delta, ^state, tables, switch_view.arms.copy())
             if switch_view.else_body == .Val(body) {
-                sema_compiler_index_walk_stmt_slot(^state, tables, "else_body", body)
+                sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "else_body", body)
             }
         }
         .ComptimeSwitch -> {
             switch_view: ast_stmt_comptime_switch(tables, statement)
-            sema_compiler_index_walk_expr_slot(^state, tables, "subject", switch_view.subject)
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "subject", switch_view.subject)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_compiler_index_walk_arms(^state, tables, switch_view.arms.copy())
+            sema_compiler_index_walk_arms(type_table, ^type_delta, ^state, tables, switch_view.arms.copy())
             if switch_view.else_body == .Val(body) {
-                sema_compiler_index_walk_stmt_slot(^state, tables, "else_body", body)
+                sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "else_body", body)
             }
         }
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Loop -> { sema_compiler_index_walk_stmt_slot(^state, tables, "body", ast_stmt_loop(tables, statement).body.copy()) }
+        .Loop -> { sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", ast_stmt_loop(tables, statement).body.copy()) }
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Reactive -> { sema_compiler_index_walk_stmt_slot(^state, tables, "body", ast_stmt_reactive(tables, statement).body.copy()) }
+        .Reactive -> { sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", ast_stmt_reactive(tables, statement).body.copy()) }
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Shield -> { sema_compiler_index_walk_stmt_slot(^state, tables, "body", ast_stmt_shield(tables, statement).body.copy()) }
+        .Shield -> { sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", ast_stmt_shield(tables, statement).body.copy()) }
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Defer -> { sema_compiler_index_walk_stmt_slot(^state, tables, "body", ast_stmt_defer(tables, statement).body.copy()) }
+        .Defer -> { sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", ast_stmt_defer(tables, statement).body.copy()) }
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Switched -> { sema_compiler_index_walk_stmt_slot(^state, tables, "body", ast_stmt_switched(tables, statement).body.copy()) }
+        .Switched -> { sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", ast_stmt_switched(tables, statement).body.copy()) }
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Region -> { sema_compiler_index_walk_stmt_slot(^state, tables, "body", ast_stmt_region(tables, statement).body.copy()) }
+        .Region -> { sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", ast_stmt_region(tables, statement).body.copy()) }
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Policy -> { sema_compiler_index_walk_stmt_slot(^state, tables, "body", ast_stmt_policy(tables, statement).body.copy()) }
+        .Policy -> { sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", ast_stmt_policy(tables, statement).body.copy()) }
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Layout -> { sema_compiler_index_walk_stmt_slot(^state, tables, "body", ast_stmt_layout(tables, statement).body.copy()) }
+        .Layout -> { sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", ast_stmt_layout(tables, statement).body.copy()) }
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .AuthorityScope -> { sema_compiler_index_walk_stmt_slot(^state, tables, "body", ast_stmt_authority_scope(tables, statement).body.copy()) }
+        .AuthorityScope -> { sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", ast_stmt_authority_scope(tables, statement).body.copy()) }
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .ComptimeBlock -> { sema_compiler_index_walk_stmt_slot(^state, tables, "body", ast_stmt_comptime_block(tables, statement).body.copy()) }
+        .ComptimeBlock -> { sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", ast_stmt_comptime_block(tables, statement).body.copy()) }
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Live -> { sema_compiler_index_walk_stmt_slot(^state, tables, "body", ast_stmt_live(tables, statement).body.copy()) }
+        .Live -> { sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", ast_stmt_live(tables, statement).body.copy()) }
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Transact -> { sema_compiler_index_walk_stmt_slot(^state, tables, "body", ast_stmt_transact(tables, statement).body.copy()) }
+        .Transact -> { sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", ast_stmt_transact(tables, statement).body.copy()) }
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Unsafe -> { sema_compiler_index_walk_stmt_slot(^state, tables, "body", ast_stmt_unsafe(tables, statement).body.copy()) }
+        .Unsafe -> { sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", ast_stmt_unsafe(tables, statement).body.copy()) }
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Impure -> { sema_compiler_index_walk_stmt_slot(^state, tables, "body", ast_stmt_impure(tables, statement).body.copy()) }
+        .Impure -> { sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", ast_stmt_impure(tables, statement).body.copy()) }
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .TaskGroup -> { sema_compiler_index_walk_stmt_slot(^state, tables, "body", ast_stmt_task_group(tables, statement).body.copy()) }
+        .TaskGroup -> { sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", ast_stmt_task_group(tables, statement).body.copy()) }
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .AssumeDet -> { sema_compiler_index_walk_stmt_slot(^state, tables, "body", ast_stmt_assume_det(tables, statement).body.copy()) }
+        .AssumeDet -> { sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", ast_stmt_assume_det(tables, statement).body.copy()) }
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .ScopeMember -> { sema_compiler_index_walk_stmt_slot(^state, tables, "body", ast_stmt_scope_member(tables, statement).body.copy()) }
+        .ScopeMember -> { sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", ast_stmt_scope_member(tables, statement).body.copy()) }
         .CountedLoop -> {
             counted: ast_stmt_counted_loop(tables, statement)
-            sema_compiler_index_walk_expr_slot(^state, tables, "init", counted.init.init)
-            sema_compiler_index_walk_expr_slot(^state, tables, "condition", counted.cond)
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "init", counted.init.init)
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "condition", counted.cond)
             if counted.step == .Val(step_statement) {
                 old_slot: state.slot
                 old_list: state.slot_is_list
                 state.slot = "afterthought"
                 state.slot_is_list = false
-                sema_compiler_index_walk_stmt(^state, tables, step_statement)
+                sema_compiler_index_walk_stmt(type_table, ^type_delta, ^state, tables, step_statement)
                 state.slot = old_slot
                 state.slot_is_list = old_list
             }
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_compiler_index_walk_stmt_slot(^state, tables, "body", counted.body.copy())
+            sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", counted.body.copy())
         }
         .ComptimeIf -> {
             comptime_if: ast_stmt_comptime_if(tables, statement)
-            sema_compiler_index_walk_expr_slot(^state, tables, "condition", comptime_if.cond)
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "condition", comptime_if.cond)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_compiler_index_walk_stmt_slot(^state, tables, "then_body", comptime_if.then_body.copy())
+            sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "then_body", comptime_if.then_body.copy())
             if comptime_if.else_body == .Val(body) {
-                sema_compiler_index_walk_stmt_slot(^state, tables, "else_body", body)
+                sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "else_body", body)
             }
         }
         .ContextBlock -> {
@@ -1718,11 +1738,11 @@ sema_compiler_index_walk_stmt: fn(state: ^SemaCompilerIndexWalkState, tables: AS
             old_list: state.slot_is_list
             state.slot = "fields"
             state.slot_is_list = true
-            loop field in context_block.fields { sema_compiler_index_walk_expr(^state, tables, field.value) }
+            loop field in context_block.fields { sema_compiler_index_walk_expr(type_table, ^type_delta, ^state, tables, field.value) }
             state.slot = old_slot
             state.slot_is_list = old_list
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_compiler_index_walk_stmt_slot(^state, tables, "body", context_block.body.copy())
+            sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", context_block.body.copy())
         }
         .Break | .Continue | .BreakLabel | .ContinueLabel -> {}
     }
@@ -1739,8 +1759,8 @@ sema_compiler_index_walk_type_slot: fn(state: ^SemaCompilerIndexWalkState, slot:
     state.slot_is_list = old_list
 }
 
-sema_compiler_index_walk_function: fn(state: ^SemaCompilerIndexWalkState, tables: ASTTables, function: Func, body_slot: String) {
-    loop fact in sema_arithmetic_policy_facts(tables, function) {
+sema_compiler_index_walk_function: fn(type_table: Interner, type_delta: ^[InternerDelta], state: ^SemaCompilerIndexWalkState, tables: ASTTables, function: Func, body_slot: String) {
+    loop fact in sema_arithmetic_policy_facts(type_table, ^type_delta, tables, function) {
         state.arithmetic.push(sema_compiler_index_arithmetic_fact(fact, state.module_name, state.file))
     }
     loop parameter_index in 0..<function.params.len() {
@@ -1749,36 +1769,36 @@ sema_compiler_index_walk_function: fn(state: ^SemaCompilerIndexWalkState, tables
     if function.return_type_span == .Val(span) {
         sema_compiler_index_walk_type_slot(^state, "return_type", span, false)
     }
-    sema_compiler_index_walk_stmt_slot(^state, tables, body_slot, function.body)
+    sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, body_slot, function.body)
 }
 
-sema_compiler_index_walk_methods: fn(state: ^SemaCompilerIndexWalkState, tables: ASTTables, methods: [Func]) {
-    loop method in methods { sema_compiler_index_walk_function(^state, tables, method, "method_bodies") }
+sema_compiler_index_walk_methods: fn(type_table: Interner, type_delta: ^[InternerDelta], state: ^SemaCompilerIndexWalkState, tables: ASTTables, methods: [Func]) {
+    loop method in methods { sema_compiler_index_walk_function(type_table, ^type_delta, ^state, tables, method, "method_bodies") }
 }
 
-sema_compiler_index_walk_items_slot: fn(state: ^SemaCompilerIndexWalkState, tables: ASTTables, slot: String, items: [Item]) {
+sema_compiler_index_walk_items_slot: fn(type_table: Interner, type_delta: ^[InternerDelta], state: ^SemaCompilerIndexWalkState, tables: ASTTables, slot: String, items: [Item]) {
     old_slot: state.slot
     old_list: state.slot_is_list
     state.slot = slot
     state.slot_is_list = true
-    loop item in items { sema_compiler_index_walk_item(^state, tables, item) }
+    loop item in items { sema_compiler_index_walk_item(type_table, ^type_delta, ^state, tables, item) }
     state.slot = old_slot
     state.slot_is_list = old_list
 }
 
-sema_compiler_index_walk_derive_body: fn(state: ^SemaCompilerIndexWalkState, tables: ASTTables, body: [DeriveBodyItem]) {
+sema_compiler_index_walk_derive_body: fn(type_table: Interner, type_delta: ^[InternerDelta], state: ^SemaCompilerIndexWalkState, tables: ASTTables, body: [DeriveBodyItem]) {
     loop body_item in body {
         if body_item == {
-            .Item(item) -> { sema_compiler_index_walk_item(^state, tables, item) }
-            .Stmt(statement) -> { sema_compiler_index_walk_stmt(^state, tables, statement) }
+            .Item(item) -> { sema_compiler_index_walk_item(type_table, ^type_delta, ^state, tables, item) }
+            .Stmt(statement) -> { sema_compiler_index_walk_stmt(type_table, ^type_delta, ^state, tables, statement) }
             .Loop(_, _, source, nested, _) -> {
-                sema_compiler_index_walk_expr(^state, tables, source)
-                sema_compiler_index_walk_derive_body(^state, tables, nested)
+                sema_compiler_index_walk_expr(type_table, ^type_delta, ^state, tables, source)
+                sema_compiler_index_walk_derive_body(type_table, ^type_delta, ^state, tables, nested)
             }
             .If(cond, _, then_body, else_body, _) -> {
-                sema_compiler_index_walk_expr(^state, tables, cond)
-                sema_compiler_index_walk_derive_body(^state, tables, then_body)
-                if else_body == .Val(branch) { sema_compiler_index_walk_derive_body(^state, tables, branch) }
+                sema_compiler_index_walk_expr(type_table, ^type_delta, ^state, tables, cond)
+                sema_compiler_index_walk_derive_body(type_table, ^type_delta, ^state, tables, then_body)
+                if else_body == .Val(branch) { sema_compiler_index_walk_derive_body(type_table, ^type_delta, ^state, tables, branch) }
             }
         }
     }
@@ -1803,14 +1823,14 @@ sema_compiler_index_catalog_symbol: fn(catalog: [NamedSpan], candidate: Symbol) 
     false
 }
 
-sema_compiler_index_walk_item: fn(state: ^SemaCompilerIndexWalkState, tables: ASTTables, item: Item) {
+sema_compiler_index_walk_item: fn(type_table: Interner, type_delta: ^[InternerDelta], state: ^SemaCompilerIndexWalkState, tables: ASTTables, item: Item) {
     if sema_compiler_index_catalog_item(item) {
         return
     }
     id: sema_compiler_index_walk_node(^state, "item", sema_compiler_index_item_shape(item), sema_compiler_index_item_span(item)) ?? return
     state.parents.push(id)
     if item == {
-        .Func(function) -> { sema_compiler_index_walk_function(^state, tables, function, "body") }
+        .Func(function) -> { sema_compiler_index_walk_function(type_table, ^type_delta, ^state, tables, function, "body") }
         .Distinct(definition) -> {
             sema_compiler_index_walk_type_slot(^state, "base", definition.base_span, false)
         }
@@ -1827,14 +1847,14 @@ sema_compiler_index_walk_item: fn(state: ^SemaCompilerIndexWalkState, tables: AS
             state.slot_is_list = true
             loop field in definition.fields {
                 if field.computed == .Val(expression) {
-                    sema_compiler_index_walk_expr(^state, tables, expression)
+                    sema_compiler_index_walk_expr(type_table, ^type_delta, ^state, tables, expression)
                 }
             }
             state.slot = old_slot
             state.slot_is_list = old_list
-            sema_compiler_index_walk_methods(^state, tables, definition.methods)
+            sema_compiler_index_walk_methods(type_table, ^type_delta, ^state, tables, definition.methods)
             loop trait_impl in definition.trait_impls {
-                sema_compiler_index_walk_methods(^state, tables, trait_impl.methods)
+                sema_compiler_index_walk_methods(type_table, ^type_delta, ^state, tables, trait_impl.methods)
             }
         }
         .Enum(definition) -> {
@@ -1851,39 +1871,39 @@ sema_compiler_index_walk_item: fn(state: ^SemaCompilerIndexWalkState, tables: AS
                     .Unit -> {}
                 }
                 if variant.discriminant_expr == .Val(expression) {
-                    sema_compiler_index_walk_expr(^state, tables, expression)
+                    sema_compiler_index_walk_expr(type_table, ^type_delta, ^state, tables, expression)
                 }
             }
-            sema_compiler_index_walk_methods(^state, tables, definition.methods)
+            sema_compiler_index_walk_methods(type_table, ^type_delta, ^state, tables, definition.methods)
             loop trait_impl in definition.trait_impls {
-                sema_compiler_index_walk_methods(^state, tables, trait_impl.methods)
+                sema_compiler_index_walk_methods(type_table, ^type_delta, ^state, tables, trait_impl.methods)
             }
         }
-        .Impl(definition) -> { sema_compiler_index_walk_methods(^state, tables, definition.methods) }
+        .Impl(definition) -> { sema_compiler_index_walk_methods(type_table, ^type_delta, ^state, tables, definition.methods) }
         .Const(definition) -> {
-            sema_compiler_index_walk_expr_slot(^state, tables, "value", definition.value)
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "value", definition.value)
         }
-        .Test(definition) -> { sema_compiler_index_walk_stmt_slot(^state, tables, "body", definition.body) }
+        .Test(definition) -> { sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", definition.body) }
         .ErrorConv(definition) -> {
-            sema_compiler_index_walk_stmt_slot(^state, tables, "body", definition.body)
+            sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", definition.body)
         }
         .TemplateLoop(definition) -> {
-            sema_compiler_index_walk_expr_slot(^state, tables, "source", definition.source)
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "source", definition.source)
             old_slot: state.slot
             old_list: state.slot_is_list
             state.slot = "body"
             state.slot_is_list = true
-            sema_compiler_index_walk_derive_body(^state, tables, definition.body)
+            sema_compiler_index_walk_derive_body(type_table, ^type_delta, ^state, tables, definition.body)
             state.slot = old_slot
             state.slot_is_list = old_list
         }
         .CodeModule(definition) -> {
             if definition.body == .Val(items) {
-                sema_compiler_index_walk_items_slot(^state, tables, "items", items)
+                sema_compiler_index_walk_items_slot(type_table, ^type_delta, ^state, tables, "items", items)
             }
         }
         .GenericModule(definition) -> {
-            sema_compiler_index_walk_items_slot(^state, tables, "body", definition.body)
+            sema_compiler_index_walk_items_slot(type_table, ^type_delta, ^state, tables, "body", definition.body)
         }
         .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .Migration(_) | .ProtocolDecl(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
     }
@@ -1936,9 +1956,9 @@ sema_compiler_index_view_map: fn(map: ViewProvenanceMap?) -> String {
     rows.join("|")
 }
 
-sema_compiler_index_function_signature: fn(function: SemaRegistrationFunction) -> String {
-    if function.signature == .Fn(parameters, return_type, _, contract, _, provenance) {
-        parameter_names: [loop parameter in parameters { type_name(parameter) }]
+sema_compiler_index_function_signature: fn(type_table: Interner, type_delta: [InternerDelta], function: SemaRegistrationFunction) -> String {
+    if types_view(type_table, type_delta, function.signature) == .Fn(parameters, return_type, _, contract, _, provenance) {
+        parameter_names: [loop parameter in parameters { type_name(types_syntax(type_table, type_delta, parameter)) }]
         contracts: [loop index in 0..<parameters.len() {
             ^label: ""
             ^zone: ParamZone.Either
@@ -1955,11 +1975,11 @@ sema_compiler_index_function_signature: fn(function: SemaRegistrationFunction) -
             }
             "{label}:{sema_compiler_index_param_zone(zone)}:{variadic}"
         }]
-        ret: if return_type == .Val(value) { type_name(value) } else { "()" }
+        ret: if !type_is_none(return_type) { type_name(types_syntax(type_table, type_delta, return_type)) } else { "()" }
         view: sema_compiler_index_view_map(provenance)
         return "({parameter_names.join(",")})->{ret};call_contract=[{contracts.join(",")}];view_source={view}"
     }
-    type_name(function.signature)
+    type_name(types_syntax(type_table, type_delta, function.signature))
 }
 
 // A function's signature is its own: a module function's, a foreign one's
@@ -1968,7 +1988,7 @@ sema_compiler_index_definition_signature: fn(symbol: Symbol, registered_module: 
     if symbol.kind == SymbolKind.Function {
         loop function in registered_module.functions {
             if function.symbol.id == symbol.id {
-                return sema_compiler_index_function_signature(function)
+                return sema_compiler_index_function_signature(registration.interner, [InternerDelta]{}, function)
             }
         }
         loop function in registered_module.foreign_functions {
@@ -1979,14 +1999,14 @@ sema_compiler_index_definition_signature: fn(symbol: Symbol, registered_module: 
         loop nominal in registered_module.nominals {
             loop method in nominal.methods {
                 if method.symbol.id == symbol.id {
-                    return sema_compiler_index_function_signature(method)
+                    return sema_compiler_index_function_signature(registration.interner, [InternerDelta]{}, method)
                 }
             }
         }
         loop implementation in registered_module.impls {
             loop method in implementation.methods {
                 if method.symbol.id == symbol.id {
-                    return sema_compiler_index_function_signature(method)
+                    return sema_compiler_index_function_signature(registration.interner, [InternerDelta]{}, method)
                 }
             }
         }
@@ -1995,7 +2015,7 @@ sema_compiler_index_definition_signature: fn(symbol: Symbol, registered_module: 
         loop nominal in registered_module.nominals {
             if nominal.symbol.id != symbol.id { skip }
             if nominal.kind == SemaRegistrationNominalKind.Struct {
-                fields: [loop field in nominal.fields { type_name(field.ty) }]
+                fields: [loop field in nominal.fields { type_name(type_syntax(registration.interner, field.ty)) }]
                 return "{{{fields.join(",")}}}"
             }
             if nominal.kind == SemaRegistrationNominalKind.Enum {
@@ -2058,7 +2078,7 @@ SemaCompilerIndexDerivationFacts: struct {
     missing: String,
 }
 
-sema_compiler_index_derivation_value: fn(record: DerivationRecord) -> TComptimeValue {
+sema_compiler_index_derivation_value: fn(type_table: Interner, type_delta: ^[InternerDelta], record: DerivationRecord) -> TComptimeValue {
     method: if {
         record.method == DerivationMethod.StaticDerivation -> "static_derivation"
         record.method == DerivationMethod.FormalProof -> "formal_proof"
@@ -2076,7 +2096,7 @@ sema_compiler_index_derivation_value: fn(record: DerivationRecord) -> TComptimeV
         record.disposition == DerivationDisposition.BudgetExhausted -> "budget_exhausted"
         else -> "unknown"
     }
-    ^observation: TComptimeValue.Failed{report: TComptimeReport.Clean{ty: Type.Named{name: "CompilerDerivationObservation"}}}
+    ^observation: TComptimeValue.Failed{report: TComptimeReport.Clean{ty: types_make(type_table, ^type_delta, TypeView.Named{name: "CompilerDerivationObservation"})}}
     if record.observation == .Val(value) {
         observation = TComptimeValue.Present{
             value: TComptimeValue.Struct{
@@ -2088,7 +2108,7 @@ sema_compiler_index_derivation_value: fn(record: DerivationRecord) -> TComptimeV
             },
         }
     }
-    ^payload: TComptimeValue.Failed{report: TComptimeReport.Clean{ty: Type.Named{name: "CompilerDerivationPayload"}}}
+    ^payload: TComptimeValue.Failed{report: TComptimeReport.Clean{ty: types_make(type_table, ^type_delta, TypeView.Named{name: "CompilerDerivationPayload"})}}
     if record.payload == .Val(value) {
         payload = TComptimeValue.Present{
             value: TComptimeValue.Struct{
@@ -2184,7 +2204,7 @@ sema_compiler_index_derivation_push: fn(registration: SemaRegistrationGraph, reg
 // name) or method has no text of its own: its owner's record covers it. Nor
 // has a catalog family the units prelude injected: its spans index the
 // prelude text, so neither it nor the symbol it registered is credited here.
-sema_compiler_index_derivations: fn(registration: SemaRegistrationGraph, module_sources: [SemaCompilerModuleSource]) -> SemaCompilerIndexDerivationFacts {
+sema_compiler_index_derivations: fn(type_delta: ^[InternerDelta], registration: SemaRegistrationGraph, module_sources: [SemaCompilerModuleSource]) -> SemaCompilerIndexDerivationFacts {
     ^records: [DerivationRecord]{}
     ^credited: [U32:Bool]{}
     ^missing: ""
@@ -2244,7 +2264,7 @@ sema_compiler_index_derivations: fn(registration: SemaRegistrationGraph, module_
     }
     // Stable, as the insertion sort this replaces: equal (subject, claim) keep record order.
     records.sort_by(fn(left: DerivationRecord, right: DerivationRecord) { (left.subject <=> right.subject).then(left.claim <=> right.claim) })
-    values: [loop record in records { sema_compiler_index_derivation_value(record) }]
+    values: [loop record in records { sema_compiler_index_derivation_value(registration.interner, ^type_delta, record) }]
     SemaCompilerIndexDerivationFacts{value: TComptimeValue.List{values: values}, missing: missing}
 }
 
@@ -2276,13 +2296,13 @@ sema_compiler_index_view: fn(views: SemaCompilerIndexViews, key: String) -> TCom
 
 // One definition, once, under its key text: `local_key` for a body's local
 // (its body's own symbols hold it), else the run's key of `symbol`.
-sema_compiler_index_append_definition: fn(registration: SemaRegistrationGraph, caller: Int, symbol: Symbol, local_key: String?, views: SemaCompilerIndexViews, definitions: ^[TComptimeValue], seen: ^NameTable) {
+sema_compiler_index_append_definition: fn(type_delta: ^[InternerDelta], registration: SemaRegistrationGraph, caller: Int, symbol: Symbol, local_key: String?, views: SemaCompilerIndexViews, definitions: ^[TComptimeValue], seen: ^NameTable) {
     key: local_key ?? symbol_table_key(registration.symbols, symbol.id)
     if name_find(seen, key) != None {
         return
     }
     ^_: name_intern(^seen, key)
-    definitions.push(sema_compiler_index_definition(registration, key, caller, symbol, sema_compiler_index_view(views, key)))
+    definitions.push(sema_compiler_index_definition(^type_delta, registration, key, caller, symbol, sema_compiler_index_view(views, key)))
 }
 
 // The key of `id` in a checked body: a run-wide id's in `symbols`, a local's
@@ -2311,35 +2331,35 @@ sema_compiler_index_body_row: fn(keys: NameTable, rows: [Int], body: String, nam
 }
 
 // A checked body's local, keyed in the body's own symbols `locals`.
-sema_compiler_index_append_checked_local: fn(local: TLocal, locals: SymbolLocalKeys, module_identity: ModuleID, owner: String, registration: SemaRegistrationGraph, caller: Int, views: SemaCompilerIndexViews, definitions: ^[TComptimeValue], seen: ^NameTable, refused: ^[String]) {
+sema_compiler_index_append_checked_local: fn(type_delta: ^[InternerDelta], local: TLocal, locals: SymbolLocalKeys, module_identity: ModuleID, owner: String, registration: SemaRegistrationGraph, caller: Int, views: SemaCompilerIndexViews, definitions: ^[TComptimeValue], seen: ^NameTable, refused: ^[String]) {
     local_id: local.symbol_id ?? return
     key: sema_compiler_index_body_key(registration.symbols, locals, local_id, local.name, local.span, owner, ^refused) ?? return
     symbol: Symbol{id: local_id, kind: SymbolKind.Local, name: local.name, module_identity: module_identity, owner: Val(owner), span: local.span, ty: None, visibility: 0}
-    sema_compiler_index_append_definition(registration, caller, symbol, Val(key), views, ^definitions, ^seen)
+    sema_compiler_index_append_definition(^type_delta, registration, caller, symbol, Val(key), views, ^definitions, ^seen)
 }
 
-sema_compiler_index_collect_checked_locals: fn(function: FnBody, module_identity: ModuleID, owner: String, registration: SemaRegistrationGraph, caller: Int, views: SemaCompilerIndexViews, definitions: ^[TComptimeValue], seen: ^NameTable, refused: ^[String]) {
+sema_compiler_index_collect_checked_locals: fn(type_delta: ^[InternerDelta], function: FnBody, module_identity: ModuleID, owner: String, registration: SemaRegistrationGraph, caller: Int, views: SemaCompilerIndexViews, definitions: ^[TComptimeValue], seen: ^NameTable, refused: ^[String]) {
     loop statement in function.body {
         if function.tree.stmts[statement] == {
             .Let(local, _, _, _) -> {
-                sema_compiler_index_append_checked_local(local, function.tree.symbols, module_identity, owner, registration, caller, views, ^definitions, ^seen, ^refused)
+                sema_compiler_index_append_checked_local(^type_delta, local, function.tree.symbols, module_identity, owner, registration, caller, views, ^definitions, ^seen, ^refused)
             }
             .TupleDestructure(temp, _, _, binds, _) -> {
-                sema_compiler_index_append_checked_local(temp, function.tree.symbols, module_identity, owner, registration, caller, views, ^definitions, ^seen, ^refused)
+                sema_compiler_index_append_checked_local(^type_delta, temp, function.tree.symbols, module_identity, owner, registration, caller, views, ^definitions, ^seen, ^refused)
                 loop bind in binds {
-                    sema_compiler_index_append_checked_local(bind.local, function.tree.symbols, module_identity, owner, registration, caller, views, ^definitions, ^seen, ^refused)
+                    sema_compiler_index_append_checked_local(^type_delta, bind.local, function.tree.symbols, module_identity, owner, registration, caller, views, ^definitions, ^seen, ^refused)
                 }
             }
             .StructDestructure(temp, _, _, binds, _) -> {
-                sema_compiler_index_append_checked_local(temp, function.tree.symbols, module_identity, owner, registration, caller, views, ^definitions, ^seen, ^refused)
+                sema_compiler_index_append_checked_local(^type_delta, temp, function.tree.symbols, module_identity, owner, registration, caller, views, ^definitions, ^seen, ^refused)
                 loop bind in binds {
-                    sema_compiler_index_append_checked_local(bind.local, function.tree.symbols, module_identity, owner, registration, caller, views, ^definitions, ^seen, ^refused)
+                    sema_compiler_index_append_checked_local(^type_delta, bind.local, function.tree.symbols, module_identity, owner, registration, caller, views, ^definitions, ^seen, ^refused)
                 }
             }
             .ListDestructure(temp, _, _, _, elements, _) -> {
-                sema_compiler_index_append_checked_local(temp, function.tree.symbols, module_identity, owner, registration, caller, views, ^definitions, ^seen, ^refused)
+                sema_compiler_index_append_checked_local(^type_delta, temp, function.tree.symbols, module_identity, owner, registration, caller, views, ^definitions, ^seen, ^refused)
                 loop local in elements {
-                    sema_compiler_index_append_checked_local(local, function.tree.symbols, module_identity, owner, registration, caller, views, ^definitions, ^seen, ^refused)
+                    sema_compiler_index_append_checked_local(^type_delta, local, function.tree.symbols, module_identity, owner, registration, caller, views, ^definitions, ^seen, ^refused)
                 }
             }
             .Contract(_) | .ContractScope(_, _, _, _, _) | .RefutableBind(_, _, _, _) | .Assign(_, _, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .ForRange(_, _, _, _, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) | .ExprStmt(_, _) | .Return(_, _) | .TaskGroup(_, _, _, _) | .DeferClose(_, _, _) | .If(_, _, _, _, _) | .Loop(_, _, _) | .While(_, _, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .Match(_, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, _, _) | .Inline(_, _) | .DebugOnly(_, _) | .DeepCheck(_, _) | .MixedSwitch(_, _, _, _, _) | .Unsafe(_, _) | .UnsafeBlock(_, _, _) | .SentryPolicy(_, _, _) | .Impure(_, _) | .Reactive(_, _) | .Region(_, _) | .Layout(_, _, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .Shield(_, _) | .Defer(_, _) | .ScopeMember(_, _, _) | .Transact(_, _, _, _, _) -> {}
@@ -2403,7 +2423,7 @@ sema_compiler_index_local_obligation: fn(point: LocalObligationPoint, source_id:
 
 // `source_digest` is the digest of the checked entry text, which the caller
 // takes once for the index and the diagnostics' origins alike.
-sema_compiler_semantic_index_from_checked: fn(registration: SemaRegistrationGraph, graph: SemaGraphResult, source_digest: String, module_sources: [SemaCompilerModuleSource]) -> SemaCompilerSemanticIndexFacts {
+sema_compiler_semantic_index_from_checked: fn(type_delta: ^[InternerDelta], registration: SemaRegistrationGraph, graph: SemaGraphResult, source_digest: String, module_sources: [SemaCompilerModuleSource]) -> SemaCompilerSemanticIndexFacts {
     ^definitions: [TComptimeValue]{}
     ^definition_keys: name_table()
     function_views: sema_compiler_index_function_views(graph)
@@ -2417,30 +2437,30 @@ sema_compiler_semantic_index_from_checked: fn(registration: SemaRegistrationGrap
     ^refused: [String]{}
     loop registered_module_index in 0..<registration.modules.len() {
         loop symbol_index in 0..<registration.modules[registered_module_index].symbols.len() {
-            sema_compiler_index_append_definition(registration, registered_module_index, registration.modules[registered_module_index].symbols[symbol_index], None, function_views, ^definitions, ^definition_keys)
+            sema_compiler_index_append_definition(^type_delta, registration, registered_module_index, registration.modules[registered_module_index].symbols[symbol_index], None, function_views, ^definitions, ^definition_keys)
         }
         loop nominal_index in 0..<registration.modules[registered_module_index].nominals.len() {
-            sema_compiler_index_append_definition(registration, registered_module_index, registration.modules[registered_module_index].nominals[nominal_index].symbol, None, function_views, ^definitions, ^definition_keys)
+            sema_compiler_index_append_definition(^type_delta, registration, registered_module_index, registration.modules[registered_module_index].nominals[nominal_index].symbol, None, function_views, ^definitions, ^definition_keys)
             loop field_index in 0..<registration.modules[registered_module_index].nominals[nominal_index].fields.len() {
-                sema_compiler_index_append_definition(registration, registered_module_index, registration.modules[registered_module_index].nominals[nominal_index].fields[field_index].symbol, None, function_views, ^definitions, ^definition_keys)
+                sema_compiler_index_append_definition(^type_delta, registration, registered_module_index, registration.modules[registered_module_index].nominals[nominal_index].fields[field_index].symbol, None, function_views, ^definitions, ^definition_keys)
             }
             loop variant_index in 0..<registration.modules[registered_module_index].nominals[nominal_index].variants.len() {
-                sema_compiler_index_append_definition(registration, registered_module_index, registration.modules[registered_module_index].nominals[nominal_index].variants[variant_index].symbol, None, function_views, ^definitions, ^definition_keys)
+                sema_compiler_index_append_definition(^type_delta, registration, registered_module_index, registration.modules[registered_module_index].nominals[nominal_index].variants[variant_index].symbol, None, function_views, ^definitions, ^definition_keys)
             }
             loop method_index in 0..<registration.modules[registered_module_index].nominals[nominal_index].methods.len() {
-                sema_compiler_index_append_definition(registration, registered_module_index, registration.modules[registered_module_index].nominals[nominal_index].methods[method_index].symbol, None, function_views, ^definitions, ^definition_keys)
+                sema_compiler_index_append_definition(^type_delta, registration, registered_module_index, registration.modules[registered_module_index].nominals[nominal_index].methods[method_index].symbol, None, function_views, ^definitions, ^definition_keys)
             }
             loop method_index in 0..<registration.modules[registered_module_index].nominals[nominal_index].trait_methods.len() {
-                sema_compiler_index_append_definition(registration, registered_module_index, registration.modules[registered_module_index].nominals[nominal_index].trait_methods[method_index].symbol, None, function_views, ^definitions, ^definition_keys)
+                sema_compiler_index_append_definition(^type_delta, registration, registered_module_index, registration.modules[registered_module_index].nominals[nominal_index].trait_methods[method_index].symbol, None, function_views, ^definitions, ^definition_keys)
             }
         }
         loop implementation_index in 0..<registration.modules[registered_module_index].impls.len() {
-            sema_compiler_index_append_definition(registration, registered_module_index, registration.modules[registered_module_index].impls[implementation_index].symbol, None, function_views, ^definitions, ^definition_keys)
+            sema_compiler_index_append_definition(^type_delta, registration, registered_module_index, registration.modules[registered_module_index].impls[implementation_index].symbol, None, function_views, ^definitions, ^definition_keys)
             loop method_index in 0..<registration.modules[registered_module_index].impls[implementation_index].methods.len() {
-                sema_compiler_index_append_definition(registration, registered_module_index, registration.modules[registered_module_index].impls[implementation_index].methods[method_index].symbol, None, function_views, ^definitions, ^definition_keys)
+                sema_compiler_index_append_definition(^type_delta, registration, registered_module_index, registration.modules[registered_module_index].impls[implementation_index].methods[method_index].symbol, None, function_views, ^definitions, ^definition_keys)
             }
             loop associated_index in 0..<registration.modules[registered_module_index].impls[implementation_index].associated_types.len() {
-                sema_compiler_index_append_definition(registration, registered_module_index, registration.modules[registered_module_index].impls[implementation_index].associated_types[associated_index].symbol, None, function_views, ^definitions, ^definition_keys)
+                sema_compiler_index_append_definition(^type_delta, registration, registered_module_index, registration.modules[registered_module_index].impls[implementation_index].associated_types[associated_index].symbol, None, function_views, ^definitions, ^definition_keys)
             }
         }
         loop constant_index in 0..<registration.modules[registered_module_index].constants.len() {
@@ -2453,9 +2473,9 @@ sema_compiler_semantic_index_from_checked: fn(registration: SemaRegistrationGrap
                     }
                 }
                 if solved_index >= 0 {
-                    outputs.push(sema_compiler_index_output_value(graph.outputs[solved_index], registration.modules[registered_module_index].constants[constant_index].declaration, registration, registered_module_index))
+                    outputs.push(sema_compiler_index_output_value(^type_delta, graph.outputs[solved_index], registration.modules[registered_module_index].constants[constant_index].declaration, registration, registered_module_index))
                 } else {
-                    outputs.push(sema_compiler_index_output_value(output, registration.modules[registered_module_index].constants[constant_index].declaration, registration, registered_module_index))
+                    outputs.push(sema_compiler_index_output_value(^type_delta, output, registration.modules[registered_module_index].constants[constant_index].declaration, registration, registered_module_index))
                 }
             }
         }
@@ -2494,7 +2514,7 @@ sema_compiler_semantic_index_from_checked: fn(registration: SemaRegistrationGrap
         loop reference in checked_module.name_references {
             target_index: sema_registration_module_index(registration, reference.symbol.module_identity) ?? module_index
             ^key: String?{None}
-            ^parameter_type: Type?{None}
+            ^parameter_type: type_none()
             if !symbol_is_local(reference.symbol.id) {
                 key = Val(symbol_table_key(registration.symbols, reference.symbol.id))
             } else if sema_compiler_index_body_row(body_keys, body_rows, reference.body, reference.symbol.name, reference.span, ^refused) == .Val(body) {
@@ -2504,7 +2524,8 @@ sema_compiler_semantic_index_from_checked: fn(registration: SemaRegistrationGrap
                 }
             }
             if key != None {
-                sema_compiler_index_append_definition(registration, target_index, sema_compiler_index_referent_symbol(reference.symbol, parameter_type), key, function_views, ^definitions, ^definition_keys)
+                ref_sym: sema_compiler_index_referent_symbol(registration.interner, type_delta, reference.symbol, parameter_type)
+                sema_compiler_index_append_definition(^type_delta, registration, target_index, ref_sym, key, function_views, ^definitions, ^definition_keys)
             }
             references.push(sema_compiler_index_reference(reference, key, registration, registered_module.module_name, registered_module.source_file))
         }
@@ -2512,17 +2533,17 @@ sema_compiler_semantic_index_from_checked: fn(registration: SemaRegistrationGrap
             effects.push(sema_compiler_index_effect(function, registration, registered_module.source_file))
             loop parameter in function.params {
                 parameter_id: parameter.local.symbol_id ?? skip
-                parameter_symbol: Symbol{id: parameter_id, kind: SymbolKind.Parameter, name: parameter.name, module_identity: checked_module.module_identity, owner: Val(function.key), span: parameter.span, ty: Val(parameter.ty), visibility: 0}
+                parameter_symbol: Symbol{id: parameter_id, kind: SymbolKind.Parameter, name: parameter.name, module_identity: checked_module.module_identity, owner: Val(function.key), span: parameter.span, ty: Val(types_syntax(registration.interner, type_delta, parameter.ty)), visibility: 0}
                 parameter_key: sema_compiler_index_body_key(registration.symbols, function.tree.symbols, parameter_id, parameter.name, parameter.span, function.key, ^refused) ?? skip
-                sema_compiler_index_append_definition(registration, module_index, parameter_symbol, Val(parameter_key), function_views, ^definitions, ^definition_keys)
+                sema_compiler_index_append_definition(^type_delta, registration, module_index, parameter_symbol, Val(parameter_key), function_views, ^definitions, ^definition_keys)
             }
-            sema_compiler_index_collect_checked_locals(function, checked_module.module_identity, function.key, registration, module_index, function_views, ^definitions, ^definition_keys, ^refused)
+            sema_compiler_index_collect_checked_locals(^type_delta, function, checked_module.module_identity, function.key, registration, module_index, function_views, ^definitions, ^definition_keys, ^refused)
             loop point in function.local_obligations {
                 local_obligations.push(sema_compiler_index_local_obligation(point, registered_module.source_file, module_source_sha256, module_source_text, function.key, function.local_obligations_truncated))
             }
         }
         loop call in checked_module.call_facts {
-            value: sema_compiler_index_call(call, registration, registered_module.module_name, registered_module.source_file) ?? skip
+            value: sema_compiler_index_call(^type_delta, call, registration, registered_module.module_name, registered_module.source_file) ?? skip
             calls.push(value)
         }
     }
@@ -2530,9 +2551,9 @@ sema_compiler_semantic_index_from_checked: fn(registration: SemaRegistrationGrap
     loop registered_module_index in 0..<registration.modules.len() {
         walk.file = registration.modules[registered_module_index].source_file
         walk.module_name = registration.modules[registered_module_index].module_name
-        sema_compiler_index_walk_items_slot(^walk, registration.modules[registered_module_index].program.tables, "root", registration.modules[registered_module_index].program.items)
+        sema_compiler_index_walk_items_slot(registration.interner, ^type_delta, ^walk, registration.modules[registered_module_index].program.tables, "root", registration.modules[registered_module_index].program.items)
     }
-    derivations: sema_compiler_index_derivations(registration, module_sources)
+    derivations: sema_compiler_index_derivations(^type_delta, registration, module_sources)
     ^missing: if !registration.complete { "the registration graph is incomplete" } else if !graph.complete { "the checked graph is incomplete" } else { sema_compiler_index_module_sources_missing(registration, module_sources) }
     loop registered_module_index in 0..<registration.modules.len() {
         ^found: false

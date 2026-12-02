@@ -27,7 +27,10 @@ use {
         DistinctDef,
         EnumDef,
         Item,
+        InternerDelta,
         NamedCtValue,
+        interner,
+        type_syntax,
         StructDef,
         Type,
         TypeAliasDef,
@@ -274,12 +277,14 @@ jet_cli_config_export_host: fn(file: String, source: String, base_dir: String, n
         if value.kind != SemaComptimeItemKind.Constant || !symbol_key_names(value.key, CONFIG_EXPORT_TYPED_NAME) {
             skip
         }
+        cfg_it: result.doc_interner ?? interner()
+        value_ty: type_syntax(cfg_it, value.ty)
         if schema {
-            schema_value: jet_config_export_schema_root(parsed.program.tables, value.ty, parsed.program.items)
+            schema_value: jet_config_export_schema_root(parsed.program.tables, value_ty, parsed.program.items)
             return JetDriverVerbOutput{stdout: "{jet_config_export_pretty_json(schema_value, 0)}\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
         }
-        converted: sema_user_template_ct_value(value.value) ?? return jet_config_export_failure("E2105", "config value in `{file}` has a shape that cannot be exported as data", jet_cli_why("E2105"), "export a value made of structs, enums, lists, maps, options, or primitives", color)
-        encoded: jet_config_export_ct_value(parsed.program.tables, converted, value.ty, parsed.program.items, format) ?? return jet_config_export_failure("E2105", "config value in `{file}` has a shape that cannot be encoded as {format}", jet_cli_why("E2105"), "export a value made of structs, enums, lists, maps, options, or primitives", color)
+        converted: sema_user_template_ct_value(cfg_it, [InternerDelta]{}, value.value) ?? return jet_config_export_failure("E2105", "config value in `{file}` has a shape that cannot be exported as data", jet_cli_why("E2105"), "export a value made of structs, enums, lists, maps, options, or primitives", color)
+        encoded: jet_config_export_ct_value(parsed.program.tables, converted, value_ty, parsed.program.items, format) ?? return jet_config_export_failure("E2105", "config value in `{file}` has a shape that cannot be encoded as {format}", jet_cli_why("E2105"), "export a value made of structs, enums, lists, maps, options, or primitives", color)
         if format == "json" {
             return JetDriverVerbOutput{stdout: "{jet_config_export_pretty_json(encoded, 0)}\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
         }

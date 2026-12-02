@@ -50,7 +50,7 @@
 // prints (`ir.build`), and every compile-time batch and the comptime entry
 // program are linted before their x86-64 compile (`eval.batch`,
 // `eval.entry`, JetEval Native.jet).
-use jet_foundation.[BUILTIN_STATIC_ROWS, CompilerThreads, FunctionCallMetadata, IR_RUNTIME_HANDLES, Name, Type, compiler_take_rows, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, compiler_transfer_rows, effect_vocabulary_enum_names, effect_vocabulary_list_view_count, effect_vocabulary_lowered, ir_key_index, ir_key_index_keys, ir_key_row, name_column_table, name_count, name_find, name_intern, type_name]
+use jet_foundation.[BUILTIN_STATIC_ROWS, CompilerThreads, FunctionCallMetadata, IR_RUNTIME_HANDLES, Name, Type, compiler_take_rows, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, compiler_transfer_rows, effect_vocabulary_enum_names, effect_vocabulary_list_view_count, effect_vocabulary_lowered, ir_key_index, ir_key_index_keys, ir_key_row, name_column_table, name_count, name_find, name_intern, type_name, TypeID, type_is_none]
 
 // One finding. `function` is "name [key]" ("-" for a module row), `key`
 // the function's key ("" for a module row), `pass` where it was found,
@@ -671,13 +671,13 @@ ir_lint_finding: fn(pass: String, rule: String, message: String) -> IRLintFindin
 ir_lint_types: fn(m: IRModule, pass: String, out: ^[IRLintFinding]) {
     loop (row, ty) in m.types {
         written: ir_module_row_ty(m, row)
-        allowed: ir_lint_type_kinds(written)
+        allowed: ir_lint_type_kinds(m, written)
         if allowed & ir_lint_kind_bit(ty.kind) == 0 {
-            out.push(IRLintFinding{function: "-", key: "", pass: pass.copy(), rule: IR_LINT_TYPE_KIND, message: "type row {row} of {type_name(written)} is {ir_kind_name(ty.kind)}, not {ir_lint_kinds_text(allowed)}"})
+            out.push(IRLintFinding{function: "-", key: "", pass: pass.copy(), rule: IR_LINT_TYPE_KIND, message: "type row {row} of {ir_module_tid_name(m, written)} is {ir_kind_name(ty.kind)}, not {ir_lint_kinds_text(allowed)}"})
         }
         problem: ir_lint_layout_problem(m, ty, written)
         if problem != "" {
-            out.push(IRLintFinding{function: "-", key: "", pass: pass.copy(), rule: IR_LINT_TYPE_LAYOUT, message: "type row {row} of {type_name(written)}: {problem}"})
+            out.push(IRLintFinding{function: "-", key: "", pass: pass.copy(), rule: IR_LINT_TYPE_LAYOUT, message: "type row {row} of {ir_module_tid_name(m, written)}: {problem}"})
         }
     }
 }
@@ -687,8 +687,8 @@ ir_lint_types: fn(m: IRModule, pass: String, out: ^[IRLintFinding]) {
 // spellings Unit, a fixed-width integer a Word, an Option an inline word or
 // a box, the other boxes a Pointer, a List or a tuple an Aggregate, and a
 // nominal type (struct, enum, handle, alias) a Word, Pointer or Aggregate.
-ir_lint_type_kinds: fn(ty: Type) -> Int {
-    if ty == {
+ir_lint_type_kinds: fn(m: IRModule, ty: TypeID) -> Int {
+    if ir_module_type_view(m, ty) == {
         .Int -> IR_LINT_INT
         .Bool -> IR_LINT_BOOL
         .Float -> IR_LINT_FLOAT
@@ -696,8 +696,8 @@ ir_lint_type_kinds: fn(ty: Type) -> Int {
         .Char -> IR_LINT_CHAR
         .String -> IR_LINT_AGGREGATE
         .IntN(_, _) -> IR_LINT_WORD
-        .Tagged(_, inner) -> ir_lint_type_kinds(inner)
-        .InlineRange(base, _, _) -> ir_lint_type_kinds(base)
+        .Tagged(_, inner) -> ir_lint_type_kinds(m, inner)
+        .InlineRange(base, _, _) -> ir_lint_type_kinds(m, base)
         .Never -> IR_LINT_UNIT
         .Named(name) -> if name == "Unit" || name == "()" { IR_LINT_UNIT } else { IR_LINT_WORD + IR_LINT_POINTER + IR_LINT_AGGREGATE }
         .Tuple(fields) -> if fields.len() == 0 { IR_LINT_UNIT } else { IR_LINT_AGGREGATE }
@@ -712,7 +712,7 @@ ir_lint_type_kinds: fn(ty: Type) -> Int {
 // What breaks row `ty`'s layout for its kind, "" when nothing does. A
 // fixed-width integer's row also carries its checked width and sign
 // (`written`, the row's type).
-ir_lint_layout_problem: fn(m: IRModule, ty: IRType, written: Type) -> String {
+ir_lint_layout_problem: fn(m: IRModule, ty: IRType, written: TypeID) -> String {
     if ty.clone.id != U32{0} && ty.drop.id == U32{0} { return "clone {ir_name(m, ty.clone)} without a drop" }
     if ty.kind == {
         .Unit -> {
@@ -749,9 +749,9 @@ ir_lint_layout_problem: fn(m: IRModule, ty: IRType, written: Type) -> String {
                 return "Word of {ty.bits} bits in {ty.size} bytes"
             }
             if ty.class != .Integer { return "Word of class {ty.class}" }
-            if ir_lint_untag(written) == .IntN(signed, bits) {
+            if ir_module_type_view(m, ir_lint_untag(m, written)) == .IntN(signed, bits) {
                 if bits != ty.bits || signed != ty.signed {
-                    return "Word of {ty.bits} bits (signed {ty.signed}) for {type_name(written)}"
+                    return "Word of {ty.bits} bits (signed {ty.signed}) for {ir_module_tid_name(m, written)}"
                 }
             }
         }
@@ -766,10 +766,10 @@ ir_lint_layout_problem: fn(m: IRModule, ty: IRType, written: Type) -> String {
     ""
 }
 
-ir_lint_untag: fn(ty: Type) -> Type {
-    if ty == {
-        .Tagged(_, inner) -> ir_lint_untag(inner)
-        .InlineRange(base, _, _) -> ir_lint_untag(base)
+ir_lint_untag: fn(m: IRModule, ty: TypeID) -> TypeID {
+    if ir_module_type_view(m, ty) == {
+        .Tagged(_, inner) -> ir_lint_untag(m, inner)
+        .InlineRange(base, _, _) -> ir_lint_untag(m, base)
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ty
     }
 }
@@ -1344,15 +1344,15 @@ ir_lint_source_at: fn(m: IRModule, f: IRFunction, at: Int) -> String {
 // is checked by its roles and carriers only.
 ir_lint_indirect: fn(m: IRModule, context: IRLintContext, f: IRFunction, at: Int, pass: String, out: ^[IRLintFinding]) {
     code: f.a[at]
-    if ir_lint_untag(ir_module_row_ty(m, f.slot_type[code])) == .Apply(name, args) {
+    if ir_module_type_view(m, ir_lint_untag(m, ir_module_row_ty(m, f.slot_type[code]))) == .Apply(name, args) {
         if name != IR_CODE_TYPE || args.len() != 1 {
             return
         }
-        if ir_lint_untag(args[0]) == .Fn(params, ret, _, _, metadata, _) {
+        if ir_module_type_view(m, ir_lint_untag(m, args[0])) == .Fn(params, ret, _, _, metadata, _) {
             start: f.b[at]
             count: f.c[at]
             if count != params.len() + 1 {
-                out.push(ir_lint_at(f, at, pass, IR_LINT_INDIRECT, "{count} arguments through s{code} of {type_name(args[0])}, not its box and {params.len()}"))
+                out.push(ir_lint_at(f, at, pass, IR_LINT_INDIRECT, "{count} arguments through s{code} of {ir_module_tid_name(m, args[0])}, not its box and {params.len()}"))
                 return
             }
             boxed: f.args[start]
@@ -1361,18 +1361,18 @@ ir_lint_indirect: fn(m: IRModule, context: IRLintContext, f: IRFunction, at: Int
             }
             loop (index, param) in params {
                 slot: f.args[start + 1 + index]
-                kinds: ir_lint_param_kinds(param, metadata, index)
+                kinds: ir_lint_param_kinds(m, param, metadata, index)
                 if kinds & context.kind_bits[f.slot_type[slot]] == 0 {
-                    out.push(ir_lint_at(f, at, pass, IR_LINT_INDIRECT, "argument {index} s{slot} is {ir_kind_name(ir_lint_kind(m, f, slot))}, not {ir_lint_kinds_text(kinds)} for {type_name(param)}"))
+                    out.push(ir_lint_at(f, at, pass, IR_LINT_INDIRECT, "argument {index} s{slot} is {ir_kind_name(ir_lint_kind(m, f, slot))}, not {ir_lint_kinds_text(kinds)} for {ir_module_tid_name(m, param)}"))
                 }
             }
             dst: f.dst[at]
             if dst < 0 {
                 return
             }
-            kinds: if ret == .Val(result) { ir_lint_signature_kinds(result) } else { IR_LINT_UNIT }
+            kinds: if !type_is_none(ret) { ir_lint_signature_kinds(m, ret) } else { IR_LINT_UNIT }
             if kinds & context.kind_bits[f.slot_type[dst]] == 0 {
-                out.push(ir_lint_at(f, at, pass, IR_LINT_INDIRECT, "s{dst} is {ir_kind_name(ir_lint_kind(m, f, dst))}, not {ir_lint_kinds_text(kinds)} for the result of {type_name(args[0])}"))
+                out.push(ir_lint_at(f, at, pass, IR_LINT_INDIRECT, "s{dst} is {ir_kind_name(ir_lint_kind(m, f, dst))}, not {ir_lint_kinds_text(kinds)} for the result of {ir_module_tid_name(m, args[0])}"))
             }
         }
     }
@@ -1381,25 +1381,25 @@ ir_lint_indirect: fn(m: IRModule, context: IRLintContext, f: IRFunction, at: Int
 // The kinds an argument for parameter `index` of type `ty` may have: a
 // variadic or write parameter's argument may be its list or its slot's
 // address, any other one is a value of `ty` (ir_lint_signature_kinds).
-ir_lint_param_kinds: fn(ty: Type, metadata: FunctionCallMetadata?, index: Int) -> Int {
+ir_lint_param_kinds: fn(m: IRModule, ty: TypeID, metadata: FunctionCallMetadata?, index: Int) -> Int {
     if metadata == .Val(known) {
         if index < known.variadic.len() && known.variadic[index] { return IR_LINT_ANY }
         if index < known.conventions.len() && known.conventions[index] != .Read {
             return IR_LINT_ANY
         }
     }
-    ir_lint_signature_kinds(ty)
+    ir_lint_signature_kinds(m, ty)
 }
 
 // The kinds a value of a signature's type `ty` may have: its row's kinds
 // (ir_lint_type_kinds), any for a nominal or applied type, whose row the
 // builder resolves (an alias of Int is an Int).
-ir_lint_signature_kinds: fn(ty: Type) -> Int {
-    if ir_lint_untag(ty) == {
+ir_lint_signature_kinds: fn(m: IRModule, ty: TypeID) -> Int {
+    if ir_module_type_view(m, ir_lint_untag(m, ty)) == {
         .Never -> IR_LINT_UNIT
         .Named(name) -> if name == "Unit" || name == "()" { IR_LINT_UNIT } else { IR_LINT_ANY }
         .Apply(_, _) | .Map(_, _, _) -> IR_LINT_ANY
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ir_lint_type_kinds(ty)
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ir_lint_type_kinds(m, ty)
     }
 }
 

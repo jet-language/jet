@@ -37,12 +37,29 @@ use jet_foundation.[
     ast_over_expr_kind,
     ast_over_expr_span,
     ast_over_expr_str,
+    TYPE_ID_UNIT,
+    TypeID,
+    Interner,
+    interner,
+    TYPE_ID_I64,
+    TYPE_ID_INT,
+    TYPE_ID_NEVER,
+    TFailureCarrier,
+    InternerDelta,
+    type_is_none,
+    TypeView,
+    types_make,
+    type_none,
+    types_intern_syntax,
+    types_syntax,
+    types_view,
 ]
 
-sema_effective_return_type: fn(return_type: Type?) -> Type {
+sema_effective_return_type: fn(type_table: Interner, type_delta: ^[InternerDelta], return_type: TypeID) -> TypeID {
     // Imported declarations and local calls use the same canonical failure
     // projection; a written success type is not the callable's Result type.
-    failure_contract_effective_type(failure_contract_from_return_type(return_type))
+    written: if type_is_none(return_type) { Type?{None} } else { Val(types_syntax(type_table, type_delta, return_type)) }
+    types_intern_syntax(type_table, ^type_delta, failure_contract_effective_type(failure_contract_from_return_type(written)))
 }
 
 // The compiler-owned traits OWNED_TRAITS marks `raw_return` are raw protocol
@@ -64,33 +81,34 @@ sema_raw_protocol_function_return: fn(trait_name: String?, implementation_genera
 // (Unit when omitted); every other return projects through the failure rail.
 // A raw return is never inferred (sema_failure_inference_candidate), so a
 // written `Err!` there keeps the `Err` it was written with.
-sema_checked_return_type: fn(return_type: Type?, raw_protocol_return: Bool) -> Type {
+sema_checked_return_type: fn(type_table: Interner, type_delta: ^[InternerDelta], return_type: TypeID, raw_protocol_return: Bool) -> TypeID {
     if raw_protocol_return {
-        written: return_type ?? return Type.Named{name: "Unit"}
-        if written == .Result(_, err) && type_is_failure_inferred_mark(err) { return sema_effective_return_type(return_type) }
+        written: TypeID{id: return_type.id}
+        if type_is_none(written) { return TYPE_ID_UNIT }
+        if types_view(type_table, type_delta, written) == .Result(_, err) && type_is_failure_inferred_mark(types_syntax(type_table, type_delta, err)) { return sema_effective_return_type(type_table, ^type_delta, return_type) }
         return written
     }
-    sema_effective_return_type(return_type)
+    sema_effective_return_type(type_table, ^type_delta, return_type)
 }
 
 // The stable provenance of a callable's effective failure route, projected from
 // its written return type.
-sema_failure_contract_source: fn(return_type: Type?) -> String {
-    failure_contract_source(failure_contract_from_return_type(return_type))
+sema_failure_contract_source: fn(type_table: Interner, type_delta: [InternerDelta], return_type: TypeID) -> String {
+    failure_contract_source(failure_contract_from_return_type(if type_is_none(return_type) { Type?{None} } else { Val(types_syntax(type_table, type_delta, return_type)) }))
 }
 
 // Whether `return_type` is a body's written `Err!`, the inferred failure
 // route (its sema_failure_contract_source is "inferred Err!"), read without
 // rendering the contract.
-sema_failure_contract_is_default: fn(return_type: Type?) -> Bool {
-    failure_contract_from_return_type(return_type) == .Default(_, _)
+sema_failure_contract_is_default: fn(type_table: Interner, type_delta: [InternerDelta], return_type: TypeID) -> Bool {
+    failure_contract_from_return_type(if type_is_none(return_type) { Type?{None} } else { Val(types_syntax(type_table, type_delta, return_type)) }) == .Default(_, _)
 }
 
 // Whether `return_type` writes no failure contract (`-> Int`, or none), so
 // the callable permits no errors.
-sema_return_writes_no_contract: fn(return_type: Type?) -> Bool {
-    if return_type == .Val(.Result(_, _)) { return false }
-    failure_contract_from_return_type(return_type) == .ProvenUnreachable(_)
+sema_return_writes_no_contract: fn(type_table: Interner, type_delta: [InternerDelta], return_type: TypeID) -> Bool {
+    if (!type_is_none(return_type) && types_view(type_table, type_delta, return_type) == .Result(_, _)) { return false }
+    failure_contract_from_return_type(if type_is_none(return_type) { Type?{None} } else { Val(types_syntax(type_table, type_delta, return_type)) }) == .ProvenUnreachable(_)
 }
 
 // A top-level `run: fn` that writes no return has `Err!`, the same contract
@@ -101,12 +119,15 @@ sema_return_writes_no_contract: fn(return_type: Type?) -> Bool {
 // names the conversion. Every other function that writes none permits no
 // errors. A `run` that returns a value misses the entry contract (E1321) as
 // written.
-sema_entry_run_default_contract: fn(inputs: ^[SemaRegistrationModuleInput]) {
+sema_entry_run_default_contract: fn(type_table: Interner, type_delta: ^[InternerDelta], inputs: ^[SemaRegistrationModuleInput]) {
     loop index in 0..<inputs.len() {
         loop item_index in 0..<inputs[index].program.items.len() {
-            if inputs[index].program.items[item_index] == .Func(function) && function.name == "run" && function.external_type == None && sema_entry_run_has_err(function.return_type) {
+            if inputs[index].program.items[item_index] == .Func(function) && function.name == "run" && function.external_type == None && sema_entry_run_has_err(type_table, type_delta, if function.return_type == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() }) {
                 ^entry: function.copy()
-                entry.return_type = Val(Type.Result{ok: sema_entry_run_success(entry.return_type.move()), err: Type.Named{name: "Err"}})
+                ret_id: if entry.return_type == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() }
+                ok_id: sema_entry_run_success(type_table, type_delta, ret_id)
+                named_id: types_make(type_table, ^type_delta, TypeView.Named{name: "Err"})
+                entry.return_type = Val(types_syntax(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.Result{ok: ok_id, err: named_id})))
                 inputs[index].program.items[item_index] = Item.Func{value: entry.move()}
             }
         }
@@ -116,28 +137,30 @@ sema_entry_run_default_contract: fn(inputs: ^[SemaRegistrationModuleInput]) {
 // Whether a top-level `run` with `return_type` has the entry's `Err!`: it
 // writes no return, or writes `Err!`. A `run` that names its errors keeps
 // them.
-sema_entry_run_has_err: fn(return_type: Type?) -> Bool {
-    written: return_type ?? return true
-    if written == .Result(_, err) { return type_is_failure_inferred_mark(err) }
+sema_entry_run_has_err: fn(type_table: Interner, type_delta: [InternerDelta], return_type: TypeID) -> Bool {
+    written: TypeID{id: return_type.id}
+    if type_is_none(written) { return true }
+    if types_view(type_table, type_delta, written) == .Result(_, err) { return type_is_failure_inferred_mark(types_syntax(type_table, type_delta, err)) }
     false
 }
 
 // The success of that `run`: its written success, `Unit` when it writes no
 // return.
-sema_entry_run_success: fn(return_type: ^^Type?) -> Type {
-    if return_type == .Val(.Result(ok, _)) { return ok }
-    Type.Named{name: "Unit"}
+sema_entry_run_success: fn(type_table: Interner, type_delta: [InternerDelta], return_type: TypeID) -> TypeID {
+    if !type_is_none(return_type) && types_view(type_table, type_delta, return_type) == .Result(ok, _) { return ok }
+    TYPE_ID_UNIT
 }
 
 // `export_signature`: failure inference's infallible rail is not a second
 // Component value. Keep genuinely fallible and diverging returns.
-sema_guest_export_value_type: fn(return_type: Type?) -> Type? {
-    value: return_type ?? return None
-    if value == .Result(ok, err) && err == .Never {
-        if ok == .Never { return Val(value) }
-        return Val(ok)
+sema_guest_export_value_type: fn(type_table: Interner, type_delta: [InternerDelta], return_type: TypeID) -> TypeID {
+    value: TypeID{id: return_type.id}
+    if type_is_none(value) { return type_none() }
+    if types_view(type_table, type_delta, value) == .Result(ok, err) && types_view(type_table, type_delta, err) == .Never {
+        if types_view(type_table, type_delta, ok) == .Never { return value }
+        return ok
     }
-    Val(value)
+    value
 }
 
 sema_callable_policy_string_text: fn(parts: [StrPart]) -> String {
@@ -195,15 +218,16 @@ sema_callable_policies: fn(tables: ASTTables, own: ASTTables, func: Func) -> Cal
     CallablePolicyChain{policies: policies}
 }
 
-sema_function_param_types: fn(func: Func) -> [Type] {
-    ^params: [Type]{}
+sema_function_param_types: fn(type_table: Interner, type_delta: ^[InternerDelta], func: Func) -> [TypeID] {
+    ^params: [TypeID]{}
     loop parameter_index in 0..<func.params.len() {
         ty: type_with_effective_parameter_fn_return(func.params[parameter_index].ty)
-        if func.params[parameter_index].variadic { params.push(Type.List{element: ty}) } else {
-            params.push(ty)
+        ty_id: types_intern_syntax(type_table, ^type_delta, ty)
+        if func.params[parameter_index].variadic { params.push(types_make(type_table, ^type_delta, TypeView.List{element: ty_id})) } else {
+            params.push(types_intern_syntax(type_table, ^type_delta, ty))
         }
     }
-    params
+    [loop each_type in params { types_intern_syntax(type_table, ^type_delta, types_syntax(type_table, type_delta, each_type)) }]
 }
 
 sema_function_param_contract: fn(func: Func) -> [CallContractRow]? {
@@ -256,16 +280,13 @@ sema_function_call_metadata: fn(tables: ASTTables, own: ASTTables, func: Func, o
 // An inline foreign (`#FFI`) function has no Jet body and no failure rail:
 // calls bind to its raw scalar ABI return, which codegen emits unwrapped.
 // `tables` are the AST tables of the module that declares `func`.
-sema_function_symbol_type: fn(tables: ASTTables, own: ASTTables, func: Func, raw_protocol_return: Bool, owner_key: String, fallback_source_file: String, fallback_source_origin: SemaSourceOrigin, source_segments: [SemaSourceSegment]) -> Type {
+sema_function_symbol_type: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, func: Func, raw_protocol_return: Bool, owner_key: String, fallback_source_file: String, fallback_source_origin: SemaSourceOrigin, source_segments: [SemaSourceSegment]) -> TypeID {
     effect_bound: if func.is_pure { Val([EffectRowEntry]{}) } else { None }
-    Type.Fn{
-        params: sema_function_param_types(func),
-        ret: Val(sema_checked_return_type(func.return_type, raw_protocol_return || func.inline_foreign != None)),
-        effect_bound: effect_bound,
-        param_contract: sema_function_param_contract(func),
-        call_metadata: Val(sema_function_call_metadata(tables, own, func, owner_key, fallback_source_file, fallback_source_origin, source_segments)),
-        return_view_provenance: sema_signature_view_provenance(func.return_view_provenance, func.declared_return_view_provenance, func.return_type),
-    }
+    param_types: sema_function_param_types(type_table, ^type_delta, func)
+    ret_raw_id: if func.return_type == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() }
+    ret_checked_id: sema_checked_return_type(type_table, ^type_delta, ret_raw_id, raw_protocol_return || func.inline_foreign != None)
+    ret_prov: sema_signature_view_provenance(type_table, type_delta, func.return_view_provenance, func.declared_return_view_provenance, ret_raw_id)
+    types_make(type_table, ^type_delta, TypeView.Fn{params: param_types, ret: ret_checked_id, effect_bound: effect_bound, param_contract: sema_function_param_contract(func), call_metadata: Val(sema_function_call_metadata(tables, own, func, owner_key, fallback_source_file, fallback_source_origin, source_segments)), return_view_provenance: ret_prov})
 }
 
 // A function's return-view contract is published on its signature; with a
@@ -275,12 +296,12 @@ sema_function_symbol_type: fn(tables: ASTTables, own: ASTTables, func: Func, raw
 // any body check runs. A trait method publishes its declared contract the same
 // way, so a call through the trait (a trait object's dynamic dispatch or a
 // bounded type parameter) keeps the receiver lent as a direct method call does.
-sema_signature_view_provenance: fn(inferred: ViewProvenanceMap?, declared_map: ViewProvenanceMap?, return_type: Type?) -> ViewProvenanceMap? {
+sema_signature_view_provenance: fn(type_table: Interner, type_delta: [InternerDelta], inferred: ViewProvenanceMap?, declared_map: ViewProvenanceMap?, return_type: TypeID) -> ViewProvenanceMap? {
     // copy: the signature publishes its own provenance map, while the inferred map stays on
     // the registered declaration (a read parameter).
     if inferred != None { return inferred.copy() }
     declared: declared_map ?? return None
-    mutable: if return_type == .Val(ret) { sema_ownership_is_window_type(ret) } else { false }
+    mutable: if !type_is_none(return_type) { sema_ownership_is_window_type(type_table, type_delta, return_type) } else { false }
     // copy: `published` gets its mutable flags rewritten, while the declared map stays on
     // the caller's registered declaration.
     ^published: declared.copy()
@@ -290,4 +311,23 @@ sema_signature_view_provenance: fn(inferred: ViewProvenanceMap?, declared_map: V
         }
     }
     Val(published)
+}
+
+#Test("sema_effective_return_type projects plain returns to Never! and keeps Result carriers intact") {
+    table: interner()
+    ^td: [InternerDelta]{}
+    plain_i64: sema_effective_return_type(table, ^td, TYPE_ID_I64)
+    assert(types_view(table, td, plain_i64) == TypeView.Result{ok: TYPE_ID_I64, err: TYPE_ID_NEVER})
+    assert(sema_failure_carrier(table, ^td, plain_i64) == TFailureCarrier.Infallible)
+    plain_unit: sema_effective_return_type(table, ^td, type_none())
+    assert(types_view(table, td, plain_unit) == TypeView.Result{ok: TYPE_ID_UNIT, err: TYPE_ID_NEVER})
+    assert(sema_failure_carrier(table, ^td, plain_unit) == TFailureCarrier.Infallible)
+    err_ty: types_make(table, ^td, TypeView.Named{name: "MyErr"})
+    fallible: types_make(table, ^td, TypeView.Result{ok: TYPE_ID_INT, err: err_ty})
+    eff_fallible: sema_effective_return_type(table, ^td, fallible)
+    assert(types_view(table, td, eff_fallible) == TypeView.Result{ok: TYPE_ID_INT, err: err_ty})
+    assert(sema_failure_carrier(table, ^td, eff_fallible) == TFailureCarrier.Result{success: TYPE_ID_INT, error: err_ty})
+    opt_ty: types_make(table, ^td, TypeView.Option{inner: TYPE_ID_INT})
+    assert(sema_effective_return_type(table, ^td, opt_ty) == opt_ty)
+    assert(sema_effective_return_type(table, ^td, TYPE_ID_NEVER) == TYPE_ID_NEVER)
 }

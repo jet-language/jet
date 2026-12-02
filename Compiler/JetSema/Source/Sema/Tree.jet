@@ -78,6 +78,9 @@ use jet_foundation.[
     ViewProvenanceMap,
     WebBucket,
     WebPartitionMarker,
+    Interner,
+    InternerDelta,
+    types_syntax,
 ]
 
 TStrPart: enum {
@@ -95,8 +98,8 @@ TCallArg: struct {
     mut_borrow: Bool,
     fn_coerce: TFnCoerce?,
     widen_to_vec: Bool,
-    widen_to_union: Type?,
-    box_as_trait: Type?,
+    widen_to_union: TypeID,
+    box_as_trait: TypeID,
     label: String?,
     spread: Bool,
 }
@@ -309,7 +312,7 @@ TContextGuard: struct {
     effect_trait: String{""},
     effect_token: String{""},
     borrowed: Bool{false},
-    concrete_type: Type?{None},
+    concrete_type: TypeID{TypeID{id: U32{0}}},
     handler_methods: [String]{[String]{}},
 }
 
@@ -324,11 +327,11 @@ TExprKind: enum {
     Local(local: TLocal),
     InlineBlock(body: [TStmt]),
     CtLit(value: TComptimeValue),
-    Call(callee: DeclID, type_args: [Type], args: [TCallArg]),
-    IndirectCall(callee: TExpr, type_args: [Type], args: [TCallArg], signature: Type),
-    MethodCall(receiver: TExpr, method: TMethodRef, type_args: [Type], args: [TCallArg]),
+    Call(callee: DeclID, type_args: [TypeID], args: [TCallArg]),
+    IndirectCall(callee: TExpr, type_args: [TypeID], args: [TCallArg], signature: TypeID),
+    MethodCall(receiver: TExpr, method: TMethodRef, type_args: [TypeID], args: [TCallArg]),
     DistinctCtor(argument: TExpr),
-    TraitBox(value: TExpr, target: Type),
+    TraitBox(value: TExpr, target: TypeID),
     UnitConvert(argument: TExpr, scale: String, offset: String, rounding: TUnitRounding?, fallible: Bool, relative_uncertainty: Float?, file: String, line: Int),
     MathBuiltin(type_name: String, function: String, args: [TExpr]),
     PreciseBuiltin(type_name: String, function: String, args: [TExpr]),
@@ -346,7 +349,7 @@ TExprKind: enum {
     Slice(base: TExpr, start: TExpr, end: TExpr, range: TExpr?, location: TPanicLoc),
     Range(start: TExpr, end: TExpr, exclusive: Bool),
     Tuple(values: [TExpr]),
-    List(values: [TExpr], trait_coercion: Type?),
+    List(values: [TExpr], trait_coercion: TypeID),
     Map(entries: [TMapEntry]),
     Try(value: TExpr, conversion: TTryConvert, failure: TFailureCarrier),
     TryWithContext(inner: TExpr, note: TExpr?, convert: TTryConvert, file: String, line: Int, function: String),
@@ -354,7 +357,7 @@ TExprKind: enum {
     Borrow(place: TExpr, access: AccessConvention),
     RawAddressOf(place: TPlace),
     Deref(value: TExpr),
-    PtrFromAddr(address: TExpr, element: Type),
+    PtrFromAddr(address: TExpr, element: TypeID),
     LayoutLiteral(value: TExpr),
     LayoutCompare(op: BinOp, lhs: TExpr, rhs: TExpr),
     SharedGuardValue(guard: TExpr),
@@ -370,7 +373,7 @@ TExprKind: enum {
     Clone(value: TExpr, fact: CopyFact),
     ExplicitCopy(value: TExpr),
     MaterializeView(value: TExpr),
-    StaticCall(owner: TStaticOwner, owner_type: Type?, method: TMethodRef, type_args: [Type], args: [TCallArg]),
+    StaticCall(owner: TStaticOwner, owner_type: TypeID, method: TMethodRef, type_args: [TypeID], args: [TCallArg]),
     BuiltinMethod(receiver: TExpr, operation: TBuiltinOp, args: [TExpr]),
     IfExpr(cond: TIfCond, then_body: [TStmt], then_value: TExpr, else_body: [TStmt], else_value: TExpr),
     RawOf(value: TExpr),
@@ -416,7 +419,7 @@ TEXPR_KIND_COUNT: #run effect_vocabulary_view_count("Sema/Tree.jet", embed_file(
 // one in its context (sema_check_record_expr_id). A node built without one is
 // AST_NODE_GENERATED and takes a fresh id when it is flattened.
 TExpr: struct {
-    ty: Type,
+    ty: TypeID,
     kind: TExprKind,
     span: Span,
     id: Int{-1},
@@ -426,10 +429,10 @@ TExpr: struct {
 // Gives `value` a type other than the one its checked source node has (a
 // coercion or wrapper retyping a checked node): the node leaves its source
 // id and takes a function-local one of its own when it is flattened.
-tree_expr_retype: fn(value: ^TExpr, ty: Type) {
+tree_expr_retype: fn(type_table: Interner, type_delta: [InternerDelta], value: ^TExpr, ty: TypeID) {
     value.ty = ty
     value.id = AST_NODE_GENERATED
-    value.type_id = type_id_well_known(ty)
+    value.type_id = type_id_well_known(types_syntax(type_table, type_delta, ty))
 }
 
 TStructFieldValue: struct {
@@ -475,18 +478,18 @@ TOR_FALLBACK_COUNT: #run effect_vocabulary_view_count("Sema/Tree.jet", embed_fil
 
 THostCall: enum {
     Method(receiver: TExpr, method: String, args: [TExpr]),
-    CellGuardProject(receiver: TExpr, paths: [[String]], result_type: Type, editable: Bool, edit_paths_disjoint: Bool),
+    CellGuardProject(receiver: TExpr, paths: [[String]], result_type: TypeID, editable: Bool, edit_paths_disjoint: Bool),
     OptionProbe(inner: TExpr, kind: TOptionProbe),
     TupleIndex(base: TExpr, index: Int),
     SwitchSubjectValue,
     YieldSend(value: TExpr),
-    NumericBounds(ty: Type, member: String),
+    NumericBounds(ty: TypeID, member: String),
     ComptimeInput(builtin: String, path: TExpr, pin: String?),
     MemoStats(function: DeclID, bound: String),
     ContextRead(field: String),
     ContextGet(key: String, default: TExpr, equatable: Bool),
     DebugTrace(write: TExpr),
-    EffectCall(effect_key: String, effect_token: String, trait_name: String, default_provider: String, method: TMethodRef, type_args: [Type], args: [TCallArg]),
+    EffectCall(effect_key: String, effect_token: String, trait_name: String, default_provider: String, method: TMethodRef, type_args: [TypeID], args: [TCallArg]),
 }
 
 // A Tier-1 comptime input (`embed_file`, `embed_bytes`, `find`): its
@@ -527,7 +530,7 @@ TCoreClosureKind: enum {
 
 TFnValueKind: enum {
     NamedFn(function: DeclID?, lambda: TLambda?),
-    Policy(fn_type: Type, policy_args: [TCallArg], policy_conventions: [AccessConvention], wrapper: DeclID?, captures: [TCapture], callee: TExpr),
+    Policy(fn_type: TypeID, policy_args: [TCallArg], policy_conventions: [AccessConvention], wrapper: DeclID?, captures: [TCapture], callee: TExpr),
     Call(callee: TExpr, args: [TCallArg]),
     Send(value: TExpr),
 }
@@ -564,8 +567,8 @@ TLambda: struct {
     host_param_conventions: [AccessConvention]?,
     source_params: [String],
     source_param_symbols: [SymbolID],
-    param_types: [Type],
-    ret: Type?,
+    param_types: [TypeID],
+    ret: TypeID,
     is_move: Bool,
     boxed: Bool,
     rc: Bool,
@@ -605,7 +608,7 @@ TFunc: struct {
     foreign: TForeignProvenance?,
     params: [TParameter],
     web_param_reconstructions: [TWebParamReconstruction],
-    ret: Type?,
+    ret: TypeID,
     return_view_provenance: ViewProvenanceMap?,
     generic_params: [TGenericParam],
     is_main: Bool,
@@ -646,7 +649,7 @@ TParameter: struct {
     local: TLocal,
     name: String,
     span: Span,
-    ty: Type,
+    ty: TypeID,
     convention: AccessConvention,
     public_label: String,
     zone: ParamZone,

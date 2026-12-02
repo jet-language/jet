@@ -17,16 +17,25 @@ use jet_foundation.[
     ast_over_expr_ident,
     ast_over_expr_kind,
     ast_over_expr_method_call,
+    TypeID,
+    InternerDelta,
+    TypeView,
+    interner,
+    type_is_none,
+    type_syntax,
+    type_view,
+    types_syntax,
+    types_view,
 ]
 
 sema_must_use_core_type: fn(name: String) -> Bool {
     name == "ScopeGuard" || name == "Iter" || name == "Delivery"
 }
 
-sema_must_use_type: fn(ty: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
-    name: sema_expr_type_base_name(ty) ?? return false
+sema_must_use_type: fn(type_delta: ^[InternerDelta], ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+    name: sema_expr_type_base_name(program.registration_graph.interner, type_delta, ty) ?? return false
     if sema_must_use_core_type(name) { return true }
-    definition: sema_serde_type_definition(environment, program, name) ?? return false
+    definition: sema_serde_type_definition(^type_delta, environment, program, name) ?? return false
     definition.must_use
 }
 
@@ -54,7 +63,7 @@ sema_must_use_method: fn(type_name_value: String, method: String, program: SemaP
 
 // The name of the `#MustUse` function or method the statement calls. A method
 // counts only on a named receiver.
-sema_must_use_call_target: fn(tables: ASTTables, expr: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> String? {
+sema_must_use_call_target: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> String? {
     if ast_over_expr_kind(tables, check.tables_own, expr) == {
         .Call -> {
             call_view: ast_over_expr_call(tables, check.tables_own, expr)
@@ -69,10 +78,11 @@ sema_must_use_call_target: fn(tables: ASTTables, expr: ExprNode, program: SemaPr
                 ident_view: ast_over_expr_ident(tables, check.tables_own, receiver)
                 name: ident_view.name.move()
                 index: sema_scope_resolve_index(check.scopes, name) ?? return None
-                ty: sema_scope_binding_type(environment, check.scopes, index) ?? return None
+                ty: sema_scope_binding_type(program.registration_graph.interner, ^type_delta, environment, check.scopes, index)
+                if type_is_none(ty) { return None }
                 // A resolved receiver type carries its canonical identity
                 // (`module.Name`); the method rows are keyed by its leaf.
-                base: sema_expr_type_base_name(ty) ?? return None
+                base: sema_expr_type_base_name(program.registration_graph.interner, type_delta, ty) ?? return None
                 owner: sema_expr_operator_row_name(base)
                 if sema_must_use_method(owner, method, program, environment, check) { return Val("{owner}.{method}") }
             }
@@ -83,19 +93,19 @@ sema_must_use_call_target: fn(tables: ASTTables, expr: ExprNode, program: SemaPr
 }
 
 // An ignored must-use value, for a statement whose value is not fallible.
-sema_must_use_check_statement: fn(tables: ASTTables, expr: ExprNode, ty: Type, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
-    if sema_copy_carrier_declares(ty, MarkerHook.SingleUse) {
+sema_must_use_check_statement: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr: ExprNode, ty: TypeID, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+    if sema_copy_carrier_declares(program.registration_graph.interner, type_delta, ty, MarkerHook.SingleUse) {
         return
     }
-    ^target: sema_must_use_call_target(tables, expr, program, environment, check)
+    ^target: sema_must_use_call_target(^type_delta, tables, expr, program, environment, check)
     if target == None {
-        if ty == (Type.Named{name: "Unit"}) {
+        if types_view(program.registration_graph.interner, type_delta, ty) == TypeView.Named{name: "Unit"} {
             return
         }
-        if !sema_must_use_type(ty, program, environment, check) {
+        if !sema_must_use_type(^type_delta, ty, program, environment, check) {
             return
         }
-        target = Val(type_name(ty))
+        target = Val(type_name(types_syntax(program.registration_graph.interner, type_delta, ty)))
     }
     shown: target ?? return
     check.diagnostics.push(sema_error("E0419", span, "`{shown}` still owes a use, but it was dropped as a bare statement", "a `#MustUse` result carries work or a resource that is lost when nothing checks it", "bind it (`n: …`) and use it, or discard it on purpose with `.drop(\"reason\")`"))

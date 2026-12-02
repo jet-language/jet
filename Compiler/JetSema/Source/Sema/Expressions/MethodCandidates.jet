@@ -17,10 +17,18 @@ use jet_foundation.[
     CORE_SOURCE_OWNED_ROWS,
     module_text,
     ASTTables,
+    TypeID,
+    Interner,
+    InternerDelta,
+    interner,
+    type_none,
+    type_syntax,
+    types_syntax,
+    types_view,
 ]
 
-sema_expr_type_base_name: fn(ty: Type) -> String? {
-    if ty == {
+sema_expr_type_base_name: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> String? {
+    if types_view(type_table, type_delta, ty) == {
         .Never -> return Val("Never")
         .Named(name) -> return Val(name)
         .Apply(name, _) -> return Val(name)
@@ -30,19 +38,19 @@ sema_expr_type_base_name: fn(ty: Type) -> String? {
 
 // The method candidates of `method` on `receiver_type` as module
 // `caller_module` sees them; generic parameters are `environment`'s.
-sema_expr_registration_method_candidates: fn(tables: ASTTables, own: ASTTables, graph: SemaRegistrationGraph, caller_module: ModuleID, receiver_type: Type, method: String, owner_type_args: [Type], type_args: [Type], span: Span, environment: SemaScopeEnvironment, program: SemaProgramTables, diagnostics: ^[Diagnostic]) -> [SemaCallMethodCandidate] {
+sema_expr_registration_method_candidates: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, graph: SemaRegistrationGraph, caller_module: ModuleID, receiver_type: TypeID, method: String, owner_type_args: [TypeID], type_args: [TypeID], span: Span, environment: SemaScopeEnvironment, program: SemaProgramTables, diagnostics: ^[Diagnostic]) -> [SemaCallMethodCandidate] {
     ^candidates: [SemaCallMethodCandidate]{}
     ^caller_package: ""
     if sema_registration_module_index(graph, caller_module) == .Val(caller_index) {
         caller_package = graph.modules[caller_index].package_identity
     }
-    trait_candidates: sema_call_trait_method_candidates(graph, receiver_type, method, type_args, caller_module, caller_package, environment.generic_params, span, ^diagnostics)
+    trait_candidates: sema_call_trait_method_candidates(^type_delta, graph, receiver_type, method, type_args, caller_module, caller_package, environment.generic_params, span, ^diagnostics)
     if trait_candidates.len() > 0 { return trait_candidates }
     // Fact tags remain on the checked value, not on declaration lookup.
-    lookup_type: sema_expr_unwrap_tag(receiver_type)
+    lookup_type: sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, receiver_type)
     // A built-in receiver has no nominal row; its user methods are the impls
     // written for it (sema_expr_builtin_impl_method_candidates).
-    receiver_name: sema_expr_type_base_name(lookup_type) ?? return sema_expr_builtin_impl_method_candidates(graph, lookup_type, method, type_args, caller_module, caller_package, span, environment, program, ^diagnostics)
+    receiver_name: sema_expr_type_base_name(program.registration_graph.interner, type_delta, lookup_type) ?? return sema_expr_builtin_impl_method_candidates(^type_delta, graph, lookup_type, method, type_args, caller_module, caller_package, span, environment, program, ^diagnostics)
     // Native carrier methods live on registered impls, never fake nominals;
     // only the Core source modules indexed as owning this name's impls.
     if sema_registration_source_impl_owners(graph, receiver_name) == .Val(owner_modules) {
@@ -60,8 +68,8 @@ sema_expr_registration_method_candidates: fn(tables: ASTTables, own: ASTTables, 
                     // The impl's signature names types as its owning module
                     // sees them.
                     generics: [loop param_index in 0..<graph.modules[owner_index].impls[implementation_index].methods[function_index].generic_params.len() { TGenericParam{name: graph.modules[owner_index].impls[implementation_index].methods[function_index].generic_params[param_index].name, bounds: [SymbolID]{}} }]
-                    owner_signature: sema_type_resolve_declared_with_generics(graph, graph.modules[owner_index].impls[implementation_index].methods[function_index].signature, graph.modules[owner_index].module_identity, generics)
-                    ^candidate: sema_call_method_candidate_from_registration(owner_signature, graph.modules[owner_index].impls[implementation_index].methods[function_index].generic_params, program.registration_graph, caller_module, caller_package, environment.generic_params, Val(lookup_type), graph.modules[owner_index].impls[implementation_index].methods[function_index].parameters[0].convention, 1, method_ref, type_args, span, ^diagnostics) ?? skip
+                    owner_signature: sema_type_resolve_declared_with_generics(^type_delta, graph, graph.modules[owner_index].impls[implementation_index].methods[function_index].signature, graph.modules[owner_index].module_identity, generics)
+                    ^candidate: sema_call_method_candidate_from_registration(^type_delta, owner_signature, graph.modules[owner_index].impls[implementation_index].methods[function_index].generic_params, program.registration_graph, caller_module, caller_package, environment.generic_params, lookup_type, graph.modules[owner_index].impls[implementation_index].methods[function_index].parameters[0].convention, 1, method_ref, type_args, span, ^diagnostics) ?? skip
                     candidate.receiver_footprint = graph.modules[owner_index].impls[implementation_index].methods[function_index].receiver_footprint
                     candidates.push(candidate)
                 }
@@ -78,7 +86,7 @@ sema_expr_registration_method_candidates: fn(tables: ASTTables, own: ASTTables, 
     // same-named type of another module (the prelude's `Severity`), so the
     // other rows never offer their methods to this receiver.
     caller_row: if sema_registration_module_index(graph, caller_module) == .Val(index) { index } else { -1 }
-    scoped_row: sema_type_resolve_nominal_row_at(graph, lookup_type, caller_row)
+    scoped_row: sema_type_resolve_nominal_row_at(^type_delta, graph, lookup_type, caller_row)
     ^found_owner: false
     loop nominal_row in sema_registration_nominal_rows_named(graph, sema_expr_method_row_name(graph, scoped_row, receiver_name)) {
         owner_index: nominal_row.module_index
@@ -89,12 +97,12 @@ sema_expr_registration_method_candidates: fn(tables: ASTTables, own: ASTTables, 
         found_owner = true
         ^inference_ty: nominal.ty
         if receiver_canonical {
-            inference_ty = sema_type_resolve_member_type(graph, nominal, nominal.ty)
+            inference_ty = sema_type_resolve_member_type(^type_delta, graph, nominal, nominal.ty)
         }
         // A same-named nominal that cannot own the receiver is skipped, not
         // reported (see sema_expr_operator_nominal_candidates).
         ^probe_diagnostics: [Diagnostic]{}
-        owner_inference: sema_infer_registered_nominal(nominal, inference_ty, program.registration_graph, caller_module, caller_package, environment.generic_params, lookup_type, owner_type_args, None, span, ^probe_diagnostics) ?? skip
+        owner_inference: sema_infer_registered_nominal(^type_delta, nominal, inference_ty, program.registration_graph, caller_module, caller_package, environment.generic_params, lookup_type, owner_type_args, type_none(), span, ^probe_diagnostics) ?? skip
         if !owner_inference.complete || !owner_inference.compatible { skip }
         // A canonical receiver meets its owner by identity: the candidate's
         // receiver is the declaration's type as its own module names it, so a
@@ -103,9 +111,9 @@ sema_expr_registration_method_candidates: fn(tables: ASTTables, own: ASTTables, 
         ^owner_declared: nominal.ty
         if receiver_canonical {
             owner_generics: [loop param in nominal.generic_params { TGenericParam{name: param.name, bounds: [SymbolID]{}} }]
-            owner_declared = sema_type_resolve_declared_with_generics(graph, nominal.ty, graph.modules[owner_index].module_identity, owner_generics)
+            owner_declared = sema_type_resolve_declared_with_generics(^type_delta, graph, nominal.ty, graph.modules[owner_index].module_identity, owner_generics)
         }
-        owner_type: sema_inference_substitute_type_bindings(owner_declared, owner_inference.substitutions)
+        owner_type: sema_inference_substitute_type_bindings(program.registration_graph.interner, ^type_delta, owner_declared, owner_inference.substitutions)
         written_before: candidates.len()
         loop function in nominal.methods {
             if function.symbol.name != method || function.parameters.len() == 0 || function.parameters[0].name != "self" {
@@ -122,26 +130,26 @@ sema_expr_registration_method_candidates: fn(tables: ASTTables, own: ASTTables, 
             loop param in function.generic_params {
                 generics.push(TGenericParam{name: param.name, bounds: [SymbolID]{}})
             }
-            owner_signature: sema_type_resolve_declared_with_generics(graph, function.signature, graph.modules[owner_index].module_identity, generics)
-            method_signature: sema_inference_substitute_type_bindings(owner_signature, owner_inference.substitutions)
+            owner_signature: sema_type_resolve_declared_with_generics(^type_delta, graph, function.signature, graph.modules[owner_index].module_identity, generics)
+            method_signature: sema_inference_substitute_type_bindings(program.registration_graph.interner, ^type_delta, owner_signature, owner_inference.substitutions)
             method_ref: TMethodRef{symbol: function.symbol.id, name: function.symbol.name, mangled: true, trait_owner: None, operator_identity: None}
             method_type_args: sema_expr_restated_type_args(function.generic_params, owner_inference.substitutions, type_args)
-            ^candidate: sema_call_method_candidate_from_registration(method_signature, function.generic_params, program.registration_graph, caller_module, caller_package, environment.generic_params, Val(owner_type), function.parameters[0].convention, 1, method_ref, method_type_args, span, ^diagnostics) ?? skip
+            ^candidate: sema_call_method_candidate_from_registration(^type_delta, method_signature, function.generic_params, program.registration_graph, caller_module, caller_package, environment.generic_params, owner_type, function.parameters[0].convention, 1, method_ref, method_type_args, span, ^diagnostics) ?? skip
             candidate.receiver_footprint = function.receiver_footprint
             if function.impl_conditions.len() > 0 {
-                sema_expr_impl_conditions_check(graph, function, owner_inference.substitutions, environment.generic_params, span, ^diagnostics)
+                sema_expr_impl_conditions_check(^type_delta, graph, function, owner_inference.substitutions, environment.generic_params, span, ^diagnostics)
             }
             candidates.push(candidate)
         }
         // S62: a trait default body or a `using` delegation.
         if candidates.len() == written_before {
-            loop candidate in sema_call_implemented_trait_method_candidates(graph, nominal, owner_type, method, type_args, caller_module, caller_package, environment.generic_params, span, ^diagnostics) {
+            loop candidate in sema_call_implemented_trait_method_candidates(^type_delta, graph, nominal, owner_type, method, type_args, caller_module, caller_package, environment.generic_params, span, ^diagnostics) {
                 candidates.push(candidate)
             }
         }
     }
     if !found_owner {
-        return sema_call_local_method_candidates(tables, own, environment, program, method, owner_type_args, type_args)
+        return sema_call_local_method_candidates(^type_delta, tables, own, environment, program, method, owner_type_args, type_args)
     }
     candidates
 }
@@ -153,10 +161,10 @@ sema_expr_registration_method_candidates: fn(tables: ASTTables, own: ASTTables, 
 // The signature already reads a restated parameter as the owner's. The
 // written arguments stand when the call writes some or the method declares
 // a parameter of its own.
-sema_expr_restated_type_args: fn(params: [SemaRegistrationGenericParam], owner: [SemaInferenceBinding], written: [Type]) -> [Type] {
+sema_expr_restated_type_args: fn(params: [SemaRegistrationGenericParam], owner: [SemaInferenceBinding], written: [TypeID]) -> [TypeID] {
     if written.len() > 0 || params.len() == 0 { return written.copy() }
     args: [loop param in params {
-        binding: sema_inference_binding_at(owner, param.name) ?? return [Type]{}
+        binding: sema_inference_binding_at(owner, param.name) ?? return [TypeID]{}
         binding.ty
     }]
     args
@@ -167,7 +175,7 @@ sema_expr_restated_type_args: fn(params: [SemaRegistrationGenericParam], owner: 
 // `impl Pair<T: Priced>.Describe`, is E0905 because `Int` isn't `Priced`. An
 // argument that is the caller's own type parameter meets the bounds that
 // parameter declares. The bounds are named as the impl's module names them.
-sema_expr_impl_conditions_check: fn(graph: SemaRegistrationGraph, function: SemaRegistrationFunction, substitutions: [SemaInferenceBinding], generic_params: [TGenericParam], span: Span, diagnostics: ^[Diagnostic]) {
+sema_expr_impl_conditions_check: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, function: SemaRegistrationFunction, substitutions: [SemaInferenceBinding], generic_params: [TGenericParam], span: Span, diagnostics: ^[Diagnostic]) {
     loop condition in function.impl_conditions {
         ^found: -1
         loop position in 0..<substitutions.len() {
@@ -178,9 +186,9 @@ sema_expr_impl_conditions_check: fn(graph: SemaRegistrationGraph, function: Sema
         }
         if found < 0 { skip }
         loop bound in condition.bounds {
-            met: sema_type_bound_satisfied_with_generics(graph, substitutions[found].ty, bound, function.symbol.module_identity, generic_params) ?? skip
+            met: sema_type_bound_satisfied_with_generics(^type_delta, graph, substitutions[found].ty, bound, function.symbol.module_identity, generic_params) ?? skip
             if met { skip }
-            shown: type_name(substitutions[found].ty)
+            shown: type_name(types_syntax(graph.interner, type_delta, substitutions[found].ty))
             row: sema_diagnostic_row("E0905")
             ^fix: "implement `{bound}` for `{shown}`, or call `{function.symbol.name}` on a value whose `{condition.name}` is `{bound}`"
             loop param in generic_params {
@@ -201,10 +209,10 @@ sema_expr_impl_conditions_check: fn(graph: SemaRegistrationGraph, function: Sema
 // declared type. The impl's signature names types as its own module sees them.
 // A list, fixed array, optional or map also finds the structural impls of its
 // shape (`impl [T].Named`), whose head parameters bind to its arguments.
-sema_expr_builtin_impl_method_candidates: fn(graph: SemaRegistrationGraph, receiver: Type, method: String, type_args: [Type], caller_module: ModuleID, caller_package: String, span: Span, environment: SemaScopeEnvironment, program: SemaProgramTables, diagnostics: ^[Diagnostic]) -> [SemaCallMethodCandidate] {
+sema_expr_builtin_impl_method_candidates: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, receiver: TypeID, method: String, type_args: [TypeID], caller_module: ModuleID, caller_package: String, span: Span, environment: SemaScopeEnvironment, program: SemaProgramTables, diagnostics: ^[Diagnostic]) -> [SemaCallMethodCandidate] {
     ^candidates: [SemaCallMethodCandidate]{}
-    ^keys: [String]{type_name(receiver)}
-    if type_structural_family(receiver) == .Val(family) { keys.push(family) }
+    ^keys: [String]{type_name(types_syntax(graph.interner, type_delta, receiver))}
+    if type_structural_family(types_syntax(graph.interner, type_delta, receiver)) == .Val(family) { keys.push(family) }
     // An impl of the receiver's own type name answers before its shape's.
     loop key in keys {
         if candidates.len() > 0 { break }
@@ -212,8 +220,8 @@ sema_expr_builtin_impl_method_candidates: fn(graph: SemaRegistrationGraph, recei
             implementation: graph.modules[impl_row.module_index].impls[impl_row.row]
             if !module_is_none(implementation.target_module_identity) { skip }
             ^head_bindings: [SemaInferenceBinding]{}
-            if type_structural_head_names(implementation.target_type) != None {
-                head_bindings = sema_type_structural_head_bindings(implementation.target_type, receiver) ?? skip
+            if type_structural_head_names(types_syntax(graph.interner, type_delta, implementation.target_type)) != None {
+                head_bindings = sema_type_structural_head_bindings(program.registration_graph.interner, ^type_delta, implementation.target_type, receiver) ?? skip
             }
             trait_symbol: implementation.trait_symbol ?? skip
             trait_row: sema_call_trait_row_for_symbol(graph, trait_symbol.id) ?? skip
@@ -228,10 +236,10 @@ sema_expr_builtin_impl_method_candidates: fn(graph: SemaRegistrationGraph, recei
                 loop param in function.generic_params {
                     generics.push(TGenericParam{name: param.name, bounds: [SymbolID]{}})
                 }
-                owner_signature: sema_type_resolve_declared_with_generics(graph, function.signature, graph.modules[impl_row.module_index].module_identity, generics)
-                method_signature: sema_inference_substitute_type_bindings(owner_signature, head_bindings)
+                owner_signature: sema_type_resolve_declared_with_generics(^type_delta, graph, function.signature, graph.modules[impl_row.module_index].module_identity, generics)
+                method_signature: sema_inference_substitute_type_bindings(program.registration_graph.interner, ^type_delta, owner_signature, head_bindings)
                 method_ref: TMethodRef{symbol: function.symbol.id, name: function.symbol.name, mangled: true, trait_owner: None, operator_identity: None}
-                ^candidate: sema_call_method_candidate_from_registration(method_signature, function.generic_params, program.registration_graph, caller_module, caller_package, environment.generic_params, Val(receiver), function.parameters[0].convention, 1, method_ref, type_args, span, ^diagnostics) ?? skip
+                ^candidate: sema_call_method_candidate_from_registration(^type_delta, method_signature, function.generic_params, program.registration_graph, caller_module, caller_package, environment.generic_params, receiver, function.parameters[0].convention, 1, method_ref, type_args, span, ^diagnostics) ?? skip
                 candidate.receiver_footprint = function.receiver_footprint
                 candidates.push(candidate)
             }
@@ -242,13 +250,13 @@ sema_expr_builtin_impl_method_candidates: fn(graph: SemaRegistrationGraph, recei
 
 // Resolve the method owner's home through the declaration index, without
 // changing the annotation's public spelling or inventing a Core alias table.
-sema_expr_receiver_nominal_identity: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, receiver_type: Type) -> String {
-    base_name: sema_expr_type_base_name(receiver_type) ?? return type_name(receiver_type)
+sema_expr_receiver_nominal_identity: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, receiver_type: TypeID) -> String {
+    base_name: sema_expr_type_base_name(program.registration_graph.interner, type_delta, receiver_type) ?? return type_name(types_syntax(program.registration_graph.interner, type_delta, receiver_type))
     // A builtin handle is its own identity, whatever program type shares its
     // name (sema_type_is_builtin_handle).
-    if sema_type_is_builtin_handle(receiver_type, base_name) { return base_name }
+    if sema_type_is_builtin_handle(program.registration_graph.interner, type_delta, receiver_type, base_name) { return base_name }
     graph: program.registration_graph
-    if sema_type_resolve_nominal_row_at(graph, receiver_type, sema_scope_caller_row(environment, graph)) == .Val(row) {
+    if sema_type_resolve_nominal_row_at(^type_delta, graph, receiver_type, sema_scope_caller_row(environment, graph)) == .Val(row) {
         nominal: graph.modules[row.module_index].nominals[row.row]
         return "{module_text(graph.module_table, nominal.symbol.module_identity)}.{nominal.symbol.name}"
     }
@@ -268,13 +276,13 @@ sema_expr_receiver_nominal_identity: fn(program: SemaProgramTables, environment:
 // method of the same owner leaf and name (Core's `URL`/`MIME`, or a user type
 // spelled like a handle carrier); every other declared method keeps the
 // special routes.
-sema_expr_declares_nominal_method: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, receiver_type: Type, method: String, needs_receiver: Bool) -> Bool {
+sema_expr_declares_nominal_method: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, receiver_type: TypeID, method: String, needs_receiver: Bool) -> Bool {
     graph: program.registration_graph
     // A resolved receiver carries its canonical identity (`module.URL`).
-    base_name: sema_expr_type_base_name(sema_expr_unwrap_tag(receiver_type)) ?? return false
+    base_name: sema_expr_type_base_name(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, receiver_type)) ?? return false
     // A builtin handle declares no methods; a program type of its name is
     // spelled by its owner (sema_type_is_builtin_handle).
-    if sema_type_is_builtin_handle(receiver_type, base_name) { return false }
+    if sema_type_is_builtin_handle(program.registration_graph.interner, type_delta, receiver_type, base_name) { return false }
     if sema_registration_source_impl_owners(graph, base_name) == .Val(owner_modules) {
         loop owner_index in owner_modules {
             loop implementation_index in 0..<graph.modules[owner_index].impls.len() {
@@ -291,8 +299,8 @@ sema_expr_declares_nominal_method: fn(program: SemaProgramTables, environment: S
     }
     receiver_name: sema_expr_operator_row_name(base_name)
     caller: sema_scope_caller_row(environment, graph)
-    ^source_declaration: sema_type_source_owns_nominal(graph, base_name, caller)
-    if sema_type_resolve_nominal_row_at(graph, sema_expr_unwrap_tag(receiver_type), caller) == .Val(owner) {
+    ^source_declaration: sema_type_source_owns_nominal(^type_delta, graph, base_name, caller)
+    if sema_type_resolve_nominal_row_at(^type_delta, graph, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, receiver_type), caller) == .Val(owner) {
         module_row: graph.modules[owner.module_index]
         if module_is_core(module_row.module_identity) {
             loop row in CORE_SOURCE_OWNED_ROWS {
@@ -328,9 +336,9 @@ sema_expr_function_takes_self: fn(function: SemaRegistrationFunction) -> Bool {
 // Encode contract route. A generic type's generated codec method is not its
 // own: it declares the type's parameters as its own (codec_params), which no
 // receiver binds, while the contract route codes the receiver's instance.
-sema_expr_declares_own_method: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, receiver_type: Type, method: String) -> Bool {
+sema_expr_declares_own_method: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, receiver_type: TypeID, method: String) -> Bool {
     graph: program.registration_graph
-    base_name: sema_expr_type_base_name(sema_expr_unwrap_tag(receiver_type)) ?? return false
+    base_name: sema_expr_type_base_name(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, receiver_type)) ?? return false
     if sema_registration_source_impl_owners(graph, base_name) == .Val(owner_modules) {
         loop owner_index in owner_modules {
             loop implementation in graph.modules[owner_index].impls {
@@ -346,7 +354,7 @@ sema_expr_declares_own_method: fn(program: SemaProgramTables, environment: SemaS
         }
     }
     caller: sema_type_module_row(graph, environment.module_identity)
-    owner: sema_type_resolve_nominal_row_at(graph, sema_expr_unwrap_tag(receiver_type), caller) ?? return false
+    owner: sema_type_resolve_nominal_row_at(^type_delta, graph, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, receiver_type), caller) ?? return false
     loop function in graph.modules[owner.module_index].nominals[owner.row].methods {
         if function.declaration.compiler_generated && function.generic_params.len() > 0 { skip }
         if function.symbol.name == method && function.parameters.len() > 0 { return true }

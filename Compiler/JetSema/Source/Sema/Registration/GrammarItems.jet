@@ -50,6 +50,14 @@ use {
         ast_expr_span,
         ast_add_expr_ident,
         ast_add_expr_int,
+        TYPE_ID_BOOL,
+        TYPE_ID_STRING,
+        TypeID,
+        Interner,
+        InternerDelta,
+        TypeView,
+        types_make,
+        types_syntax,
     ]
 }
 
@@ -159,7 +167,7 @@ SemaGrammarItemsRead: struct {
 // sema_user_rule_accept), and add the imports the parsers read. A binding
 // whose name is no parser rule's type names no start rule: it stays, and
 // reports so.
-sema_grammar_items_expand: fn(program: ^Program, plans: ^^[NamedCtValue], diagnostics: ^[Diagnostic]) {
+sema_grammar_items_expand: fn(type_table: Interner, type_delta: ^[InternerDelta], program: ^Program, plans: ^^[NamedCtValue], diagnostics: ^[Diagnostic]) {
     ^parsers: false
     loop plan in plans.move() {
         ^index: -1
@@ -179,7 +187,7 @@ sema_grammar_items_expand: fn(program: ^Program, plans: ^^[NamedCtValue], diagno
         if removed == .Const(definition) {
             if read.plan.rules.len() > 0 { parsers = true }
             span: ast_expr_span(program.tables, definition.value)
-            expanded: sema_grammar_items(^program.tables, definition, read.plan.move(), read.scanner_entries.move(), read.printer_value.move())
+            expanded: sema_grammar_items(type_table, ^type_delta, ^program.tables, definition, read.plan.move(), read.scanner_entries.move(), read.printer_value.move())
             ^generated: [Item]{}
             sema_user_rule_accept(program.items, "Grammar", None, span, expanded.move(), ^generated, ^diagnostics)
             loop item in generated.move() { program.items.push(item) }
@@ -202,7 +210,7 @@ sema_grammar_start_report: fn(definition: ConstDef, plan: SemaGrammarItemsPlan) 
 
 // The items of grammar binding `definition` with plan `plan` and moved
 // scanner/printer values.
-sema_grammar_items: fn(tables: ^ASTTables, definition: ^^ConstDef, plan: ^^SemaGrammarItemsPlan, scanner_entries: ^^[NamedCtValue], printer_value: ^^CtValue?) -> [Item] {
+sema_grammar_items: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ^ASTTables, definition: ^^ConstDef, plan: ^^SemaGrammarItemsPlan, scanner_entries: ^^[NamedCtValue], printer_value: ^^CtValue?) -> [Item] {
     span: ast_expr_span(tables, definition.value)
     is_pub: definition.is_pub
     is_package_pub: definition.is_package_pub
@@ -220,12 +228,12 @@ sema_grammar_items: fn(tables: ^ASTTables, definition: ^^ConstDef, plan: ^^SemaG
     loop shape in plan.shapes {
         ^methods: [Func]{}
         if parses {
-            methods.push(sema_grammar_parse_method(^tables, gen, plan, shape, is_pub, is_package_pub))
-            sema_grammar_print_methods(^tables, gen, plan, shape, is_pub, is_package_pub, ^methods)
-            methods.push(sema_grammar_into_method(^tables, gen, plan, shape, is_pub, is_package_pub))
+            methods.push(sema_grammar_parse_method(type_table, ^type_delta, ^tables, gen, plan, shape, is_pub, is_package_pub))
+            sema_grammar_print_methods(type_table, ^type_delta, ^tables, gen, plan, shape, is_pub, is_package_pub, ^methods)
+            methods.push(sema_grammar_into_method(type_table, ^type_delta, ^tables, gen, plan, shape, is_pub, is_package_pub))
             if holes {
-                methods.push(sema_grammar_parse_parts_method(^tables, gen, plan, shape, is_pub, is_package_pub))
-                methods.push(sema_grammar_check_method(^tables, gen, plan, shape, is_pub, is_package_pub))
+                methods.push(sema_grammar_parse_parts_method(type_table, ^type_delta, ^tables, gen, plan, shape, is_pub, is_package_pub))
+                methods.push(sema_grammar_check_method(type_table, ^type_delta, ^tables, gen, plan, shape, is_pub, is_package_pub))
             }
         }
         shape_methods.push(methods)
@@ -240,9 +248,9 @@ sema_grammar_items: fn(tables: ^ASTTables, definition: ^^ConstDef, plan: ^^SemaG
     }
     ^extra_items: [Item]{}
     if parses {
-        sema_grammar_parser_items(^tables, gen, plan, scanner_entries.move(), ^extra_items)
-        sema_grammar_printer_items(^tables, gen, plan, printer_value.move(), ^extra_items)
-        sema_grammar_walk_items(^tables, gen, plan, ^extra_items)
+        sema_grammar_parser_items(type_table, ^type_delta, ^tables, gen, plan, scanner_entries.move(), ^extra_items)
+        sema_grammar_printer_items(type_table, ^type_delta, ^tables, gen, plan, printer_value.move(), ^extra_items)
+        sema_grammar_walk_items(type_table, ^type_delta, ^tables, gen, plan, ^extra_items)
     }
     shape_methods.reverse()
     ^items: [Item]{}
@@ -254,12 +262,12 @@ sema_grammar_items: fn(tables: ^ASTTables, definition: ^^ConstDef, plan: ^^SemaG
                 ^payload: VariantPayload.Unit
                 if case.wraps >= 0 {
                     // copy: wrapped variant payload Type.Named owns the target rule type name apart from gen.types
-                    payload = VariantPayload.Single{ty: Type.Named{name: gen.types[case.wraps].copy()}, span: span}
+                    payload = VariantPayload.Single{ty: types_syntax(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.Named{name: gen.types[case.wraps].copy()})), span: span}
                 } else if case.fields.len() > 0 {
                     ^fields: [VariantField]{}
                     loop field in case.fields.move() {
-                        ty: sema_grammar_field_type(field, gen.types)
-                        fields.push(VariantField{name: field.name, name_span: span, ty: ty, ty_span: span})
+                        ty: sema_grammar_field_type(type_table, ^type_delta, field, gen.types)
+                        fields.push(VariantField{name: field.name, name_span: span, ty: types_syntax(type_table, type_delta, ty), ty_span: span})
                     }
                     payload = VariantPayload.Named{fields: fields}
                 }
@@ -269,8 +277,8 @@ sema_grammar_items: fn(tables: ^ASTTables, definition: ^^ConstDef, plan: ^^SemaG
         } else {
             ^fields: [Field]{}
             loop field in shape.fields.move() {
-                ty: sema_grammar_field_type(field, gen.types)
-                fields.push(Field{is_pub: true, is_package_pub: false, name: field.name, name_span: span, ty: ty, ty_span: span, serde_markers: [Marker]{}, redact: false, computed: None, default: None, default_ct: None})
+                ty: sema_grammar_field_type(type_table, ^type_delta, field, gen.types)
+                fields.push(Field{is_pub: true, is_package_pub: false, name: field.name, name_span: span, ty: types_syntax(type_table, type_delta, ty), ty_span: span, serde_markers: [Marker]{}, redact: false, computed: None, default: None, default_ct: None})
             }
             items.push(Item.Struct{value: sema_grammar_struct(is_pub, is_package_pub, span, shape.name, fields, methods.move())})
         }
@@ -290,15 +298,15 @@ sema_grammar_items: fn(tables: ^ASTTables, definition: ^^ConstDef, plan: ^^SemaG
 
 // The type of `field`: `String`, `Bool` or the type of the rule it holds,
 // in a list or an option as the field is.
-sema_grammar_field_type: fn(field: SemaGrammarField, rule_types: [String]) -> Type {
+sema_grammar_field_type: fn(type_table: Interner, type_delta: ^[InternerDelta], field: SemaGrammarField, rule_types: [String]) -> TypeID {
     held: if field.kind == {
-        .Text -> Type.String
-        .Flag -> Type.Bool
+        .Text -> TYPE_ID_STRING
+        .Flag -> TYPE_ID_BOOL
         // copy: generated field Type.Named owns the referenced rule type name apart from rule_types
-        .Rule -> Type.Named{name: rule_types[field.rule].copy()}
+        .Rule -> types_make(type_table, ^type_delta, TypeView.Named{name: rule_types[field.rule].copy()})
     }
-    if field.list { return Type.List{element: held} }
-    if field.optional { return Type.Option{inner: held} }
+    if field.list { return types_make(type_table, ^type_delta, TypeView.List{element: held}) }
+    if field.optional { return types_make(type_table, ^type_delta, TypeView.Option{inner: held}) }
     held
 }
 

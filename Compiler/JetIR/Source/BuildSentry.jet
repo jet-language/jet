@@ -1,4 +1,4 @@
-use jet_foundation.[TUnsafeGate, Type]
+use jet_foundation.[TUnsafeGate, Type, TYPE_ID_BOOL, TYPE_ID_U8, TypeID, TypeView]
 
 // ---------------------------------------------------------------------------
 // The memory sentry (JetRuntime Sentry.jet) under a program or test image
@@ -38,8 +38,8 @@ ir_unsafe_scope: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, gate: TUnsafeGate
         return
     }
     save: ir_sentry_save(^m, ^b)
-    file: ir_static_text(^m, ^b, gate.file)
-    reason: ir_static_text(^m, ^b, gate.reason)
+    file: ir_static_text(p, ^m, ^b, gate.file)
+    reason: ir_static_text(p, ^m, ^b, gate.reason)
     enabled: ir_word_const(^m, ^b, if gate.enabled { 1 } else { 0 })
     fenced: ir_word_const(^m, ^b, if gate.fenced { 1 } else { 0 })
     line: ir_word_const(^m, ^b, gate.line)
@@ -126,7 +126,7 @@ ir_sentry_access: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, pointer: Int, ro
     if operation == "" {
         return ir_runtime(^m, ^b, "jet_rt_sentry_read", [Int]{pointer, size, align, site}, pointer_row)
     }
-    name: ir_static_text(^m, ^b, operation)
+    name: ir_static_text(p, ^m, ^b, operation)
     ir_runtime(^m, ^b, "jet_rt_sentry_access", [Int]{pointer, size, align, name[0], name[1], site}, pointer_row)
 }
 
@@ -140,7 +140,7 @@ ir_sentry_range: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, pointer: Int, byt
     if !p.sentries { return address }
     alignment: m.types[row].align
     align: ir_word_const(^m, ^b, alignment)
-    name: ir_static_text(^m, ^b, operation)
+    name: ir_static_text(p, ^m, ^b, operation)
     site: ir_sentry_site(^m, p, ^b, span)
     ir_runtime(^m, ^b, "jet_rt_sentry_access", [Int]{address, bytes, align, name[0], name[1], site}, word_row)
 }
@@ -165,14 +165,14 @@ ir_sentry_site: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, span: Span) -> Int
 // `core.mem.volatile_read<T>(pointer)` / `core.mem.volatile_write<T>(pointer,
 // value)`: one load or store of T at the pointer, checked under the
 // operation's own name. The written value moves into the pointee.
-ir_core_volatile: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, member: String, args: [Int], type_args: [Type], span: Span) -> Int {
+ir_core_volatile: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, member: String, args: [Int], type_args: [TypeID], span: Span) -> Int {
     writes: member == "volatile_write"
     arity: if writes { 2 } else { 1 }
     if type_args.len() != 1 || args.len() != arity {
         return ir_fail_slot(^b, span, "core.mem.{member} without its checked element type and arguments")
     }
     element_ty: type_args[0].copy()
-    row: ir_value_type(^m, p, element_ty) ?? return ir_type_fail(^b, span, element_ty)
+    row: ir_value_type(^m, p, element_ty) ?? return ir_type_fail(m, p, ^b, span, element_ty)
     pointer: ir_expr(^m, p, ^b, args[0])
     if ir_failed(b) || pointer < 0 { return -1 }
     if !writes {
@@ -183,7 +183,7 @@ ir_core_volatile: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, member: String, 
     if ir_failed(b) { return -1 }
     address: ir_sentry_access(^m, p, ^b, pointer, row, member, span)
     drops: m.types[row].drop.id != U32{0}
-    if value >= 0 && drops && !b.fresh[value] { value = ir_clone(^m, ^b, value, row) }
+    if value >= 0 && drops && !b.fresh[value] { value = ir_clone(p, ^m, ^b, value, row) }
     ir_store_at(^m, p, ^b, address, 0, value)
     return -1
 }
@@ -195,12 +195,12 @@ ir_core_volatile: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, member: String, 
 // A count of zero or less touches nothing. Under the sentry each whole range
 // is checked first under the operation's name, so a range that runs past
 // live storage stops before any byte moves.
-ir_core_mem_block: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, member: String, args: [Int], type_args: [Type], span: Span) -> Int {
+ir_core_mem_block: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, member: String, args: [Int], type_args: [TypeID], span: Span) -> Int {
     if type_args.len() != 1 || args.len() != 3 {
         return ir_fail_slot(^b, span, "core.mem.{member} without its checked element type and arguments")
     }
     element_ty: type_args[0].copy()
-    row: ir_value_type(^m, p, element_ty) ?? return ir_type_fail(^b, span, element_ty)
+    row: ir_value_type(^m, p, element_ty) ?? return ir_type_fail(m, p, ^b, span, element_ty)
     target: ir_expr(^m, p, ^b, args[0])
     if ir_failed(b) || target < 0 { return -1 }
     second: ir_expr(^m, p, ^b, args[1])
@@ -214,10 +214,10 @@ ir_core_mem_block: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, member: String,
     copies: member == "copy"
     if stride > 0 {
         zero: ir_word_const(^m, ^b, 0)
-        any: ir_bool_op(^m, ^b, IROp.Lt, zero, count)
+        any: ir_bool_op(p, ^m, ^b, IROp.Lt, zero, count)
         ir_open_if(^b.f, any, b.line)
         width: ir_word_const(^m, ^b, stride)
-        total: ir_word_op(^m, ^b, IROp.Mul, count, width)
+        total: ir_word_op(p, ^m, ^b, IROp.Mul, count, width)
         to: ir_sentry_range(^m, p, ^b, target, total, row, member, span)
         if copies {
             from: ir_sentry_range(^m, p, ^b, second, total, row, member, span)
@@ -239,12 +239,12 @@ ir_core_mem_block: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, member: String,
 // `count` is negative, the new length's bytes overflow, or the growth is
 // refused; a count of zero appends nothing. Under the sentry the range at
 // `from` is checked first under the operation's name.
-ir_core_list_append: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, args: [Int], type_args: [Type], span: Span) -> Int {
+ir_core_list_append: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, args: [Int], type_args: [TypeID], span: Span) -> Int {
     member: "list_append"
     if type_args.len() != 1 || args.len() != 3 {
         return ir_fail_slot(^b, span, "core.mem.{member} without its checked element type and arguments")
     }
-    row: ir_value_type(^m, p, type_args[0]) ?? return ir_type_fail(^b, span, type_args[0])
+    row: ir_value_type(^m, p, type_args[0]) ?? return ir_type_fail(m, p, ^b, span, type_args[0])
     ^backs: [IRWriteBack]{}
     list: ir_place_address(^m, p, ^b, args[0], ^backs, span)
     if ir_failed(b) || list < 0 { return -1 }
@@ -256,49 +256,49 @@ ir_core_list_append: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, args: [Int], 
     if ir_failed(b) { return -1 }
     ir_release(m, ^b, counted)
     stride: ir_list_stride(m, row)
-    bool_row: ir_type_row(^m, Type.Bool) ?? 0
+    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
     appended: ir_temp(m, ^b, bool_row)
     ir_emit(^b.f, IROp.Const, appended, 0, -1, -1, b.line)
     zero: ir_word_const(^m, ^b, 0)
-    whole: ir_bool_op(^m, ^b, IROp.Le, zero, count)
+    whole: ir_bool_op(p, ^m, ^b, IROp.Le, zero, count)
     ir_open_if(^b.f, whole, b.line)
     // The most elements whose bytes a word counts.
     limit: ir_word_const(^m, ^b, if stride > 0 { 9223372036854775807 /% stride } else { 9223372036854775807 })
-    length: ir_load_word(^m, ^b, list, 0)
-    room: ir_word_op(^m, ^b, IROp.Sub, limit, length)
-    fits: ir_bool_op(^m, ^b, IROp.Le, count, room)
+    length: ir_load_word(p, ^m, ^b, list, 0)
+    room: ir_word_op(p, ^m, ^b, IROp.Sub, limit, length)
+    fits: ir_bool_op(p, ^m, ^b, IROp.Le, count, room)
     ir_open_if(^b.f, fits, b.line)
     ir_emit(^b.f, IROp.Const, appended, 1, -1, -1, b.line)
-    any: ir_bool_op(^m, ^b, IROp.Lt, zero, count)
+    any: ir_bool_op(p, ^m, ^b, IROp.Lt, zero, count)
     ir_open_if(^b.f, any, b.line)
     ir_make_unique(^m, p, ^b, list)
-    total: ir_word_op(^m, ^b, IROp.Add, length, count)
+    total: ir_word_op(p, ^m, ^b, IROp.Add, length, count)
     if stride > 0 {
         width: ir_word_const(^m, ^b, stride)
-        added: ir_word_op(^m, ^b, IROp.Mul, count, width)
+        added: ir_word_op(p, ^m, ^b, IROp.Mul, count, width)
         from: ir_sentry_range(^m, p, ^b, pointer, added, row, member, span)
-        kept: ir_word_op(^m, ^b, IROp.Mul, length, width)
-        capacity: ir_load_word(^m, ^b, list, 8)
-        full: ir_bool_op(^m, ^b, IROp.Lt, capacity, total)
+        kept: ir_word_op(p, ^m, ^b, IROp.Mul, length, width)
+        capacity: ir_load_word(p, ^m, ^b, list, 8)
+        full: ir_bool_op(p, ^m, ^b, IROp.Lt, capacity, total)
         ir_open_if(^b.f, full, b.line)
-        grown: ir_word_op(^m, ^b, IROp.Add, capacity, capacity)
-        short: ir_bool_op(^m, ^b, IROp.Lt, grown, total)
+        grown: ir_word_op(p, ^m, ^b, IROp.Add, capacity, capacity)
+        short: ir_bool_op(p, ^m, ^b, IROp.Lt, grown, total)
         ir_open_if(^b.f, short, b.line)
         ir_emit(^b.f, IROp.Copy, grown, total, -1, -1, b.line)
         ir_end(^b.f, b.line)
-        over: ir_bool_op(^m, ^b, IROp.Lt, limit, grown)
+        over: ir_bool_op(p, ^m, ^b, IROp.Lt, limit, grown)
         ir_open_if(^b.f, over, b.line)
         ir_emit(^b.f, IROp.Copy, grown, total, -1, -1, b.line)
         ir_end(^b.f, b.line)
-        grown_bytes: ir_word_op(^m, ^b, IROp.Mul, grown, width)
+        grown_bytes: ir_word_op(p, ^m, ^b, IROp.Mul, grown, width)
         data: ir_list_grow_buffer(^m, p, ^b, list, grown_bytes, true, row)
-        made: ir_bool_op(^m, ^b, IROp.Ne, data, zero)
+        made: ir_bool_op(p, ^m, ^b, IROp.Ne, data, zero)
         ir_open_if(^b.f, made, b.line)
-        old_data: ir_load_word(^m, ^b, list, 16)
+        old_data: ir_load_word(p, ^m, ^b, list, 16)
         _: ir_runtime(^m, ^b, "jet_rt_mem_move", [Int]{data, old_data, kept}, -1)
-        grown_end: ir_word_op(^m, ^b, IROp.Add, data, kept)
+        grown_end: ir_word_op(p, ^m, ^b, IROp.Add, data, kept)
         _: ir_runtime(^m, ^b, "jet_rt_mem_move", [Int]{grown_end, from, added}, -1)
-        ir_release_moved_buffer(^m, ^b, old_data, data, capacity, stride)
+        ir_release_moved_buffer(p, ^m, ^b, old_data, data, capacity, stride)
         ir_emit(^b.f, IROp.Store, -1, list, 16, data, b.line)
         ir_emit(^b.f, IROp.Store, -1, list, 8, grown, b.line)
         ir_emit(^b.f, IROp.Store, -1, list, 0, total, b.line)
@@ -306,8 +306,8 @@ ir_core_list_append: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, args: [Int], 
         ir_emit(^b.f, IROp.Const, appended, 0, -1, -1, b.line)
         ir_end(^b.f, b.line)
         ir_else(^b.f, b.line)
-        elements: ir_load_word(^m, ^b, list, 16)
-        tail: ir_word_op(^m, ^b, IROp.Add, elements, kept)
+        elements: ir_load_word(p, ^m, ^b, list, 16)
+        tail: ir_word_op(p, ^m, ^b, IROp.Add, elements, kept)
         _: ir_runtime(^m, ^b, "jet_rt_mem_move", [Int]{tail, from, added}, -1)
         ir_emit(^b.f, IROp.Store, -1, list, 0, total, b.line)
         ir_end(^b.f, b.line)
@@ -327,12 +327,12 @@ ir_core_list_append: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, args: [Int], 
 // run as a List slice's does (jet_rt_slice_end); a count of zero copies
 // nothing. Under the sentry the range at `to` is checked first under the
 // operation's name.
-ir_core_list_copy: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, args: [Int], type_args: [Type], span: Span) -> Int {
+ir_core_list_copy: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, args: [Int], type_args: [TypeID], span: Span) -> Int {
     member: "list_copy"
     if type_args.len() != 1 || args.len() != 4 {
         return ir_fail_slot(^b, span, "core.mem.{member} without its checked element type and arguments")
     }
-    row: ir_value_type(^m, p, type_args[0]) ?? return ir_type_fail(^b, span, type_args[0])
+    row: ir_value_type(^m, p, type_args[0]) ?? return ir_type_fail(m, p, ^b, span, type_args[0])
     target: ir_expr(^m, p, ^b, args[0])
     if ir_failed(b) || target < 0 { return -1 }
     list: ir_expr(^m, p, ^b, args[1])
@@ -347,24 +347,24 @@ ir_core_list_copy: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, args: [Int], ty
     count: ir_native_index(^m, p, ^b, counted, span)
     if ir_failed(b) { return -1 }
     ir_release(m, ^b, counted)
-    finish: ir_word_op(^m, ^b, IROp.Add, start, count)
-    bool_row: ir_type_row(^m, Type.Bool) ?? 0
+    finish: ir_word_op(p, ^m, ^b, IROp.Add, start, count)
+    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
     exclusive: ir_temp(m, ^b, bool_row)
     ir_emit(^b.f, IROp.Const, exclusive, 1, -1, -1, b.line)
-    ^stop_args: [Int]{start, finish, exclusive, ir_list_length(^m, ^b, list)}
-    loop value in ir_location(^m, ^b, b.line) { stop_args.push(value) }
+    ^stop_args: [Int]{start, finish, exclusive, ir_list_length(p, ^m, ^b, list)}
+    loop value in ir_location(p, ^m, ^b, b.line) { stop_args.push(value) }
     word_row: ir_word_row(^m)
     _: ir_runtime(^m, ^b, "jet_rt_slice_end", stop_args, word_row)
     stride: ir_list_stride(m, row)
     if stride > 0 {
         zero: ir_word_const(^m, ^b, 0)
-        any: ir_bool_op(^m, ^b, IROp.Lt, zero, count)
+        any: ir_bool_op(p, ^m, ^b, IROp.Lt, zero, count)
         ir_open_if(^b.f, any, b.line)
         width: ir_word_const(^m, ^b, stride)
-        total: ir_word_op(^m, ^b, IROp.Mul, count, width)
+        total: ir_word_op(p, ^m, ^b, IROp.Mul, count, width)
         to: ir_sentry_range(^m, p, ^b, target, total, row, member, span)
-        data: ir_list_data(^m, ^b, list)
-        from: ir_element_address(^m, ^b, data, start, stride)
+        data: ir_list_data(p, ^m, ^b, list)
+        from: ir_element_address(p, ^m, ^b, data, start, stride)
         _: ir_runtime(^m, ^b, "jet_rt_mem_move", [Int]{to, from, total}, -1)
         ir_end(^b.f, b.line)
     }
@@ -387,17 +387,17 @@ ir_core_mem_fill: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, to: Int, value: 
             _: ir_runtime(^m, ^b, "jet_rt_mem_fill_bytes", [Int]{to, value, total}, -1)
             return
         }
-        source: if aggregate { ir_address_at(^m, ^b, value, 0) } else { ir_out_slot(^m, ^b, (stride + 7) /% 8) }
+        source: if aggregate { ir_address_at(^m, ^b, value, 0) } else { ir_out_slot(p, ^m, ^b, (stride + 7) /% 8) }
         if !aggregate { ir_emit(^b.f, IROp.Store, -1, source, 0, value, b.line) }
         width: ir_word_const(^m, ^b, stride)
         _: ir_runtime(^m, ^b, "jet_rt_mem_fill", [Int]{to, source, width, total}, -1)
         return
     }
-    index: ir_count_open(^m, ^b, count)
-    place: ir_element_address(^m, ^b, to, index, stride)
-    item: ir_clone(^m, ^b, value, row)
+    index: ir_count_open(p, ^m, ^b, count)
+    place: ir_element_address(p, ^m, ^b, to, index, stride)
+    item: ir_clone(p, ^m, ^b, value, row)
     ir_store_at(^m, p, ^b, place, 0, item)
-    ir_count_close(^m, ^b, index)
+    ir_count_close(p, ^m, ^b, index)
 }
 
 // `core.mem.alloc_raw(size, align)`: `size` heap bytes at an `align`
@@ -416,10 +416,10 @@ ir_core_alloc_raw: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, args: [Int], sp
     if args.len() != 2 {
         return ir_fail_slot(^b, span, "core.mem.alloc_raw without its checked arguments")
     }
-    byte_ty: Type.IntN{signed: false, bits: 8}
-    pointer_ty: Type.Apply{name: "Ptr", args: [Type]{byte_ty}}
-    result_ty: Type.Option{inner: pointer_ty}
-    row: ir_value_type(^m, p, result_ty) ?? return ir_type_fail(^b, span, result_ty)
+    byte_ty: TYPE_ID_U8
+    pointer_ty: ir_type_make(^m, p, TypeView.Apply{name: "Ptr", args: [TypeID]{byte_ty}})
+    result_ty: ir_type_make(^m, p, TypeView.Option{inner: pointer_ty})
+    row: ir_value_type(^m, p, result_ty) ?? return ir_type_fail(m, p, ^b, span, result_ty)
     sized: ir_expr(^m, p, ^b, args[0])
     if ir_failed(b) || sized < 0 { return -1 }
     aligned: ir_expr(^m, p, ^b, args[1])
@@ -436,45 +436,46 @@ ir_core_alloc_raw: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, args: [Int], sp
     zero: ir_word_const(^m, ^b, 0)
     one: ir_word_const(^m, ^b, 1)
     // A power of two is above zero and shares no bit with one less.
-    below: ir_word_op(^m, ^b, IROp.Sub, align, one)
-    common: ir_word_op(^m, ^b, IROp.BitAnd, align, below)
-    single: ir_bool_op(^m, ^b, IROp.Eq, common, zero)
-    positive: ir_bool_op(^m, ^b, IROp.Lt, zero, align)
-    some: ir_bool_op(^m, ^b, IROp.Lt, zero, size)
+    below: ir_word_op(p, ^m, ^b, IROp.Sub, align, one)
+    common: ir_word_op(p, ^m, ^b, IROp.BitAnd, align, below)
+    single: ir_bool_op(p, ^m, ^b, IROp.Eq, common, zero)
+    positive: ir_bool_op(p, ^m, ^b, IROp.Lt, zero, align)
+    some: ir_bool_op(p, ^m, ^b, IROp.Lt, zero, size)
     ir_open_if(^b.f, some, b.line)
     ir_open_if(^b.f, positive, b.line)
     ir_open_if(^b.f, single, b.line)
     eight: ir_word_const(^m, ^b, 8)
-    near: ir_bool_op(^m, ^b, IROp.Le, align, eight)
+    near: ir_bool_op(p, ^m, ^b, IROp.Le, align, eight)
     ir_open_if(^b.f, near, b.line)
-    raw_row: ir_alloc_row(^m, p, word_row, Type.Apply{name: "Ptr", args: [Type]{Type.IntN{signed: false, bits: 8}}})
+    apply_id: ir_type_make(^m, p, TypeView.Apply{name: "Ptr", args: [TypeID]{TYPE_ID_U8}})
+    raw_row: ir_alloc_row(^m, p, word_row, apply_id)
     block: ir_runtime(^m, ^b, "jet_rt_alloc_try", [Int]{size, eight}, raw_row)
-    held: ir_bool_op(^m, ^b, IROp.Ne, block, zero)
+    held: ir_bool_op(p, ^m, ^b, IROp.Ne, block, zero)
     ir_open_if(^b.f, held, b.line)
     ir_emit(^b.f, IROp.Copy, start, block, -1, -1, b.line)
-    doubled: ir_word_op(^m, ^b, IROp.Shl, size, one)
-    tagged: ir_word_op(^m, ^b, IROp.BitOr, doubled, one)
+    doubled: ir_word_op(p, ^m, ^b, IROp.Shl, size, one)
+    tagged: ir_word_op(p, ^m, ^b, IROp.BitOr, doubled, one)
     count_room: ir_word_const(^m, ^b, 24)
-    count: ir_word_op(^m, ^b, IROp.Sub, block, count_room)
+    count: ir_word_op(p, ^m, ^b, IROp.Sub, block, count_room)
     ir_emit(^b.f, IROp.Store, -1, count, 0, tagged, b.line)
     ir_end(^b.f, b.line)
     ir_else(^b.f, b.line)
-    head: ir_core_raw_head(^m, ^b, align)
-    total: ir_word_op(^m, ^b, IROp.Add, size, head)
+    head: ir_core_raw_head(p, ^m, ^b, align)
+    total: ir_word_op(p, ^m, ^b, IROp.Add, size, head)
     base: ir_runtime(^m, ^b, "jet_rt_alloc_try", [Int]{total, align}, raw_row)
-    granted: ir_bool_op(^m, ^b, IROp.Ne, base, zero)
+    granted: ir_bool_op(p, ^m, ^b, IROp.Ne, base, zero)
     ir_open_if(^b.f, granted, b.line)
-    payload: ir_word_op(^m, ^b, IROp.Add, base, head)
+    payload: ir_word_op(p, ^m, ^b, IROp.Add, base, head)
     ir_emit(^b.f, IROp.Copy, start, payload, -1, -1, b.line)
     room: ir_word_const(^m, ^b, 24)
-    header: ir_word_op(^m, ^b, IROp.Sub, payload, room)
+    header: ir_word_op(p, ^m, ^b, IROp.Sub, payload, room)
     ir_emit(^b.f, IROp.Store, -1, header, 0, zero, b.line)
     ir_emit(^b.f, IROp.Store, -1, header, 8, size, b.line)
     ir_emit(^b.f, IROp.Store, -1, header, 16, align, b.line)
     ir_end(^b.f, b.line)
     ir_end(^b.f, b.line)
     if p.sentries {
-        live: ir_bool_op(^m, ^b, IROp.Ne, start, zero)
+        live: ir_bool_op(p, ^m, ^b, IROp.Ne, start, zero)
         ir_open_if(^b.f, live, b.line)
         _: ir_runtime(^m, ^b, "jet_rt_sentry_register_allocation", [Int]{start, size}, -1)
         ir_end(^b.f, b.line)
@@ -498,31 +499,31 @@ ir_core_free_raw: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, args: [Int], spa
     if args.len() != 1 {
         return ir_fail_slot(^b, span, "core.mem.free_raw without its checked argument")
     }
-    byte_ty: Type.IntN{signed: false, bits: 8}
-    byte_row: ir_value_type(^m, p, byte_ty) ?? return ir_type_fail(^b, span, byte_ty)
+    byte_ty: TYPE_ID_U8
+    byte_row: ir_value_type(^m, p, byte_ty) ?? return ir_type_fail(m, p, ^b, span, byte_ty)
     pointer: ir_expr(^m, p, ^b, args[0])
     if ir_failed(b) || pointer < 0 { return -1 }
     one: ir_word_const(^m, ^b, 1)
     start: ir_sentry_range(^m, p, ^b, pointer, one, byte_row, "free_raw", span)
     room: ir_word_const(^m, ^b, 24)
-    header: ir_word_op(^m, ^b, IROp.Sub, start, room)
-    marked: ir_load_word(^m, ^b, header, 0)
-    odd: ir_word_op(^m, ^b, IROp.BitAnd, marked, one)
+    header: ir_word_op(p, ^m, ^b, IROp.Sub, start, room)
+    marked: ir_load_word(p, ^m, ^b, header, 0)
+    odd: ir_word_op(p, ^m, ^b, IROp.BitAnd, marked, one)
     zero: ir_word_const(^m, ^b, 0)
-    tagged: ir_bool_op(^m, ^b, IROp.Ne, odd, zero)
+    tagged: ir_bool_op(p, ^m, ^b, IROp.Ne, odd, zero)
     ir_open_if(^b.f, tagged, b.line)
-    exact: ir_word_op(^m, ^b, IROp.Shr, marked, one)
+    exact: ir_word_op(p, ^m, ^b, IROp.Shr, marked, one)
     ir_emit(^b.f, IROp.Store, -1, header, 0, one, b.line)
     if p.sentries { _: ir_runtime(^m, ^b, "jet_rt_sentry_quarantine", [Int]{start, exact}, -1) }
     eight: ir_word_const(^m, ^b, 8)
     _: ir_runtime(^m, ^b, "jet_rt_free", [Int]{start, exact, eight}, -1)
     ir_else(^b.f, b.line)
-    size: ir_load_word(^m, ^b, header, 8)
-    align: ir_load_word(^m, ^b, header, 16)
+    size: ir_load_word(p, ^m, ^b, header, 8)
+    align: ir_load_word(p, ^m, ^b, header, 16)
     if p.sentries { _: ir_runtime(^m, ^b, "jet_rt_sentry_quarantine", [Int]{start, size}, -1) }
-    head: ir_core_raw_head(^m, ^b, align)
-    base: ir_word_op(^m, ^b, IROp.Sub, start, head)
-    total: ir_word_op(^m, ^b, IROp.Add, size, head)
+    head: ir_core_raw_head(p, ^m, ^b, align)
+    base: ir_word_op(p, ^m, ^b, IROp.Sub, start, head)
+    total: ir_word_op(p, ^m, ^b, IROp.Add, size, head)
     _: ir_runtime(^m, ^b, "jet_rt_free", [Int]{base, total, align}, -1)
     ir_end(^b.f, b.line)
     return -1
@@ -549,8 +550,8 @@ ir_core_mapping: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, fresh: Bool, args
     if ir_failed(b) { return -1 }
     below: ir_word_const(^m, ^b, 4095)
     mask: ir_word_const(^m, ^b, -4096)
-    over: ir_word_op(^m, ^b, IROp.Add, words[1], below)
-    pages: ir_word_op(^m, ^b, IROp.BitAnd, over, mask)
+    over: ir_word_op(p, ^m, ^b, IROp.Add, words[1], below)
+    pages: ir_word_op(p, ^m, ^b, IROp.BitAnd, over, mask)
     symbol: if fresh { "jet_rt_sentry_register_allocation" } else { "jet_rt_sentry_unmap" }
     _: ir_runtime(^m, ^b, symbol, [Int]{words[0], pages}, -1)
     return -1
@@ -560,12 +561,12 @@ ir_core_mapping: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, fresh: Bool, args
 // its alignment, and at least 32, so the tag, size and align words sit inside
 // the head, clear of the runtime's header, and the payload keeps the
 // alignment.
-ir_core_raw_head: fn(m: ^IRModule, b: ^IRBuilder, align: Int) -> Int {
+ir_core_raw_head: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, align: Int) -> Int {
     word_row: ir_word_row(^m)
     head: ir_temp(m, ^b, word_row)
     ir_emit(^b.f, IROp.Copy, head, align, -1, -1, b.line)
     least: ir_word_const(^m, ^b, 32)
-    small: ir_bool_op(^m, ^b, IROp.Lt, align, least)
+    small: ir_bool_op(p, ^m, ^b, IROp.Lt, align, least)
     ir_open_if(^b.f, small, b.line)
     ir_emit(^b.f, IROp.Copy, head, least, -1, -1, b.line)
     ir_end(^b.f, b.line)

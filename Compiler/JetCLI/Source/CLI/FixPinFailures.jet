@@ -9,7 +9,7 @@
 // written.
 use {
     jet_driver.[JetDriverCompileMode, JetDriverDocModule, JetDriverVerbOutput, jet_driver_apply_edits, JET_DRIVER_EXIT_USER_ERROR]
-    jet_foundation.[EnumDef, Func, Span, TextEdit, TFailureCarrier, Type, VariantPayload, ast_program, type_unqualified_nominals]
+    jet_foundation.[Interner, InternerDelta, interner, type_syntax, EnumDef, Func, Span, TextEdit, TFailureCarrier, Type, VariantPayload, ast_program, type_unqualified_nominals]
     jet_lexer.[lex, Token, TOKEN_BANG]
     jet_parser.[jfmt_fmt_error_contract, jfmt_fmt_type, jfmt_new, jfmt_out_text, parse_source]
     jet_sema.[sema_failure_inference_candidate]
@@ -41,7 +41,8 @@ jet_cli_fix_pin_failures: fn(file: String, before: String, color: Bool) -> JetCL
                 return JetCLIFixPinned.Refused{output: jet_cli_ice(problem)}
             }
             facts: jet_cli_pin_facts(result.doc_modules, jet_cli_sem_normalize(file))
-            JetCLIFixPinned.Pinned{applied: jet_cli_pin_apply(before, facts)}
+            applied: if result.doc_interner == .Val(it) { jet_cli_pin_apply(before, facts, it) } else { jet_cli_pin_apply(before, facts, interner()) }
+            JetCLIFixPinned.Pinned{applied: applied}
         }
     }
 }
@@ -67,7 +68,7 @@ jet_cli_pin_facts: fn(modules: [JetDriverDocModule], entry: String) -> JetCLIPin
 // The pins of `before`: each pinned function's `Err!` replaced by its
 // contract, and each minted enum it fails with after the top-level
 // declaration holding it. `None` when nothing is pinned.
-jet_cli_pin_apply: fn(before: String, facts: JetCLIPinFacts) -> JetCLIFixApply? {
+jet_cli_pin_apply: fn(before: String, facts: JetCLIPinFacts, type_table: Interner) -> JetCLIFixApply? {
     parsed: parse_source(before.bytes())
     if jet_cli_errors(parsed.diagnostics).len() > 0 { return None }
     tokens: lex(before.bytes()).tokens
@@ -87,23 +88,23 @@ jet_cli_pin_apply: fn(before: String, facts: JetCLIPinFacts) -> JetCLIFixApply? 
     loop item in parsed.program.items {
         if item == {
             .Func(function) -> {
-                jet_cli_pin_function(function, function.name, function.span.end, tokens, facts, ^declared, ^edits, ^tails)
+                jet_cli_pin_function(type_table, function, function.name, function.span.end, tokens, facts, ^declared, ^edits, ^tails)
             }
             .Struct(value) -> {
                 loop method in value.methods {
-                    jet_cli_pin_function(method, "{value.name}.{method.name}", value.span.end, tokens, facts, ^declared, ^edits, ^tails)
+                    jet_cli_pin_function(type_table, method, "{value.name}.{method.name}", value.span.end, tokens, facts, ^declared, ^edits, ^tails)
                 }
             }
             .Enum(value) -> {
                 loop method in value.methods {
-                    jet_cli_pin_function(method, "{value.name}.{method.name}", value.span.end, tokens, facts, ^declared, ^edits, ^tails)
+                    jet_cli_pin_function(type_table, method, "{value.name}.{method.name}", value.span.end, tokens, facts, ^declared, ^edits, ^tails)
                 }
             }
             .Impl(block) -> {
                 // A trait method's contract is the trait's.
                 if block.trait_name != None { skip }
                 loop method in block.methods {
-                    jet_cli_pin_function(method, "{block.type_name}.{method.name}", block.span.end, tokens, facts, ^declared, ^edits, ^tails)
+                    jet_cli_pin_function(type_table, method, "{block.type_name}.{method.name}", block.span.end, tokens, facts, ^declared, ^edits, ^tails)
                 }
             }
             .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
@@ -118,8 +119,9 @@ jet_cli_pin_apply: fn(before: String, facts: JetCLIPinFacts) -> JetCLIFixApply? 
 
 // Pin `function`, named `local` among the checked functions, whose
 // top-level declaration ends at `end`.
-jet_cli_pin_function: fn(function: Func, local: String, end: Int, tokens: [Token], facts: JetCLIPinFacts, declared: ^[String:Bool], edits: ^[TextEdit], tails: ^[TextEdit]) {
-    if !sema_failure_inference_candidate(function) {
+jet_cli_pin_function: fn(type_table: Interner, function: Func, local: String, end: Int, tokens: [Token], facts: JetCLIPinFacts, declared: ^[String:Bool], edits: ^[TextEdit], tails: ^[TextEdit]) {
+    ^td: [InternerDelta]{}
+    if !sema_failure_inference_candidate(type_table, ^td, function) {
         return
     }
     carrier: facts.carriers.get(local) ?? return
@@ -127,7 +129,7 @@ jet_cli_pin_function: fn(function: Func, local: String, end: Int, tokens: [Token
     // contract and the minted enum's lookup read the name as written.
     error: if carrier == {
         .Infallible -> Type.Never
-        .Result(_, failure) -> type_unqualified_nominals(failure)
+        .Result(_, failure) -> type_unqualified_nominals(type_syntax(type_table, failure))
         .Optional(_) | .Diverges(_) -> {
             return
         }

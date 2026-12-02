@@ -11,12 +11,18 @@
 // compiler-internal names are skipped.
 use jet_foundation.[
     Type,
+    TypeID,
+    InternerDelta,
+    interner,
+    type_is_none,
+    types_view,
 ]
 
 SEMA_TODO_CANDIDATE_LIMIT: 8
 
-sema_todo_candidates: fn(expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> [String] {
-    goal: expected ?? return [String]{}
+sema_todo_candidates: fn(type_delta: ^[InternerDelta], expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> [String] {
+    goal: TypeID{id: expected.id}
+    if type_is_none(goal) { return [String]{} }
     owner: sema_scope_function_owner_key(check.scopes)
     // The bindings met so far, nearest first; a later binding of a name met
     // already is shadowed.
@@ -45,19 +51,20 @@ sema_todo_candidates: fn(expected: Type?, program: SemaProgramTables, environmen
                 skip
             }
             met.push(index)
-            ty: sema_scope_binding_type(environment, check.scopes, index) ?? skip
+            ty: sema_scope_binding_type(program.registration_graph.interner, ^type_delta, environment, check.scopes, index)
+            if type_is_none(ty) { skip }
             if binding.symbol.kind == {
                 .Local -> {
-                    if sema_type_assignable(goal, ty) { locals.push(index) }
+                    if sema_type_assignable(program.registration_graph.interner, type_delta, goal, ty) { locals.push(index) }
                 }
                 .Parameter -> {
-                    if sema_type_assignable(goal, ty) { params.insert(0, index) }
+                    if sema_type_assignable(program.registration_graph.interner, type_delta, goal, ty) { params.insert(0, index) }
                 }
                 .Function | .Import | .Foreign -> {
                     if binding.key == owner || name == (check.scopes.location_function ?? environment.function_name) { skip }
                     // A call's value is the function's result, or its success
                     // type when its failure travels the caller's failure path.
-                    if ty == .Fn(arguments, ret, _, _, _, _) && ret == .Val(result) && (sema_type_assignable(goal, result) || sema_type_assignable(goal, sema_fn_return_success(result))) {
+                    if types_view(program.registration_graph.interner, type_delta, ty) == .Fn(arguments, ret, _, _, _, _) && !type_is_none(ret) && (sema_type_assignable(program.registration_graph.interner, type_delta, goal, ret) || sema_type_assignable(program.registration_graph.interner, type_delta, goal, sema_fn_return_success(program.registration_graph.interner, type_delta, ret))) {
                         call: if arguments.len() == 0 { "{name}()" } else { "{name}(…)" }
                         if binding.symbol.module_identity == check.scopes.module_identity {
                             own.push(call)

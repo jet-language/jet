@@ -11,7 +11,7 @@ use {
         JET_DRIVER_EXIT_USER_ERROR,
         jet_driver_present_diagnostics,
     ]
-    jet_foundation.[
+    jet_foundation.[Interner, interner, 
         Span,
         foundation_json_quote,
     ]
@@ -134,26 +134,26 @@ jet_cli_inspect_footprint_parse_subject: fn(subject: String) -> JetCLIFootprintL
     Val(JetCLIFootprintLines{start_line: s, end_line: e})
 }
 
-jet_cli_inspect_footprint_entry_json: fn(entry: SemFootprintEntry) -> String {
-    "{{\"name\":{foundation_json_quote(entry.path)},\"root\":{foundation_json_quote(entry.root)},\"kind\":{foundation_json_quote(semindex_footprint_access_name(entry.access))},\"sigil\":{foundation_json_quote(semindex_footprint_access_sigil(entry.access))},\"type\":{foundation_json_quote(semindex_footprint_display_type(entry.ty))},\"origin\":{foundation_json_quote(entry.origin)}}}"
+jet_cli_inspect_footprint_entry_json: fn(type_table: Interner, entry: SemFootprintEntry) -> String {
+    "{{\"name\":{foundation_json_quote(entry.path)},\"root\":{foundation_json_quote(entry.root)},\"kind\":{foundation_json_quote(semindex_footprint_access_name(entry.access))},\"sigil\":{foundation_json_quote(semindex_footprint_access_sigil(entry.access))},\"type\":{foundation_json_quote(semindex_footprint_display_type(type_table, entry.ty))},\"origin\":{foundation_json_quote(entry.origin)}}}"
 }
 
-jet_cli_inspect_footprint_param_json: fn(param: SemFootprintParam) -> String {
-    "{{\"name\":{foundation_json_quote(param.name)},\"kind\":{foundation_json_quote(semindex_footprint_access_name(param.access))},\"sigil\":{foundation_json_quote(semindex_footprint_access_sigil(param.access))},\"type\":{foundation_json_quote(semindex_footprint_display_type(param.ty))}}}"
+jet_cli_inspect_footprint_param_json: fn(type_table: Interner, param: SemFootprintParam) -> String {
+    "{{\"name\":{foundation_json_quote(param.name)},\"kind\":{foundation_json_quote(semindex_footprint_access_name(param.access))},\"sigil\":{foundation_json_quote(semindex_footprint_access_sigil(param.access))},\"type\":{foundation_json_quote(semindex_footprint_display_type(type_table, param.ty))}}}"
 }
 
-jet_cli_inspect_footprint_json: fn(file: String, start_line: Int, end_line: Int, footprint: SemBlockFootprint) -> String {
-    reads: [loop e in footprint.reads { jet_cli_inspect_footprint_entry_json(e) }]
-    writes: [loop e in footprint.writes { jet_cli_inspect_footprint_entry_json(e) }]
-    takes: [loop e in footprint.takes { jet_cli_inspect_footprint_entry_json(e) }]
-    entries: [loop e in footprint.entries { jet_cli_inspect_footprint_entry_json(e) }]
-    params: [loop p in semindex_block_footprint_params(footprint) { jet_cli_inspect_footprint_param_json(p) }]
+jet_cli_inspect_footprint_json: fn(type_table: Interner, file: String, start_line: Int, end_line: Int, footprint: SemBlockFootprint) -> String {
+    reads: [loop e in footprint.reads { jet_cli_inspect_footprint_entry_json(type_table, e) }]
+    writes: [loop e in footprint.writes { jet_cli_inspect_footprint_entry_json(type_table, e) }]
+    takes: [loop e in footprint.takes { jet_cli_inspect_footprint_entry_json(type_table, e) }]
+    entries: [loop e in footprint.entries { jet_cli_inspect_footprint_entry_json(type_table, e) }]
+    params: [loop p in semindex_block_footprint_params(footprint) { jet_cli_inspect_footprint_param_json(type_table, p) }]
     effects: [loop eff in footprint.effects { foundation_json_quote(eff) }]
     summary: semindex_block_footprint_summary(footprint)
     "{{\"schema_version\":1,\"ok\":true,\"file\":{foundation_json_quote(file)},\"function\":{foundation_json_quote(footprint.function_name)},\"start_line\":{start_line},\"end_line\":{end_line},\"span\":{{\"start\":{footprint.span.start},\"end\":{footprint.span.end}}},\"summary\":{foundation_json_quote(summary)},\"reads\":[{reads.join(",")}],\"writes\":[{writes.join(",")}],\"takes\":[{takes.join(",")}],\"effects\":[{effects.join(",")}],\"entries\":[{entries.join(",")}],\"params\":[{params.join(",")}]}}\n"
 }
 
-jet_cli_inspect_footprint_human: fn(file: String, start_line: Int, end_line: Int, footprint: SemBlockFootprint) -> String {
+jet_cli_inspect_footprint_human: fn(type_table: Interner, file: String, start_line: Int, end_line: Int, footprint: SemBlockFootprint) -> String {
     range_label: if start_line == end_line { "{start_line}" } else { "{start_line}-{end_line}" }
     ^lines: [String]{
         "footprint {file}:{range_label} (fn {footprint.function_name})",
@@ -162,7 +162,7 @@ jet_cli_inspect_footprint_human: fn(file: String, start_line: Int, end_line: Int
     loop entry in footprint.entries {
         kind: semindex_footprint_access_name(entry.access)
         pad: if kind == "write" { " " } else { "  " }
-        lines.push("{kind}{pad}{entry.path}: {semindex_footprint_display_type(entry.ty)}")
+        lines.push("{kind}{pad}{entry.path}: {semindex_footprint_display_type(type_table, entry.ty)}")
     }
     if footprint.effects.len() > 0 {
         lines.push("effects: {footprint.effects.join(", ")}")
@@ -208,13 +208,23 @@ jet_cli_inspect_footprint_report: fn(job: JetCLIInspectJob, result: JetDriverCom
         return jet_cli_inspect_footprint_fail("E2104", "line range {start_line}-{end_line} is outside `{job.file}`", job.color, job.json, JET_DRIVER_EXIT_USAGE)
     }
     index: jet_cli_checked_semindex(result)
-    footprint: semindex_block_footprint(result.doc_modules, Val(index), target_path, span, name_ledger: result.doc_name_ledger) ?? {
+    if result.doc_interner == .Val(fp_it) {
+        footprint: semindex_block_footprint(fp_it, result.doc_modules, Val(index), target_path, span, name_ledger: result.doc_name_ledger) ?? {
+            return jet_cli_inspect_footprint_fail("E2105", "no checked function or statements found at `{job.file}:{start_line}-{end_line}`", job.color, job.json, JET_DRIVER_EXIT_USER_ERROR)
+        }
+        if job.json {
+            return JetDriverVerbOutput{stdout: jet_cli_inspect_footprint_json(fp_it, job.file, start_line, end_line, footprint), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+        }
+        return JetDriverVerbOutput{stdout: jet_cli_inspect_footprint_human(fp_it, job.file, start_line, end_line, footprint), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+    }
+    empty_it: interner()
+    footprint: semindex_block_footprint(empty_it, result.doc_modules, Val(index), target_path, span, name_ledger: result.doc_name_ledger) ?? {
         return jet_cli_inspect_footprint_fail("E2105", "no checked function or statements found at `{job.file}:{start_line}-{end_line}`", job.color, job.json, JET_DRIVER_EXIT_USER_ERROR)
     }
     if job.json {
-        return JetDriverVerbOutput{stdout: jet_cli_inspect_footprint_json(job.file, start_line, end_line, footprint), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+        return JetDriverVerbOutput{stdout: jet_cli_inspect_footprint_json(empty_it, job.file, start_line, end_line, footprint), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
     }
-    JetDriverVerbOutput{stdout: jet_cli_inspect_footprint_human(job.file, start_line, end_line, footprint), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+    JetDriverVerbOutput{stdout: jet_cli_inspect_footprint_human(empty_it, job.file, start_line, end_line, footprint), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
 }
 
 // Standalone host handler for `jet inspect footprint` returning

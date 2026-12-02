@@ -38,31 +38,42 @@ use jet_foundation.[
     ast_over_expr_place,
     ast_over_expr_span,
     ast_over_expr_unary,
+    TYPE_ID_UNIT,
+    TypeID,
+    Interner,
+    InternerDelta,
+    interner,
+    type_none,
+    type_syntax,
+    type_view,
+    types_intern_syntax,
+    types_view,
+    types_syntax,
 ]
 
 // A value holding a task handle, a `#SingleUse` struct or enum, or the Core
 // `Delivery` handle. A value that holds one of those owes its duty too: a List,
 // Option, Result, Map, tuple, generic type argument, struct field or enum
 // payload that holds a duty is dropped only once every duty inside it is done.
-sema_single_use_type: fn(ty: Type, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
-    if sema_stmt_for_in_type_requires_owned_iteration(ty) { return true }
-    if ty == {
-        .Never -> return sema_single_use_declared("Never", environment, program) || sema_single_use_holder(ty, environment, program)
-        .Named(name) -> return sema_single_use_declared(name, environment, program) || sema_single_use_holder(ty, environment, program)
+sema_single_use_type: fn(type_delta: ^[InternerDelta], ty: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
+    if sema_stmt_for_in_type_requires_owned_iteration(program.registration_graph.interner, type_delta, ty) { return true }
+    if types_view(program.registration_graph.interner, type_delta, ty) == {
+        .Never -> return sema_single_use_declared(^type_delta, "Never", environment, program) || sema_single_use_holder(^type_delta, ty, environment, program)
+        .Named(name) -> return sema_single_use_declared(^type_delta, name, environment, program) || sema_single_use_holder(^type_delta, ty, environment, program)
         .Apply(name, args) -> {
             if name == "View" || name == "ViewMut" { return false }
-            if sema_single_use_declared(name, environment, program) { return true }
+            if sema_single_use_declared(^type_delta, name, environment, program) { return true }
             loop arg in args {
-                if sema_single_use_type(arg, environment, program) { return true }
+                if sema_single_use_type(^type_delta, arg, environment, program) { return true }
             }
-            return sema_single_use_holder(ty, environment, program)
+            return sema_single_use_holder(^type_delta, ty, environment, program)
         }
-        .List(inner) | .FixedList(inner, _) | .Option(inner) -> return sema_single_use_type(inner, environment, program)
-        .Result(ok, err) -> return sema_single_use_type(ok, environment, program) || sema_single_use_type(err, environment, program)
-        .Map(key, _, value) -> return sema_single_use_type(key, environment, program) || sema_single_use_type(value, environment, program)
+        .List(inner) | .FixedList(inner, _) | .Option(inner) -> return sema_single_use_type(^type_delta, inner, environment, program)
+        .Result(ok, err) -> return sema_single_use_type(^type_delta, ok, environment, program) || sema_single_use_type(^type_delta, err, environment, program)
+        .Map(key, _, value) -> return sema_single_use_type(^type_delta, key, environment, program) || sema_single_use_type(^type_delta, value, environment, program)
         .Tuple(fields) -> {
             loop field in fields {
-                if sema_single_use_type(field.ty, environment, program) { return true }
+                if sema_single_use_type(^type_delta, field.ty, environment, program) { return true }
             }
             return false
         }
@@ -72,9 +83,9 @@ sema_single_use_type: fn(ty: Type, environment: SemaScopeEnvironment, program: S
 
 // A `#SingleUse` struct or enum, or a carrier Core declares `#SingleUse`
 // (`Task`), by name, or the Core `Delivery` handle.
-sema_single_use_declared: fn(name: String, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
+sema_single_use_declared: fn(type_delta: ^[InternerDelta], name: String, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
     if name == "Delivery" || builtin_carrier_declares(name, MarkerHook.SingleUse) { return true }
-    definition: sema_serde_type_definition(environment, program, name) ?? return false
+    definition: sema_serde_type_definition(^type_delta, environment, program, name) ?? return false
     definition.single_use
 }
 
@@ -82,21 +93,21 @@ sema_single_use_declared: fn(name: String, environment: SemaScopeEnvironment, pr
 // depth (sema_copy_holds_declared). A non-generic nominal whose table copy
 // facts hold no duty at all, neither a resource nor a `#SingleUse` part, is
 // answered without a walk.
-sema_single_use_holder: fn(ty: Type, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
+sema_single_use_holder: fn(type_delta: ^[InternerDelta], ty: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
     graph: program.registration_graph
     caller: sema_type_module_row(graph, environment.module_identity)
-    row: sema_copy_fork_row_at(ty, graph, caller) ?? return false
+    row: sema_copy_fork_row_at(^type_delta, ty, graph, caller) ?? return false
     if sema_copy_table_facts(program.copy_facts, row) == .Val(facts) && !facts.holds_resource {
         return false
     }
     ^seen: [String]{}
-    sema_copy_holds_declared(ty, graph, caller, ^seen, MarkerHook.SingleUse)
+    sema_copy_holds_declared(^type_delta, ty, graph, caller, ^seen, MarkerHook.SingleUse)
 }
 
 // The methods a value of `ty` is consumed by, as its type declares them
 // (a task's `join` and `detach`); empty when only a move does it.
-sema_single_use_duty_methods: fn(ty: Type) -> [String] {
-    if ty == .Apply(name, _) { return builtin_carrier_consumes(name) }
+sema_single_use_duty_methods: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> [String] {
+    if types_view(type_table, type_delta, ty) == .Apply(name, _) { return builtin_carrier_consumes(name) }
     [String]{}
 }
 
@@ -119,9 +130,10 @@ sema_single_use_job_calls: fn(methods: [String]) -> String {
 // The duty transfers on `y: x`: the move marks `x` consumed and `y` owns it.
 // The binding is keyed by its symbol's id. A record or tuple that holds the
 // duty in its fields is also consumed once each of those fields is moved out.
-sema_single_use_note_binding: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, symbol: Symbol) {
+sema_single_use_note_binding: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, symbol: Symbol) {
     ty: symbol.ty ?? return
-    if !sema_single_use_type(ty, environment, program) {
+    ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, ty)
+    if !sema_single_use_type(^type_delta, ty_id, environment, program) {
         return
     }
     row: sema_ownership_last_row(check.state, symbol.id)
@@ -129,9 +141,11 @@ sema_single_use_note_binding: fn(program: SemaProgramTables, environment: SemaSc
         return
     }
     sema_ownership_set_single_use(^check.state, row)
-    check.state.declarations[row].duty_methods = sema_single_use_duty_methods(ty)
-    check.state.declarations[row].duty_fields = sema_single_use_duty_fields(ty, program, environment, check)
-    check.state.declarations[row].lendable = sema_single_use_lendable(ty, program, environment, check)
+    check.state.declarations[row].duty_methods = sema_single_use_duty_methods(program.registration_graph.interner, type_delta, types_intern_syntax(program.registration_graph.interner, ^type_delta, ty))
+    ty_id2: types_intern_syntax(program.registration_graph.interner, ^type_delta, ty)
+    check.state.declarations[row].duty_fields = sema_single_use_duty_fields(^type_delta, ty_id2, program, environment, check)
+    ty_id3: types_intern_syntax(program.registration_graph.interner, ^type_delta, ty)
+    check.state.declarations[row].lendable = sema_single_use_lendable(^type_delta, ty_id3, program, environment, check)
 }
 
 // Whether a plain write of `value` to the binding `id` leaves it owing
@@ -155,38 +169,41 @@ sema_single_use_note_cleared: fn(check: ^SemaBodyCheck, symbol: Symbol) {
 
 // After any other plain write to `symbol`'s local binding: given a value
 // again, it owes its job once more. A parameter never owes it.
-sema_single_use_note_write: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, symbol: Symbol) {
+sema_single_use_note_write: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, symbol: Symbol) {
     row: sema_ownership_last_row(check.state, symbol.id)
     if row < 0 || check.state.declarations[row].parameter { return }
     ty: symbol.ty ?? return
-    if sema_single_use_type(ty, environment, program) { sema_ownership_set_single_use(^check.state, row) }
+    ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, ty)
+    if sema_single_use_type(^type_delta, ty_id, environment, program) { sema_ownership_set_single_use(^check.state, row) }
 }
 
 // The fields of a tuple or of a struct (not itself `#SingleUse`) that hold
 // its duty; empty when only a move of the whole value discharges it.
-sema_single_use_duty_fields: fn(ty: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> [String] {
+sema_single_use_duty_fields: fn(type_delta: ^[InternerDelta], ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> [String] {
     ^fields: [String]{}
-    if ty == {
+    if types_view(program.registration_graph.interner, type_delta, ty) == {
         .Tuple(members) -> {
             loop member in members {
-                if sema_single_use_type(member.ty, environment, program) {
+                if sema_single_use_type(^type_delta, member.ty, environment, program) {
                     fields.push(member.name)
                 }
             }
         }
         .Named(_) | .Apply(_, _) | .Never -> {
-            name: type_written_head(ty)
-            if sema_single_use_declared(name, environment, program) { return fields }
+            name: type_written_head(types_syntax(program.registration_graph.interner, type_delta, ty))
+            if sema_single_use_declared(^type_delta, name, environment, program) { return fields }
             graph: program.registration_graph
             caller: sema_type_module_row(graph, environment.module_identity)
-            row: sema_copy_fork_row_at(ty, graph, caller) ?? return fields
+            row: sema_copy_fork_row_at(^type_delta, ty, graph, caller) ?? return fields
             nominal: graph.modules[row.module_index].nominals[row.row]
             if nominal.kind != SemaRegistrationNominalKind.Struct { return fields }
-            bindings: sema_copy_generic_bindings(nominal, ty).bindings
+            bindings: sema_copy_generic_bindings(program.registration_graph.interner, type_delta, nominal, ty).bindings
             loop field in nominal.fields {
                 if field.computed { skip }
                 ^seen: [String]{}
-                if sema_copy_holds_declared(sema_inference_substitute_type_bindings(sema_type_resolve_member_type(graph, nominal, field.ty), bindings), graph, caller, ^seen, MarkerHook.SingleUse) {
+                member_type: sema_type_resolve_member_type(^type_delta, graph, nominal, field.ty)
+                type_bindings: sema_inference_substitute_type_bindings(program.registration_graph.interner, ^type_delta, member_type, bindings)
+                if sema_copy_holds_declared(^type_delta, type_bindings, graph, caller, ^seen, MarkerHook.SingleUse) {
                     fields.push(field.symbol.name)
                 }
             }
@@ -197,9 +214,9 @@ sema_single_use_duty_fields: fn(ty: Type, program: SemaProgramTables, environmen
 }
 
 // E0140 `_: value` skips the job of a `#SingleUse` value.
-sema_single_use_check_discard: fn(ty: Type, span: Span, environment: SemaScopeEnvironment, program: SemaProgramTables, diagnostics: ^[Diagnostic]) {
-    if sema_single_use_type(ty, environment, program) {
-        diagnostics.push(sema_single_use_diag_discarded(sema_single_use_duty_methods(ty), "discarding it into `_`", span))
+sema_single_use_check_discard: fn(type_delta: ^[InternerDelta], ty: TypeID, span: Span, environment: SemaScopeEnvironment, program: SemaProgramTables, diagnostics: ^[Diagnostic]) {
+    if sema_single_use_type(^type_delta, ty, environment, program) {
+        diagnostics.push(sema_single_use_diag_discarded(sema_single_use_duty_methods(program.registration_graph.interner, type_delta, ty), "discarding it into `_`", span))
     }
 }
 
@@ -226,15 +243,15 @@ sema_single_use_argument: fn(tables: ASTTables, own: ASTTables, state: SemaOwner
 // and the holder may be lent. A declared `#SingleUse` value, a task, and a
 // List, Option, Result, Map, tuple or type argument holding one are moved
 // only (E0142).
-sema_single_use_lendable: fn(ty: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
-    if sema_stmt_for_in_type_requires_owned_iteration(ty) { return false }
-    if ty == {
-        .Never -> return !sema_single_use_declared("Never", environment, program)
-        .Named(name) -> return !sema_single_use_declared(name, environment, program)
+sema_single_use_lendable: fn(type_delta: ^[InternerDelta], ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+    if sema_stmt_for_in_type_requires_owned_iteration(program.registration_graph.interner, type_delta, ty) { return false }
+    if types_view(program.registration_graph.interner, type_delta, ty) == {
+        .Never -> return !sema_single_use_declared(^type_delta, "Never", environment, program)
+        .Named(name) -> return !sema_single_use_declared(^type_delta, name, environment, program)
         .Apply(name, args) -> {
-            if sema_single_use_declared(name, environment, program) { return false }
+            if sema_single_use_declared(^type_delta, name, environment, program) { return false }
             loop arg in args {
-                if sema_single_use_type(arg, environment, program) { return false }
+                if sema_single_use_type(^type_delta, arg, environment, program) { return false }
             }
             return true
         }
@@ -331,13 +348,13 @@ sema_single_use_leave_scope: fn(check: ^SemaBodyCheck) {
 // `xs` is empty. Each popped element's duty passed to the binding that popped
 // it, so `xs` owes nothing. A body that refills `xs`, hands it elsewhere or
 // may break keeps the duty (E0140 at scope end).
-sema_single_use_note_drain: fn(tables: ASTTables, own: ASTTables, state: ^SemaOwnershipState, condition: ExprNode, body: [StmtNode], scopes: SemaScopeTable) {
+sema_single_use_note_drain: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, state: ^SemaOwnershipState, condition: ExprNode, body: [StmtNode], scopes: SemaScopeTable) {
     receiver: sema_single_use_drained_receiver(tables, own, condition) ?? return
     if ast_over_expr_kind(tables, own, receiver) == .Ident {
         ident_view: ast_over_expr_ident(tables, own, receiver)
         name: ident_view.name.move()
         span: ident_view.span
-        if sema_stmt_refutable_loop_body_can_break(tables, own, body) {
+        if sema_stmt_refutable_loop_body_can_break(type_table, ^type_delta, tables, own, body) {
             return
         }
         ^drain: SemaSingleUseDrain{name: name, mentions: 0, reads: 0, pops: 0}
@@ -478,16 +495,16 @@ sema_single_use_check_paths: fn(check: ^SemaBodyCheck, paths: [[Bool]]) {
 // Discarding a `#SingleUse` value this way is legal only in an audited
 // `#Unsafe("reason")` region or function (E0143). The value is consumed even
 // on the E0143 path, so no E0140 cascades at scope end.
-sema_single_use_check_consume: fn(tables: ASTTables, call: Call, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
+sema_single_use_check_consume: fn(type_delta: ^[InternerDelta], tables: ASTTables, call: Call, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
     if call.args.len() != 1 {
         check.diagnostics.push(sema_error("E0103", call.name_span, "`consume` discards exactly one value", "`drop` throws a single value away, running its cleanup", "e.g. consume(x)"))
         loop argument_index in 0..<call.args.len() {
-            ^_: sema_check_expression(tables, call.args[argument_index].expr, None, program, environment, ^check)
+            ^_: sema_check_expression(^type_delta, tables, call.args[argument_index].expr, type_none(), program, environment, ^check)
         }
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
     argument: call.args[0]
-    value: sema_check_expression(tables, argument.expr, None, program, environment, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    value: sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
     if ast_over_expr_kind(tables, check.tables_own, argument.expr) == .Ident {
         ident_view: ast_over_expr_ident(tables, check.tables_own, argument.expr)
         name: ident_view.name
@@ -495,11 +512,11 @@ sema_single_use_check_consume: fn(tables: ASTTables, call: Call, program: SemaPr
         if check.context.unsafe_depth == 0 && sema_single_use_argument(tables, check.tables_own, check.state, argument.expr, check.scopes) != None {
             check.diagnostics.push(sema_single_use_diag_unaudited(name, span))
         }
-        if !sema_ownership_mark_move(tables, check.tables_own, program, environment, ^check.state, argument.expr, check.scopes, "`consume`", ^check.diagnostics) {
+        if !sema_ownership_mark_move(^type_delta, tables, check.tables_own, program, environment, ^check.state, argument.expr, check.scopes, "`consume`", ^check.diagnostics) {
             return SemaDirectSpecialCheck{handled: true, value: None}
         }
     }
-    SemaDirectSpecialCheck{handled: true, value: Val(sema_tree_node(Type.Named{name: "Unit"}, TExprKind.Drop{value: value}, call.name_span))}
+    SemaDirectSpecialCheck{handled: true, value: Val(sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_UNIT, TExprKind.Drop{value: value}, call.name_span))}
 }
 
 // Every diagnostic about a value's debt has one shape: "`name` still owes

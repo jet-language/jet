@@ -47,6 +47,9 @@ use jet_foundation.[
     ast_expr_tuple_lit,
     ast_expr_typed_lit,
     ast_expr_unary,
+    Interner,
+    InternerDelta,
+    interner,
 ]
 
 SemaRunDefaultPrimary: struct {
@@ -108,7 +111,7 @@ sema_run_default_add_name: fn(names: ^[String], name: String) {
 // Collect every identifier referenced by a `#run` default expression. Returns
 // false when the expression contains nested statement blocks or closures whose
 // free names cannot be determined from the expression tree alone.
-sema_run_default_collect_idents: fn(tables: ASTTables, expression: ExprNode, names: ^[String]) -> Bool {
+sema_run_default_collect_idents: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, expression: ExprNode, names: ^[String]) -> Bool {
     if ast_expr_kind(tables, expression) == {
         .Ident -> {
             ident_view: ast_expr_ident(tables, expression)
@@ -122,7 +125,7 @@ sema_run_default_collect_idents: fn(tables: ASTTables, expression: ExprNode, nam
             sema_run_default_add_name(^names, call.name)
             ^ok: true
             loop argument in call.args {
-                if !sema_run_default_collect_idents(tables, argument.expr, ^names) { ok = false }
+                if !sema_run_default_collect_idents(type_table, ^type_delta, tables, argument.expr, ^names) { ok = false }
             }
             ok
         }
@@ -130,9 +133,9 @@ sema_run_default_collect_idents: fn(tables: ASTTables, expression: ExprNode, nam
             method_call_view: ast_expr_method_call(tables, expression)
             receiver: method_call_view.receiver
             args: method_call_view.args
-            ^ok: sema_run_default_collect_idents(tables, receiver, ^names)
+            ^ok: sema_run_default_collect_idents(type_table, ^type_delta, tables, receiver, ^names)
             loop argument in args {
-                if !sema_run_default_collect_idents(tables, argument.expr, ^names) { ok = false }
+                if !sema_run_default_collect_idents(type_table, ^type_delta, tables, argument.expr, ^names) { ok = false }
             }
             ok
         }
@@ -140,9 +143,9 @@ sema_run_default_collect_idents: fn(tables: ASTTables, expression: ExprNode, nam
             opt_method_call_view: ast_expr_opt_method_call(tables, expression)
             receiver: opt_method_call_view.receiver
             args: opt_method_call_view.args
-            ^ok: sema_run_default_collect_idents(tables, receiver, ^names)
+            ^ok: sema_run_default_collect_idents(type_table, ^type_delta, tables, receiver, ^names)
             loop argument in args {
-                if !sema_run_default_collect_idents(tables, argument.expr, ^names) { ok = false }
+                if !sema_run_default_collect_idents(type_table, ^type_delta, tables, argument.expr, ^names) { ok = false }
             }
             ok
         }
@@ -150,9 +153,9 @@ sema_run_default_collect_idents: fn(tables: ASTTables, expression: ExprNode, nam
             call_value_view: ast_expr_call_value(tables, expression)
             receiver: call_value_view.callee
             args: call_value_view.args
-            ^ok: sema_run_default_collect_idents(tables, receiver, ^names)
+            ^ok: sema_run_default_collect_idents(type_table, ^type_delta, tables, receiver, ^names)
             loop argument in args {
-                if !sema_run_default_collect_idents(tables, argument.expr, ^names) { ok = false }
+                if !sema_run_default_collect_idents(type_table, ^type_delta, tables, argument.expr, ^names) { ok = false }
             }
             ok
         }
@@ -160,16 +163,16 @@ sema_run_default_collect_idents: fn(tables: ASTTables, expression: ExprNode, nam
             binary_view: ast_expr_binary(tables, expression)
             left: binary_view.left
             right: binary_view.right
-            a: sema_run_default_collect_idents(tables, left, ^names)
-            b: sema_run_default_collect_idents(tables, right, ^names)
+            a: sema_run_default_collect_idents(type_table, ^type_delta, tables, left, ^names)
+            b: sema_run_default_collect_idents(type_table, ^type_delta, tables, right, ^names)
             a && b
         }
         .Range -> {
             range_view: ast_expr_range(tables, expression)
             left: range_view.start
             right: range_view.end
-            a: sema_run_default_collect_idents(tables, left, ^names)
-            b: sema_run_default_collect_idents(tables, right, ^names)
+            a: sema_run_default_collect_idents(type_table, ^type_delta, tables, left, ^names)
+            b: sema_run_default_collect_idents(type_table, ^type_delta, tables, right, ^names)
             a && b
         }
         .CompareChain -> {
@@ -177,82 +180,82 @@ sema_run_default_collect_idents: fn(tables: ASTTables, expression: ExprNode, nam
             operands: compare_chain_view.operands
             ^ok: true
             loop operand in operands {
-                if !sema_run_default_collect_idents(tables, operand, ^names) { ok = false }
+                if !sema_run_default_collect_idents(type_table, ^type_delta, tables, operand, ^names) { ok = false }
             }
             ok
         }
         .Unary -> {
             unary_view: ast_expr_unary(tables, expression)
             inner: unary_view.operand
-            sema_run_default_collect_idents(tables, inner, ^names)
+            sema_run_default_collect_idents(type_table, ^type_delta, tables, inner, ^names)
         }
         .Field -> {
             field_view: ast_expr_field(tables, expression)
             inner: field_view.base
-            sema_run_default_collect_idents(tables, inner, ^names)
+            sema_run_default_collect_idents(type_table, ^type_delta, tables, inner, ^names)
         }
         .OptField -> {
             opt_field_view: ast_expr_opt_field(tables, expression)
             inner: opt_field_view.base
-            sema_run_default_collect_idents(tables, inner, ^names)
+            sema_run_default_collect_idents(type_table, ^type_delta, tables, inner, ^names)
         }
         .Deref -> {
             deref_view: ast_expr_deref(tables, expression)
             inner: deref_view.value
-            sema_run_default_collect_idents(tables, inner, ^names)
+            sema_run_default_collect_idents(type_table, ^type_delta, tables, inner, ^names)
         }
         .RawOf -> {
             raw_of_view: ast_expr_raw_of(tables, expression)
             inner: raw_of_view.value
-            sema_run_default_collect_idents(tables, inner, ^names)
+            sema_run_default_collect_idents(type_table, ^type_delta, tables, inner, ^names)
         }
         .Copy -> {
             copy_view: ast_expr_copy(tables, expression)
             inner: copy_view.value
-            sema_run_default_collect_idents(tables, inner, ^names)
+            sema_run_default_collect_idents(type_table, ^type_delta, tables, inner, ^names)
         }
         .Place -> {
             place_view: ast_expr_place(tables, expression)
             inner: place_view.value
-            sema_run_default_collect_idents(tables, inner, ^names)
+            sema_run_default_collect_idents(type_table, ^type_delta, tables, inner, ^names)
         }
         .Tainted -> {
             tainted_view: ast_expr_tainted(tables, expression)
             inner: tainted_view.value
-            sema_run_default_collect_idents(tables, inner, ^names)
+            sema_run_default_collect_idents(type_table, ^type_delta, tables, inner, ^names)
         }
         .Present -> {
             present_view: ast_expr_present(tables, expression)
             inner: present_view.value
-            sema_run_default_collect_idents(tables, inner, ^names)
+            sema_run_default_collect_idents(type_table, ^type_delta, tables, inner, ^names)
         }
         .Ok -> {
             ok_view: ast_expr_ok(tables, expression)
             inner: ok_view.value
-            sema_run_default_collect_idents(tables, inner, ^names)
+            sema_run_default_collect_idents(type_table, ^type_delta, tables, inner, ^names)
         }
         .Err -> {
             err_view: ast_expr_err(tables, expression)
             inner: err_view.value
-            sema_run_default_collect_idents(tables, inner, ^names)
+            sema_run_default_collect_idents(type_table, ^type_delta, tables, inner, ^names)
         }
         .Paren -> {
             paren_view: ast_expr_paren(tables, expression)
             inner: paren_view.value
-            sema_run_default_collect_idents(tables, inner, ^names)
+            sema_run_default_collect_idents(type_table, ^type_delta, tables, inner, ^names)
         }
         .Spread -> {
             spread_view: ast_expr_spread(tables, expression)
             inner: spread_view.value
-            sema_run_default_collect_idents(tables, inner, ^names)
+            sema_run_default_collect_idents(type_table, ^type_delta, tables, inner, ^names)
         }
         .Try -> {
             try_view: ast_expr_try(tables, expression)
             inner: try_view.value
             note: try_view.context
-            ^ok: sema_run_default_collect_idents(tables, inner, ^names)
+            ^ok: sema_run_default_collect_idents(type_table, ^type_delta, tables, inner, ^names)
             if note == .Val(value) {
-                if !sema_run_default_collect_idents(tables, value, ^names) { ok = false }
+                if !sema_run_default_collect_idents(type_table, ^type_delta, tables, value, ^names) { ok = false }
             }
             ok
         }
@@ -260,8 +263,8 @@ sema_run_default_collect_idents: fn(tables: ASTTables, expression: ExprNode, nam
             index_view: ast_expr_index(tables, expression)
             base: index_view.base
             index: index_view.index
-            a: sema_run_default_collect_idents(tables, base, ^names)
-            b: sema_run_default_collect_idents(tables, index, ^names)
+            a: sema_run_default_collect_idents(type_table, ^type_delta, tables, base, ^names)
+            b: sema_run_default_collect_idents(type_table, ^type_delta, tables, index, ^names)
             a && b
         }
         .Slice -> {
@@ -270,14 +273,14 @@ sema_run_default_collect_idents: fn(tables: ASTTables, expression: ExprNode, nam
             start: slice_view.start
             end: slice_view.end
             range: slice_view.range
-            ^ok: sema_run_default_collect_idents(tables, base, ^names)
+            ^ok: sema_run_default_collect_idents(type_table, ^type_delta, tables, base, ^names)
             if range == {
                 .Val(value) -> {
-                    if !sema_run_default_collect_idents(tables, value, ^names) { ok = false }
+                    if !sema_run_default_collect_idents(type_table, ^type_delta, tables, value, ^names) { ok = false }
                 }
                 .None -> {
-                    if !sema_run_default_collect_idents(tables, start, ^names) { ok = false }
-                    if !sema_run_default_collect_idents(tables, end, ^names) { ok = false }
+                    if !sema_run_default_collect_idents(type_table, ^type_delta, tables, start, ^names) { ok = false }
+                    if !sema_run_default_collect_idents(type_table, ^type_delta, tables, end, ^names) { ok = false }
                 }
             }
             ok
@@ -287,7 +290,7 @@ sema_run_default_collect_idents: fn(tables: ASTTables, expression: ExprNode, nam
             items: list_lit_view.elements
             ^ok: true
             loop item in items {
-                if !sema_run_default_collect_idents(tables, item, ^names) { ok = false }
+                if !sema_run_default_collect_idents(type_table, ^type_delta, tables, item, ^names) { ok = false }
             }
             ok
         }
@@ -296,8 +299,8 @@ sema_run_default_collect_idents: fn(tables: ASTTables, expression: ExprNode, nam
             entries: map_lit_view.entries
             ^ok: true
             loop entry in entries {
-                if !sema_run_default_collect_idents(tables, entry.key, ^names) { ok = false }
-                if !sema_run_default_collect_idents(tables, entry.value, ^names) { ok = false }
+                if !sema_run_default_collect_idents(type_table, ^type_delta, tables, entry.key, ^names) { ok = false }
+                if !sema_run_default_collect_idents(type_table, ^type_delta, tables, entry.value, ^names) { ok = false }
             }
             ok
         }
@@ -306,21 +309,21 @@ sema_run_default_collect_idents: fn(tables: ASTTables, expression: ExprNode, nam
             fields: struct_lit_view.fields
             ^ok: true
             loop field in fields {
-                if !sema_run_default_collect_idents(tables, field.value, ^names) { ok = false }
+                if !sema_run_default_collect_idents(type_table, ^type_delta, tables, field.value, ^names) { ok = false }
             }
             ok
         }
         .TypedLit -> {
             typed_lit_view: ast_expr_typed_lit(tables, expression)
             body: typed_lit_view.body
-            sema_run_default_collect_typed_lit(tables, body, ^names)
+            sema_run_default_collect_typed_lit(type_table, ^type_delta, tables, body, ^names)
         }
         .TupleLit -> {
             tuple_lit_view: ast_expr_tuple_lit(tables, expression)
             fields: tuple_lit_view.fields
             ^ok: true
             loop field in fields {
-                if !sema_run_default_collect_idents(tables, field.value, ^names) { ok = false }
+                if !sema_run_default_collect_idents(type_table, ^type_delta, tables, field.value, ^names) { ok = false }
             }
             ok
         }
@@ -331,10 +334,10 @@ sema_run_default_collect_idents: fn(tables: ASTTables, expression: ExprNode, nam
             loop argument in args {
                 if argument == {
                     .Positional(value) -> {
-                        if !sema_run_default_collect_idents(tables, value, ^names) { ok = false }
+                        if !sema_run_default_collect_idents(type_table, ^type_delta, tables, value, ^names) { ok = false }
                     }
                     .Named(_, value) -> {
-                        if !sema_run_default_collect_idents(tables, value, ^names) { ok = false }
+                        if !sema_run_default_collect_idents(type_table, ^type_delta, tables, value, ^names) { ok = false }
                     }
                 }
             }
@@ -347,7 +350,7 @@ sema_run_default_collect_idents: fn(tables: ASTTables, expression: ExprNode, nam
             loop part in parts {
                 if part == {
                     .Interp(value, _) -> {
-                        if !sema_run_default_collect_idents(tables, value, ^names) { ok = false }
+                        if !sema_run_default_collect_idents(type_table, ^type_delta, tables, value, ^names) { ok = false }
                     }
                     .Lit(_) | .Byte(_) -> {}
                 }
@@ -362,9 +365,9 @@ sema_run_default_collect_idents: fn(tables: ASTTables, expression: ExprNode, nam
             else_body: if_view.else_body
             else_value: if_view.else_value
             if then_body.len() > 0 || else_body.len() > 0 { return false }
-            a: sema_run_default_collect_idents(tables, cond, ^names)
-            b: sema_run_default_collect_idents(tables, then_value, ^names)
-            c: sema_run_default_collect_idents(tables, else_value, ^names)
+            a: sema_run_default_collect_idents(type_table, ^type_delta, tables, cond, ^names)
+            b: sema_run_default_collect_idents(type_table, ^type_delta, tables, then_value, ^names)
+            c: sema_run_default_collect_idents(type_table, ^type_delta, tables, else_value, ^names)
             a && b && c
         }
         .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .UnitLit | .Absent | .NoElse | .TypeValue -> true
@@ -372,31 +375,31 @@ sema_run_default_collect_idents: fn(tables: ASTTables, expression: ExprNode, nam
     }
 }
 
-sema_run_default_collect_typed_lit: fn(tables: ASTTables, body: TypedLitBody, names: ^[String]) -> Bool {
+sema_run_default_collect_typed_lit: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, body: TypedLitBody, names: ^[String]) -> Bool {
     if body == {
         .Fields(fields) -> {
             ^ok: true
             loop field in fields {
-                if !sema_run_default_collect_idents(tables, field.value, ^names) { ok = false }
+                if !sema_run_default_collect_idents(type_table, ^type_delta, tables, field.value, ^names) { ok = false }
             }
             ok
         }
         .Elements(items) -> {
             ^ok: true
             loop item in items {
-                if !sema_run_default_collect_idents(tables, item, ^names) { ok = false }
+                if !sema_run_default_collect_idents(type_table, ^type_delta, tables, item, ^names) { ok = false }
             }
             ok
         }
         .Entries(entries) -> {
             ^ok: true
             loop entry in entries {
-                if !sema_run_default_collect_idents(tables, entry.key, ^names) { ok = false }
-                if !sema_run_default_collect_idents(tables, entry.value, ^names) { ok = false }
+                if !sema_run_default_collect_idents(type_table, ^type_delta, tables, entry.key, ^names) { ok = false }
+                if !sema_run_default_collect_idents(type_table, ^type_delta, tables, entry.value, ^names) { ok = false }
             }
             ok
         }
-        .Value(value) -> sema_run_default_collect_idents(tables, value, ^names)
+        .Value(value) -> sema_run_default_collect_idents(type_table, ^type_delta, tables, value, ^names)
         .ByteText(_) | .Empty -> true
     }
 }
@@ -418,14 +421,14 @@ sema_run_default_expr_key: fn(graph: SemaRegistrationGraph, source: SemaComptime
 
 // Deduplication key for a pure `#run` parameter default site, or None when the
 // site is not a pure `#run` default or may depend on a run-time local.
-sema_run_default_cache_key: fn(graph: SemaRegistrationGraph, source: SemaComptimeBodySource) -> String? {
+sema_run_default_cache_key: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, source: SemaComptimeBodySource) -> String? {
     if source.name != "default" || source.rule != None || source.impure || source.local_value || source.local_binding {
         return None
     }
     // The default's expression belongs to its declaring module's AST tables.
     declaring_module: sema_registration_module_index(graph, source.module_identity) ?? return None
     ^referenced: [String]{}
-    exact: sema_run_default_collect_idents(graph.modules[declaring_module].program.tables, source.expression, ^referenced)
+    exact: sema_run_default_collect_idents(graph.interner, ^type_delta, graph.modules[declaring_module].program.tables, source.expression, ^referenced)
     if {
         exact -> {
             loop runtime_name in source.runtime_locals {
@@ -448,7 +451,7 @@ sema_run_default_cache_key: fn(graph: SemaRegistrationGraph, source: SemaComptim
 // in `known` and `body_sources` (for recheck/splice coverage), but adds to
 // `run_sources` only when no matching `#run` default primary is already cached
 // in `default_cache` or `batch_primaries`.
-sema_run_default_dedup_add: fn(
+sema_run_default_dedup_add: fn(type_delta: ^[InternerDelta],
     graph: SemaRegistrationGraph,
     source: SemaComptimeBodySource,
     known: ^SemaComptimeKeySet,
@@ -462,7 +465,7 @@ sema_run_default_dedup_add: fn(
     if !sema_comptime_key_set_add(^known, item.module_identity, item.key) {
         return
     }
-    if sema_run_default_cache_key(graph, source) == .Val(cache_key) {
+    if sema_run_default_cache_key(^type_delta, graph, source) == .Val(cache_key) {
         ^existing: sema_run_default_cache_get(default_cache, cache_key)
         if existing == None { existing = sema_run_default_cache_get(batch_primaries, cache_key) }
         if existing == .Val(primary) {

@@ -2,22 +2,22 @@
 // handle; `channel<T>()` writes both endpoints of one runtime channel into
 // the tuple, the endpoint methods cross the native channel exports, and `loop
 // value in rx` walks the receiver as an Iter.
-use jet_foundation.[Span, BodyHandleOp, TLocal, Type, type_carrier_identity]
+use jet_foundation.[Span, BodyHandleOp, TLocal, Type, type_carrier_identity, TYPE_ID_INT, TypeID, TypeView, type_is_none, type_none, type_or]
 
 // The element of a `Sender<T>` / `Receiver<T>` endpoint.
-ir_channel_element: fn(ty: Type, endpoint: String) -> Type? {
-    if ir_untag(ty) == .Apply(name, args) {
-        if name == endpoint && args.len() == 1 { return Val(args[0].copy()) }
+ir_channel_element: fn(m: IRModule, p: IRProgram, ty: TypeID, endpoint: String) -> TypeID {
+    if ir_type_view(m, p, ir_untag(m, p, ty)) == .Apply(name, args) {
+        if name == endpoint && args.len() == 1 { return args[0].copy() }
     }
-    None
+    type_none()
 }
 
 // The row of a channel endpoint: the owned runtime channel, whose drop
 // retires the endpoint and whose clone adds one.
-ir_channel_row: fn(m: ^IRModule, p: IRProgram, ty: Type, endpoint: String) -> Int {
+ir_channel_row: fn(m: ^IRModule, p: IRProgram, ty: TypeID, endpoint: String) -> Int {
     atom: if endpoint == "Sender" { "sender" } else { "receiver" }
-    tid: ir_intern_tid(^m, p, ty)
-    ir_owned_row(^m, type_carrier_identity(ty), IRTypeKind.Pointer, tid, "jet_rt_native_{atom}_drop", "jet_rt_native_{atom}_clone")
+    tid: ir_intern_tid(^m, p, ir_tid_syntax(m, p, ty))
+    ir_owned_row(^m, type_carrier_identity(ir_tid_syntax(m, p, ty)), IRTypeKind.Pointer, tid, "jet_rt_native_{atom}_drop", "jet_rt_native_{atom}_clone")
 }
 
 // How deep ir_carries_sender looks into a type before it answers yes.
@@ -31,8 +31,8 @@ IR_SENDER_DEPTH: 16
 // whose ledger rows no armed wait can name, so it is followed by none.
 ir_carries_sender: fn(m: ^IRModule, p: IRProgram, row: Int, depth: Int) -> Bool {
     if depth > IR_SENDER_DEPTH { return true }
-    ty: ir_untag(ir_row_ty(m, p, row))
-    if ir_channel_element(ty, "Sender") != None { return true }
+    ty: ir_untag(m, p, ir_row_ty(m, p, row))
+    if !type_is_none(ir_channel_element(m, p, ty, "Sender")) { return true }
     if ir_name(m, m.types[row].clone) == ir_closure_share() || ir_trait_row(m, row) { return true }
     kind: m.types[row].kind
     if ir_text_row(m, row) { return false }
@@ -46,16 +46,16 @@ ir_carries_sender: fn(m: ^IRModule, p: IRProgram, row: Int, depth: Int) -> Bool 
         }
         return false
     }
-    if kind != .Pointer || m.types[row].drop.id == U32{0} || ty == .String { return false }
-    if ir_channel_element(ty, "Receiver") != None || ir_task_element(ty) != None { return false }
-    if ty == .Option(inner) { return ir_type_carries_sender(^m, p, inner, depth + 1) }
-    if ty == .Shared(inner) { return ir_type_carries_sender(^m, p, inner, depth + 1) }
-    if ty == .Result(ok, err) {
+    if kind != .Pointer || m.types[row].drop.id == U32{0} || ir_type_view(m, p, ty) == .String { return false }
+    if !type_is_none(ir_channel_element(m, p, ty, "Receiver")) || !type_is_none(ir_task_element(m, p, ty)) { return false }
+    if ir_type_view(m, p, ty) == .Option(inner) { return ir_type_carries_sender(^m, p, inner, depth + 1) }
+    if ir_type_view(m, p, ty) == .Shared(inner) { return ir_type_carries_sender(^m, p, inner, depth + 1) }
+    if ir_type_view(m, p, ty) == .Result(ok, err) {
         return ir_type_carries_sender(^m, p, ok, depth + 1) || ir_type_carries_sender(^m, p, err, depth + 1)
     }
     definition: ir_enum_def(m, p, row) ?? return true
     if p.types[definition].kind == .Enum(variants, _) {
-        args: ir_type_args(ty)
+        args: ir_type_args(m, p, ty)
         loop index in 0..<variants.len() {
             members: ir_variant_members(^m, p, definition, args, index) ?? return true
             loop member in members {
@@ -67,7 +67,7 @@ ir_carries_sender: fn(m: ^IRModule, p: IRProgram, row: Int, depth: Int) -> Bool 
     true
 }
 
-ir_type_carries_sender: fn(m: ^IRModule, p: IRProgram, ty: Type, depth: Int) -> Bool {
+ir_type_carries_sender: fn(m: ^IRModule, p: IRProgram, ty: TypeID, depth: Int) -> Bool {
     row: ir_value_type(^m, p, ty) ?? return true
     ir_carries_sender(^m, p, row, depth)
 }
@@ -75,7 +75,7 @@ ir_type_carries_sender: fn(m: ^IRModule, p: IRProgram, ty: Type, depth: Int) -> 
 // Marks the running task as one whose Senders the ledger no longer follows
 // (Channel.jet jet_rt_native_sender_leak) when a value of type `ty` leaves it
 // for another task here.
-ir_sender_leak: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type) {
+ir_sender_leak: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID) {
     if ir_type_carries_sender(^m, p, ty, 0) {
         _: ir_runtime(^m, ^b, "jet_rt_native_sender_leak", [Int]{}, -1)
     }
@@ -101,34 +101,34 @@ ir_hand_senders: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, boxed: Int, captu
 
 // Whether `capture` is a Sender a task body owns.
 ir_sender_owned: fn(m: IRModule, p: IRProgram, capture: IRCaptureSlot) -> Bool {
-    capture.body_owned && ir_channel_element(ir_row_ty(m, p, capture.row), "Sender") != None
+    capture.body_owned && !type_is_none(ir_channel_element(m, p, ir_row_ty(m, p, capture.row), "Sender"))
 }
 
 // `channel<T>()` / `channel_bounded<T>(capacity)`: both endpoints of one
 // runtime channel, written into the result tuple; the bound crosses as its
 // exact Int.
-ir_channel_new: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: Type, bounded: Bool, args: [Int], span: Span) -> Int {
-    fields: if ir_untag(result_ty) == .Tuple(items) { items } else {
-        return ir_fail_slot(^b, span, "channel producing {ir_type_name(result_ty)}")
+ir_channel_new: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: TypeID, bounded: Bool, args: [Int], span: Span) -> Int {
+    fields: if ir_type_view(m, p, ir_untag(m, p, result_ty)) == .Tuple(items) { items } else {
+        return ir_fail_slot(^b, span, "channel producing {ir_type_name(m, p, result_ty)}")
     }
-    members: ir_tuple_members(^m, p, fields) ?? return ir_type_fail(^b, span, result_ty)
+    members: ir_tuple_members(^m, p, fields) ?? return ir_type_fail(m, p, ^b, span, result_ty)
     // The pair's checked tuple names its halves by type: positional
     // `(Sender<T>, Receiver<T>)` or a labeled pair in either order.
     ^sender_index: -1
     ^receiver_index: -1
     loop (index, member) in members {
-        if ir_channel_element(ir_row_ty(m, p, member.ty), "Sender") != None { sender_index = index }
-        if ir_channel_element(ir_row_ty(m, p, member.ty), "Receiver") != None {
+        if !type_is_none(ir_channel_element(m, p, ir_row_ty(m, p, member.ty), "Sender")) { sender_index = index }
+        if !type_is_none(ir_channel_element(m, p, ir_row_ty(m, p, member.ty), "Receiver")) {
             receiver_index = index
         }
     }
     if members.len() != 2 || sender_index < 0 || receiver_index < 0 {
-        return ir_fail_slot(^b, span, "channel producing {ir_type_name(result_ty)}")
+        return ir_fail_slot(^b, span, "channel producing {ir_type_name(m, p, result_ty)}")
     }
     if args.len() != (if bounded { 1 } else { 0 }) {
         return ir_fail_slot(^b, span, "channel with {args.len()} arguments")
     }
-    row: ir_value_type(^m, p, result_ty) ?? return ir_type_fail(^b, span, result_ty)
+    row: ir_value_type(^m, p, result_ty) ?? return ir_type_fail(m, p, ^b, span, result_ty)
     ^capacity: ir_word_const(^m, ^b, 0)
     if bounded {
         capacity = ir_expr(^m, p, ^b, args[0])
@@ -138,7 +138,7 @@ ir_channel_new: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: Type, b
         word_row: ir_word_row(^m)
         bound: ir_runtime(^m, ^b, "jet_int_owned_to_i64", [Int]{capacity}, word_row)
         one: ir_word_const(^m, ^b, 1)
-        short: ir_bool_op(^m, ^b, IROp.Lt, bound, one)
+        short: ir_bool_op(p, ^m, ^b, IROp.Lt, bound, one)
         ir_open_if(^b.f, short, b.line)
         ir_channel_capacity_stop(^m, p, ^b, capacity, span)
         ir_end(^b.f, b.line)
@@ -158,13 +158,14 @@ ir_channel_new: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: Type, b
 // the delay passes. The delay crosses as its exact nanoseconds; the value
 // moves into the runtime by slot with its element descriptor, which the
 // runtime copies, as Sender.send's does.
-ir_timer_after: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: Type, args: [Int], span: Span) -> Int {
-    element: ir_channel_element(ir_untag(result_ty), "Receiver") ?? return ir_fail_slot(^b, span, "after producing {ir_type_name(result_ty)}")
+ir_timer_after: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: TypeID, args: [Int], span: Span) -> Int {
+    element: ir_channel_element(m, p, ir_untag(m, p, result_ty), "Receiver")
+    if type_is_none(element) { return ir_fail_slot(^b, span, "after producing {ir_type_name(m, p, result_ty)}") }
     if args.len() != 2 { return ir_fail_slot(^b, span, "after with {args.len()} arguments") }
-    row: ir_value_type(^m, p, result_ty) ?? return ir_type_fail(^b, span, result_ty)
+    row: ir_value_type(^m, p, result_ty) ?? return ir_type_fail(m, p, ^b, span, result_ty)
     delay: ir_expr(^m, p, ^b, args[0])
     if ir_failed(b) || delay < 0 { return -1 }
-    nanoseconds: ir_route(^m, p, ^b, "jet_duration_ns_value", [Int]{delay}, [Bool]{true}, Type.Int, span)
+    nanoseconds: ir_route(^m, p, ^b, "jet_duration_ns_value", [Int]{delay}, [Bool]{true}, TYPE_ID_INT, span)
     if ir_failed(b) { return -1 }
     ir_release(m, ^b, delay)
     value: ir_expr(^m, p, ^b, args[1])
@@ -188,8 +189,8 @@ ir_channel_capacity_stop: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, capacity
     pointer_row: ir_pointer_row(^m)
     builder: ir_runtime(^m, ^b, "jet_rt_string_builder_new", [Int]{}, pointer_row)
     b.fresh[builder] = false
-    ir_push_static(^m, ^b, builder, "channel capacity must be at least 1, got ")
-    text: ir_render(^m, p, ^b, Type.Int, capacity, IRRender.Display, span)
+    ir_push_static(p, ^m, ^b, builder, "channel capacity must be at least 1, got ")
+    text: ir_render(^m, p, ^b, TYPE_ID_INT, capacity, IRRender.Display, span)
     if ir_failed(b) {
         return
     }
@@ -209,12 +210,13 @@ ir_channel_capacity_stop: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, capacity
 // copy of the value moves into the channel, or back out in the `SendError`
 // of a refused send), is_ready, the timer metadata reads, try_receive and
 // receive on a Receiver. None leaves any other operation to ir_handle_method.
-ir_channel_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, receiver: Int, operation: BodyHandleOp, args: [Int], span: Span) -> Int? {
-    receiver_ty: ir_ty(m, p, b, receiver)
-    sender: ir_channel_element(receiver_ty, "Sender")
-    receiving: ir_channel_element(receiver_ty, "Receiver")
-    element: sender ?? (receiving ?? return None)
-    is_sender: sender != None
+ir_channel_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, operation: BodyHandleOp, args: [Int], span: Span) -> Int? {
+    receiver_ty: ir_ty(^m, p, b, receiver)
+    sender: ir_channel_element(m, p, receiver_ty, "Sender")
+    receiving: ir_channel_element(m, p, receiver_ty, "Receiver")
+    element: type_or(sender, receiving)
+    if type_is_none(element) { return None }
+    is_sender: !type_is_none(sender)
     handled: if operation == {
         .ChannelClose -> true
         .SenderSend | .SenderTrySend -> is_sender
@@ -237,14 +239,14 @@ ir_channel_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, recei
             if args.len() != 1 {
                 return Val(ir_fail_slot(^b, span, "Sender.send with {args.len()} arguments"))
             }
-            err_ty: if ir_untag(ty) == .Result(_, err) { err } else {
-                return Val(ir_fail_slot(^b, span, "Sender.send as {ir_type_name(ty)}"))
+            err_ty: if ir_type_view(m, p, ir_untag(m, p, ty)) == .Result(_, err) { err } else {
+                return Val(ir_fail_slot(^b, span, "Sender.send as {ir_type_name(m, p, ty)}"))
             }
-            err_row: ir_value_type(^m, p, err_ty) ?? return Val(ir_type_fail(^b, span, err_ty))
+            err_row: ir_value_type(^m, p, err_ty) ?? return Val(ir_type_fail(m, p, ^b, span, err_ty))
             if m.types[err_row].kind != .Aggregate {
-                return Val(ir_fail_slot(^b, span, "Sender.send failing with {ir_type_name(err_ty)}"))
+                return Val(ir_fail_slot(^b, span, "Sender.send failing with {ir_type_name(m, p, err_ty)}"))
             }
-            member: ir_member_of_row(^m, p, err_row, "value") ?? return Val(ir_fail_slot(^b, span, "{ir_type_name(err_ty)} without its value"))
+            member: ir_member_of_row(^m, p, err_row, "value") ?? return Val(ir_fail_slot(^b, span, "{ir_type_name(m, p, err_ty)} without its value"))
             value: ir_expr(^m, p, ^b, args[0])
             if ir_failed(b) || value < 0 { return Val(-1) }
             owned: if b.fresh[value] { value } else { ir_copy_value(^m, p, ^b, value, span) }
@@ -265,7 +267,7 @@ ir_channel_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, recei
             verdict: ir_runtime(^m, ^b, "jet_rt_native_sender_send", [Int]{handle, slot, meta}, word_row)
             ir_emit(^b.f, IROp.Store, -1, boxed, 0, verdict, b.line)
             zero: ir_word_const(^m, ^b, 0)
-            refused: ir_bool_op(^m, ^b, IROp.Eq, verdict, zero)
+            refused: ir_bool_op(p, ^m, ^b, IROp.Eq, verdict, zero)
             ir_open_if(^b.f, refused, b.line)
             storage: ir_fresh_temp(m, ^b, err_row)
             ir_emit(^b.f, IROp.StackAddress, storage, m.types[err_row].size, 8, -1, b.line)
@@ -281,19 +283,19 @@ ir_channel_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, recei
             if args.len() != 1 {
                 return Val(ir_fail_slot(^b, span, "Sender.try_send with {args.len()} arguments"))
             }
-            err_ty: if ir_untag(ty) == .Result(_, err) { err } else {
-                return Val(ir_fail_slot(^b, span, "Sender.try_send as {ir_type_name(ty)}"))
+            err_ty: if ir_type_view(m, p, ir_untag(m, p, ty)) == .Result(_, err) { err } else {
+                return Val(ir_fail_slot(^b, span, "Sender.try_send as {ir_type_name(m, p, ty)}"))
             }
-            err_row: ir_value_type(^m, p, err_ty) ?? return Val(ir_type_fail(^b, span, err_ty))
-            err_def: ir_enum_def(m, p, err_row) ?? return Val(ir_fail_slot(^b, span, "Sender.try_send failing with non-enum {ir_type_name(err_ty)}"))
-            full_index: ir_variant_index(p, err_def, "Full") ?? return Val(ir_fail_slot(^b, span, "{ir_type_name(err_ty)} without Full"))
-            closed_index: ir_variant_index(p, err_def, "Closed") ?? return Val(ir_fail_slot(^b, span, "{ir_type_name(err_ty)} without Closed"))
+            err_row: ir_value_type(^m, p, err_ty) ?? return Val(ir_type_fail(m, p, ^b, span, err_ty))
+            err_def: ir_enum_def(m, p, err_row) ?? return Val(ir_fail_slot(^b, span, "Sender.try_send failing with non-enum {ir_type_name(m, p, err_ty)}"))
+            full_index: ir_variant_index(p, err_def, "Full") ?? return Val(ir_fail_slot(^b, span, "{ir_type_name(m, p, err_ty)} without Full"))
+            closed_index: ir_variant_index(p, err_def, "Closed") ?? return Val(ir_fail_slot(^b, span, "{ir_type_name(m, p, err_ty)} without Closed"))
             ^full_members: [IRMember]{}
             ^full_size: 0
             if m.types[err_row].kind == .Pointer {
                 err_args: ir_row_args(m, p, err_row)
-                full_members = ir_variant_members(^m, p, err_def, err_args, full_index) ?? return Val(ir_fail_slot(^b, span, "layout of {ir_type_name(err_ty)}.Full"))
-                full_size = ir_enum_variant_box_size(^m, p, err_def, err_args, full_index) ?? return Val(ir_fail_slot(^b, span, "size of {ir_type_name(err_ty)}.Full"))
+                full_members = ir_variant_members(^m, p, err_def, err_args, full_index) ?? return Val(ir_fail_slot(^b, span, "layout of {ir_type_name(m, p, err_ty)}.Full"))
+                full_size = ir_enum_variant_box_size(^m, p, err_def, err_args, full_index) ?? return Val(ir_fail_slot(^b, span, "size of {ir_type_name(m, p, err_ty)}.Full"))
             }
             value: ir_expr(^m, p, ^b, args[0])
             if ir_failed(b) || value < 0 { return Val(-1) }
@@ -312,20 +314,20 @@ ir_channel_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, recei
             word_row: ir_word_row(^m)
             verdict: ir_runtime(^m, ^b, "jet_rt_native_sender_try_send", [Int]{handle, slot, meta}, word_row)
             one: ir_word_const(^m, ^b, 1)
-            sent: ir_bool_op(^m, ^b, IROp.Eq, verdict, one)
+            sent: ir_bool_op(p, ^m, ^b, IROp.Eq, verdict, one)
             ir_open_if(^b.f, sent, b.line)
             ir_emit(^b.f, IROp.Store, -1, boxed, 0, one, b.line)
             ir_else(^b.f, b.line)
             zero: ir_word_const(^m, ^b, 0)
             ir_emit(^b.f, IROp.Store, -1, boxed, 0, zero, b.line)
             two: ir_word_const(^m, ^b, 2)
-            closed: ir_bool_op(^m, ^b, IROp.Eq, verdict, two)
+            closed: ir_bool_op(p, ^m, ^b, IROp.Eq, verdict, two)
             discriminant: ir_word_const(^m, ^b, full_index)
             ir_open_if(^b.f, closed, b.line)
             ir_emit(^b.f, IROp.Const, discriminant, closed_index, -1, -1, b.line)
             ir_end(^b.f, b.line)
             if m.types[err_row].kind == .Pointer {
-                refused_box: ir_box_alloc(^m, ^b, full_size, err_row)
+                refused_box: ir_box_alloc(p, ^m, ^b, full_size, err_row)
                 ir_emit(^b.f, IROp.Store, -1, refused_box, 0, discriminant, b.line)
                 if full_members.len() == 1 {
                     b.fresh[owned] = true
@@ -342,7 +344,7 @@ ir_channel_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, recei
             result = boxed
         }
         .ChannelIsReady | .ChannelIsTimer | .ChannelIsInterval | .ChannelIsCanceled | .ChannelDelayMs -> {
-            row: ir_value_type(^m, p, ty) ?? return Val(ir_type_fail(^b, span, ty))
+            row: ir_value_type(^m, p, ty) ?? return Val(ir_type_fail(m, p, ^b, span, ty))
             read: if operation == {
                 .ChannelIsTimer -> "is_timer"
                 .ChannelIsInterval -> "is_interval"
@@ -353,7 +355,7 @@ ir_channel_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, recei
             result = ir_runtime(^m, ^b, "jet_rt_native_receiver_{read}", [Int]{handle}, row)
         }
         .ChannelTryReceive -> {
-            row: ir_value_type(^m, p, ty) ?? return Val(ir_type_fail(^b, span, ty))
+            row: ir_value_type(^m, p, ty) ?? return Val(ir_type_fail(m, p, ^b, span, ty))
             meta: ir_lazy_meta(^m, p, ^b, element, span)
             if meta < 0 { return Val(-1) }
             if ir_option_inline(m, row) {
@@ -367,8 +369,8 @@ ir_channel_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, recei
             b.fresh[result] = m.types[row].drop.id != U32{0}
         }
         .ChannelReceive -> {
-            err_ty: if ir_untag(ty) == .Result(_, err) { err } else {
-                return Val(ir_fail_slot(^b, span, "Receiver.receive as {ir_type_name(ty)}"))
+            err_ty: if ir_type_view(m, p, ir_untag(m, p, ty)) == .Result(_, err) { err } else {
+                return Val(ir_fail_slot(^b, span, "Receiver.receive as {ir_type_name(m, p, ty)}"))
             }
             result = ir_task_outcome(^m, p, ^b, "jet_rt_native_receiver_receive", [Int]{handle}, ty, err_ty, span)
         }
@@ -382,11 +384,12 @@ ir_channel_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, recei
 // receives, which takes a fresh endpoint over and adds one for a kept
 // receiver; the Iter is then walked as any other.
 ir_channel_walk: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String?, variable: TLocal, variable_two: TLocal?, collection: Int, step: Int?, body: [Int], span: Span) {
-    collection_ty: ir_ty(m, p, b, collection)
-    element: ir_channel_element(collection_ty, "Receiver") ?? return ir_fail(^b, span, "channel loop over {ir_type_name(collection_ty)}")
-    iter_ty: Type.Apply{name: "Iter", args: [Type]{element}}
-    iter_row: ir_value_type(^m, p, iter_ty) ?? return ir_fail(^b, span, "type {ir_type_name(iter_ty)}")
-    item_row: ir_value_type(^m, p, element) ?? return ir_fail(^b, span, "type {ir_type_name(element)}")
+    collection_ty: ir_ty(^m, p, b, collection)
+    element: ir_channel_element(m, p, collection_ty, "Receiver")
+    if type_is_none(element) { return ir_fail(^b, span, "channel loop over {ir_type_name(m, p, collection_ty)}") }
+    iter_ty: ir_type_make(^m, p, TypeView.Apply{name: "Iter", args: [TypeID]{element}})
+    iter_row: ir_value_type(^m, p, iter_ty) ?? return ir_fail(^b, span, "type {ir_type_name(m, p, iter_ty)}")
+    item_row: ir_value_type(^m, p, element) ?? return ir_fail(^b, span, "type {ir_type_name(m, p, element)}")
     handle: ir_expr(^m, p, ^b, collection)
     if ir_failed(b) || handle < 0 {
         return
@@ -399,7 +402,7 @@ ir_channel_walk: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String?, v
     if ir_failed(b) {
         return
     }
-    moved: ir_lazy_moved(^m, ^b, handle)
+    moved: ir_lazy_moved(p, ^m, ^b, handle)
     source: ir_runtime(^m, ^b, "jet_rt_native_receiver_iter", [Int]{handle, moved, meta}, iter_row)
     ir_release(m, ^b, handle)
     ir_lazy_walk_source(^m, p, ^b, label, variable, variable_two, source, item_row, stride, body, span)
@@ -409,37 +412,38 @@ ir_channel_walk: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String?, v
 // (exact nanoseconds) become two owned Lists, which the runtime empties, and
 // the runtime writes the ready arm and its payload (the received value's
 // box, or None for a timer) into the result tuple.
-ir_select_wait: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: Type, table: Int, nonblocking: Bool, span: Span) -> Int {
-    fields: if ir_untag(result_ty) == .Tuple(items) { items } else {
-        return ir_fail_slot(^b, span, "select producing {ir_type_name(result_ty)}")
+ir_select_wait: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: TypeID, table: Int, nonblocking: Bool, span: Span) -> Int {
+    fields: if ir_type_view(m, p, ir_untag(m, p, result_ty)) == .Tuple(items) { items } else {
+        return ir_fail_slot(^b, span, "select producing {ir_type_name(m, p, result_ty)}")
     }
-    members: ir_tuple_members(^m, p, fields) ?? return ir_type_fail(^b, span, result_ty)
+    members: ir_tuple_members(^m, p, fields) ?? return ir_type_fail(m, p, ^b, span, result_ty)
     if members.len() != 2 {
-        return ir_fail_slot(^b, span, "select producing {ir_type_name(result_ty)}")
+        return ir_fail_slot(^b, span, "select producing {ir_type_name(m, p, result_ty)}")
     }
     ^receivers: [Int]{}
     ^durations: [Int]{}
     if !ir_select_table(p, b, table, ^receivers, ^durations) {
         return ir_fail_slot(^b, span, "select over a non-canonical readiness table")
     }
-    payload: ir_select_payload_type(result_ty)
-    receiver_list_ty: Type.List{element: Type.Apply{name: "Receiver", args: [Type]{payload}}}
+    payload: ir_select_payload_type(m, p, result_ty)
+    apply_id: ir_type_make(^m, p, TypeView.Apply{name: "Receiver", args: [TypeID]{payload}})
+    receiver_list_ty: ir_type_make(^m, p, TypeView.List{element: apply_id})
     recvs: ir_list_literal(^m, p, ^b, receiver_list_ty, receivers, span)
     if ir_failed(b) || recvs < 0 { return -1 }
-    int_row: ir_value_type(^m, p, Type.Int) ?? return ir_type_fail(^b, span, Type.Int)
+    int_row: ir_value_type(^m, p, TYPE_ID_INT) ?? return ir_type_fail(m, p, ^b, span, TYPE_ID_INT)
     ^nanoseconds: [Int]{}
     loop duration in durations {
         value: ir_expr(^m, p, ^b, duration)
         if ir_failed(b) || value < 0 { return -1 }
-        nanoseconds.push(ir_route(^m, p, ^b, "jet_duration_ns_value", [Int]{value}, [Bool]{true}, Type.Int, span))
+        nanoseconds.push(ir_route(^m, p, ^b, "jet_duration_ns_value", [Int]{value}, [Bool]{true}, TYPE_ID_INT, span))
         if ir_failed(b) { return -1 }
         ir_release(m, ^b, value)
     }
-    timer_list_ty: Type.List{element: Type.Int}
-    timer_row: ir_value_type(^m, p, timer_list_ty) ?? return ir_type_fail(^b, span, timer_list_ty)
+    timer_list_ty: ir_type_make(^m, p, TypeView.List{element: TYPE_ID_INT})
+    timer_row: ir_value_type(^m, p, timer_list_ty) ?? return ir_type_fail(m, p, ^b, span, timer_list_ty)
     timers: ir_list_from(^m, p, ^b, timer_row, int_row, nanoseconds)
     if ir_failed(b) { return -1 }
-    row: ir_value_type(^m, p, result_ty) ?? return ir_type_fail(^b, span, result_ty)
+    row: ir_value_type(^m, p, result_ty) ?? return ir_type_fail(m, p, ^b, span, result_ty)
     storage: ir_fresh_temp(m, ^b, row)
     ir_emit(^b.f, IROp.StackAddress, storage, m.types[row].size, 8, -1, b.line)
     arm: ir_address_at(^m, ^b, storage, members[0].offset)
@@ -453,9 +457,9 @@ ir_select_wait: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: Type, t
 
 // The received value's type of a select over `ty`: through Result/Option
 // wrappers to the `Task<T>` payload T; any other type is its own payload.
-ir_select_payload_type: fn(ty: Type) -> Type {
-    if ir_untag(ty) == {
-        .Result(ok, _) | .Option(ok) -> ir_select_payload_type(ok)
+ir_select_payload_type: fn(m: IRModule, p: IRProgram, ty: TypeID) -> TypeID {
+    if ir_type_view(m, p, ir_untag(m, p, ty)) == {
+        .Result(ok, _) | .Option(ok) -> ir_select_payload_type(m, p, ok)
         .Apply(name, args) -> if name == "Task" && args.len() == 1 { args[0] } else { ty }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ty
     }

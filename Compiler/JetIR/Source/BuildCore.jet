@@ -38,7 +38,7 @@
 // image's, or jet_core.o's in a full link (JetCLI Host.jet).
 use {
     jet_backend.[X64DataExport]
-    jet_foundation.[Interner, CompilerThreads, DeclTable, FnBody, ModuleID, Span, SymbolTable, TConstantDef, TImplDef, TTypeDef, Type, compiler_transfer_rows, foundation_byte_text, name_column_set, name_column_sorted, name_count, name_index, name_intern, name_table_sized, sha256_bytes, sha256_hex_bytes]
+    jet_foundation.[Interner, CompilerThreads, DeclTable, FnBody, ModuleID, Span, SymbolTable, TConstantDef, TImplDef, TTypeDef, Type, compiler_transfer_rows, foundation_byte_text, name_column_set, name_column_sorted, name_count, name_index, name_intern, name_table_sized, sha256_bytes, sha256_hex_bytes, TYPE_ID_UNIT, TypeID, type_is_none, type_or, type_none]
     jet_sema.[SemaCheckedForeignFunction]
 }
 
@@ -314,7 +314,7 @@ ir_core_library_from: fn(program: ^^IRProgram, entry_module: ModuleID, lowered: 
             if first == row { facts.push(ir_core_fact_line(function.key, reason)) }
             skip
         }
-        roots.push(IRWaveJob{key: function.key.copy(), row: row, args: [Type]{}, lambda: -1, part: -1, local: -1})
+        roots.push(IRWaveJob{key: function.key.copy(), row: row, args: [TypeID]{}, lambda: -1, part: -1, local: -1})
         keys.push(function.key.copy())
         rooted[first] = true
     }
@@ -343,7 +343,7 @@ ir_core_library_from: fn(program: ^^IRProgram, entry_module: ModuleID, lowered: 
     }
     m: built.program.move()
     callers: ir_core_callers(m)
-    open: ir_core_open(m, callers)
+    open: ir_core_open(kept.program, m, callers)
     values: ir_core_function_values(m, callers)
     ^exports: [IRLibraryExport]{}
     ^rows: [IRCoreExport]{}
@@ -505,12 +505,12 @@ ir_core_spread: fn(callers: [[Int]], seeds: ^^[Bool]) -> [Bool] {
 // that does (`callers`, ir_core_callers). Such a function is not exported:
 // a program's trait values can reach it, whose implementations the library
 // lacks.
-ir_core_open: fn(m: IRModule, callers: [[Int]]) -> [Bool] {
+ir_core_open: fn(p: IRProgram, m: IRModule, callers: [[Int]]) -> [Bool] {
     ^holds: [Bool]{}
     loop f in m.functions {
         ^held: false
         loop row in f.slot_type {
-            if row >= 0 && row < m.types.len() && (ir_trait_row(m, row) || ir_untag(ir_module_row_ty(m, row)) == .TraitObject(_)) {
+            if row >= 0 && row < m.types.len() && (ir_trait_row(m, row) || ir_type_view(m, p, ir_untag(m, p, ir_module_row_ty(m, row))) == .TraitObject(_)) {
                 held = true
                 break
             }
@@ -611,7 +611,7 @@ ir_core_image_fits: fn(p: IRProgram) -> Bool {
 // of its ir_core_symbol) at the IR signature the call passes and returns
 // (ir_core_call_signature). A function marked `#Inline(Always)` is never
 // bound: the program builds it, so its optimizer can keep the mark's promise.
-ir_core_bound: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, row: Int, type_args: [Type], slots: [Int], span: Span) -> String {
+ir_core_bound: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, row: Int, type_args: [TypeID], slots: [Int], span: Span) -> String {
     if p.checks.core == None || type_args.len() > 0 || p.functions[row].is_inline_always || ir_bounds_mode(p, p.functions[row]) != .Fatal {
         return ""
     }
@@ -631,9 +631,9 @@ ir_core_bound: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, row: Int, type_args:
 // result has no value type.
 ir_core_call_signature: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, row: Int, slots: [Int], span: Span) -> String {
     words: [loop slot in slots { ir_core_layout(ir_export_layout(m.types[b.f.slot_type[slot]])) }]
-    returned: ir_call_return(p, b, row, [Type]{}, span)
+    returned: ir_call_return(^m, p, b, row, [TypeID]{}, span)
     ^result: "void"
-    if !ir_unit_type(returned) {
+    if !ir_unit_type(m, p, returned) {
         result_row: ir_value_type(^m, p, returned) ?? return ""
         if m.types[result_row].kind != .Unit {
             result = ir_core_layout(ir_export_layout(m.types[result_row]))
@@ -652,7 +652,7 @@ ir_core_call_signature: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, row: Int, s
 // that returns a pointer, and they are the only convention an O0 image
 // changes, so the call passes its slots as the IR signature names them, as
 // the image's code takes them.
-ir_held_bound: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, row: Int, type_args: [Type], span: Span) -> String {
+ir_held_bound: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, row: Int, type_args: [TypeID], span: Span) -> String {
     function: p.functions[row]
     if !ir_held_holds(p.checks, function.key) || type_args.len() > 0 || function.generic_params.len() > 0 || function.is_inline_always || function.stand_in {
         return ""
@@ -660,9 +660,9 @@ ir_held_bound: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, row: Int, type_args:
     if ir_intrinsic_of(p, function.key) != None || ir_owner_binders(p, function).len() > 0 {
         return ""
     }
-    declared: if function.ret == .Val(written) { Val(ir_callee_fact(p, b, row, [Type]{}, written, span)) } else { Type?{None} }
-    returned: ir_executable_return_in(function, declared) ?? Type.Named{name: "Unit"}
-    if !ir_unit_type(returned) {
+    declared: if !type_is_none(function.ret) { ir_callee_fact(^m, p, b, row, [TypeID]{}, function.ret, span) } else { type_none() }
+    returned: type_or(ir_executable_return_in(m, p, function, declared), TYPE_ID_UNIT)
+    if !ir_unit_type(m, p, returned) {
         result_row: ir_value_type(^m, p, returned) ?? return ""
         if m.types[result_row].kind == .Pointer { return "" }
     }

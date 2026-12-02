@@ -23,13 +23,27 @@ use jet_foundation.[
     name_column_set,
     name_column_table,
     type_identity_equal,
+    TypeID,
+    Interner,
+    InternerDelta,
+    interner,
+    type_intern_syntax,
+    type_is_none,
+    type_none,
+    TypeIDTupleField,
+    TypeView,
+    types_make,
+    type_syntax,
+    types_intern_syntax,
+    types_syntax,
+    types_view,
 ]
 
 // Every module's keys, then its rewritten types,
 // are read off the graph alone, each module's by itself, so both run as graph
 // scans (sema_graph_scan), claimed largest source first; each module's
 // rewritten types then move into its rows, the same for any thread count.
-sema_registration_canonicalize_qualified_types: fn(graph: ^^SemaRegistrationGraph, threads: CompilerThreads) -> SemaRegistrationGraph Err! {
+sema_registration_canonicalize_qualified_types: fn(type_delta: ^[InternerDelta], graph: ^^SemaRegistrationGraph, threads: CompilerThreads) -> SemaRegistrationGraph Err! {
     ^owned: graph.move()
     count: owned.modules.len()
     ^rows: [Int]{}
@@ -42,7 +56,7 @@ sema_registration_canonicalize_qualified_types: fn(graph: ^^SemaRegistrationGrap
         work += bytes
     }
     workers: compiler_threads_admit(threads, rows.len(), work, SEMA_QUALIFIED_MIN_BYTES_PER_THREAD, 0, 0)
-    keyed: sema_graph_scan(sema_graph_scan_new(owned, [SemaGraphModuleResult]{}, rows, compiler_threads_heaviest_first(weights)), workers)!
+    keyed: sema_graph_scan(^type_delta, sema_graph_scan_new(owned, [SemaGraphModuleResult]{}, rows, compiler_threads_heaviest_first(weights)), workers)!
     ^jobs: SemaQualifiedJobs{keys: [SemaQualifiedKeys]{}}
     loop _ in 0..<count { jobs.keys.push(SemaQualifiedKeys{}) }
     ^found_keys: sema_registration_qualified_take(keyed.found)
@@ -52,12 +66,13 @@ sema_registration_canonicalize_qualified_types: fn(graph: ^^SemaRegistrationGrap
     }
     ^scan: sema_graph_scan_new(keyed.graph.move(), [SemaGraphModuleResult]{}, keyed.rows.move(), keyed.order.move())
     scan.qualified = Val(jobs.move())
-    rewritten: sema_graph_scan(scan, workers)!
+    rewritten: sema_graph_scan(^type_delta, scan, workers)!
     owned = rewritten.graph.move()
     ^rewrites: sema_registration_qualified_take(rewritten.found)
     loop rewrites.len() > 0 {
         found: rewrites.pop() ?? break
-        sema_registration_qualified_apply(^owned, rewritten.rows[rewrites.len()], found.types.move())
+        move_id: found.types.move()
+        sema_registration_qualified_apply(^owned, rewritten.rows[rewrites.len()], move_id)
     }
     owned
 }
@@ -77,23 +92,23 @@ SemaQualifiedJobs: struct {
 SemaQualifiedKeys: struct {
     names: NameTable{name_column_table()},
     rows: [Int]{name_column()},
-    types: [Type]{[Type]{}},
+    types: [TypeID]{[TypeID]{}},
 }
 
 // One module's qualified scan: its keys, or its rewritten types, one slot
 // per type the rewrite reads (None keeps the slot's own type).
 SemaQualifiedFound: struct {
     keys: SemaQualifiedKeys?,
-    types: [Type?],
+    types: [TypeID],
 }
 
 // With no keys yet, a module's scan finds its keys; with every module's
 // keys, its rewritten types.
-sema_registration_qualified_scan: fn(graph: SemaRegistrationGraph, module_index: Int, jobs: SemaQualifiedJobs?) -> SemaQualifiedFound {
+sema_registration_qualified_scan: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_index: Int, jobs: SemaQualifiedJobs?) -> SemaQualifiedFound {
     if jobs == .Val(keyed) {
-        return SemaQualifiedFound{keys: None, types: sema_registration_qualified_types(graph, module_index, keyed)}
+        return SemaQualifiedFound{keys: None, types: sema_registration_qualified_types(^type_delta, graph, module_index, keyed)}
     }
-    SemaQualifiedFound{keys: Val(sema_registration_module_qualified_keys(graph, module_index)), types: [Type?]{}}
+    SemaQualifiedFound{keys: Val(sema_registration_module_qualified_keys(^type_delta, graph, module_index)), types: [TypeID]{}}
 }
 
 // A graph scan's qualified findings, by position.
@@ -114,41 +129,44 @@ sema_registration_qualified_take: fn(found: ^^[SemaGraphScanFound?]) -> [SemaQua
 // and each parameter's type and symbol type; then its symbols' types; then
 // its import bindings' symbol types, an import binding being a copy of its
 // declaring module's symbol, written in that module's names.
-sema_registration_qualified_types: fn(graph: SemaRegistrationGraph, module_index: Int, jobs: SemaQualifiedJobs) -> [Type?] {
-    ^slots: [Type?]{}
-    sema_registration_qualified_function_types(graph.modules[module_index].functions, jobs, module_index, ^slots)
+sema_registration_qualified_types: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_index: Int, jobs: SemaQualifiedJobs) -> [TypeID] {
+    ^slots: [TypeID]{}
+    sema_registration_qualified_function_types(graph.interner, ^type_delta, graph.modules[module_index].functions, jobs, module_index, ^slots)
     loop nominal in graph.modules[module_index].nominals {
-        sema_registration_qualified_function_types(nominal.methods, jobs, module_index, ^slots)
+        sema_registration_qualified_function_types(graph.interner, ^type_delta, nominal.methods, jobs, module_index, ^slots)
     }
     loop implementation in graph.modules[module_index].impls {
-        sema_registration_qualified_function_types(implementation.methods, jobs, module_index, ^slots)
+        sema_registration_qualified_function_types(graph.interner, ^type_delta, implementation.methods, jobs, module_index, ^slots)
     }
     loop symbol in graph.modules[module_index].symbols {
-        slots.push(sema_registration_qualified_symbol_type(symbol, jobs, module_index))
+        slots.push(sema_registration_qualified_symbol_type(graph.interner, ^type_delta, symbol, jobs, module_index))
     }
     loop import in graph.modules[module_index].imports {
         loop binding in import.bindings {
             if binding.symbol.ty != None && sema_registration_module_index(graph, binding.symbol.module_identity) == .Val(source) {
-                slots.push(sema_registration_qualified_symbol_type(binding.symbol, jobs, source))
-            } else { slots.push(None) }
+                slots.push(sema_registration_qualified_symbol_type(graph.interner, ^type_delta, binding.symbol, jobs, source))
+            } else { slots.push(type_none()) }
         }
     }
     slots
 }
 
-sema_registration_qualified_function_types: fn(functions: [SemaRegistrationFunction], jobs: SemaQualifiedJobs, source: Int, slots: ^[Type?]) {
+sema_registration_qualified_function_types: fn(type_table: Interner, type_delta: ^[InternerDelta], functions: [SemaRegistrationFunction], jobs: SemaQualifiedJobs, source: Int, slots: ^[TypeID]) {
     loop function in functions {
-        slots.push(sema_registration_canonical_type(function.signature, jobs.keys[source]))
+        slots.push(sema_registration_canonical_type(type_table, ^type_delta, function.signature, jobs.keys[source]))
         loop parameter in function.parameters {
-            slots.push(sema_registration_canonical_type(parameter.ty, jobs.keys[source]))
+            slots.push(sema_registration_canonical_type(type_table, ^type_delta, parameter.ty, jobs.keys[source]))
         }
     }
 }
 
 // The symbol's type with module `source`'s keys, if it has one they change.
-sema_registration_qualified_symbol_type: fn(symbol: Symbol, jobs: SemaQualifiedJobs, source: Int) -> Type? {
-    if symbol.ty == .Val(ty) { return sema_registration_canonical_type(ty, jobs.keys[source]) }
-    None
+sema_registration_qualified_symbol_type: fn(type_table: Interner, type_delta: ^[InternerDelta], symbol: Symbol, jobs: SemaQualifiedJobs, source: Int) -> TypeID {
+    if symbol.ty == .Val(ty) {
+        interned: types_intern_syntax(type_table, ^type_delta, ty)
+        return sema_registration_canonical_type(type_table, ^type_delta, interned, jobs.keys[source])
+    }
+    type_none()
 }
 
 // Moves a module's rewritten types (sema_registration_qualified_types) into
@@ -156,7 +174,7 @@ sema_registration_qualified_symbol_type: fn(symbol: Symbol, jobs: SemaQualifiedJ
 // keeps its rows untouched, so rows another holder shares are not copied;
 // within a module, only a row a slot rewrites is written, so a list whose
 // rows keep their types is not copied either.
-sema_registration_qualified_apply: fn(graph: ^SemaRegistrationGraph, module_index: Int, types: ^^[Type?]) {
+sema_registration_qualified_apply: fn(graph: ^SemaRegistrationGraph, module_index: Int, types: ^^[TypeID]) {
     ^slots: types.move()
     if !sema_registration_qualified_rewrites(slots) {
         return
@@ -170,33 +188,37 @@ sema_registration_qualified_apply: fn(graph: ^SemaRegistrationGraph, module_inde
         sema_registration_qualified_apply_functions(^graph.modules[module_index].impls[implementation].methods, ^slots)
     }
     loop position in 0..<graph.modules[module_index].symbols.len() {
-        if sema_registration_qualified_next(^slots) == .Val(ty) {
-            graph.modules[module_index].symbols[position].ty = Val(ty)
+        ty2: sema_registration_qualified_next(^slots)
+        if !type_is_none(ty2) {
+            graph.modules[module_index].symbols[position].ty = Val(type_syntax(graph.interner, ty2))
         }
     }
     loop import_index in 0..<graph.modules[module_index].imports.len() {
         loop binding in 0..<graph.modules[module_index].imports[import_index].bindings.len() {
-            if sema_registration_qualified_next(^slots) == .Val(ty) {
-                graph.modules[module_index].imports[import_index].bindings[binding].symbol.ty = Val(ty)
+            ty3: sema_registration_qualified_next(^slots)
+            if !type_is_none(ty3) {
+                graph.modules[module_index].imports[import_index].bindings[binding].symbol.ty = Val(type_syntax(graph.interner, ty3))
             }
         }
     }
 }
 
 // Whether one of a module's slots holds a rewritten type.
-sema_registration_qualified_rewrites: fn(slots: [Type?]) -> Bool {
+sema_registration_qualified_rewrites: fn(slots: [TypeID]) -> Bool {
     loop slot in slots {
-        if slot != None { return true }
+        if !type_is_none(slot) { return true }
     }
     false
 }
 
-sema_registration_qualified_apply_functions: fn(functions: ^[SemaRegistrationFunction], slots: ^[Type?]) {
+sema_registration_qualified_apply_functions: fn(functions: ^[SemaRegistrationFunction], slots: ^[TypeID]) {
     loop row in 0..<functions.len() {
-        if sema_registration_qualified_next(^slots) == .Val(ty) { functions[row].signature = ty }
+        ty2: sema_registration_qualified_next(^slots)
+        if !type_is_none(ty2) { functions[row].signature = ty2 }
         loop parameter in 0..<functions[row].parameters.len() {
-            if sema_registration_qualified_next(^slots) == .Val(ty) {
-                functions[row].parameters[parameter].ty = ty
+            ty3: sema_registration_qualified_next(^slots)
+            if !type_is_none(ty3) {
+                functions[row].parameters[parameter].ty = ty3
             }
         }
     }
@@ -204,28 +226,28 @@ sema_registration_qualified_apply_functions: fn(functions: ^[SemaRegistrationFun
 
 // The next slot's rewritten type, None to keep the row's own (as every row
 // past the last slot does).
-sema_registration_qualified_next: fn(slots: ^[Type?]) -> Type? { slots.pop() ?? None }
+sema_registration_qualified_next: fn(slots: ^[TypeID]) -> TypeID { slots.pop() ?? type_none() }
 
 // Each alias-qualified or bare type name the module's declarations write,
 // mapped to the type it resolves to in that module (the checker's own
 // resolution). A bare name keys only a user package's type: Core types keep
 // their spelling, as does a name some generic parameter or associated type
 // of the module spells, which means that parameter where it is written.
-sema_registration_module_qualified_keys: fn(graph: SemaRegistrationGraph, module_index: Int) -> SemaQualifiedKeys {
+sema_registration_module_qualified_keys: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_index: Int) -> SemaQualifiedKeys {
     ^names: [String]{}
     loop function in graph.modules[module_index].functions {
-        sema_registration_function_qualified_names(function, ^names)
+        sema_registration_function_qualified_names(graph.interner, type_delta, function, ^names)
     }
     loop nominal in graph.modules[module_index].nominals {
-        loop method in nominal.methods { sema_registration_function_qualified_names(method, ^names) }
+        loop method in nominal.methods { sema_registration_function_qualified_names(graph.interner, type_delta, method, ^names) }
     }
     loop implementation in graph.modules[module_index].impls {
         loop method in implementation.methods {
-            sema_registration_function_qualified_names(method, ^names)
+            sema_registration_function_qualified_names(graph.interner, type_delta, method, ^names)
         }
     }
     loop symbol in graph.modules[module_index].symbols {
-        if symbol.ty == .Val(ty) { sema_registration_type_qualified_names(ty, ^names) }
+        if symbol.ty == .Val(ty) { sema_registration_type_qualified_names(graph.interner, type_delta, types_intern_syntax(graph.interner, ^type_delta, ty), ^names) }
     }
     ^keys: SemaQualifiedKeys{}
     identity: graph.modules[module_index].module_identity
@@ -234,9 +256,9 @@ sema_registration_module_qualified_keys: fn(graph: SemaRegistrationGraph, module
         if !name.contains(".") && (!sema_registration_bare_user_type(graph, module_index, identity, name) || sema_registration_module_spells_parameter(graph.modules[module_index], name)) {
             skip
         }
-        written: Type.Named{name: name}
-        resolved: sema_type_resolve_declared(graph, written, identity)
-        if !type_identity_equal(resolved, written) && name_column_get(keys.names, keys.rows, name) == None {
+        written: types_make(graph.interner, ^type_delta, TypeView.Named{name: name})
+        resolved: sema_type_resolve_declared(^type_delta, graph, written, identity)
+        if !type_identity_equal(types_syntax(graph.interner, type_delta, resolved), types_syntax(graph.interner, type_delta, written)) && name_column_get(keys.names, keys.rows, name) == None {
             name_column_set(^keys.names, ^keys.rows, name, keys.types.len())
             keys.types.push(resolved)
         }
@@ -245,8 +267,8 @@ sema_registration_module_qualified_keys: fn(graph: SemaRegistrationGraph, module
 }
 
 // The type module keys resolve `name` to, if they key it.
-sema_registration_qualified_key: fn(keys: SemaQualifiedKeys, name: String) -> Type? {
-    Val(keys.types[name_column_get(keys.names, keys.rows, name) ?? return None])
+sema_registration_qualified_key: fn(keys: SemaQualifiedKeys, name: String) -> TypeID {
+    keys.types[name_column_get(keys.names, keys.rows, name) ?? return type_none()]
 }
 
 // Whether `name` is a canonical key, `{module identity}.{Name}` of a module
@@ -302,102 +324,162 @@ sema_registration_function_spells_parameter: fn(function: SemaRegistrationFuncti
     false
 }
 
-sema_registration_function_qualified_names: fn(function: SemaRegistrationFunction, names: ^[String]) {
-    sema_registration_type_qualified_names(function.signature, ^names)
+sema_registration_function_qualified_names: fn(type_table: Interner, type_delta: [InternerDelta], function: SemaRegistrationFunction, names: ^[String]) {
+    sema_registration_type_qualified_names(type_table, type_delta, function.signature, ^names)
     loop parameter in function.parameters {
-        sema_registration_type_qualified_names(parameter.ty, ^names)
+        sema_registration_type_qualified_names(type_table, type_delta, parameter.ty, ^names)
     }
 }
 
 // `ty` with `keys`, or None when it writes no name they key.
-sema_registration_canonical_type: fn(ty: Type, keys: SemaQualifiedKeys) -> Type? {
-    if keys.types.len() == 0 { return None }
+sema_registration_canonical_type: fn(type_table: Interner, type_delta: ^[InternerDelta], ty: TypeID, keys: SemaQualifiedKeys) -> TypeID {
+    if keys.types.len() == 0 { return type_none() }
     ^names: [String]{}
-    sema_registration_type_qualified_names(ty, ^names)
+    sema_registration_type_qualified_names(type_table, type_delta, ty, ^names)
     ^found: [String]{}
     actuals: [loop name in names {
-        resolved: sema_registration_qualified_key(keys, name) ?? skip
+        resolved: sema_registration_qualified_key(keys, name)
+        if type_is_none(resolved) { skip }
         found.push(name)
         resolved
     }]
-    if found.len() == 0 { return None }
-    ^substituted: sema_inference_substitute_type(ty, found, actuals)
-    sema_registration_canonical_heads(^substituted, keys)
-    Val(substituted)
+    if found.len() == 0 { return type_none() }
+    substituted: sema_inference_substitute_type(type_table, ^type_delta, ty, found, actuals)
+    sema_registration_canonical_heads(type_table, ^type_delta, substituted, keys)
 }
 
 // Rewrites each alias-qualified generic head (`alias.Name<T>`, #6410) in `ty`
-// in place to the key its `Named` spelling resolves to; the arguments are
-// already canonical.
-sema_registration_canonical_heads: fn(ty: ^Type, keys: SemaQualifiedKeys) {
-    if ty.in_place() == {
-        .List(inner) -> sema_registration_canonical_heads(^inner, keys)
-        .Map(key, _, value) -> {
-            sema_registration_canonical_heads(^key, keys)
-            sema_registration_canonical_heads(^value, keys)
+// to the key its `Named` spelling resolves to; the arguments are already canonical.
+sema_registration_canonical_heads: fn(type_table: Interner, type_delta: ^[InternerDelta], ty: TypeID, keys: SemaQualifiedKeys) -> TypeID {
+    if types_view(type_table, type_delta, ty) == {
+        .List(inner) -> {
+            rewritten: sema_registration_canonical_heads(type_table, ^type_delta, inner, keys)
+            if rewritten == inner { ty } else { types_make(type_table, ^type_delta, TypeView.List{element: rewritten}) }
         }
-        .Shared(inner) -> sema_registration_canonical_heads(^inner, keys)
-        .Option(inner) -> sema_registration_canonical_heads(^inner, keys)
+        .Map(key, key_span, value) -> {
+            next_key: sema_registration_canonical_heads(type_table, ^type_delta, key, keys)
+            next_value: sema_registration_canonical_heads(type_table, ^type_delta, value, keys)
+            if next_key == key && next_value == value { ty } else { types_make(type_table, ^type_delta, TypeView.Map{key: next_key, key_span: key_span, value: next_value}) }
+        }
+        .Shared(inner) -> {
+            rewritten: sema_registration_canonical_heads(type_table, ^type_delta, inner, keys)
+            if rewritten == inner { ty } else { types_make(type_table, ^type_delta, TypeView.Shared{inner: rewritten}) }
+        }
+        .Option(inner) -> {
+            rewritten: sema_registration_canonical_heads(type_table, ^type_delta, inner, keys)
+            if rewritten == inner { ty } else { types_make(type_table, ^type_delta, TypeView.Option{inner: rewritten}) }
+        }
         .Result(ok, err) -> {
-            sema_registration_canonical_heads(^ok, keys)
-            sema_registration_canonical_heads(^err, keys)
+            next_ok: sema_registration_canonical_heads(type_table, ^type_delta, ok, keys)
+            next_err: sema_registration_canonical_heads(type_table, ^type_delta, err, keys)
+            if next_ok == ok && next_err == err { ty } else { types_make(type_table, ^type_delta, TypeView.Result{ok: next_ok, err: next_err}) }
         }
-        .Fn(params, ret, _, _, _, _) -> {
-            loop index in 0..<params.len() { sema_registration_canonical_heads(^params[index], keys) }
-            if ret.in_place() == .Val(declared) { sema_registration_canonical_heads(^declared, keys) }
+        .Fn(params, ret, effect_bound, param_contract, call_metadata, return_view_provenance) -> {
+            ^changed: false
+            next_params: [loop param in params {
+                rewritten: sema_registration_canonical_heads(type_table, ^type_delta, param, keys)
+                if rewritten != param { changed = true }
+                rewritten
+            }]
+            next_ret: if !type_is_none(ret) {
+                rewritten: sema_registration_canonical_heads(type_table, ^type_delta, ret, keys)
+                if rewritten != ret { changed = true }
+                rewritten
+            } else { ret }
+            if !changed { ty } else { types_make(type_table, ^type_delta, TypeView.Fn{params: next_params, ret: next_ret, effect_bound: effect_bound, param_contract: param_contract, call_metadata: call_metadata, return_view_provenance: return_view_provenance}) }
         }
         .Apply(name, args) -> {
-            loop index in 0..<args.len() { sema_registration_canonical_heads(^args[index], keys) }
-            if sema_registration_qualified_key(keys, name) == .Val(resolved) {
-                if resolved == .Named(key) { name = key.copy() }
+            ^changed: false
+            next_args: [loop arg in args {
+                rewritten: sema_registration_canonical_heads(type_table, ^type_delta, arg, keys)
+                if rewritten != arg { changed = true }
+                rewritten
+            }]
+            resolved: sema_registration_qualified_key(keys, name)
+            ^next_name: name
+            if !type_is_none(resolved) {
+                if types_view(type_table, type_delta, resolved) == .Named(key) {
+                    if key != name {
+                        next_name = key.copy()
+                        changed = true
+                    }
+                }
             }
+            if !changed { ty } else { types_make(type_table, ^type_delta, TypeView.Apply{name: next_name, args: next_args}) }
         }
         .Tuple(fields) -> {
-            loop index in 0..<fields.len() { sema_registration_canonical_heads(^fields[index].ty, keys) }
+            ^changed: false
+            next_fields: [loop field in fields {
+                rewritten: sema_registration_canonical_heads(type_table, ^type_delta, field.ty, keys)
+                if rewritten != field.ty { changed = true }
+                TypeIDTupleField{name: field.name, ty: rewritten}
+            }]
+            if !changed { ty } else { types_make(type_table, ^type_delta, TypeView.Tuple{fields: next_fields}) }
         }
-        .FixedList(element, _) -> sema_registration_canonical_heads(^element, keys)
-        .InlineRange(base, _, _) -> sema_registration_canonical_heads(^base, keys)
-        .Tagged(_, inner) -> sema_registration_canonical_heads(^inner, keys)
+        .FixedList(element, len) -> {
+            rewritten: sema_registration_canonical_heads(type_table, ^type_delta, element, keys)
+            if rewritten == element { ty } else { types_make(type_table, ^type_delta, TypeView.FixedList{elem: rewritten, len: len}) }
+        }
+        .InlineRange(base, lo, hi) -> {
+            rewritten: sema_registration_canonical_heads(type_table, ^type_delta, base, keys)
+            if rewritten == base { ty } else { types_make(type_table, ^type_delta, TypeView.InlineRange{base: rewritten, lo: lo, hi: hi}) }
+        }
+        .Tagged(tag, inner) -> {
+            rewritten: sema_registration_canonical_heads(type_table, ^type_delta, inner, keys)
+            if rewritten == inner { ty } else { types_make(type_table, ^type_delta, TypeView.Tagged{marker: tag, inner: rewritten}) }
+        }
         .Union(members) -> {
-            loop index in 0..<members.len() { sema_registration_canonical_heads(^members[index], keys) }
+            ^changed: false
+            next_members: [loop member in members {
+                rewritten: sema_registration_canonical_heads(type_table, ^type_delta, member, keys)
+                if rewritten != member { changed = true }
+                rewritten
+            }]
+            if !changed { ty } else { types_make(type_table, ^type_delta, TypeView.Union{members: next_members}) }
         }
-        .Case(_, payload) -> sema_registration_canonical_heads(^payload, keys)
-        .Quantity(base, _) -> sema_registration_canonical_heads(^base, keys)
-        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> {}
+        .Case(name, payload) -> {
+            rewritten: sema_registration_canonical_heads(type_table, ^type_delta, payload, keys)
+            if rewritten == payload { ty } else { types_make(type_table, ^type_delta, TypeView.Case{name: name, payload: rewritten}) }
+        }
+        .Quantity(base, dimension) -> {
+            rewritten: sema_registration_canonical_heads(type_table, ^type_delta, base, keys)
+            if rewritten == base { ty } else { types_make(type_table, ^type_delta, TypeView.Quantity{base: rewritten, dimension: dimension}) }
+        }
+        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> ty
     }
 }
 
 // The alias-qualified and bare type names in `ty`: `Named` types and generic
 // heads (`alias.Name`, `alias.Name<T>`), canonical keys among them
 // (sema_registration_canonical_spelling).
-sema_registration_type_qualified_names: fn(ty: Type, names: ^[String]) {
-    if ty == {
+sema_registration_type_qualified_names: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, names: ^[String]) {
+    if types_view(type_table, type_delta, ty) == {
         .Never -> sema_registration_push_qualified_name("Never", ^names)
         .Named(name) -> sema_registration_push_qualified_name(name, ^names)
         .List(inner) | .Shared(inner) | .Option(inner) | .Tagged(_, inner) | .Case(_, inner) | .FixedList(inner, _) | .InlineRange(inner, _, _) | .Quantity(inner, _) -> {
-            sema_registration_type_qualified_names(inner, ^names)
+            sema_registration_type_qualified_names(type_table, type_delta, inner, ^names)
         }
         .Map(key, _, value) -> {
-            sema_registration_type_qualified_names(key, ^names)
-            sema_registration_type_qualified_names(value, ^names)
+            sema_registration_type_qualified_names(type_table, type_delta, key, ^names)
+            sema_registration_type_qualified_names(type_table, type_delta, value, ^names)
         }
         .Result(ok, err) -> {
-            sema_registration_type_qualified_names(ok, ^names)
-            sema_registration_type_qualified_names(err, ^names)
+            sema_registration_type_qualified_names(type_table, type_delta, ok, ^names)
+            sema_registration_type_qualified_names(type_table, type_delta, err, ^names)
         }
         .Fn(params, ret, _, _, _, _) -> {
-            loop param in params { sema_registration_type_qualified_names(param, ^names) }
-            if ret == .Val(declared) { sema_registration_type_qualified_names(declared, ^names) }
+            loop param in params { sema_registration_type_qualified_names(type_table, type_delta, param, ^names) }
+            if !type_is_none(ret) { sema_registration_type_qualified_names(type_table, type_delta, ret, ^names) }
         }
         .Apply(name, args) -> {
             sema_registration_push_qualified_name(name, ^names)
-            loop arg in args { sema_registration_type_qualified_names(arg, ^names) }
+            loop arg in args { sema_registration_type_qualified_names(type_table, type_delta, arg, ^names) }
         }
         .Tuple(fields) -> {
-            loop field in fields { sema_registration_type_qualified_names(field.ty, ^names) }
+            loop field in fields { sema_registration_type_qualified_names(type_table, type_delta, field.ty, ^names) }
         }
         .Union(members) -> {
-            loop member in members { sema_registration_type_qualified_names(member, ^names) }
+            loop member in members { sema_registration_type_qualified_names(type_table, type_delta, member, ^names) }
         }
         .Int | .Float | .Bool | .String | .Char | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> {}
     }

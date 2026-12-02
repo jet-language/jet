@@ -18,12 +18,23 @@ use {
         dimension_multiply,
         type_identity_equal,
         type_name,
-    ]
+        TYPE_ID_BOOL,
+        TYPE_ID_FLOAT,
+        TypeID,
+        Interner,
+        InternerDelta,
+        interner,
+        type_view,
+        TypeView,
+        types_make,
+        types_syntax,
+    types_view,
+]
 }
 
-sema_expr_unit_fact: fn(ty: Type, environment: SemaScopeEnvironment, program: SemaProgramTables) -> SemaRegistrationUnitFact? {
+sema_expr_unit_fact: fn(type_delta: [InternerDelta], ty: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> SemaRegistrationUnitFact? {
     graph: program.registration_graph
-    sema_registration_unit_fact_for_type(graph, ty)
+    sema_registration_unit_fact_for_type(type_delta, graph, ty)
 }
 
 sema_expr_unit_ratio_sub: fn(left: UnitRatio, right: UnitRatio) -> UnitRatio {
@@ -210,40 +221,40 @@ sema_expr_unit_conversion_pair_allowed: fn(left_value: TExpr, left: SemaRegistra
 
 // A unit value offered where another unit of the same family, dimension and
 // kind is required converts implicitly.
-sema_expr_unit_implicit_applies: fn(required: Type, offered: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
-    destination: sema_expr_unit_fact(required, environment, program) ?? return false
-    source: sema_expr_unit_fact(offered, environment, program) ?? return false
+sema_expr_unit_implicit_applies: fn(type_delta: [InternerDelta], required: TypeID, offered: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+    destination: sema_expr_unit_fact(type_delta, required, environment, program) ?? return false
+    source: sema_expr_unit_fact(type_delta, offered, environment, program) ?? return false
     source.name != destination.name && source.package == destination.package && source.family == destination.family && source.kind == destination.kind && sema_expr_unit_dimensions_equal(source.dimension, destination.dimension)
 }
 
 // The converted value, or None once the conversion gate has reported why the
 // implicit conversion is refused (E0127).
-sema_expr_unit_implicit_conversion: fn(value: TExpr, required: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    destination: sema_expr_unit_fact(required, environment, program) ?? return None
-    source: sema_expr_unit_fact(value.ty, environment, program) ?? return None
+sema_expr_unit_implicit_conversion: fn(type_delta: ^[InternerDelta], value: TExpr, required: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    destination: sema_expr_unit_fact(type_delta, required, environment, program) ?? return None
+    source: sema_expr_unit_fact(type_delta, value.ty, environment, program) ?? return None
     span: value.span
     if !sema_expr_unit_conversion_gate(value, source, destination, span, environment, program, check.scopes, check.context, ^check.diagnostics) {
         return None
     }
     line: sema_source_line_at(environment.source_segments, span) ?? 0
-    Val(sema_expr_unit_conversion(value, source, destination, span, line, environment, program))
+    Val(sema_expr_unit_conversion(^type_delta, value, source, destination, span, line, environment, program))
 }
 
 // A structural quantity (`distance / elapsed`) is
 // the value of its dimension's coherent unit, the scale-one member a family
 // claims for that dimension, so it fills that unit's slot. A scaled, affine
 // or provenance-bearing member keeps the explicit conversion.
-sema_expr_unit_coherent_value: fn(value: TExpr, required: Type, environment: SemaScopeEnvironment, program: SemaProgramTables) -> TExpr? {
-    dimension: if value.ty == {
+sema_expr_unit_coherent_value: fn(type_delta: ^[InternerDelta], value: TExpr, required: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> TExpr? {
+    dimension: if types_view(program.registration_graph.interner, type_delta, value.ty) == {
         .Quantity(base, quantity_dimension) -> {
-            if base != Type.Float { return None }
+            if base != TYPE_ID_FLOAT { return None }
             quantity_dimension
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Measure(_) -> {
             return None
         }
     }
-    fact: sema_expr_unit_fact(required, environment, program) ?? return None
+    fact: sema_expr_unit_fact(type_delta, required, environment, program) ?? return None
     // Time's base member is the nanosecond, while quantity arithmetic reads a
     // Duration in seconds (IR jet_duration_seconds_value): no coherent member.
     if fact.kind == QuantityKind.Point || sema_expr_unit_is_time(fact) || sema_expr_unit_is_measured(fact) || sema_expr_unit_is_symbolic(fact) {
@@ -256,8 +267,8 @@ sema_expr_unit_coherent_value: fn(value: TExpr, required: Type, environment: Sem
     span: value.span
     line: sema_source_line_at(environment.source_segments, span) ?? 0
     ^raw: value.copy()
-    tree_expr_retype(^raw, Type.Float)
-    Val(sema_expr_unit_wrap_raw(raw, fact, span, line, environment, program))
+    tree_expr_retype(program.registration_graph.interner, type_delta, ^raw, TYPE_ID_FLOAT)
+    Val(sema_expr_unit_wrap_raw(^type_delta, raw, fact, span, line, environment, program))
 }
 
 sema_expr_unit_ratio_is_finite: fn(value: UnitRatio) -> Bool {
@@ -287,26 +298,26 @@ sema_expr_unit_conversion_value_is_finite: fn(source: SemaRegistrationUnitFact, 
     sema_expr_unit_ratio_le(scale, limit) && sema_expr_unit_ratio_le(offset, limit)
 }
 
-sema_expr_unit_quantity_base_is_float: fn(ty: Type, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
-    if ty == {
-        .Quantity(base, _) -> return base == Type.Float
+sema_expr_unit_quantity_base_is_float: fn(type_delta: [InternerDelta], ty: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
+    if types_view(program.registration_graph.interner, type_delta, ty) == {
+        .Quantity(base, _) -> return base == TYPE_ID_FLOAT
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Measure(_) -> {}
     }
-    if sema_expr_unit_fact(ty, environment, program) != None { return true }
-    ty == Type.Float
+    if sema_expr_unit_fact(type_delta, ty, environment, program) != None { return true }
+    ty == TYPE_ID_FLOAT
 }
 
 sema_expr_dimension_combine: fn(left: Dimension, right: Dimension, multiply: Bool) -> Dimension? {
     if multiply { dimension_multiply(left, right) } else { dimension_divide(left, right) }
 }
 
-sema_expr_unit_dimension: fn(ty: Type, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Dimension? {
-    if ty == {
+sema_expr_unit_dimension: fn(type_delta: [InternerDelta], ty: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Dimension? {
+    if types_view(program.registration_graph.interner, type_delta, ty) == {
         // copy: `dimension` is a payload of read parameter `ty`, which keeps the original; the Val carrier owns this one
         .Quantity(_, dimension) -> return Val(dimension.copy())
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Measure(_) -> {}
     }
-    fact: sema_expr_unit_fact(ty, environment, program) ?? return None
+    fact: sema_expr_unit_fact(type_delta, ty, environment, program) ?? return None
     fact.dimension
 }
 
@@ -320,8 +331,8 @@ sema_expr_unit_counterpart: fn(fact: SemaRegistrationUnitFact, kind: QuantityKin
     None
 }
 
-sema_expr_unit_raw: fn(value: TExpr, span: Span) -> TExpr {
-    sema_tree_node(Type.Float, TExprKind.DistinctRaw{value: value}, span)
+sema_expr_unit_raw: fn(type_table: Interner, type_delta: [InternerDelta], value: TExpr, span: Span) -> TExpr {
+    sema_tree_node(type_table, type_delta, TYPE_ID_FLOAT, TExprKind.DistinctRaw{value: value}, span)
 }
 
 sema_expr_unit_measured_relative_uncertainty: fn(fact: SemaRegistrationUnitFact) -> Float? {
@@ -347,18 +358,18 @@ sema_expr_unit_relative_uncertainty: fn(source: SemaRegistrationUnitFact, destin
     Val(math.hypot(left, right))
 }
 
-sema_expr_unit_conversion: fn(value: TExpr, source: SemaRegistrationUnitFact, destination: SemaRegistrationUnitFact, span: Span, line: Int, environment: SemaScopeEnvironment, program: SemaProgramTables) -> TExpr {
+sema_expr_unit_conversion: fn(type_delta: ^[InternerDelta], value: TExpr, source: SemaRegistrationUnitFact, destination: SemaRegistrationUnitFact, span: Span, line: Int, environment: SemaScopeEnvironment, program: SemaProgramTables) -> TExpr {
     // copy: the converted value is a new owned TExpr. Between equal units it equals `value`, the
     // caller's checked operand (a read parameter), which the caller keeps.
     if source.name == destination.name { return value.copy() }
     scale: sema_expr_unit_ratio_div(source.scale, destination.scale) ?? UnitRatio{numerator: 1, denominator: 1}
     offset: sema_expr_unit_ratio_div(sema_expr_unit_ratio_sub(source.offset, destination.offset), destination.scale) ?? UnitRatio{numerator: 0, denominator: 1}
     relative_uncertainty: sema_expr_unit_relative_uncertainty(source, destination)
-    sema_tree_node(Type.Named{name: destination.name}, TExprKind.UnitConvert{argument: value, scale: sema_expr_unit_ratio_text(scale), offset: sema_expr_unit_ratio_text(offset), rounding: None, fallible: false, relative_uncertainty: relative_uncertainty, file: environment.source_file, line: line}, span)
+    sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: destination.name}), TExprKind.UnitConvert{argument: value, scale: sema_expr_unit_ratio_text(scale), offset: sema_expr_unit_ratio_text(offset), rounding: None, fallible: false, relative_uncertainty: relative_uncertainty, file: environment.source_file, line: line}, span)
 }
 
-sema_expr_unit_arithmetic_mismatch: fn(op: BinOp, lhs: Type, rhs: Type, span: Span, diagnostics: ^[Diagnostic]) {
-    diagnostics.push(sema_error("E0127", span, "`{sema_expr_binary_name(op)}` is not available between `{type_name(lhs)}` and `{type_name(rhs)}`", "unit-family arithmetic only defines scalar scaling and physical dimension algebra; nominal units and affine points do not multiply or divide", "scale a linear unit or delta by a plain numeric scalar, or use a dimensioned linear/delta family for physical products"))
+sema_expr_unit_arithmetic_mismatch: fn(type_table: Interner, type_delta: [InternerDelta], op: BinOp, lhs: TypeID, rhs: TypeID, span: Span, diagnostics: ^[Diagnostic]) {
+    diagnostics.push(sema_error("E0127", span, "`{sema_expr_binary_name(op)}` is not available between `{type_name(types_syntax(type_table, type_delta, lhs))}` and `{type_name(types_syntax(type_table, type_delta, rhs))}`", "unit-family arithmetic only defines scalar scaling and physical dimension algebra; nominal units and affine points do not multiply or divide", "scale a linear unit or delta by a plain numeric scalar, or use a dimensioned linear/delta family for physical products"))
 }
 
 sema_expr_unit_dimension_mismatch: fn(op: BinOp, left: Dimension, right: Dimension, span: Span, diagnostics: ^[Diagnostic]) {
@@ -378,22 +389,22 @@ sema_expr_unit_is_scalable: fn(fact: SemaRegistrationUnitFact) -> Bool {
     !sema_expr_unit_is_time(fact) && (fact.kind == QuantityKind.Linear || fact.kind == QuantityKind.Delta)
 }
 
-sema_expr_unit_binary_result: fn(op: BinOp, lhs: TExpr, rhs: TExpr, left_fact: SemaRegistrationUnitFact, right_fact: SemaRegistrationUnitFact, destination: SemaRegistrationUnitFact, span: Span, line: Int, environment: SemaScopeEnvironment, program: SemaProgramTables) -> TExpr {
-    left_value: sema_expr_unit_raw(sema_expr_unit_conversion(lhs, left_fact, destination, span, line, environment, program), span)
-    right_value: sema_expr_unit_raw(sema_expr_unit_conversion(rhs, right_fact, destination, span, line, environment, program), span)
-    raw: sema_tree_node(Type.Float, TExprKind.Binary{op: op, overflow: false, line: line, lhs: left_value, rhs: right_value}, span)
+sema_expr_unit_binary_result: fn(type_delta: ^[InternerDelta], op: BinOp, lhs: TExpr, rhs: TExpr, left_fact: SemaRegistrationUnitFact, right_fact: SemaRegistrationUnitFact, destination: SemaRegistrationUnitFact, span: Span, line: Int, environment: SemaScopeEnvironment, program: SemaProgramTables) -> TExpr {
+    left_value: sema_expr_unit_raw(program.registration_graph.interner, type_delta, sema_expr_unit_conversion(^type_delta, lhs, left_fact, destination, span, line, environment, program), span)
+    right_value: sema_expr_unit_raw(program.registration_graph.interner, type_delta, sema_expr_unit_conversion(^type_delta, rhs, right_fact, destination, span, line, environment, program), span)
+    raw: sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_FLOAT, TExprKind.Binary{op: op, overflow: false, line: line, lhs: left_value, rhs: right_value}, span)
     if op == BinOp.Eq || op == BinOp.Ne || op == BinOp.Lt || op == BinOp.Gt || op == BinOp.Le || op == BinOp.Ge {
-        return sema_tree_node(Type.Bool, raw.kind.move(), span)
+        return sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_BOOL, raw.kind.move(), span)
     }
     if op == BinOp.Compare {
-        return sema_tree_node(Type.Named{name: "Ordering"}, raw.kind.move(), span)
+        return sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "Ordering"}), raw.kind.move(), span)
     }
-    sema_expr_unit_wrap_raw(raw, destination, span, line, environment, program)
+    sema_expr_unit_wrap_raw(^type_delta, raw, destination, span, line, environment, program)
 }
 
-sema_expr_unit_wrap_raw: fn(value: TExpr, fact: SemaRegistrationUnitFact, span: Span, line: Int, environment: SemaScopeEnvironment, program: SemaProgramTables) -> TExpr {
+sema_expr_unit_wrap_raw: fn(type_delta: ^[InternerDelta], value: TExpr, fact: SemaRegistrationUnitFact, span: Span, line: Int, environment: SemaScopeEnvironment, program: SemaProgramTables) -> TExpr {
     relative_uncertainty: sema_expr_unit_measured_relative_uncertainty(fact)
-    sema_tree_node(Type.Named{name: fact.name}, TExprKind.UnitConvert{argument: value, scale: "1/1", offset: "0/1", rounding: None, fallible: false, relative_uncertainty: relative_uncertainty, file: environment.source_file, line: line}, span)
+    sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: fact.name}), TExprKind.UnitConvert{argument: value, scale: "1/1", offset: "0/1", rounding: None, fallible: false, relative_uncertainty: relative_uncertainty, file: environment.source_file, line: line}, span)
 }
 
 sema_expr_unit_dimensions_equal: fn(left: Dimension?, right: Dimension?) -> Bool {
@@ -405,60 +416,60 @@ sema_expr_unit_dimension_overflow: fn(op: BinOp, span: Span, diagnostics: ^[Diag
     diagnostics.push(sema_error("E0359", span, "{sema_expr_binary_name(op)} makes the physical dimension too large", "physical dimension exponents are checked compiler facts and cannot overflow", "simplify the repeated physical multiplication or division"))
 }
 
-sema_expr_unit_mixed_result: fn(op: BinOp, lhs: TExpr, rhs: TExpr, left_source: SemaRegistrationUnitFact, left_destination: SemaRegistrationUnitFact, right_source: SemaRegistrationUnitFact, right_destination: SemaRegistrationUnitFact, result_ty: Type, span: Span, line: Int, environment: SemaScopeEnvironment, program: SemaProgramTables) -> TExpr {
-    left_value: sema_expr_unit_raw(sema_expr_unit_conversion(lhs, left_source, left_destination, span, line, environment, program), span)
-    right_value: sema_expr_unit_raw(sema_expr_unit_conversion(rhs, right_source, right_destination, span, line, environment, program), span)
-    raw: sema_tree_node(Type.Float, TExprKind.Binary{op: op, overflow: false, line: line, lhs: left_value, rhs: right_value}, span)
-    result_fact: sema_expr_unit_fact(result_ty, environment, program) ?? left_destination
-    sema_expr_unit_wrap_raw(raw, result_fact, span, line, environment, program)
+sema_expr_unit_mixed_result: fn(type_delta: ^[InternerDelta], op: BinOp, lhs: TExpr, rhs: TExpr, left_source: SemaRegistrationUnitFact, left_destination: SemaRegistrationUnitFact, right_source: SemaRegistrationUnitFact, right_destination: SemaRegistrationUnitFact, result_ty: TypeID, span: Span, line: Int, environment: SemaScopeEnvironment, program: SemaProgramTables) -> TExpr {
+    left_value: sema_expr_unit_raw(program.registration_graph.interner, type_delta, sema_expr_unit_conversion(^type_delta, lhs, left_source, left_destination, span, line, environment, program), span)
+    right_value: sema_expr_unit_raw(program.registration_graph.interner, type_delta, sema_expr_unit_conversion(^type_delta, rhs, right_source, right_destination, span, line, environment, program), span)
+    raw: sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_FLOAT, TExprKind.Binary{op: op, overflow: false, line: line, lhs: left_value, rhs: right_value}, span)
+    result_fact: sema_expr_unit_fact(type_delta, result_ty, environment, program) ?? left_destination
+    sema_expr_unit_wrap_raw(^type_delta, raw, result_fact, span, line, environment, program)
 }
 
-sema_expr_check_unit_binary: fn(op: BinOp, lhs: TExpr, rhs: TExpr, span: Span, line: Int, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, context: SemaCheckContext, diagnostics: ^[Diagnostic]) -> TExpr? {
-    left_fact: sema_expr_unit_fact(lhs.ty, environment, program)
-    right_fact: sema_expr_unit_fact(rhs.ty, environment, program)
-    left_dimension: sema_expr_unit_dimension(lhs.ty, environment, program)
-    right_dimension: sema_expr_unit_dimension(rhs.ty, environment, program)
+sema_expr_check_unit_binary: fn(type_delta: ^[InternerDelta], op: BinOp, lhs: TExpr, rhs: TExpr, span: Span, line: Int, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, context: ^SemaCheckContext, diagnostics: ^[Diagnostic]) -> TExpr? {
+    left_fact: sema_expr_unit_fact(type_delta, lhs.ty, environment, program)
+    right_fact: sema_expr_unit_fact(type_delta, rhs.ty, environment, program)
+    left_dimension: sema_expr_unit_dimension(type_delta, lhs.ty, environment, program)
+    right_dimension: sema_expr_unit_dimension(type_delta, rhs.ty, environment, program)
     if left_fact == None && right_fact == None && left_dimension == None && right_dimension == None {
         return None
     }
 
     if op == BinOp.Mul || op == BinOp.Div {
-        if left_fact != None && right_fact == None && sema_expr_is_numeric(rhs.ty) {
+        if left_fact != None && right_fact == None && sema_expr_is_numeric(program.registration_graph.interner, type_delta, rhs.ty) {
             fact: left_fact
             if !sema_expr_unit_is_scalable(fact) {
-                sema_expr_unit_arithmetic_mismatch(op, lhs.ty, rhs.ty, span, ^diagnostics)
+                sema_expr_unit_arithmetic_mismatch(program.registration_graph.interner, type_delta, op, lhs.ty, rhs.ty, span, ^diagnostics)
                 return None
             }
-            scalar: sema_expr_numeric_conversion(rhs, Type.Float, span, line) ?? return None
-            raw: sema_tree_node(Type.Float, TExprKind.Binary{op: op, overflow: false, line: line, lhs: sema_expr_unit_raw(lhs, span), rhs: scalar}, span)
-            return Val(sema_expr_unit_wrap_raw(raw, fact, span, line, environment, program))
+            scalar: sema_expr_numeric_conversion(program.registration_graph.interner, type_delta, rhs, TYPE_ID_FLOAT, span, line) ?? return None
+            raw: sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_FLOAT, TExprKind.Binary{op: op, overflow: false, line: line, lhs: sema_expr_unit_raw(program.registration_graph.interner, type_delta, lhs, span), rhs: scalar}, span)
+            return Val(sema_expr_unit_wrap_raw(^type_delta, raw, fact, span, line, environment, program))
         }
-        if right_fact != None && left_fact == None && sema_expr_is_numeric(lhs.ty) {
+        if right_fact != None && left_fact == None && sema_expr_is_numeric(program.registration_graph.interner, type_delta, lhs.ty) {
             fact: right_fact
             if op != BinOp.Mul || !sema_expr_unit_is_scalable(fact) {
-                sema_expr_unit_arithmetic_mismatch(op, lhs.ty, rhs.ty, span, ^diagnostics)
+                sema_expr_unit_arithmetic_mismatch(program.registration_graph.interner, type_delta, op, lhs.ty, rhs.ty, span, ^diagnostics)
                 return None
             }
-            scalar: sema_expr_numeric_conversion(lhs, Type.Float, span, line) ?? return None
-            raw: sema_tree_node(Type.Float, TExprKind.Binary{op: op, overflow: false, line: line, lhs: scalar, rhs: sema_expr_unit_raw(rhs, span)}, span)
-            return Val(sema_expr_unit_wrap_raw(raw, fact, span, line, environment, program))
+            scalar: sema_expr_numeric_conversion(program.registration_graph.interner, type_delta, lhs, TYPE_ID_FLOAT, span, line) ?? return None
+            raw: sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_FLOAT, TExprKind.Binary{op: op, overflow: false, line: line, lhs: scalar, rhs: sema_expr_unit_raw(program.registration_graph.interner, type_delta, rhs, span)}, span)
+            return Val(sema_expr_unit_wrap_raw(^type_delta, raw, fact, span, line, environment, program))
         }
         if left_fact != None && right_fact != None {
             left: left_fact
             right: right_fact
             if left.kind == QuantityKind.Point || right.kind == QuantityKind.Point || left.dimension == None || right.dimension == None {
-                sema_expr_unit_arithmetic_mismatch(op, lhs.ty, rhs.ty, span, ^diagnostics)
+                sema_expr_unit_arithmetic_mismatch(program.registration_graph.interner, type_delta, op, lhs.ty, rhs.ty, span, ^diagnostics)
                 return None
             }
             dimensions: sema_expr_dimension_combine(left.dimension ?? Dimension{axes: [DimensionAxis]{}}, right.dimension ?? Dimension{axes: [DimensionAxis]{}}, op == BinOp.Mul) ?? {
                 sema_expr_unit_dimension_overflow(op, span, ^diagnostics)
                 return None
             }
-            raw_lhs: sema_expr_unit_raw(lhs, span)
-            raw_rhs: sema_expr_unit_raw(rhs, span)
-            raw: sema_tree_node(Type.Float, TExprKind.Binary{op: op, overflow: false, line: line, lhs: raw_lhs, rhs: raw_rhs}, span)
+            raw_lhs: sema_expr_unit_raw(program.registration_graph.interner, type_delta, lhs, span)
+            raw_rhs: sema_expr_unit_raw(program.registration_graph.interner, type_delta, rhs, span)
+            raw: sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_FLOAT, TExprKind.Binary{op: op, overflow: false, line: line, lhs: raw_lhs, rhs: raw_rhs}, span)
             if dimensions.axes.len() == 0 { return Val(raw) }
-            return Val(sema_tree_node(Type.Quantity{base: Type.Float, dimension: dimensions}, raw.kind.move(), span))
+            return Val(sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Quantity{base: TYPE_ID_FLOAT, dimension: dimensions}), raw.kind.move(), span))
         }
         if left_dimension != None || right_dimension != None {
             ^left_point: false
@@ -472,11 +483,11 @@ sema_expr_check_unit_binary: fn(op: BinOp, lhs: TExpr, rhs: TExpr, span: Span, l
                 right_point = right_unit.kind == QuantityKind.Point
             }
             if left_point || right_point {
-                sema_expr_unit_arithmetic_mismatch(op, lhs.ty, rhs.ty, span, ^diagnostics)
+                sema_expr_unit_arithmetic_mismatch(program.registration_graph.interner, type_delta, op, lhs.ty, rhs.ty, span, ^diagnostics)
                 return None
             }
-            if !sema_expr_unit_quantity_base_is_float(lhs.ty, environment, program) || !sema_expr_unit_quantity_base_is_float(rhs.ty, environment, program) {
-                diagnostics.push(sema_error("E0109", span, "{sema_expr_binary_name(op)} can't compare or combine {type_name(lhs.ty)} and {type_name(rhs.ty)}", "the operator has no built-in rule and no user-defined `impl Type.Trait` hook for this operand pair", "use a supported operand pair, call a named method, or implement the operator's hook trait on your own type for this pair"))
+            if !sema_expr_unit_quantity_base_is_float(type_delta, lhs.ty, environment, program) || !sema_expr_unit_quantity_base_is_float(type_delta, rhs.ty, environment, program) {
+                diagnostics.push(sema_error("E0109", span, "{sema_expr_binary_name(op)} can't compare or combine {type_name(types_syntax(program.registration_graph.interner, type_delta, lhs.ty))} and {type_name(types_syntax(program.registration_graph.interner, type_delta, rhs.ty))}", "the operator has no built-in rule and no user-defined `impl Type.Trait` hook for this operand pair", "use a supported operand pair, call a named method, or implement the operator's hook trait on your own type for this pair"))
                 return None
             }
             left_dim: left_dimension ?? Dimension{axes: [DimensionAxis]{}}
@@ -485,11 +496,11 @@ sema_expr_check_unit_binary: fn(op: BinOp, lhs: TExpr, rhs: TExpr, span: Span, l
                 sema_expr_unit_dimension_overflow(op, span, ^diagnostics)
                 return None
             }
-            left_value: if sema_expr_unit_fact(lhs.ty, environment, program) != None { sema_expr_unit_raw(lhs, span) } else { lhs }
-            right_value: if sema_expr_unit_fact(rhs.ty, environment, program) != None { sema_expr_unit_raw(rhs, span) } else { rhs }
-            raw: sema_tree_node(Type.Float, TExprKind.Binary{op: op, overflow: false, line: line, lhs: left_value, rhs: right_value}, span)
+            left_value: if sema_expr_unit_fact(type_delta, lhs.ty, environment, program) != None { sema_expr_unit_raw(program.registration_graph.interner, type_delta, lhs, span) } else { lhs }
+            right_value: if sema_expr_unit_fact(type_delta, rhs.ty, environment, program) != None { sema_expr_unit_raw(program.registration_graph.interner, type_delta, rhs, span) } else { rhs }
+            raw: sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_FLOAT, TExprKind.Binary{op: op, overflow: false, line: line, lhs: left_value, rhs: right_value}, span)
             if dimensions.axes.len() == 0 { return Val(raw) }
-            return Val(sema_tree_node(Type.Quantity{base: Type.Float, dimension: dimensions}, raw.kind.move(), span))
+            return Val(sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Quantity{base: TYPE_ID_FLOAT, dimension: dimensions}), raw.kind.move(), span))
         }
     }
 
@@ -504,7 +515,7 @@ sema_expr_check_unit_binary: fn(op: BinOp, lhs: TExpr, rhs: TExpr, span: Span, l
                 sema_expr_unit_dimension_mismatch(op, left.dimension ?? Dimension{axes: [DimensionAxis]{}}, right.dimension ?? Dimension{axes: [DimensionAxis]{}}, span, ^diagnostics)
                 return None
             }
-            sema_expr_unit_arithmetic_mismatch(op, lhs.ty, rhs.ty, span, ^diagnostics)
+            sema_expr_unit_arithmetic_mismatch(program.registration_graph.interner, type_delta, op, lhs.ty, rhs.ty, span, ^diagnostics)
             return None
         }
         if !sema_expr_unit_dimensions_equal(left.dimension, right.dimension) {
@@ -519,7 +530,7 @@ sema_expr_check_unit_binary: fn(op: BinOp, lhs: TExpr, rhs: TExpr, span: Span, l
             if !sema_expr_unit_conversion_pair_allowed(lhs, left, destination, rhs, right, destination, span, environment, program, scopes, context, ^diagnostics) {
                 return None
             }
-            return Val(sema_expr_unit_binary_result(op, lhs, rhs, left, right, destination, span, line, environment, program))
+            return Val(sema_expr_unit_binary_result(^type_delta, op, lhs, rhs, left, right, destination, span, line, environment, program))
         }
         if op == BinOp.Add || op == BinOp.Sub {
             if left.kind == QuantityKind.Point && right.kind == QuantityKind.Delta {
@@ -527,14 +538,16 @@ sema_expr_check_unit_binary: fn(op: BinOp, lhs: TExpr, rhs: TExpr, span: Span, l
                 if !sema_expr_unit_conversion_pair_allowed(lhs, left, left, rhs, right, delta_destination, span, environment, program, scopes, context, ^diagnostics) {
                     return None
                 }
-                return Val(sema_expr_unit_mixed_result(op, lhs, rhs, left, left, right, delta_destination, Type.Named{name: left.name}, span, line, environment, program))
+                res_ty: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: left.name})
+                return Val(sema_expr_unit_mixed_result(^type_delta, op, lhs, rhs, left, left, right, delta_destination, res_ty, span, line, environment, program))
             }
             if left.kind == QuantityKind.Delta && right.kind == QuantityKind.Point && op == BinOp.Add {
                 delta_destination: sema_expr_unit_counterpart(right, QuantityKind.Delta, environment, program) ?? return None
                 if !sema_expr_unit_conversion_pair_allowed(lhs, left, delta_destination, rhs, right, right, span, environment, program, scopes, context, ^diagnostics) {
                     return None
                 }
-                return Val(sema_expr_unit_mixed_result(op, lhs, rhs, left, delta_destination, right, right, Type.Named{name: right.name}, span, line, environment, program))
+                res_ty: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: right.name})
+                return Val(sema_expr_unit_mixed_result(^type_delta, op, lhs, rhs, left, delta_destination, right, right, res_ty, span, line, environment, program))
             }
             if left.kind == QuantityKind.Point && right.kind == QuantityKind.Point && op == BinOp.Sub {
                 destination: if sema_expr_unit_ratio_le(left.scale, right.scale) { left } else { right }
@@ -542,21 +555,22 @@ sema_expr_check_unit_binary: fn(op: BinOp, lhs: TExpr, rhs: TExpr, span: Span, l
                 if !sema_expr_unit_conversion_pair_allowed(lhs, left, destination, rhs, right, destination, span, environment, program, scopes, context, ^diagnostics) {
                     return None
                 }
-                return Val(sema_expr_unit_mixed_result(op, lhs, rhs, left, destination, right, destination, Type.Named{name: delta_destination.name}, span, line, environment, program))
+                res_ty: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: delta_destination.name})
+                return Val(sema_expr_unit_mixed_result(^type_delta, op, lhs, rhs, left, destination, right, destination, res_ty, span, line, environment, program))
             }
             if (left.kind == QuantityKind.Linear && right.kind == QuantityKind.Linear) || (left.kind == QuantityKind.Delta && right.kind == QuantityKind.Delta) {
                 destination: if sema_expr_unit_ratio_le(left.scale, right.scale) { left } else { right }
                 if !sema_expr_unit_conversion_pair_allowed(lhs, left, destination, rhs, right, destination, span, environment, program, scopes, context, ^diagnostics) {
                     return None
                 }
-                return Val(sema_expr_unit_binary_result(op, lhs, rhs, left, right, destination, span, line, environment, program))
+                return Val(sema_expr_unit_binary_result(^type_delta, op, lhs, rhs, left, right, destination, span, line, environment, program))
             }
             if (left.kind == QuantityKind.Point && right.kind == QuantityKind.Point) || (left.kind == QuantityKind.Delta && right.kind == QuantityKind.Point) {
-                diagnostics.push(sema_error("E0127", span, "`{sema_expr_binary_name(op)}` is not available between `{type_name(lhs.ty)}` and `{type_name(rhs.ty)}`", "affine points are positions; only point + delta, point - delta, point - point, and delta + delta are defined", "subtract two points for a delta, or add a matching Delta to a point"))
+                diagnostics.push(sema_error("E0127", span, "`{sema_expr_binary_name(op)}` is not available between `{type_name(types_syntax(program.registration_graph.interner, type_delta, lhs.ty))}` and `{type_name(types_syntax(program.registration_graph.interner, type_delta, rhs.ty))}`", "affine points are positions; only point + delta, point - delta, point - point, and delta + delta are defined", "subtract two points for a delta, or add a matching Delta to a point"))
                 return None
             }
         }
-        sema_expr_unit_arithmetic_mismatch(op, lhs.ty, rhs.ty, span, ^diagnostics)
+        sema_expr_unit_arithmetic_mismatch(program.registration_graph.interner, type_delta, op, lhs.ty, rhs.ty, span, ^diagnostics)
         return None
     }
 
@@ -569,15 +583,15 @@ sema_expr_check_unit_binary: fn(op: BinOp, lhs: TExpr, rhs: TExpr, span: Span, l
             // A plain number has the Scalar dimension: `1meter < 1.0` compares
             // Length with Scalar.
             plain: if left_dimension == None { lhs.ty } else { rhs.ty }
-            if (left_dimension == None) != (right_dimension == None) && (sema_expr_is_numeric(plain) || sema_expr_precise_name(plain) != None) {
+            if (left_dimension == None) != (right_dimension == None) && (sema_expr_is_numeric(program.registration_graph.interner, type_delta, plain) || sema_expr_precise_name(program.registration_graph.interner, type_delta, plain) != None) {
                 sema_expr_unit_dimension_mismatch(op, left_dimension ?? Dimension{axes: [DimensionAxis]{}}, right_dimension ?? Dimension{axes: [DimensionAxis]{}}, span, ^diagnostics)
                 return None
             }
-            if type_identity_equal(lhs.ty, rhs.ty) {
-                result_ty: if op == BinOp.Compare { Type.Named{name: "Ordering"} } else if op == BinOp.Eq || op == BinOp.Ne || op == BinOp.Lt || op == BinOp.Gt || op == BinOp.Le || op == BinOp.Ge { Type.Bool } else { lhs.ty }
-                return Val(sema_tree_node(result_ty, TExprKind.Binary{op: op, overflow: false, line: line, lhs: lhs, rhs: rhs}, span))
+            if type_identity_equal(types_syntax(program.registration_graph.interner, type_delta, lhs.ty), types_syntax(program.registration_graph.interner, type_delta, rhs.ty)) {
+                result_ty: if op == BinOp.Compare { types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "Ordering"}) } else if op == BinOp.Eq || op == BinOp.Ne || op == BinOp.Lt || op == BinOp.Gt || op == BinOp.Le || op == BinOp.Ge { TYPE_ID_BOOL } else { lhs.ty }
+                return Val(sema_tree_node(program.registration_graph.interner, type_delta, result_ty, TExprKind.Binary{op: op, overflow: false, line: line, lhs: lhs, rhs: rhs}, span))
             }
-            sema_expr_unit_arithmetic_mismatch(op, lhs.ty, rhs.ty, span, ^diagnostics)
+            sema_expr_unit_arithmetic_mismatch(program.registration_graph.interner, type_delta, op, lhs.ty, rhs.ty, span, ^diagnostics)
             return None
         }
     }

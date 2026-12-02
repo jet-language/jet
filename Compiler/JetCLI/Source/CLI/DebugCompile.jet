@@ -47,8 +47,8 @@ use {
     jet_debug.[NATIVE_EVAL_CAPTURES, NativeEval, NativeEvalBinder, NativeEvalPart, NativeEvalRefused, NativeEvaluator, NativeFixEdit, native_eval_name_byte, native_eval_names]
     jet_driver.[JetDriverAuthorizedSourceFile, JetDriverAuthorizedSourceSnapshot, JetDriverCompileMode, JetDriverCompileResult, JetDriverEvalAsk, JetDriverHeldEval, JetDriverIceRow, JetDriverLoweringInputs, JetDriverSourceDocument, jet_driver_check_failures, jet_driver_checked_declarations, jet_driver_declares_workspace, jet_driver_entry_root_path, jet_driver_held_eval_answer, jet_driver_held_eval_append, jet_driver_held_eval_check, jet_driver_held_eval_open, jet_driver_inline_package, jet_driver_is_project_configuration]
     jet_eval.[jet_eval_native_add, jet_eval_native_wrapper]
-    jet_foundation.[COMMENT_PREFIX, MODULE_CORE_PREFIX, BuildOptions, CompilerThreads, DeclTable, DeepChecks, FnBody, Interner, Name, StmtKind, TTypeDef, Type, body_type, deep_checks_flags, foundation_named_type, name_count, name_text, type_failure_name, type_name, type_unqualified_nominals]
-    jet_ir.[IRBuildResult, IRModule, IROptOptions, IRProgram, IRTypeKind, ir_build_held_root, ir_cell_drop, ir_eval_place_refusal, ir_held_append, ir_held_program, ir_keyed_function, ir_module_new, ir_module_row_ty, ir_pointer_row, ir_program_new, ir_untag, ir_x64_compile_module_logged, ir_x64_debug_program]
+    jet_foundation.[COMMENT_PREFIX, MODULE_CORE_PREFIX, BuildOptions, CompilerThreads, DeclTable, DeepChecks, FnBody, Interner, InternerDelta, TypeID, interner, type_is_none, type_syntax, type_view, types_intern_syntax, Name, StmtKind, TTypeDef, Type, body_type, deep_checks_flags, foundation_named_type, name_count, name_text, type_failure_name, type_name, type_unqualified_nominals]
+    jet_ir.[IRBuildResult, IRModule, IROptOptions, IRProgram, IRTypeKind, ir_build_held_root, ir_cell_drop, ir_eval_place_refusal, ir_held_append, ir_held_program, ir_keyed_function, ir_module_new, ir_module_row_ty, ir_module_untag, ir_pointer_row, ir_program_new, ir_untag, ir_x64_compile_module_logged, ir_x64_debug_program]
     jet_parser.[parse_type_text]
     jet_sema.[SemaEvalProbeAnswer, sema_eval_held_set, sema_eval_probe_function, sema_eval_probe_parse, sema_ownership_type_is_copy]
 }
@@ -244,9 +244,11 @@ jet_cli_debug_eval_compile: fn(entry: String, argv: [String], color: Bool, held:
         }
     }
     offset: jet_cli_debug_eval_offset(source, line, column) ?? return Err(jet_cli_debug_eval_refused("`{path}` has no line {line} now"))
-    answer: jet_cli_debug_eval_answer(entry, color, options, path, offset, line, text, core_bound: Val(core)) !! return Err(err)
-    function: sema_eval_probe_function(answer, text, JET_CLI_DEBUG_EXPRESSION) ?? return Err(jet_cli_debug_eval_refused("`{text}` has no value"))
-    value: answer.value_type ?? return Err(jet_cli_debug_eval_refused("`{text}` has no value"))
+    answered: jet_cli_debug_eval_answer(entry, color, options, path, offset, line, text, core_bound: Val(core)) !! return Err(err)
+    answer: answered.answer
+    function: sema_eval_probe_function(answered.interner, [InternerDelta]{}, answer, text, JET_CLI_DEBUG_EXPRESSION) ?? return Err(jet_cli_debug_eval_refused("`{text}` has no value"))
+    if type_is_none(answer.value_type) { return Err(jet_cli_debug_eval_refused("`{text}` has no value")) }
+    value: type_syntax(answered.interner, answer.value_type)
     prepared: jet_cli_debug_eval_prepare(entry, color, path, Val("{source}\n{function}"))
     compiled: jet_cli_compile_executable(prepared, None, options, None, color, core_bound: Val(core)) !! return Err(jet_cli_debug_eval_refused("the compiler stopped before finishing it"))
     if compiled.move() == {
@@ -306,7 +308,10 @@ jet_cli_debug_eval_params: fn(text: String, binders: [NativeEvalBinder]) -> [Nat
         }
         found: held ?? skip
         ty: parse_type_text(found.type_name) ?? return None
-        if type_name(ty) != found.type_name || !sema_ownership_type_is_copy(ty) { return None }
+        ^copy_td: [InternerDelta]{}
+        copy_it: interner()
+        copy_tid: types_intern_syntax(copy_it, ^copy_td, ty)
+        if type_name(ty) != found.type_name || !sema_ownership_type_is_copy(copy_it, ^copy_td, copy_tid) { return None }
         params.push(found)
     }
     Val(params)
@@ -885,12 +890,13 @@ jet_cli_debug_eval_direct: fn(entry: String, color: Bool, options: BuildOptions,
             if jet_driver_check_failures(result.diagnostics).len() > 0 || result.internal_problem != None || !result.complete {
                 return Ok(None)
             }
-            value: answer.value_type ?? return Ok(None)
-            if value == .Result(_, _) { return Ok(None) }
+            if type_is_none(answer.value_type) { return Ok(None) }
             ^checked: inputs.move() ?? return Ok(None)
+            if type_view(checked.interner, answer.value_type) == .Result(_, _) { return Ok(None) }
             at: jet_cli_debug_eval_function(checked, path) ?? return Ok(None)
-            if !jet_cli_debug_eval_returns(^checked.functions[at], value) { return Ok(None) }
+            if !jet_cli_debug_eval_returns(^checked.functions[at], answer.value_type) { return Ok(None) }
             names: [loop param in params { param.name }]
+            value: type_syntax(checked.interner, answer.value_type)
             built: jet_cli_debug_eval_build(result, checked.move(), snapshot, options, entry, at, names, value, text, owned) !! return Ok(None)
             Ok(Val(built))
         }
@@ -901,7 +907,7 @@ jet_cli_debug_eval_direct: fn(entry: String, color: Bool, options: BuildOptions,
 // value, made to return it as a `value`: false when it can fail, whose
 // carrier the probe's function declares instead, or its last statement is
 // not the discard it was written as.
-jet_cli_debug_eval_returns: fn(function: ^FnBody, value: Type) -> Bool {
+jet_cli_debug_eval_returns: fn(function: ^FnBody, value: TypeID) -> Bool {
     if function.failure_carrier == {
         .Infallible -> {}
         .Result(_, _) | .Optional(_) | .Diverges(_) -> return false
@@ -918,7 +924,7 @@ jet_cli_debug_eval_returns: fn(function: ^FnBody, value: Type) -> Bool {
         }
     }
     function.tree.stmts[row] = returned ?? return false
-    function.ret = Val(value)
+    function.ret = value
     true
 }
 
@@ -1609,11 +1615,12 @@ jet_cli_debug_eval_held_asked_run: fn(held: ^^JetCLIDebugEvalHeld?, path: String
     current.ir.program.interner = asked.interner.move()
     current.ir.program.types = asked.types.move()
     answer: asked.answer.move() ?? return JetCLIDebugEvalHeldRun{held: Val(current.move()), built: None, refusal: None}
-    value: answer.value_type ?? return JetCLIDebugEvalHeldRun{held: Val(current.move()), built: None, refusal: None}
+    if type_is_none(answer.value_type) { return JetCLIDebugEvalHeldRun{held: Val(current.move()), built: None, refusal: None} }
+    value: type_syntax(current.ir.program.interner, answer.value_type)
     if !answer.complete || answer.refusals.len() > 0 || value == .Result(_, _) {
         return JetCLIDebugEvalHeldRun{held: Val(current.move()), built: None, refusal: None}
     }
-    function: sema_eval_probe_function(answer, text, JET_CLI_DEBUG_EXPRESSION) ?? return JetCLIDebugEvalHeldRun{held: Val(current.move()), built: None, refusal: None}
+    function: sema_eval_probe_function(current.ir.program.interner, [InternerDelta]{}, answer, text, JET_CLI_DEBUG_EXPRESSION) ?? return JetCLIDebugEvalHeldRun{held: Val(current.move()), built: None, refusal: None}
     names: [loop capture in answer.captures { capture.source }]
     ^run: jet_cli_debug_eval_held_build(current.move(), display, function, names, Val(value), text)
     // A lent name's result is the stopped frame's own value
@@ -1662,15 +1669,16 @@ jet_cli_debug_eval_held_build: fn(held: ^^JetCLIDebugEvalHeld, display: String, 
 // `value` it returns, when it can't fail; with none, the value it discards,
 // made its result (jet_cli_debug_eval_returns). None when it can't return
 // either.
-jet_cli_debug_eval_held_returned: fn(interner: Interner, function: ^FnBody, value: Type?) -> Type? {
+jet_cli_debug_eval_held_returned: fn(type_table: Interner, function: ^FnBody, value: Type?) -> Type? {
     if value == .Val(given) {
         if function.failure_carrier == {
             .Infallible -> return Val(given)
             .Result(_, _) | .Optional(_) | .Diverges(_) -> return None
         }
     }
-    discarded: jet_cli_debug_eval_held_value(interner, function) ?? return None
-    if discarded == .Result(_, _) || !jet_cli_debug_eval_returns(^function, discarded) { return None }
+    discarded_id: jet_cli_debug_eval_held_value(type_table, function) ?? return None
+    discarded: type_syntax(type_table, discarded_id)
+    if discarded == .Result(_, _) || !jet_cli_debug_eval_returns(^function, discarded_id) { return None }
     Val(discarded)
 }
 
@@ -1702,14 +1710,14 @@ jet_cli_debug_eval_held_module: fn(eval: JetDriverHeldEval, path: String) -> Str
 
 // The type of the value the held check's expression function discards
 // (`^_: text`), its last statement; None when that is not the discard.
-jet_cli_debug_eval_held_value: fn(interner: Interner, function: FnBody) -> Type? {
+jet_cli_debug_eval_held_value: fn(type_table: Interner, function: FnBody) -> TypeID? {
     if function.body.len() == 0 { return None }
     row: function.body[function.body.len() - 1] - function.tree.stmt_base
     if function.tree.stmts[row] == .Let(_, _, init, _) {
-        return Val(body_type(interner, function.tree, init))
+        return Val(body_type(type_table, function.tree, init))
     }
     if function.tree.stmts[row] == .ExprStmt(discarded, _) {
-        return Val(body_type(interner, function.tree, discarded))
+        return Val(body_type(type_table, function.tree, discarded))
     }
     None
 }
@@ -1899,10 +1907,13 @@ jet_cli_debug_eval_native: fn(built: ^^IRModule, key: String, names: [String], v
     // A function the failure solve found can fail returns its carrier,
     // which names the result with its error spelled, `Int ParseError!` or
     // `Int Err!`: as `Int` it would read the carrier's box as the Int.
-    carried: ir_untag(ir_module_row_ty(program, result_row))
-    shown: if carried == .Result(_, _) { carried } else { value }
+    carried_id: ir_module_untag(program, ir_module_row_ty(program, result_row))
+    shown_name: if program.interner.len() > 0 {
+        carried: type_syntax(program.interner[0], carried_id)
+        if carried == .Result(_, _) { type_failure_name(type_unqualified_nominals(carried)) } else { type_failure_name(type_unqualified_nominals(value)) }
+    } else { type_failure_name(type_unqualified_nominals(value)) }
     kind: program.types[result_row].kind
-    part: NativeEvalPart{name: type_failure_name(type_unqualified_nominals(shown)), size: program.types[result_row].size, inline: kind == IRTypeKind.Aggregate, ty: result_row, word: jet_cli_debug_eval_word(kind)}
+    part: NativeEvalPart{name: shown_name, size: program.types[result_row].size, inline: kind == IRTypeKind.Aggregate, ty: result_row, word: jet_cli_debug_eval_word(kind)}
     pointer: ir_pointer_row(^program)
     wrapper: jet_eval_native_wrapper(^program, JET_CLI_DEBUG_EVAL_ENTRY, row, params, result_row, pointer, loads: true, table: params.len() > NATIVE_EVAL_CAPTURES)
     added: jet_eval_native_add(^program, wrapper)
@@ -1927,8 +1938,14 @@ jet_cli_debug_eval_native: fn(built: ^^IRModule, key: String, names: [String], v
 // `entry`, compiled with the session's Core binding `core_bound`: the answer
 // of the function there, or why it can't be evaluated (the first refusal,
 // which names an effect it uses).
-jet_cli_debug_eval_answer: fn(entry: String, color: Bool, options: BuildOptions, path: String, offset: Int, line: Int, text: String, core_bound: Bool?{None}) -[FS, Env, Exec, IO, Net, Time, FFI.Asm]> SemaEvalProbeAnswer NativeEvalRefused! {
+JetCLIDebugEvalAnswer: struct {
+    answer: SemaEvalProbeAnswer,
+    interner: Interner,
+}
+
+jet_cli_debug_eval_answer: fn(entry: String, color: Bool, options: BuildOptions, path: String, offset: Int, line: Int, text: String, core_bound: Bool?{None}) -[FS, Env, Exec, IO, Net, Time, FFI.Asm]> JetCLIDebugEvalAnswer NativeEvalRefused! {
     ^answers: [SemaEvalProbeAnswer]{}
+    ^answer_interner: interner()
     asked: if jet_cli_debug_eval_prepare(entry, color, path, None) == {
         .Refused(output) -> JetCLIPrepared.Refused{output: output}
         .Prepared(request, snapshot) -> {
@@ -1940,12 +1957,13 @@ jet_cli_debug_eval_answer: fn(entry: String, color: Bool, options: BuildOptions,
     compiled: jet_cli_compile_executable(asked, None, options, None, color, core_bound: core_bound) !! return Err(jet_cli_debug_eval_refused("the compiler stopped before finishing the program"))
     if compiled.move() == {
         .Refused(refusal) -> return Err(jet_cli_debug_eval_refused("the program doesn't compile now: {refusal.stderr.trim()}"))
-        .Checked(result, _, _) -> {
+        .Checked(result, inputs, _) -> {
             failures: jet_driver_check_failures(result.diagnostics)
             if failures.len() > 0 {
                 return Err(jet_cli_debug_eval_refused("the program doesn't compile now: {failures[0].what}"))
             }
             answers = result.eval_answers.move()
+            if inputs == .Val(checked) { answer_interner = checked.interner } else if result.doc_interner == .Val(di) { answer_interner = di }
         }
     }
     ^chosen: SemaEvalProbeAnswer?{None}
@@ -1958,8 +1976,8 @@ jet_cli_debug_eval_answer: fn(entry: String, color: Bool, options: BuildOptions,
         shown: if what.starts_with(JET_CLI_DEBUG_EVAL_REFUSAL) { what.slice(JET_CLI_DEBUG_EVAL_REFUSAL.len()..<what.len()) } else { "the compiler refused it: {what}" }
         return Err(jet_cli_debug_eval_refused(shown))
     }
-    if answer.value_type == None { return Err(jet_cli_debug_eval_refused("`{text}` has no value")) }
-    Ok(answer)
+    if type_is_none(answer.value_type) { return Err(jet_cli_debug_eval_refused("`{text}` has no value")) }
+    Ok(JetCLIDebugEvalAnswer{answer: answer, interner: answer_interner})
 }
 
 // The request that compiles the program of `entry` with the stop's source

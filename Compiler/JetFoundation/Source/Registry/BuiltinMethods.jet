@@ -325,55 +325,57 @@ BUILTIN_METHOD_ROWS: #run { [BuiltinMethodRow]{
     {receiver: BuiltinMethodReceiver.Atomic, name: "compare_exchange", parameters: [Type]{Type.Named{name: "T"}, Type.Named{name: "T"}}, result: Type.Bool, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Atomic{operation: "compare_exchange"}},
 } }
 
-builtin_method_strip_tags: fn(ty: Type) -> Type {
-    if ty == {
-        .Tagged(_, inner) -> builtin_method_strip_tags(inner)
+builtin_method_strip_tags: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> TypeID {
+    if types_view(type_table, type_delta, ty) == {
+        .Tagged(_, inner) -> builtin_method_strip_tags(type_table, type_delta, inner)
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ty
     }
 }
 
 // The `Atomic<T>` scalar a receiver carries, if it is a lock-free atomic.
-builtin_method_atomic_scalar: fn(receiver: Type) -> Type? {
-    if builtin_method_strip_tags(receiver) == {
+builtin_method_atomic_scalar: fn(type_table: Interner, type_delta: [InternerDelta], receiver: TypeID) -> TypeID {
+    if types_view(type_table, type_delta, builtin_method_strip_tags(type_table, type_delta, receiver)) == {
         .Apply(name, args) -> {
-            if atomic_carrier_named(name) && args.len() == 1 && jet_target_layout_atomic_scalar_type(args[0]) {
-                return Val(args[0])
+            if atomic_carrier_named(name) && args.len() == 1 && jet_target_layout_atomic_scalar_type(type_table, type_delta, args[0]) {
+                return args[0]
             }
-            None
+            type_none()
         }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> type_none()
     }
 }
 
-builtin_method_receiver_accepts: fn(family: BuiltinMethodReceiver, receiver: Type) -> Bool {
-    ty: builtin_method_strip_tags(receiver)
+builtin_method_receiver_accepts: fn(type_table: Interner, type_delta: [InternerDelta], family: BuiltinMethodReceiver, receiver: TypeID) -> Bool {
+    ty: builtin_method_strip_tags(type_table, type_delta, receiver)
     if family == {
-        .String -> ty == Type.String
-        .Bytes -> ty == (Type.Named{name: "Bytes"})
-        .Scalar -> if ty == {
+        .String -> ty == TYPE_ID_STRING
+        .Bytes -> types_view(type_table, type_delta, ty) == TypeView.Named{name: "Bytes"}
+        .Scalar -> if types_view(type_table, type_delta, ty) == {
             .Int | .Float | .Bool | .Char | .IntN(_, _) | .Float32 | .InlineRange(_, _, _) -> true
             .String | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
         }
-        .Float -> ty == Type.Float || ty == Type.Float32
-        .Integer -> if ty == {
+        .Float -> ty == TYPE_ID_FLOAT || ty == TYPE_ID_FLOAT32
+        .Integer -> if types_view(type_table, type_delta, ty) == {
             .Int | .IntN(_, _) -> true
             .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
         }
-        .ExactInt -> ty == Type.Int
-        .FixedInt -> if ty == {
+        .ExactInt -> ty == TYPE_ID_INT
+        .FixedInt -> if types_view(type_table, type_delta, ty) == {
             .IntN(_, _) -> true
             .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
         }
-        .Ordering -> ty == (Type.Named{name: "Ordering"})
-        .Range -> ty == (Type.Named{name: "Range"})
-        .Atomic -> builtin_method_atomic_scalar(ty) != None
+        .Ordering -> types_view(type_table, type_delta, ty) == TypeView.Named{name: "Ordering"}
+        .Range -> types_view(type_table, type_delta, ty) == TypeView.Named{name: "Range"}
+        .Atomic -> !type_is_none(builtin_method_atomic_scalar(type_table, type_delta, ty))
         .AtomicAdd -> {
-            scalar: builtin_method_atomic_scalar(ty) ?? return false
-            jet_target_layout_atomic_add_type(scalar)
+            scalar: builtin_method_atomic_scalar(type_table, type_delta, ty)
+            if type_is_none(scalar) { return false }
+            jet_target_layout_atomic_add_type(type_table, type_delta, scalar)
         }
         .AtomicInt -> {
-            scalar: builtin_method_atomic_scalar(ty) ?? return false
-            builtin_method_strip_tags(scalar) == Type.Int && jet_target_layout_atomic_add_type(scalar)
+            scalar: builtin_method_atomic_scalar(type_table, type_delta, ty)
+            if type_is_none(scalar) { return false }
+            builtin_method_strip_tags(type_table, type_delta, scalar) == TYPE_ID_INT && jet_target_layout_atomic_add_type(type_table, type_delta, scalar)
         }
     }
 }
@@ -387,13 +389,13 @@ BUILTIN_METHOD_ORDER: #run ir_key_order(builtin_method_keys(BUILTIN_METHOD_ROWS)
 BUILTIN_METHOD_KEYS: #run ir_key_index_keys(builtin_method_keys(BUILTIN_METHOD_ROWS), BUILTIN_METHOD_ORDER)
 
 // The one lookup: the row for this receiver, method and argument count.
-builtin_method_row: fn(receiver: Type, method: String, argument_count: Int) -> BuiltinMethodRow? {
+builtin_method_row: fn(type_table: Interner, type_delta: [InternerDelta], receiver: TypeID, method: String, argument_count: Int) -> BuiltinMethodRow? {
     ^at: ir_key_first_at(BUILTIN_METHOD_KEYS, method)
     if at < 0 { return None }
     limit: BUILTIN_METHOD_ORDER.len()
     loop at < limit && BUILTIN_METHOD_KEYS[at] == method {
         row_index: BUILTIN_METHOD_ORDER[at]
-        if BUILTIN_METHOD_ROWS[row_index].parameters.len() == argument_count && builtin_method_receiver_accepts(BUILTIN_METHOD_ROWS[row_index].receiver, receiver) {
+        if BUILTIN_METHOD_ROWS[row_index].parameters.len() == argument_count && builtin_method_receiver_accepts(type_table, type_delta, BUILTIN_METHOD_ROWS[row_index].receiver, receiver) {
             return Val(BUILTIN_METHOD_ROWS[row_index])
         }
         at += 1
@@ -402,9 +404,9 @@ builtin_method_row: fn(receiver: Type, method: String, argument_count: Int) -> B
 }
 
 // The table is a read parameter, so the scan reads its rows in place.
-builtin_method_row_in: fn(rows: [BuiltinMethodRow], receiver: Type, method: String, argument_count: Int) -> BuiltinMethodRow? {
+builtin_method_row_in: fn(type_table: Interner, type_delta: [InternerDelta], rows: [BuiltinMethodRow], receiver: TypeID, method: String, argument_count: Int) -> BuiltinMethodRow? {
     loop row in rows {
-        if row.parameters.len() == argument_count && row.name == method && builtin_method_receiver_accepts(row.receiver, receiver) {
+        if row.parameters.len() == argument_count && row.name == method && builtin_method_receiver_accepts(type_table, type_delta, row.receiver, receiver) {
             return Val(row)
         }
     }
@@ -425,17 +427,23 @@ builtin_byte_buffer_row: fn(symbol: String) -> BuiltinMethodRow? {
 }
 
 // Replace the `Self` and `T` placeholders with the receiver's types.
-builtin_method_bind: fn(ty: Type, receiver: Type) -> Type {
-    self_type: builtin_method_strip_tags(receiver)
+builtin_method_bind: fn(type_table: Interner, type_delta: ^[InternerDelta], ty: Type, receiver: TypeID) -> TypeID {
+    self_type: builtin_method_strip_tags(type_table, type_delta, receiver)
     if ty == {
-        .Named(_) | .Never -> {
-            name: type_written_head(ty)
+        .Named(name) -> {
             if name == "Self" { return self_type }
-            if name == "T" { return builtin_method_atomic_scalar(self_type) ?? ty }
-            ty
+            if name == "T" {
+                scalar: builtin_method_atomic_scalar(type_table, type_delta, self_type)
+                if !type_is_none(scalar) { return scalar }
+                return types_intern_syntax(type_table, ^type_delta, ty)
+            }
+            types_intern_syntax(type_table, ^type_delta, ty)
         }
-        .Option(inner) -> Type.Option{inner: builtin_method_bind(inner, receiver)}
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ty
+        .Option(inner) -> {
+            bound: builtin_method_bind(type_table, ^type_delta, inner, receiver)
+            types_make(type_table, ^type_delta, TypeView.Option{inner: bound})
+        }
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> types_intern_syntax(type_table, ^type_delta, ty)
     }
 }
 

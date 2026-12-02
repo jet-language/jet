@@ -1,5 +1,5 @@
 // Read-only projections of canonical checked reflection and prepared values.
-use jet_foundation.[Item, InternerDelta, Span, TargetLayoutEngine, TComptimeValue, TComptimeReport, TComptimeField, TOriginProjection, FactRead, Type, comptime_value_remap_types, jet_target_layout_struct_facts_in_module, ASTTables, ExprNode, ast_expr_comptime_name, ast_expr_copy, ast_expr_field, ast_expr_kind, ast_expr_paren, ast_expr_place, ast_over_expr_comptime_name, ast_over_expr_copy, ast_over_expr_field, ast_over_expr_kind, ast_over_expr_paren, ast_over_expr_place]
+use jet_foundation.[Item, InternerDelta, Span, TargetLayoutEngine, TComptimeValue, TComptimeReport, TComptimeField, TOriginProjection, FactRead, Type, comptime_value_remap_types, jet_target_layout_struct_facts_in_module, ASTTables, ExprNode, ast_expr_comptime_name, ast_expr_copy, ast_expr_field, ast_expr_kind, ast_expr_paren, ast_expr_place, ast_over_expr_comptime_name, ast_over_expr_copy, ast_over_expr_field, ast_over_expr_kind, ast_over_expr_paren, ast_over_expr_place, TypeID, types_view, Interner, interner, TYPE_ID_INT, TypeView, types_make]
 
 SemaLayoutProjectionRow: struct {
     name: String,
@@ -13,7 +13,8 @@ sema_checked_layout_items: fn(registration: SemaRegistrationGraph, types: ^[Inte
     loop item in items {
         if item == {
             .Struct(definition) -> {
-                rows.push(SemaLayoutProjectionRow{name: definition.name, span: definition.name_span, value: sema_comptime_reflection_struct_layout(registration.modules[module_index].program.tables, registration, ^types, module_index, definition, engine, jet_target_layout_struct_facts_in_module(engine, definition, module_identity))})
+                in_module: jet_target_layout_struct_facts_in_module(registration.interner, ^types, engine, definition, module_identity)
+                rows.push(SemaLayoutProjectionRow{name: definition.name, span: definition.name_span, value: sema_comptime_reflection_struct_layout(registration.modules[module_index].program.tables, registration, ^types, module_index, definition, engine, in_module)})
             }
             .Enum(definition) -> {
                 rows.push(SemaLayoutProjectionRow{name: definition.name, span: definition.name_span, value: sema_comptime_reflection_enum_layout(registration, ^types, module_index, definition, engine, module_identity)})
@@ -45,22 +46,23 @@ sema_checked_layout_projections: fn(registration: SemaRegistrationGraph, module_
     rows
 }
 
-sema_origin_optional_int: fn(value: Int?) -> TComptimeValue {
-    if value == .Val(number) { TComptimeValue.Present{value: TComptimeValue.Int{value: number}} } else { TComptimeValue.Failed{report: TComptimeReport.Clean{ty: Type.Option{inner: Type.Int}}} }
+sema_origin_optional_int: fn(type_table: Interner, type_delta: ^[InternerDelta], value: Int?) -> TComptimeValue {
+    if value == .Val(number) { TComptimeValue.Present{value: TComptimeValue.Int{value: number}} } else { TComptimeValue.Failed{report: TComptimeReport.Clean{ty: types_make(type_table, ^type_delta, TypeView.Option{inner: TYPE_ID_INT})}} }
 }
 
 // Moved/untracked locals answer None; a readable tracked origin retains its
 // actual source site.
-sema_fact_local_origin: fn(origin: SemaOriginFact?) -> TComptimeValue {
-    fact: origin ?? return TComptimeValue.Failed{report: TComptimeReport.Clean{ty: Type.Option{inner: Type.Named{name: "OriginInfo"}}}}
+sema_fact_local_origin: fn(type_table: Interner, type_delta: ^[InternerDelta], origin: SemaOriginFact?) -> TComptimeValue {
+    named_id: types_make(type_table, ^type_delta, TypeView.Named{name: "OriginInfo"})
+    fact: origin ?? return TComptimeValue.Failed{report: TComptimeReport.Clean{ty: types_make(type_table, ^type_delta, TypeView.Option{inner: named_id})}}
     TComptimeValue.Present{
         value: TComptimeValue.Struct{
             type_name: "OriginInfo",
             fields: [TComptimeField]{
                 TComptimeField{name: "tracked", value: TComptimeValue.Bool{value: true}},
                 TComptimeField{name: "source", value: TComptimeValue.Present{value: TComptimeValue.String{value: fact.source}}},
-                TComptimeField{name: "line", value: sema_origin_optional_int(fact.line)},
-                TComptimeField{name: "column", value: sema_origin_optional_int(fact.column)},
+                TComptimeField{name: "line", value: sema_origin_optional_int(type_table, ^type_delta, fact.line)},
+                TComptimeField{name: "column", value: sema_origin_optional_int(type_table, ^type_delta, fact.column)},
                 TComptimeField{name: "ambiguity", value: TComptimeValue.Bool{value: false}},
             },
         },
@@ -88,8 +90,9 @@ sema_origin_unwrap: fn(tables: ASTTables, own: ASTTables, expression: ExprNode) 
     }
 }
 
-sema_origin_prepared_projection: fn(tables: ASTTables, own: ASTTables, expression: ExprNode, ty: Type, value: TComptimeValue, context: ^SemaCheckContext) {
-    if ty != (Type.Option{inner: Type.Named{name: "OriginInfo"}}) {
+sema_origin_prepared_projection: fn(type_delta: [InternerDelta], type_table: Interner, tables: ASTTables, own: ASTTables, expression: ExprNode, ty: TypeID, value: TComptimeValue, context: ^SemaCheckContext) {
+    is_origin_opt: if types_view(type_table, type_delta, ty) == .Option(inner) { types_view(type_table, type_delta, inner) == TypeView.Named{name: "OriginInfo"} } else { false }
+    if !is_origin_opt {
         return
     }
     init: sema_origin_unwrap(tables, own, expression)

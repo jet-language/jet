@@ -37,14 +37,22 @@ use {
         TypeTupleField,
         module_none,
         symbol_table,
+        TYPE_ID_INT,
+        TypeID,
+        TypeView,
+        interner,
+        Interner,
+        TField,
+        TShapeFieldNames,
+        TShapeFormatName,
+        type_intern_syntax,
     ]
-    jet_sema.[sema_type_def_instance_type]
 }
 
 // Resolved columnar layout for a concrete `Rows<T>`. `col_members` and
 // `elem_members` are 1-to-1 in `T`'s stored field declaration order.
 IRRowsColumns: struct {
-    elem_ty: Type,
+    elem_ty: TypeID,
     elem_row: Int,
     elem_members: [IRMember],
     col_members: [IRMember],
@@ -71,12 +79,12 @@ ir_rows_is_core_def: fn(p: IRProgram, row: Int) -> Bool {
 // The concrete struct definition row for `elem_ty` when `Rows<elem_ty>` qualifies
 // for per-field column storage; None for non-structs, empty structs, special
 // runtime records, or structs with boxed recursive edges.
-ir_rows_element_def: fn(p: IRProgram, elem_ty: Type) -> Int? {
-    untagged: ir_untag(elem_ty)
-    nominal: ir_nominal_name(untagged) ?? return None
+ir_rows_element_def: fn(m: IRModule, p: IRProgram, elem_ty: TypeID) -> Int? {
+    untagged: ir_untag(m, p, elem_ty)
+    nominal: ir_nominal_name(m, p, untagged) ?? return None
     elem_def: ir_type_def(p, nominal) ?? return None
     if ir_rows_is_core_def(p, elem_def) { return None }
-    if ir_default_err(p, elem_ty) || ir_reactive_type(p, elem_ty) || ir_host_value_held(p, elem_ty) {
+    if ir_default_err(m, p, elem_ty) || ir_reactive_type(m, p, elem_ty) || ir_host_value_held(m, p, elem_ty) {
         return None
     }
     definition: p.types[elem_def]
@@ -94,19 +102,19 @@ ir_rows_element_def: fn(p: IRProgram, elem_ty: Type) -> Int? {
 // Column members (`[F_0], [F_1], ...`, 24 bytes each) for `Rows<elem_ty>`
 // during struct layout (`ir_struct_members_in`). None when `Rows<elem_ty>`
 // keeps its default single-list layout.
-ir_rows_struct_members_in: fn(m: ^IRModule, p: IRProgram, elem_ty: Type, laying: [String], resolve: Bool) -> [IRMember]? {
-    elem_def: ir_rows_element_def(p, elem_ty) ?? return None
+ir_rows_struct_members_in: fn(m: ^IRModule, p: IRProgram, elem_ty: TypeID, laying: [String], resolve: Bool) -> [IRMember]? {
+    elem_def: ir_rows_element_def(m, p, elem_ty) ?? return None
     elem_row: ir_value_type_in(^m, p, elem_ty, laying) ?? return None
     if m.types[elem_row].kind != .Aggregate { return None }
-    elem_args: ir_type_args(ir_untag(elem_ty))
+    elem_args: ir_type_args(m, p, ir_untag(m, p, elem_ty))
     definition: p.types[elem_def]
     if definition.kind == .Struct(fields, _) {
         ^col_members: [IRMember]{}
         ^offset: 0
         loop field in fields {
             if field.computed { skip }
-            field_ty: sema_type_def_instance_type(p.types[elem_def], elem_args, field.ty)
-            col_ty: Type.List{element: field_ty}
+            field_ty: ir_type_def_instance_type(^m, p, p.types[elem_def], elem_args, field.ty)
+            col_ty: ir_type_make(^m, p, TypeView.List{element: field_ty})
             col_row: ir_value_type_in(^m, p, col_ty, laying) ?? return None
             if m.types[col_row].kind != .Aggregate || m.types[col_row].size != 24 { return None }
             col_members.push(IRMember{name: ir_name_of(^m, field.name), offset: offset, ty: col_row, boxed: false, redact: field.redact})
@@ -118,17 +126,17 @@ ir_rows_struct_members_in: fn(m: ^IRModule, p: IRProgram, elem_ty: Type, laying:
 }
 
 // Columnar description of `ty` if it is a columnar `Rows<T>`; None otherwise.
-ir_rows_columnar: fn(m: ^IRModule, p: IRProgram, ty: Type) -> IRRowsColumns? {
-    untagged: ir_untag(ty)
-    if untagged == .Apply(name, args) {
+ir_rows_columnar: fn(m: ^IRModule, p: IRProgram, ty: TypeID) -> IRRowsColumns? {
+    untagged: ir_untag(m, p, ty)
+    if ir_type_view(m, p, untagged) == .Apply(name, args) {
         if args.len() != 1 { return None }
         def: ir_type_def(p, name) ?? return None
         if !ir_rows_is_core_def(p, def) { return None }
         elem_ty: args[0]
-        elem_def: ir_rows_element_def(p, elem_ty) ?? return None
+        elem_def: ir_rows_element_def(m, p, elem_ty) ?? return None
         elem_row: ir_value_type(^m, p, elem_ty) ?? return None
         if m.types[elem_row].kind != .Aggregate { return None }
-        elem_members: ir_struct_members(^m, p, elem_def, ir_type_args(ir_untag(elem_ty))) ?? return None
+        elem_members: ir_struct_members(^m, p, elem_def, ir_type_args(m, p, ir_untag(m, p, elem_ty))) ?? return None
         if elem_members.len() == 0 { return None }
         loop member in elem_members {
             if member.boxed { return None }
@@ -142,7 +150,7 @@ ir_rows_columnar: fn(m: ^IRModule, p: IRProgram, ty: Type) -> IRRowsColumns? {
 
 // ir_rows_columnar of node `table`'s checked type.
 ir_rows_columnar_of: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, table: Int) -> IRRowsColumns? {
-    ty: ir_ty(m, p, b, table)
+    ty: ir_ty(^m, p, b, table)
     ir_rows_columnar(^m, p, ty)
 }
 
@@ -173,10 +181,10 @@ ir_rows_checked_index: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, col0: Int, 
     native: ir_native_index(^m, p, ^b, position, span)
     if ir_failed(b) { return -1 }
     if b.bounds != .Off {
-        length: ir_list_length(^m, ^b, col0)
-        bad: ir_index_order(^m, ^b, IROp.Ge, native, length)
+        length: ir_list_length(p, ^m, ^b, col0)
+        bad: ir_index_order(p, ^m, ^b, IROp.Ge, native, length)
         ir_open_if(^b.f, bad, b.line)
-        if b.bounds == .Report { ir_list_bounds_report(^m, ^b, length, native) } else {
+        if b.bounds == .Report { ir_list_bounds_report(p, ^m, ^b, length, native) } else {
             ir_list_bounds_stop(^m, p, ^b, length, native, span)
         }
         ir_end(^b.f, b.line)
@@ -196,19 +204,19 @@ ir_rows_struct_lit: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Int, info:
         ir_emit(^b.f, IROp.Store, -1, storage, col.offset + 8, zero, b.line)
         ir_emit(^b.f, IROp.Store, -1, storage, col.offset + 16, zero, b.line)
     }
-    if fields.len() == 1 && fields[0].field.name == "__rows" && !ir_empty_list_literal(m, p, b, fields[0].value) {
+    if fields.len() == 1 && fields[0].field.name == "__rows" && !ir_empty_list_literal(^m, p, b, fields[0].value) {
         src_list: ir_expr(^m, p, ^b, fields[0].value)
         if ir_failed(b) || src_list < 0 { return -1 }
-        length: ir_list_length(^m, ^b, src_list)
-        data: ir_list_data(^m, ^b, src_list)
+        length: ir_list_length(p, ^m, ^b, src_list)
+        data: ir_list_data(p, ^m, ^b, src_list)
         stride: ir_list_stride(m, info.elem_row)
         idx: ir_word_const(^m, ^b, 0)
         one: ir_word_const(^m, ^b, 1)
         ir_open(^b.f, IROp.Block, b.line)
         ir_open(^b.f, IROp.Loop, b.line)
-        done: ir_bool_op(^m, ^b, IROp.Ge, idx, length)
+        done: ir_bool_op(p, ^m, ^b, IROp.Ge, idx, length)
         ir_emit(^b.f, IROp.BrIf, -1, done, 1, -1, b.line)
-        elem_ptr: ir_element_address(^m, ^b, data, idx, stride)
+        elem_ptr: ir_element_address(p, ^m, ^b, data, idx, stride)
         elem_val: ir_load_at(m, ^b, elem_ptr, 0, info.elem_row)
         loop i in 0..<info.col_members.len() {
             col_addr: ir_member_read(^m, ^b, storage, info.col_members[i])
@@ -235,7 +243,7 @@ ir_rows_builtin: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, op
         table_slot: ir_expr(^m, p, ^b, table)
         if ir_failed(b) || table_slot < 0 { return Val(-1) }
         col0: ir_member_read(^m, ^b, table_slot, info.col_members[0])
-        int_row: ir_type_row(^m, Type.Int) ?? 0
+        int_row: ir_type_row(^m, TYPE_ID_INT) ?? 0
         length: ir_temp(m, ^b, int_row)
         ir_emit(^b.f, IROp.Load, length, col0, 0, IR_LOAD_LENGTH, b.line)
         ir_release(m, ^b, table_slot)
@@ -249,7 +257,7 @@ ir_rows_builtin: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, op
         length: ir_temp(m, ^b, word_row)
         ir_emit(^b.f, IROp.Load, length, col0, 0, IR_LOAD_LENGTH, b.line)
         zero: ir_word_const(^m, ^b, 0)
-        empty: ir_bool_op(^m, ^b, IROp.Eq, length, zero)
+        empty: ir_bool_op(p, ^m, ^b, IROp.Eq, length, zero)
         ir_release(m, ^b, table_slot)
         return Val(empty)
     }
@@ -311,9 +319,9 @@ ir_rows_row_read: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, index
     ir_emit(^b.f, IROp.StackAddress, out, m.types[info.elem_row].size, 8, -1, b.line)
     loop i in 0..<info.col_members.len() {
         col_i: ir_member_read(^m, ^b, table_slot, info.col_members[i])
-        data: ir_list_data(^m, ^b, col_i)
+        data: ir_list_data(p, ^m, ^b, col_i)
         stride: ir_list_stride(m, info.elem_members[i].ty)
-        elem_addr: ir_element_address(^m, ^b, data, native, stride)
+        elem_addr: ir_element_address(p, ^m, ^b, data, native, stride)
         val_i: ir_load_at(m, ^b, elem_addr, 0, info.elem_members[i].ty)
         ir_member_write(^m, p, ^b, out, info.elem_members[i], val_i, -1)
     }
@@ -331,7 +339,7 @@ ir_rows_field_assign: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: In
         ci: ir_rows_col_index(m, info, field_name)
         if ci < 0 { return false }
         col_elem_row: info.elem_members[ci].ty
-        value_ty: ir_ty(m, p, b, value)
+        value_ty: ir_ty(^m, p, b, value)
         slot: ir_value_as(^m, p, ^b, value, col_elem_row, span)
         if ir_failed(b) { return true }
         table_addr: ir_write_base(^m, p, ^b, table, span)
@@ -364,10 +372,10 @@ ir_rows_row_assign: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, ind
     loop i in 0..<info.col_members.len() {
         col_i: ir_member_read(^m, ^b, table_addr, info.col_members[i])
         ir_make_unique(^m, p, ^b, col_i)
-        data: ir_list_data(^m, ^b, col_i)
+        data: ir_list_data(p, ^m, ^b, col_i)
         elem_row: info.elem_members[i].ty
         stride: ir_list_stride(m, elem_row)
-        elem_addr: ir_element_address(^m, ^b, data, native, stride)
+        elem_addr: ir_element_address(p, ^m, ^b, data, native, stride)
         val_i: ir_member_read(^m, ^b, val, info.elem_members[i])
         if moving && ir_has_drop(m, b, val_i) { b.fresh[val_i] = true }
         ir_assign_at(^m, p, ^b, elem_addr, elem_row, None, val_i, info.elem_ty, false, span)
@@ -412,7 +420,7 @@ ir_rows_column_view: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, body: [Int], 
     if body.len() != 3 { return None }
     ^collect_name: ""
     if ir_body_stmt(p, b, body[0]) == .Let(local, _, init, _) {
-        if !ir_empty_list_literal(m, p, b, init) { return None }
+        if !ir_empty_list_literal(^m, p, b, init) { return None }
         collect_name = local.name
     } else { return None }
     ^table: -1
@@ -454,8 +462,8 @@ ir_rows_column_view: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, body: [Int], 
 // Fallback materialization of `table.__rows` as a `[T]` list if any code reads
 // the backing list directly outside `len`, `is_empty`, `push`, indexing, or
 // column views.
-ir_rows_materialize_list: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, list_ty: Type, table: Int, info: IRRowsColumns, span: Span) -> Int {
-    list_row: ir_value_type(^m, p, list_ty) ?? return ir_type_fail(^b, span, list_ty)
+ir_rows_materialize_list: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, list_ty: TypeID, table: Int, info: IRRowsColumns, span: Span) -> Int {
+    list_row: ir_value_type(^m, p, list_ty) ?? return ir_type_fail(m, p, ^b, span, list_ty)
     table_slot: ir_expr(^m, p, ^b, table)
     if ir_failed(b) || table_slot < 0 { return -1 }
     out: ir_fresh_temp(m, ^b, list_row)
@@ -465,20 +473,20 @@ ir_rows_materialize_list: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, list_ty:
     ir_emit(^b.f, IROp.Store, -1, out, 8, zero, b.line)
     ir_emit(^b.f, IROp.Store, -1, out, 16, zero, b.line)
     col0: ir_member_read(^m, ^b, table_slot, info.col_members[0])
-    length: ir_list_length(^m, ^b, col0)
+    length: ir_list_length(p, ^m, ^b, col0)
     idx: ir_word_const(^m, ^b, 0)
     one: ir_word_const(^m, ^b, 1)
     ir_open(^b.f, IROp.Block, b.line)
     ir_open(^b.f, IROp.Loop, b.line)
-    done: ir_bool_op(^m, ^b, IROp.Ge, idx, length)
+    done: ir_bool_op(p, ^m, ^b, IROp.Ge, idx, length)
     ir_emit(^b.f, IROp.BrIf, -1, done, 1, -1, b.line)
     row_tmp: ir_fresh_temp(m, ^b, info.elem_row)
     ir_emit(^b.f, IROp.StackAddress, row_tmp, m.types[info.elem_row].size, 8, -1, b.line)
     loop i in 0..<info.col_members.len() {
         col_i: ir_member_read(^m, ^b, table_slot, info.col_members[i])
-        data: ir_list_data(^m, ^b, col_i)
+        data: ir_list_data(p, ^m, ^b, col_i)
         stride: ir_list_stride(m, info.elem_members[i].ty)
-        elem_addr: ir_element_address(^m, ^b, data, idx, stride)
+        elem_addr: ir_element_address(p, ^m, ^b, data, idx, stride)
         val_i: ir_load_at(m, ^b, elem_addr, 0, info.elem_members[i].ty)
         ir_member_write(^m, p, ^b, row_tmp, info.elem_members[i], val_i, -1)
     }
@@ -495,7 +503,7 @@ ir_rows_materialize_list: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, list_ty:
 // Transposes a comptime `Rows<T>{__rows: [...]}` value into per-column
 // `[F_i]` comptime fields matching the columnar IR layout. None if `ty` is not
 // a columnar `Rows<T>` or `fields` does not hold `__rows`.
-ir_rows_comptime_fields: fn(m: ^IRModule, p: IRProgram, ty: Type, fields: [TComptimeField]) -> [TComptimeField]? {
+ir_rows_comptime_fields: fn(m: ^IRModule, p: IRProgram, ty: TypeID, fields: [TComptimeField]) -> [TComptimeField]? {
     if fields.len() != 1 || fields[0].name != "__rows" { return None }
     info: ir_rows_columnar(^m, p, ty) ?? return None
     if fields[0].value == .List(items) {
@@ -523,9 +531,23 @@ ir_rows_comptime_fields: fn(m: ^IRModule, p: IRProgram, ty: Type, fields: [TComp
     None
 }
 
-ir_rows_test_struct: fn(name: String, generic: [String], fields: [TypeTupleField]) -> TTypeDef {
+ir_rows_test_interner: fn() -> Interner { interner() }
+
+ir_rows_test_struct: fn(table: ^Interner, name: String, generic: [String], fields: [TypeTupleField]) -> TTypeDef {
     ^params: [TGenericParam]{}
     loop param in generic { params.push(TGenericParam{name: param, bounds: [SymbolID]{}}) }
+    tfields: [loop field in fields { TField{
+        name: "{field.name}",
+        shape_names: TShapeFieldNames{text: "{field.name}", formats: [TShapeFormatName]{}, args: "{field.name}", env: "{field.name}", db: None, layout: None},
+        skip: false,
+        ty: type_intern_syntax(^table, field.ty),
+        span: Span{start: 0, end: 0},
+        public: true,
+        package_public: false,
+        computed: false,
+        has_default: false,
+        redact: false,
+    } }]
     TTypeDef{
         module_identity: module_none(),
         key: name,
@@ -549,24 +571,25 @@ ir_rows_test_struct: fn(name: String, generic: [String], fields: [TypeTupleField
         ownership: TDeclarationOwnership.Owned,
         boxed_edges: [String]{},
         compiler_builtin: None,
-        kind: TTypeDefKind.Struct{fields: ir_compiler_owned_fields(fields), methods: [String]{}},
+        kind: TTypeDefKind.Struct{fields: tfields, methods: [String]{}},
     }
 }
 
 #Test("Rows<T> lays out as one 24-byte column list per field of struct T and falls back for non-structs") {
+    ^table: interner()
     t_param: Type.Named{name: "T"}
-    rows_def: ir_rows_test_struct("core.collections.Rows", [String]{"T"}, [TypeTupleField]{TypeTupleField{name: "__rows", ty: Type.List{element: t_param}}})
-    user_rows_def: ir_rows_test_struct("engine.Rows", [String]{"T"}, [TypeTupleField]{TypeTupleField{name: "items", ty: Type.List{element: t_param}}})
-    node_def: ir_rows_test_struct("Node", [String]{}, [TypeTupleField]{TypeTupleField{name: "line", ty: Type.Int}, TypeTupleField{name: "kind", ty: Type.Int}})
-    ty_def: ir_rows_test_struct("Ty", [String]{}, [TypeTupleField]{TypeTupleField{name: "size", ty: Type.Int}})
-    p: ir_program_declared([TTypeDef]{rows_def, user_rows_def, node_def, ty_def}, [TImplDef]{}, [TConstantDef]{}, [FnBody]{}, symbol_table(), interner_empty())
+    rows_def: ir_rows_test_struct(^table, "core.collections.Rows", [String]{"T"}, [TypeTupleField]{TypeTupleField{name: "__rows", ty: Type.List{element: t_param}}})
+    user_rows_def: ir_rows_test_struct(^table, "engine.Rows", [String]{"T"}, [TypeTupleField]{TypeTupleField{name: "items", ty: Type.List{element: t_param}}})
+    node_def: ir_rows_test_struct(^table, "Node", [String]{}, [TypeTupleField]{TypeTupleField{name: "line", ty: Type.Int}, TypeTupleField{name: "kind", ty: Type.Int}})
+    ty_def: ir_rows_test_struct(^table, "Ty", [String]{}, [TypeTupleField]{TypeTupleField{name: "size", ty: Type.Int}})
+    p: ir_program_declared([TTypeDef]{rows_def, user_rows_def, node_def, ty_def}, [TImplDef]{}, [TConstantDef]{}, [FnBody]{}, symbol_table(), table)
     ^m: ir_module_new()
 
     assert(ir_rows_is_core_def(p, 0), "core.collections.Rows is recognized as Core Rows")
     assert(!ir_rows_is_core_def(p, 1), "user struct with field `items` is not Core Rows")
 
     node_ty: Type.Named{name: "Node"}
-    rows_node_ty: Type.Apply{name: "core.collections.Rows", args: [Type]{node_ty}}
+    rows_node_ty: ir_intern_tid(^m, p, Type.Apply{name: "core.collections.Rows", args: [Type]{node_ty}})
     rows_node_row: ir_value_type(^m, p, rows_node_ty) ?? -1
     assert(rows_node_row >= 0, "Rows<Node> lays out")
     assert_eq(m.types[rows_node_row].size, 48)
@@ -580,12 +603,12 @@ ir_rows_test_struct: fn(name: String, generic: [String], fields: [TypeTupleField
     assert_eq(m.types[info.col_members[1].ty].size, 24)
 
     ty_struct: Type.Named{name: "Ty"}
-    rows_ty: Type.Apply{name: "core.collections.Rows", args: [Type]{ty_struct}}
+    rows_ty: ir_intern_tid(^m, p, Type.Apply{name: "core.collections.Rows", args: [Type]{ty_struct}})
     rows_ty_row: ir_value_type(^m, p, rows_ty) ?? -1
     assert(rows_ty_row >= 0, "Rows<Ty> lays out")
     assert_eq(m.types[rows_ty_row].size, 24)
 
-    rows_int: Type.Apply{name: "core.collections.Rows", args: [Type]{Type.Int}}
+    rows_int: ir_intern_tid(^m, p, Type.Apply{name: "core.collections.Rows", args: [Type]{Type.Int}})
     rows_int_row: ir_value_type(^m, p, rows_int) ?? -1
     assert(rows_int_row >= 0, "Rows<Int> lays out with fallback")
     assert_eq(m.types[rows_int_row].size, 24)

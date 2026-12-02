@@ -1,7 +1,7 @@
 // Lifecycle is a projection of resolved name/call sites. Adapted
 // deprecation_from_markers. Payloads belong to written markers or the checked
 // Core registry, never a name table.
-use jet_foundation.[ASTTables, AccessConvention, BinOp, Call, CallArg, CoreMarkerApplication, Diagnostic, ExprNode, MARKER_DEPRECATED, Marker, Param, StrPart, StructureFact, StructureFactKind, Span, SymbolID, SymbolKind, TextEdit, Type, ast_expr_binary, ast_expr_bool, ast_expr_call, ast_expr_field, ast_expr_ident, ast_expr_kind, ast_expr_method_call, ast_expr_paren, ast_expr_span, ast_expr_str, ast_expr_unary, ast_stmt_expr, ast_stmt_kind, diagnostic_with_edit, expr_source_end, name_column, name_column_get, name_column_set, name_column_table, symbol_is_local, symbol_kind_name, symbol_table_key, type_identity_equal, ast_expr_source_span, ast_expr_source_start, ast_over_expr_binary, ast_over_expr_kind, ast_over_expr_source_end, ast_over_expr_source_span, ast_over_expr_source_start, ast_over_expr_span, ast_over_expr_str, ast_over_expr_unary]
+use jet_foundation.[ASTTables, AccessConvention, BinOp, Call, CallArg, CoreMarkerApplication, Diagnostic, ExprNode, MARKER_DEPRECATED, Marker, Param, StrPart, StructureFact, StructureFactKind, Span, SymbolID, SymbolKind, TextEdit, Type, ast_expr_binary, ast_expr_bool, ast_expr_call, ast_expr_field, ast_expr_ident, ast_expr_kind, ast_expr_method_call, ast_expr_paren, ast_expr_span, ast_expr_str, ast_expr_unary, ast_stmt_expr, ast_stmt_kind, diagnostic_with_edit, expr_source_end, name_column, name_column_get, name_column_set, name_column_table, symbol_is_local, symbol_kind_name, symbol_table_key, type_identity_equal, ast_expr_source_span, ast_expr_source_start, ast_over_expr_binary, ast_over_expr_kind, ast_over_expr_source_end, ast_over_expr_source_span, ast_over_expr_source_start, ast_over_expr_span, ast_over_expr_str, ast_over_expr_unary, Interner, InternerDelta, interner, types_syntax, types_view, type_is_none]
 
 SemaLifecycleResult: struct {
     diagnostics: [Diagnostic],
@@ -425,7 +425,7 @@ sema_lifecycle_functions: fn(tables: ASTTables, functions: [SemaRegistrationFunc
 // `new`'s: the same generic parameters, and parameters that take the same
 // arguments (name, label, convention, default, type) and the same result
 // and effects.
-sema_lifecycle_same_call: fn(old: SemaRegistrationFunction, new: SemaRegistrationFunction) -> Bool {
+sema_lifecycle_same_call: fn(type_table: Interner, type_delta: [InternerDelta], old: SemaRegistrationFunction, new: SemaRegistrationFunction) -> Bool {
     if old.generic_params.len() != new.generic_params.len() || old.parameters.len() != new.parameters.len() {
         return false
     }
@@ -434,18 +434,19 @@ sema_lifecycle_same_call: fn(old: SemaRegistrationFunction, new: SemaRegistratio
         if parameter.name != other.name || parameter.public_label != other.public_label || parameter.convention != other.convention || parameter.variadic != other.variadic {
             return false
         }
-        if (parameter.default == None) != (other.default == None) || !type_identity_equal(parameter.ty, other.ty) {
+        if (parameter.default == None) != (other.default == None) || !type_identity_equal(types_syntax(type_table, type_delta, parameter.ty), types_syntax(type_table, type_delta, other.ty)) {
             return false
         }
     }
-    if old.signature == .Fn(_, old_ret, old_effects, _, _, _) {
-        if new.signature == .Fn(_, new_ret, new_effects, _, _, _) {
+    if types_view(type_table, type_delta, old.signature) == .Fn(_, old_ret, old_effects, _, _, _) {
+        if types_view(type_table, type_delta, new.signature) == .Fn(_, new_ret, new_effects, _, _, _) {
             if old_effects != new_effects { return false }
-            if old_ret == .Val(left) {
-                if new_ret == .Val(right) { return type_identity_equal(left, right) }
+            if !type_is_none(old_ret) {
+                left: old_ret
+                if !type_is_none(new_ret) { return type_identity_equal(types_syntax(type_table, type_delta, left), types_syntax(type_table, type_delta, new_ret)) }
                 return false
             }
-            return new_ret == None
+            return type_is_none(new_ret)
         }
     }
     false
@@ -471,7 +472,7 @@ sema_lifecycle_renames: fn(graph: SemaRegistrationGraph, payloads: [U32:CoreMark
                     candidate: graph.modules[other_index].functions[candidate_index]
                     if candidate.symbol.name != leaf { skip }
                     found = true
-                    if sema_lifecycle_same_call(old, candidate) { plain = true }
+                    if sema_lifecycle_same_call(graph.interner, [InternerDelta]{}, old, candidate) { plain = true }
                 }
             }
             if found { renames[old.symbol.id.id] = plain }

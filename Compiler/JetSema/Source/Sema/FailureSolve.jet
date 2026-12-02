@@ -22,12 +22,25 @@ use jet_foundation.[
     symbol_is_local,
     CodeModule,
     FactDecl,
+    Interner,
+    InternerDelta,
+    interner,
+    TYPE_ID_NEVER,
+    TFailureCarrier,
+    type_make,
+    type_view,
+    TypeView,
+    types_make,
+    type_none,
+    types_intern_syntax,
+    type_is_none,
+    types_view,
 ]
 
 // A function whose failure contract sema infers: its body writes `Err!`
 // (`-> T Err!`), and nothing else owns its return protocol.
-sema_failure_inference_candidate: fn(func: Func) -> Bool {
-    if !sema_failure_contract_is_default(func.return_type) { return false }
+sema_failure_inference_candidate: fn(type_table: Interner, type_delta: ^[InternerDelta], func: Func) -> Bool {
+    if !sema_failure_contract_is_default(type_table, type_delta, if func.return_type == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() }) { return false }
     !func.compiler_generated && !func.is_comptime && !func.is_job && func.every == None && func.inline_foreign == None && func.pre.len() == 0 && func.post.len() == 0 && func.web_marker == None && func.external_type == None
 }
 
@@ -39,7 +52,7 @@ sema_failure_inference_candidate: fn(func: Func) -> Bool {
 // part of the modules `bounds` splits (sema_failure_module_bounds) are found
 // on its own thread, and the parts join in module order, so the solve is the
 // same for any thread count. Returns the inferred-infallible keys.
-sema_failure_solve: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], bounds: [Int]) -> [String] {
+sema_failure_solve: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], bounds: [Int]) -> [String] {
     ^address_taken: [U32:Bool]{}
     loop module_result in modules {
         loop reference in module_result.name_references {
@@ -49,7 +62,7 @@ sema_failure_solve: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleRe
         }
     }
     ^candidates: [SemaFunctionFailureFacts]{}
-    loop part in sema_failure_candidate_parts(graph, modules, address_taken, bounds, 0) {
+    loop part in sema_failure_candidate_parts(^type_delta, graph, modules, address_taken, bounds, 0) {
         candidates.extend(part)
     }
     sema_failure_fixpoint(candidates)
@@ -75,7 +88,7 @@ sema_failure_module_bounds: fn(modules: [SemaGraphModuleResult], threads: Compil
 // The solve's candidates of parts `at..<bounds.len() - 1`, in part order:
 // the first part on its own thread, the ones after it the same way, and
 // the last on this one.
-sema_failure_candidate_parts: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], address_taken: [U32:Bool], bounds: [Int], at: Int) -> [[SemaFunctionFailureFacts]] {
+sema_failure_candidate_parts: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], address_taken: [U32:Bool], bounds: [Int], at: Int) -> [[SemaFunctionFailureFacts]] {
     ^done: [[SemaFunctionFailureFacts]]{}
     if at + 1 >= bounds.len() { return done }
     if at + 2 == bounds.len() {
@@ -84,7 +97,7 @@ sema_failure_candidate_parts: fn(graph: SemaRegistrationGraph, modules: [SemaGra
     }
     task.group sema_failure_candidate_threads {
         head: task sema_failure_candidate_part(graph, modules, address_taken, bounds[at], bounds[at + 1])
-        rest: sema_failure_candidate_parts(graph, modules, address_taken, bounds, at + 1)
+        rest: sema_failure_candidate_parts(^type_delta, graph, modules, address_taken, bounds, at + 1)
         done.push(compiler_threads_joined(head))
         loop part in rest.move() { done.push(part) }
     }
@@ -93,11 +106,12 @@ sema_failure_candidate_parts: fn(graph: SemaRegistrationGraph, modules: [SemaGra
 
 // The solve's candidates among the failure facts of modules `from..<to`.
 sema_failure_candidate_part: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], address_taken: [U32:Bool], from: Int, to: Int) -> [SemaFunctionFailureFacts] {
+    ^type_delta: [InternerDelta]{}
     ^candidates: [SemaFunctionFailureFacts]{}
     loop module_index_value in from..<to {
         source_index: sema_registration_module_index(graph, modules[module_index_value].module_identity) ?? skip
         loop facts in modules[module_index_value].failure_facts {
-            sema_failure_add_candidate(graph, source_index, facts, address_taken, ^candidates)
+            sema_failure_add_candidate(^type_delta, graph, source_index, facts, address_taken, ^candidates)
         }
     }
     candidates
@@ -106,7 +120,7 @@ sema_failure_candidate_part: fn(graph: SemaRegistrationGraph, modules: [SemaGrap
 // A function the solve may infer: its body has no failure source of its own,
 // it is not used as a value (`address_taken` holds the symbol ids of those
 // that are), and it is an inference candidate.
-sema_failure_add_candidate: fn(graph: SemaRegistrationGraph, source_index: Int, facts: SemaFunctionFailureFacts, address_taken: [U32:Bool], candidates: ^[SemaFunctionFailureFacts]) {
+sema_failure_add_candidate: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, source_index: Int, facts: SemaFunctionFailureFacts, address_taken: [U32:Bool], candidates: ^[SemaFunctionFailureFacts]) {
     if facts.direct {
         return
     }
@@ -116,7 +130,7 @@ sema_failure_add_candidate: fn(graph: SemaRegistrationGraph, source_index: Int, 
         }
     }
     row: sema_registration_callable_row(graph, facts.function_key) ?? return
-    if !sema_failure_row_in_module(graph, row, source_index) || !sema_failure_row_candidate(graph, row) {
+    if !sema_failure_row_in_module(graph, row, source_index) || !sema_failure_row_candidate(^type_delta, graph, row) {
         return
     }
     candidates.push(facts.copy())
@@ -145,16 +159,16 @@ sema_failure_row_in_module: fn(graph: SemaRegistrationGraph, row: SemaRegistrati
 // a top-level function, or an inherent method (one in its type's body or in
 // an `impl T { … }` block) that is an inference candidate. A trait-impl
 // method's return is its trait's, so it keeps the route it declares.
-sema_failure_row_candidate: fn(graph: SemaRegistrationGraph, row: SemaRegistrationCallableRow) -> Bool {
+sema_failure_row_candidate: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, row: SemaRegistrationCallableRow) -> Bool {
     if row == {
-        .Function(module_index, index) -> return sema_failure_inference_candidate(graph.modules[module_index].functions[index].declaration)
+        .Function(module_index, index) -> return sema_failure_inference_candidate(graph.interner, ^type_delta, graph.modules[module_index].functions[index].declaration)
         .NominalMethod(module_index, owner, index) -> {
-            if !sema_failure_inference_candidate(graph.modules[module_index].nominals[owner].methods[index].declaration) {
+            if !sema_failure_inference_candidate(graph.interner, ^type_delta, graph.modules[module_index].nominals[owner].methods[index].declaration) {
                 return false
             }
         }
         .ImplMethod(module_index, owner, index) -> {
-            if !sema_failure_inference_candidate(graph.modules[module_index].impls[owner].methods[index].declaration) {
+            if !sema_failure_inference_candidate(graph.interner, ^type_delta, graph.modules[module_index].impls[owner].methods[index].declaration) {
                 return false
             }
         }
@@ -413,12 +427,12 @@ sema_diagnostics_have_pending_obligations: fn(diagnostics: [Diagnostic], start: 
 // carrier, as every function compile-time evaluation reached does in the
 // bundle (sema_failure_project_infallible). Returns whether every obligation
 // was discharged.
-sema_comptime_failure_closure_settle: fn(graph: SemaRegistrationGraph, closure: SemaComptimeFailureClosure, diagnostics: ^[Diagnostic], item_start: Int) -> Bool {
+sema_comptime_failure_closure_settle: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, closure: SemaComptimeFailureClosure, diagnostics: ^[Diagnostic], item_start: Int) -> Bool {
     has_diag_pending: sema_diagnostics_have_pending_obligations(diagnostics, item_start)
     if closure.obligations.len() == 0 && !has_diag_pending { return true }
     ^candidates: [SemaFunctionFailureFacts]{}
     loop (index, facts) in closure.facts {
-        sema_failure_add_candidate(graph, closure.owners[index], facts, closure.address_taken, ^candidates)
+        sema_failure_add_candidate(^type_delta, graph, closure.owners[index], facts, closure.address_taken, ^candidates)
     }
     ^solved: name_table_sized(4)
     loop key in sema_failure_fixpoint(candidates) { ^_: name_intern(^solved, key) }
@@ -540,7 +554,7 @@ sema_failure_recheck_modules: fn(graph: SemaRegistrationGraph, modules: [SemaGra
 // carrier, and a dropped call to one is a discarded result (L0508). Its call
 // sites keep the carrier they were checked against; lowering hands a
 // plain-return callee's value to any `Result` carrier a call site names.
-sema_failure_reconcile_infallible: fn(modules: ^[SemaGraphModuleResult], projected: [String], symbols: SymbolTable) {
+sema_failure_reconcile_infallible: fn(type_table: ^Interner, modules: ^[SemaGraphModuleResult], projected: [String], symbols: SymbolTable) {
     if projected.len() == 0 {
         return
     }
@@ -553,7 +567,7 @@ sema_failure_reconcile_infallible: fn(modules: ^[SemaGraphModuleResult], project
     loop module_index_value in 0..<modules.len() {
         loop function_index in 0..<modules[module_index_value].functions.len() {
             if name_find(keys, modules[module_index_value].functions[function_index].key) != None {
-                sema_failure_reconcile_function(^modules[module_index_value].functions[function_index])
+                sema_failure_reconcile_function_in_table(^type_table, ^modules[module_index_value].functions[function_index])
             }
         }
         loop fact_index in 0..<modules[module_index_value].call_facts.len() {
@@ -568,12 +582,21 @@ sema_failure_reconcile_infallible: fn(modules: ^[SemaGraphModuleResult], project
 }
 
 // One projected function's checked signature names the `T Never!` carrier
-// (sema_failure_reconcile_infallible).
-sema_failure_reconcile_function: fn(function: ^FnBody) {
-    if function.ret == .Val(.Result(ok, _)) {
-        ret: Type.Result{ok: ok, err: Type.Never}
-        function.ret = Val(ret)
-        failure: sema_failure_carrier(Val(ret))
-        function.failure_carrier = failure
+// directly in `type_table` (sema_failure_reconcile_infallible).
+sema_failure_reconcile_function_in_table: fn(type_table: ^Interner, function: ^FnBody) {
+    if (!type_is_none(function.ret) && type_view(type_table, function.ret) == .Result(ok, _)) {
+        ret: type_make(^type_table, TypeView.Result{ok: ok, err: TYPE_ID_NEVER})
+        function.ret = ret
+        function.failure_carrier = TFailureCarrier.Infallible
+    }
+}
+
+// One projected function's checked signature names the `T Never!` carrier
+// against a read-only `type_table` + `^type_delta`.
+sema_failure_reconcile_function: fn(type_table: Interner, type_delta: ^[InternerDelta], function: ^FnBody) {
+    if (!type_is_none(function.ret) && types_view(type_table, type_delta, function.ret) == .Result(ok, _)) {
+        ret: types_make(type_table, ^type_delta, TypeView.Result{ok: ok, err: TYPE_ID_NEVER})
+        function.ret = ret
+        function.failure_carrier = TFailureCarrier.Infallible
     }
 }

@@ -56,6 +56,13 @@ use jet_foundation.[
     ast_over_stmt_val,
     ast_over_lvalue,
     ast_list_owned,
+    TypeID,
+    InternerDelta,
+    interner,
+    type_is_none,
+    types_view,
+    type_none,
+    types_intern_syntax,
 ]
 
 POLICY_SYM_UNKNOWN: 0
@@ -199,7 +206,7 @@ sema_policy_fail: fn(state: ^SemaPolicyEvalState, reason: String) {
     if state.failed_reason == "" { state.failed_reason = "{reason}" }
 }
 
-sema_db_is_table_type: fn(name: String, parameters: [Type]) -> Bool {
+sema_db_is_table_type: fn(name: String, parameters: [TypeID]) -> Bool {
     parameters.len() == 2 && (name == "Table" || (core_identity_in_module(name, "core.db") && name.ends_with(".Table")))
 }
 
@@ -266,8 +273,8 @@ sema_policy_is_row_field: fn(fields: [SemaDataFilterField], member: String) -> B
     false
 }
 
-sema_policy_key_struct_ok: fn(tables: ASTTables, type_name: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
-    definition: sema_comparability_definition(tables, check.tables_own, environment, program, environment.module_identity, type_name) ?? return false
+sema_policy_key_struct_ok: fn(type_delta: ^[InternerDelta], tables: ASTTables, type_name: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+    definition: sema_comparability_definition(^type_delta, tables, check.tables_own, environment, program, environment.module_identity, type_name) ?? return false
     if !sema_data_filter_derived(definition) { return false }
     if definition.kind == .Struct(fields, _) {
         loop field in fields {
@@ -300,11 +307,11 @@ sema_policy_col_from_sym: fn(join_col: String, sym: SemaPolicySym) -> SemaPolicy
     None
 }
 
-sema_policy_eval_key_lookup: fn(tables: ASTTables, table_name: String, key_expr: ExprNode, env: ^[SemaPolicyBinding], state: ^SemaPolicyEvalState, depth: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaPolicySym {
+sema_policy_eval_key_lookup: fn(type_delta: ^[InternerDelta], tables: ASTTables, table_name: String, key_expr: ExprNode, env: ^[SemaPolicyBinding], state: ^SemaPolicyEvalState, depth: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaPolicySym {
     if ast_over_expr_kind(tables, check.tables_own, key_expr) == .Paren {
         paren_view: ast_over_expr_paren(tables, check.tables_own, key_expr)
         inner: paren_view.value
-        return sema_policy_eval_key_lookup(tables, table_name, inner, ^env, ^state, depth, program, environment, ^check)
+        return sema_policy_eval_key_lookup(^type_delta, tables, table_name, inner, ^env, ^state, depth, program, environment, ^check)
     }
     ^columns: [SemaPolicyJoinCol]{}
     ^record_name: ""
@@ -321,19 +328,19 @@ sema_policy_eval_key_lookup: fn(tables: ASTTables, table_name: String, key_expr:
         typed_lit_view: ast_over_expr_typed_lit(tables, check.tables_own, key_expr)
         head: typed_lit_view.head
         body: typed_lit_view.body
-        if head == .Val(head_ty) && head_ty == .Named(type_name) && body == .Fields(fields) {
-            record_name = "{type_name}"
+        if !type_is_none(if head == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }) && types_view(program.registration_graph.interner, type_delta, if head == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }) == .Named(type_name) && body == .Fields(fields) {
+                        record_name = "{type_name}"
             record_fields = fields
             is_record = true
         }
     }
     if is_record {
-        if !sema_policy_key_struct_ok(tables, record_name, program, environment, check) {
+        if !sema_policy_key_struct_ok(^type_delta, tables, record_name, program, environment, check) {
             sema_policy_fail(^state, "key struct `{record_name}` is not a derived `#Codable` record")
             return sema_policy_sym_plain(POLICY_SYM_UNKNOWN)
         }
         loop field in record_fields {
-            val: sema_policy_eval_expr(tables, field.value, ^env, ^state, depth, program, environment, ^check)
+            val: sema_policy_eval_expr(^type_delta, tables, field.value, ^env, ^state, depth, program, environment, ^check)
             col: sema_policy_col_from_sym(field.name, val) ?? {
                 sema_policy_fail(^state, "key lookup on `{table_name}` uses a non-column key expression")
                 return sema_policy_sym_plain(POLICY_SYM_UNKNOWN)
@@ -341,7 +348,7 @@ sema_policy_eval_key_lookup: fn(tables: ASTTables, table_name: String, key_expr:
             columns.push(col)
         }
     } else {
-        val: sema_policy_eval_expr(tables, key_expr, ^env, ^state, depth, program, environment, ^check)
+        val: sema_policy_eval_expr(^type_delta, tables, key_expr, ^env, ^state, depth, program, environment, ^check)
         col: sema_policy_col_from_sym("key", val) ?? {
             sema_policy_fail(^state, "key lookup on `{table_name}` uses a non-column key expression")
             return sema_policy_sym_plain(POLICY_SYM_UNKNOWN)
@@ -357,9 +364,9 @@ sema_policy_eval_key_lookup: fn(tables: ASTTables, table_name: String, key_expr:
     sema_policy_sym_lookup(POLICY_SYM_LOOKUP, idx)
 }
 
-sema_policy_eval_binary: fn(tables: ASTTables, op: BinOp, left_expr: ExprNode, right_expr: ExprNode, env: ^[SemaPolicyBinding], state: ^SemaPolicyEvalState, depth: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaPolicySym {
-    left: sema_policy_eval_expr(tables, left_expr, ^env, ^state, depth, program, environment, ^check)
-    right: sema_policy_eval_expr(tables, right_expr, ^env, ^state, depth, program, environment, ^check)
+sema_policy_eval_binary: fn(type_delta: ^[InternerDelta], tables: ASTTables, op: BinOp, left_expr: ExprNode, right_expr: ExprNode, env: ^[SemaPolicyBinding], state: ^SemaPolicyEvalState, depth: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaPolicySym {
+    left: sema_policy_eval_expr(^type_delta, tables, left_expr, ^env, ^state, depth, program, environment, ^check)
+    right: sema_policy_eval_expr(^type_delta, tables, right_expr, ^env, ^state, depth, program, environment, ^check)
     if op == BinOp.Eq || op == BinOp.Ne {
         is_eq: op == BinOp.Eq
         if left.kind == POLICY_SYM_OP_READ && right.kind == POLICY_SYM_OP_READ {
@@ -418,14 +425,14 @@ sema_policy_eval_binary: fn(tables: ASTTables, op: BinOp, left_expr: ExprNode, r
     sema_policy_sym_plain(POLICY_SYM_UNKNOWN)
 }
 
-sema_policy_eval_expr: fn(tables: ASTTables, expr: ExprNode, env: ^[SemaPolicyBinding], state: ^SemaPolicyEvalState, depth: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaPolicySym {
-    if ast_over_expr_kind(tables, check.tables_own, expr) == .Paren { return sema_policy_eval_expr(tables, ast_over_expr_paren(tables, check.tables_own, expr).value, ^env, ^state, depth, program, environment, ^check) }
+sema_policy_eval_expr: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr: ExprNode, env: ^[SemaPolicyBinding], state: ^SemaPolicyEvalState, depth: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaPolicySym {
+    if ast_over_expr_kind(tables, check.tables_own, expr) == .Paren { return sema_policy_eval_expr(^type_delta, tables, ast_over_expr_paren(tables, check.tables_own, expr).value, ^env, ^state, depth, program, environment, ^check) }
     if ast_over_expr_kind(tables, check.tables_own, expr) == .Place {
         place_view: ast_over_expr_place(tables, check.tables_own, expr)
         inner: place_view.value
-        return sema_policy_eval_expr(tables, inner, ^env, ^state, depth, program, environment, ^check)
+        return sema_policy_eval_expr(^type_delta, tables, inner, ^env, ^state, depth, program, environment, ^check)
     }
-    if ast_over_expr_kind(tables, check.tables_own, expr) == .Copy { return sema_policy_eval_expr(tables, ast_over_expr_copy(tables, check.tables_own, expr).value, ^env, ^state, depth, program, environment, ^check) }
+    if ast_over_expr_kind(tables, check.tables_own, expr) == .Copy { return sema_policy_eval_expr(^type_delta, tables, ast_over_expr_copy(tables, check.tables_own, expr).value, ^env, ^state, depth, program, environment, ^check) }
     if ast_over_expr_kind(tables, check.tables_own, expr) == .Ident { return sema_policy_env_get(env, ast_over_expr_ident(tables, check.tables_own, expr).name) }
     if ast_over_expr_kind(tables, check.tables_own, expr) == .Bool { return sema_policy_sym_bool(ast_over_expr_bool(tables, check.tables_own, expr).value) }
     if ast_over_expr_kind(tables, check.tables_own, expr) == .Int { return sema_policy_sym_text(POLICY_SYM_INT, "{ast_over_expr_int(tables, check.tables_own, expr).value}") }
@@ -439,7 +446,7 @@ sema_policy_eval_expr: fn(tables: ASTTables, expr: ExprNode, env: ^[SemaPolicyBi
     if ast_over_expr_kind(tables, check.tables_own, expr) == .Present {
         present_view: ast_over_expr_present(tables, check.tables_own, expr)
         inner: present_view.value
-        return sema_policy_sym_wrap(POLICY_SYM_VAL, sema_policy_eval_expr(tables, inner, ^env, ^state, depth, program, environment, ^check))
+        return sema_policy_sym_wrap(POLICY_SYM_VAL, sema_policy_eval_expr(^type_delta, tables, inner, ^env, ^state, depth, program, environment, ^check))
     }
     if ast_over_expr_kind(tables, check.tables_own, expr) == .EnumLit {
         enum_lit_view: ast_over_expr_enum_lit(tables, check.tables_own, expr)
@@ -448,10 +455,10 @@ sema_policy_eval_expr: fn(tables: ASTTables, expr: ExprNode, env: ^[SemaPolicyBi
         if variant == "None" && args.len() == 0 { return sema_policy_sym_plain(POLICY_SYM_NONE) }
         if variant == "Val" && args.len() == 1 {
             if args[0] == .Positional(inner) {
-                return sema_policy_sym_wrap(POLICY_SYM_VAL, sema_policy_eval_expr(tables, inner, ^env, ^state, depth, program, environment, ^check))
+                return sema_policy_sym_wrap(POLICY_SYM_VAL, sema_policy_eval_expr(^type_delta, tables, inner, ^env, ^state, depth, program, environment, ^check))
             }
             if args[0] == .Named(_, inner) {
-                return sema_policy_sym_wrap(POLICY_SYM_VAL, sema_policy_eval_expr(tables, inner, ^env, ^state, depth, program, environment, ^check))
+                return sema_policy_sym_wrap(POLICY_SYM_VAL, sema_policy_eval_expr(^type_delta, tables, inner, ^env, ^state, depth, program, environment, ^check))
             }
         }
         if variant == "Read" && args.len() == 0 { return sema_policy_sym_plain(POLICY_SYM_OP_READ) }
@@ -462,7 +469,7 @@ sema_policy_eval_expr: fn(tables: ASTTables, expr: ExprNode, env: ^[SemaPolicyBi
     if ast_over_expr_kind(tables, check.tables_own, expr) == .Ok {
         ok_view: ast_over_expr_ok(tables, check.tables_own, expr)
         inner: ok_view.value
-        return sema_policy_sym_wrap(POLICY_SYM_OK, sema_policy_eval_expr(tables, inner, ^env, ^state, depth, program, environment, ^check))
+        return sema_policy_sym_wrap(POLICY_SYM_OK, sema_policy_eval_expr(^type_delta, tables, inner, ^env, ^state, depth, program, environment, ^check))
     }
     if ast_over_expr_kind(tables, check.tables_own, expr) == .Err { return sema_policy_sym_plain(POLICY_SYM_ERR) }
     if sema_policy_is_op_variant(tables, check.tables_own, expr, "Read") { return sema_policy_sym_plain(POLICY_SYM_OP_READ) }
@@ -473,7 +480,7 @@ sema_policy_eval_expr: fn(tables: ASTTables, expr: ExprNode, env: ^[SemaPolicyBi
         field_view: ast_over_expr_field(tables, check.tables_own, expr)
         base: field_view.base
         member: field_view.member
-        owner: sema_policy_eval_expr(tables, base, ^env, ^state, depth, program, environment, ^check)
+        owner: sema_policy_eval_expr(^type_delta, tables, base, ^env, ^state, depth, program, environment, ^check)
         if owner.kind == POLICY_SYM_ROW {
             if sema_policy_is_row_field(state.row_fields, member) {
                 return sema_policy_sym_text(POLICY_SYM_ROW_FIELD, member)
@@ -491,7 +498,7 @@ sema_policy_eval_expr: fn(tables: ASTTables, expr: ExprNode, env: ^[SemaPolicyBi
         op: unary_view.op
         inner: unary_view.operand
         if op == UnOp.Not {
-            val: sema_policy_eval_expr(tables, inner, ^env, ^state, depth, program, environment, ^check)
+            val: sema_policy_eval_expr(^type_delta, tables, inner, ^env, ^state, depth, program, environment, ^check)
             if val.kind == POLICY_SYM_BOOL { return sema_policy_sym_bool(!val.flag) }
         }
         return sema_policy_sym_plain(POLICY_SYM_UNKNOWN)
@@ -501,12 +508,12 @@ sema_policy_eval_expr: fn(tables: ASTTables, expr: ExprNode, env: ^[SemaPolicyBi
         op: binary_view.op
         left: binary_view.left
         right: binary_view.right
-        return sema_policy_eval_binary(tables, op, left, right, ^env, ^state, depth, program, environment, ^check)
+        return sema_policy_eval_binary(^type_delta, tables, op, left, right, ^env, ^state, depth, program, environment, ^check)
     }
     if ast_over_expr_kind(tables, check.tables_own, expr) == .Try {
         try_view: ast_over_expr_try(tables, check.tables_own, expr)
         inner: try_view.value
-        val: sema_policy_eval_expr(tables, inner, ^env, ^state, depth, program, environment, ^check)
+        val: sema_policy_eval_expr(^type_delta, tables, inner, ^env, ^state, depth, program, environment, ^check)
         if val.kind == POLICY_SYM_LOOKUP { return val }
         return sema_policy_sym_plain(POLICY_SYM_UNKNOWN)
     }
@@ -514,11 +521,11 @@ sema_policy_eval_expr: fn(tables: ASTTables, expr: ExprNode, env: ^[SemaPolicyBi
         or_fallback_view: ast_over_expr_or_fallback(tables, check.tables_own, expr)
         inner: or_fallback_view.value
         fallback: or_fallback_view.fallback
-        val: sema_policy_eval_expr(tables, inner, ^env, ^state, depth, program, environment, ^check)
+        val: sema_policy_eval_expr(^type_delta, tables, inner, ^env, ^state, depth, program, environment, ^check)
         if val.kind == POLICY_SYM_VAL && val.inner_kind == POLICY_SYM_CALLER {
             if fallback == .Return(ret_expr, _) {
                 if ret_expr == .Val(ret_val) {
-                    fb: sema_policy_eval_expr(tables, ret_val, ^env, ^state, depth, program, environment, ^check)
+                    fb: sema_policy_eval_expr(^type_delta, tables, ret_val, ^env, ^state, depth, program, environment, ^check)
                     if fb.kind == POLICY_SYM_OK && fb.inner_kind == POLICY_SYM_BOOL && !fb.inner_flag {
                         state.requires_account = true
                         return sema_policy_sym_plain(POLICY_SYM_CALLER)
@@ -546,18 +553,18 @@ sema_policy_eval_expr: fn(tables: ASTTables, expr: ExprNode, env: ^[SemaPolicyBi
         if ast_over_expr_kind(tables, check.tables_own, cond) == .PatternTest {
             pattern_test_view: ast_over_expr_pattern_test(tables, check.tables_own, cond)
             subject: pattern_test_view.subject.move()
-            return sema_policy_eval_if_match(tables, expr, subject, ^env, ^state, depth, program, environment, ^check)
+            return sema_policy_eval_if_match(^type_delta, tables, expr, subject, ^env, ^state, depth, program, environment, ^check)
         }
-        cond_val: sema_policy_eval_expr(tables, cond, ^env, ^state, depth, program, environment, ^check)
+        cond_val: sema_policy_eval_expr(^type_delta, tables, cond, ^env, ^state, depth, program, environment, ^check)
         if cond_val.kind == POLICY_SYM_BOOL {
             if cond_val.flag {
-                block: sema_policy_eval_stmts(tables, then_body, ^env, ^state, depth, program, environment, ^check)
+                block: sema_policy_eval_stmts(^type_delta, tables, then_body, ^env, ^state, depth, program, environment, ^check)
                 if block.returned { return block.value }
-                return sema_policy_eval_expr(tables, then_val, ^env, ^state, depth, program, environment, ^check)
+                return sema_policy_eval_expr(^type_delta, tables, then_val, ^env, ^state, depth, program, environment, ^check)
             } else {
-                block: sema_policy_eval_stmts(tables, else_body, ^env, ^state, depth, program, environment, ^check)
+                block: sema_policy_eval_stmts(^type_delta, tables, else_body, ^env, ^state, depth, program, environment, ^check)
                 if block.returned { return block.value }
-                return sema_policy_eval_expr(tables, else_val, ^env, ^state, depth, program, environment, ^check)
+                return sema_policy_eval_expr(^type_delta, tables, else_val, ^env, ^state, depth, program, environment, ^check)
             }
         }
         return sema_policy_sym_plain(POLICY_SYM_UNKNOWN)
@@ -567,7 +574,7 @@ sema_policy_eval_expr: fn(tables: ASTTables, expr: ExprNode, env: ^[SemaPolicyBi
         receiver: method_call_view.receiver
         method: method_call_view.method
         args: method_call_view.args
-        recv: sema_policy_eval_expr(tables, receiver, ^env, ^state, depth, program, environment, ^check)
+        recv: sema_policy_eval_expr(^type_delta, tables, receiver, ^env, ^state, depth, program, environment, ^check)
         if recv.kind == POLICY_SYM_CALLER && method == "raw" && args.len() == 0 {
             return sema_policy_sym_plain(POLICY_SYM_CALLER)
         }
@@ -581,7 +588,7 @@ sema_policy_eval_expr: fn(tables: ASTTables, expr: ExprNode, env: ^[SemaPolicyBi
         }
         if recv.kind == POLICY_SYM_TABLE {
             if method == "get" && args.len() == 1 {
-                return sema_policy_eval_key_lookup(tables, recv.text, args[0].expr, ^env, ^state, depth, program, environment, ^check)
+                return sema_policy_eval_key_lookup(^type_delta, tables, recv.text, args[0].expr, ^env, ^state, depth, program, environment, ^check)
             }
             sema_policy_fail(^state, "reads `{recv.text}` with `{method}()` instead of a key lookup")
             return sema_policy_sym_plain(POLICY_SYM_UNKNOWN)
@@ -589,7 +596,7 @@ sema_policy_eval_expr: fn(tables: ASTTables, expr: ExprNode, env: ^[SemaPolicyBi
         if ast_over_expr_kind(tables, check.tables_own, receiver) == .Ident && depth < 4 {
             mod_alias: ast_over_expr_ident(tables, check.tables_own, receiver).name
             if sema_db_policy_find_func(method, mod_alias, program, environment, check) == .Val(func) {
-                return sema_policy_eval_call_func(tables, func, args, ^env, ^state, depth + 1, program, environment, ^check)
+                return sema_policy_eval_call_func(^type_delta, tables, func, args, ^env, ^state, depth + 1, program, environment, ^check)
             }
         }
         sema_policy_fail(^state, "calls `.{method}()` outside key lookups")
@@ -599,17 +606,17 @@ sema_policy_eval_expr: fn(tables: ASTTables, expr: ExprNode, env: ^[SemaPolicyBi
         call_view: ast_over_expr_call(tables, check.tables_own, expr)
         call: call_view.call
         if call.name == "Ok" && call.args.len() == 1 {
-            return sema_policy_sym_wrap(POLICY_SYM_OK, sema_policy_eval_expr(tables, call.args[0].expr, ^env, ^state, depth, program, environment, ^check))
+            return sema_policy_sym_wrap(POLICY_SYM_OK, sema_policy_eval_expr(^type_delta, tables, call.args[0].expr, ^env, ^state, depth, program, environment, ^check))
         }
         if call.name == "Err" && call.args.len() == 1 {
             return sema_policy_sym_plain(POLICY_SYM_ERR)
         }
         if call.name == "Val" && call.args.len() == 1 {
-            return sema_policy_sym_wrap(POLICY_SYM_VAL, sema_policy_eval_expr(tables, call.args[0].expr, ^env, ^state, depth, program, environment, ^check))
+            return sema_policy_sym_wrap(POLICY_SYM_VAL, sema_policy_eval_expr(^type_delta, tables, call.args[0].expr, ^env, ^state, depth, program, environment, ^check))
         }
         if depth < 4 {
             if sema_db_policy_find_func(call.name, "", program, environment, check) == .Val(func) {
-                return sema_policy_eval_call_func(tables, func, call.args, ^env, ^state, depth + 1, program, environment, ^check)
+                return sema_policy_eval_call_func(^type_delta, tables, func, call.args, ^env, ^state, depth + 1, program, environment, ^check)
             }
         }
         sema_policy_fail(^state, "calls `{call.name}()` outside key lookups")
@@ -618,17 +625,17 @@ sema_policy_eval_expr: fn(tables: ASTTables, expr: ExprNode, env: ^[SemaPolicyBi
     sema_policy_sym_plain(POLICY_SYM_UNKNOWN)
 }
 
-sema_policy_eval_call_func: fn(tables: ASTTables, func: Func, args: [jet_foundation.CallArg], caller_env: ^[SemaPolicyBinding], state: ^SemaPolicyEvalState, depth: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaPolicySym {
+sema_policy_eval_call_func: fn(type_delta: ^[InternerDelta], tables: ASTTables, func: Func, args: [jet_foundation.CallArg], caller_env: ^[SemaPolicyBinding], state: ^SemaPolicyEvalState, depth: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaPolicySym {
     if func.params.len() != args.len() {
         sema_policy_fail(^state, "calls `{func.name}()` with mismatched arity")
         return sema_policy_sym_plain(POLICY_SYM_UNKNOWN)
     }
     ^inner_env: [SemaPolicyBinding]{}
     loop i in 0..<func.params.len() {
-        val: sema_policy_eval_expr(tables, args[i].expr, ^caller_env, ^state, depth, program, environment, ^check)
+        val: sema_policy_eval_expr(^type_delta, tables, args[i].expr, ^caller_env, ^state, depth, program, environment, ^check)
         inner_env.push(SemaPolicyBinding{name: "{func.params[i].name}", value: val})
     }
-    result: sema_policy_eval_stmts(tables, func.body, ^inner_env, ^state, depth, program, environment, ^check)
+    result: sema_policy_eval_stmts(^type_delta, tables, func.body, ^inner_env, ^state, depth, program, environment, ^check)
     result.value
 }
 
@@ -689,8 +696,8 @@ sema_policy_if_branch_stmts: fn(tables: ^ASTTables, body: ^^[StmtNode], tail: ^^
 // Evaluates a desugared value-producing `if subject == { .Arm -> ... }` chain
 // (`Expr.If` with `.PatternTest` conditions). Evaluates `subject` once so a
 // key lookup repeated in each desugared arm is recorded only once.
-sema_policy_eval_if_match: fn(tables: ASTTables, root: ExprNode, subject: ExprNode, env: ^[SemaPolicyBinding], state: ^SemaPolicyEvalState, depth: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaPolicySym {
-    subj: sema_policy_eval_expr(tables, subject, ^env, ^state, depth, program, environment, ^check)
+sema_policy_eval_if_match: fn(type_delta: ^[InternerDelta], tables: ASTTables, root: ExprNode, subject: ExprNode, env: ^[SemaPolicyBinding], state: ^SemaPolicyEvalState, depth: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaPolicySym {
+    subj: sema_policy_eval_expr(^type_delta, tables, subject, ^env, ^state, depth, program, environment, ^check)
     ^arms: [SwitchArm]{}
     ^else_body: [Stmt]?{None}
     ^cursor: root
@@ -719,16 +726,16 @@ sema_policy_eval_if_match: fn(tables: ASTTables, root: ExprNode, subject: ExprNo
         break
     }
     if subj.kind == POLICY_SYM_WHO {
-        return sema_policy_eval_who_switch(tables, arms, else_body, ^env, ^state, depth, program, environment, ^check).value
+        return sema_policy_eval_who_switch(^type_delta, tables, arms, else_body, ^env, ^state, depth, program, environment, ^check).value
     }
     if subj.kind == POLICY_SYM_LOOKUP {
-        return sema_policy_eval_lookup_switch(tables, subj.lookup_index, arms, ^env, ^state, depth, program, environment, ^check).value
+        return sema_policy_eval_lookup_switch(^type_delta, tables, subj.lookup_index, arms, ^env, ^state, depth, program, environment, ^check).value
     }
     sema_policy_fail(^state, "branches on values outside key lookups")
     sema_policy_sym_plain(POLICY_SYM_UNKNOWN)
 }
 
-sema_policy_eval_who_switch: fn(tables: ASTTables, arms: [SwitchArm], else_body: [StmtNode]?, env: ^[SemaPolicyBinding], state: ^SemaPolicyEvalState, depth: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaPolicyBlockResult {
+sema_policy_eval_who_switch: fn(type_delta: ^[InternerDelta], tables: ASTTables, arms: [SwitchArm], else_body: [StmtNode]?, env: ^[SemaPolicyBinding], state: ^SemaPolicyEvalState, depth: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaPolicyBlockResult {
     ^account_arm: -1
     ^account_name: ""
     ^anon_arm: -1
@@ -750,13 +757,13 @@ sema_policy_eval_who_switch: fn(tables: ASTTables, arms: [SwitchArm], else_body:
     ^anon_ok: false
     if anon_arm >= 0 {
         ^anon_env: sema_policy_clone_env(env)
-        anon_res: sema_policy_eval_stmts(tables, arms[anon_arm].body, ^anon_env, ^state, depth, program, environment, ^check)
+        anon_res: sema_policy_eval_stmts(^type_delta, tables, arms[anon_arm].body, ^anon_env, ^state, depth, program, environment, ^check)
         if anon_res.value.kind == POLICY_SYM_NONE || (anon_res.value.kind == POLICY_SYM_OK && anon_res.value.inner_kind == POLICY_SYM_BOOL && !anon_res.value.inner_flag) {
             anon_ok = true
         }
     } else if else_body == .Val(body) {
         ^anon_env: sema_policy_clone_env(env)
-        anon_res: sema_policy_eval_stmts(tables, body, ^anon_env, ^state, depth, program, environment, ^check)
+        anon_res: sema_policy_eval_stmts(^type_delta, tables, body, ^anon_env, ^state, depth, program, environment, ^check)
         if anon_res.value.kind == POLICY_SYM_NONE || (anon_res.value.kind == POLICY_SYM_OK && anon_res.value.inner_kind == POLICY_SYM_BOOL && !anon_res.value.inner_flag) {
             anon_ok = true
         }
@@ -769,7 +776,7 @@ sema_policy_eval_who_switch: fn(tables: ASTTables, arms: [SwitchArm], else_body:
     if account_name != "" && account_name != "_" {
         sema_policy_env_set(^env, account_name, sema_policy_sym_plain(POLICY_SYM_CALLER))
     }
-    sema_policy_eval_stmts(tables, arms[account_arm].body, ^env, ^state, depth, program, environment, ^check)
+    sema_policy_eval_stmts(^type_delta, tables, arms[account_arm].body, ^env, ^state, depth, program, environment, ^check)
 }
 
 sema_policy_pat_first_bind: fn(bindings: [jet_foundation.PatSlot]) -> String {
@@ -779,7 +786,7 @@ sema_policy_pat_first_bind: fn(bindings: [jet_foundation.PatSlot]) -> String {
     "_"
 }
 
-sema_policy_eval_lookup_switch: fn(tables: ASTTables, lookup_index: Int, arms: [SwitchArm], env: ^[SemaPolicyBinding], state: ^SemaPolicyEvalState, depth: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaPolicyBlockResult {
+sema_policy_eval_lookup_switch: fn(type_delta: ^[InternerDelta], tables: ASTTables, lookup_index: Int, arms: [SwitchArm], env: ^[SemaPolicyBinding], state: ^SemaPolicyEvalState, depth: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaPolicyBlockResult {
     ^ok_arm: -1
     ^ok_bind: ""
     ^val_arm: -1
@@ -818,7 +825,7 @@ sema_policy_eval_lookup_switch: fn(tables: ASTTables, lookup_index: Int, arms: [
         if ok_bind != "" && ok_bind != "_" {
             sema_policy_env_set(^env, ok_bind, sema_policy_sym_lookup(POLICY_SYM_LOOKUP, lookup_index))
         }
-        return sema_policy_eval_stmts(tables, arms[ok_arm].body, ^env, ^state, depth, program, environment, ^check)
+        return sema_policy_eval_stmts(^type_delta, tables, arms[ok_arm].body, ^env, ^state, depth, program, environment, ^check)
     }
     // Pattern 2: `.Val(m)` + `.None` (+ `.Err(e)`)
     if val_arm >= 0 && none_arm >= 0 {
@@ -826,9 +833,9 @@ sema_policy_eval_lookup_switch: fn(tables: ASTTables, lookup_index: Int, arms: [
         if val_bind != "" && val_bind != "_" {
             sema_policy_env_set(^val_env, val_bind, sema_policy_sym_lookup(POLICY_SYM_FOUND_ROW, lookup_index))
         }
-        val_res: sema_policy_eval_stmts(tables, arms[val_arm].body, ^val_env, ^state, depth, program, environment, ^check)
+        val_res: sema_policy_eval_stmts(^type_delta, tables, arms[val_arm].body, ^val_env, ^state, depth, program, environment, ^check)
         ^none_env: sema_policy_clone_env(env)
-        none_res: sema_policy_eval_stmts(tables, arms[none_arm].body, ^none_env, ^state, depth, program, environment, ^check)
+        none_res: sema_policy_eval_stmts(^type_delta, tables, arms[none_arm].body, ^none_env, ^state, depth, program, environment, ^check)
         // Direct value/return switch: `.Val` -> Ok(true), `.None` -> Ok(false).
         val_is_true: val_res.value.kind == POLICY_SYM_OK && val_res.value.inner_kind == POLICY_SYM_BOOL && val_res.value.inner_flag
         none_is_false: none_res.value.kind == POLICY_SYM_OK && none_res.value.inner_kind == POLICY_SYM_BOOL && !none_res.value.inner_flag
@@ -856,13 +863,13 @@ sema_policy_eval_lookup_switch: fn(tables: ASTTables, lookup_index: Int, arms: [
     SemaPolicyBlockResult{returned: false, value: sema_policy_sym_plain(POLICY_SYM_UNKNOWN)}
 }
 
-sema_policy_eval_stmts: fn(tables: ASTTables, stmts: [StmtNode], env: ^[SemaPolicyBinding], state: ^SemaPolicyEvalState, depth: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaPolicyBlockResult {
+sema_policy_eval_stmts: fn(type_delta: ^[InternerDelta], tables: ASTTables, stmts: [StmtNode], env: ^[SemaPolicyBinding], state: ^SemaPolicyEvalState, depth: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaPolicyBlockResult {
     ^last: sema_policy_sym_plain(POLICY_SYM_UNKNOWN)
     loop i in 0..<stmts.len() {
         stmt: stmts[i]
         if ast_over_stmt_kind(tables, check.tables_own, stmt) == .Val {
             binding: ast_over_stmt_val(tables, check.tables_own, stmt).binding
-            val: sema_policy_eval_expr(tables, binding.init, ^env, ^state, depth, program, environment, ^check)
+            val: sema_policy_eval_expr(^type_delta, tables, binding.init, ^env, ^state, depth, program, environment, ^check)
             sema_policy_env_set(^env, binding.name, val)
             last = val
             skip
@@ -873,7 +880,7 @@ sema_policy_eval_stmts: fn(tables: ASTTables, stmts: [StmtNode], env: ^[SemaPoli
             op: assign_view.op
             value: assign_view.value.move()
             if target == .Local(name, _) && op == None {
-                val: sema_policy_eval_expr(tables, value, ^env, ^state, depth, program, environment, ^check)
+                val: sema_policy_eval_expr(^type_delta, tables, value, ^env, ^state, depth, program, environment, ^check)
                 sema_policy_env_set(^env, name, val)
                 last = val
                 skip
@@ -883,12 +890,12 @@ sema_policy_eval_stmts: fn(tables: ASTTables, stmts: [StmtNode], env: ^[SemaPoli
         }
         if ast_over_stmt_kind(tables, check.tables_own, stmt) == .Return {
             ret_expr: ast_over_stmt_return(tables, check.tables_own, stmt).value
-            val: if ret_expr == .Val(inner) { sema_policy_eval_expr(tables, inner, ^env, ^state, depth, program, environment, ^check) } else { sema_policy_sym_plain(POLICY_SYM_UNKNOWN) }
+            val: if ret_expr == .Val(inner) { sema_policy_eval_expr(^type_delta, tables, inner, ^env, ^state, depth, program, environment, ^check) } else { sema_policy_sym_plain(POLICY_SYM_UNKNOWN) }
             return SemaPolicyBlockResult{returned: true, value: val}
         }
         if ast_over_stmt_kind(tables, check.tables_own, stmt) == .Expr {
             expr: ast_over_stmt_expr(tables, check.tables_own, stmt).expr
-            last = sema_policy_eval_expr(tables, expr, ^env, ^state, depth, program, environment, ^check)
+            last = sema_policy_eval_expr(^type_delta, tables, expr, ^env, ^state, depth, program, environment, ^check)
             skip
         }
         if ast_over_stmt_kind(tables, check.tables_own, stmt) == .Switch {
@@ -897,15 +904,15 @@ sema_policy_eval_stmts: fn(tables: ASTTables, stmts: [StmtNode], env: ^[SemaPoli
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
             arms: switch_view.arms.copy()
             else_body: switch_view.else_body.move()
-            subj: sema_policy_eval_expr(tables, subject, ^env, ^state, depth, program, environment, ^check)
+            subj: sema_policy_eval_expr(^type_delta, tables, subject, ^env, ^state, depth, program, environment, ^check)
             if subj.kind == POLICY_SYM_WHO {
-                res: sema_policy_eval_who_switch(tables, arms, ast_list_owned(else_body), ^env, ^state, depth, program, environment, ^check)
+                res: sema_policy_eval_who_switch(^type_delta, tables, arms, ast_list_owned(else_body), ^env, ^state, depth, program, environment, ^check)
                 if res.returned { return res }
                 last = res.value
                 skip
             }
             if subj.kind == POLICY_SYM_LOOKUP {
-                res: sema_policy_eval_lookup_switch(tables, subj.lookup_index, arms, ^env, ^state, depth, program, environment, ^check)
+                res: sema_policy_eval_lookup_switch(^type_delta, tables, subj.lookup_index, arms, ^env, ^state, depth, program, environment, ^check)
                 if res.returned { return res }
                 last = res.value
                 skip
@@ -913,10 +920,10 @@ sema_policy_eval_stmts: fn(tables: ASTTables, stmts: [StmtNode], env: ^[SemaPoli
             if subj.kind == POLICY_SYM_BOOL && subj.flag {
                 ^matched: false
                 loop arm in arms {
-                    cond_val: sema_policy_eval_expr(tables, arm.cond, ^env, ^state, depth, program, environment, ^check)
+                    cond_val: sema_policy_eval_expr(^type_delta, tables, arm.cond, ^env, ^state, depth, program, environment, ^check)
                     if cond_val.kind == POLICY_SYM_BOOL {
                         if cond_val.flag {
-                            res: sema_policy_eval_stmts(tables, arm.body, ^env, ^state, depth, program, environment, ^check)
+                            res: sema_policy_eval_stmts(^type_delta, tables, arm.body, ^env, ^state, depth, program, environment, ^check)
                             if res.returned { return res }
                             last = res.value
                             matched = true
@@ -928,7 +935,7 @@ sema_policy_eval_stmts: fn(tables: ASTTables, stmts: [StmtNode], env: ^[SemaPoli
                     return SemaPolicyBlockResult{returned: false, value: sema_policy_sym_plain(POLICY_SYM_UNKNOWN)}
                 }
                 if !matched && else_body == .Val(body) {
-                    res: sema_policy_eval_stmts(tables, body, ^env, ^state, depth, program, environment, ^check)
+                    res: sema_policy_eval_stmts(^type_delta, tables, body, ^env, ^state, depth, program, environment, ^check)
                     if res.returned { return res }
                     last = res.value
                 }
@@ -976,7 +983,7 @@ sema_policy_encode_join: fn(requires_account: Bool, lookups: [SemaPolicyLookup],
 // Analyzes `policy_arg` passed to `Table<K, T>.guard(policy_arg)` and returns
 // its display name plus the compiled join spec (`join\t...`) or a per-row
 // explanation (`per_row\t...`).
-sema_db_policy_plan: fn(tables: ASTTables, policy_arg: ExprNode, row_type: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDBPolicyPlan {
+sema_db_policy_plan: fn(type_delta: ^[InternerDelta], tables: ASTTables, policy_arg: ExprNode, row_type: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDBPolicyPlan {
     ^policy_name: "<lambda>"
     ^params: [String]{}
     ^body: [Stmt]{}
@@ -1008,7 +1015,7 @@ sema_db_policy_plan: fn(tables: ASTTables, policy_arg: ExprNode, row_type: Type,
     if params.len() != 4 {
         return SemaDBPolicyPlan{policy_name: policy_name, join_spec: "per_row\tpolicy does not take (row, op, who, store)"}
     }
-    row_fields: sema_data_filter_fields(tables, row_type, program, environment, check)
+    row_fields: sema_data_filter_fields(^type_delta, tables, row_type, program, environment, check)
     if row_fields.len() == 0 {
         return SemaDBPolicyPlan{policy_name: policy_name, join_spec: "per_row\trow type has no SQL field columns"}
     }
@@ -1019,7 +1026,7 @@ sema_db_policy_plan: fn(tables: ASTTables, policy_arg: ExprNode, row_type: Type,
         SemaPolicyBinding{name: "{params[3]}", value: sema_policy_sym_plain(POLICY_SYM_STORE)},
     }
     ^state: SemaPolicyEvalState{row_fields: row_fields, lookups: [SemaPolicyLookup]{}, requires_account: false, failed_reason: ""}
-    result: sema_policy_eval_stmts(tables, body, ^env, ^state, 0, program, environment, ^check)
+    result: sema_policy_eval_stmts(^type_delta, tables, body, ^env, ^state, 0, program, environment, ^check)
     if state.failed_reason != "" {
         return SemaDBPolicyPlan{policy_name: policy_name, join_spec: "per_row\t{state.failed_reason}"}
     }

@@ -21,29 +21,29 @@
 // drops the tag), but not one a constant makes. IR Lint follows the values
 // computed from these after the build and after each pass (Lint.jet
 // ir_lint_fixed).
-use jet_foundation.[BodyIfCond, BodyPlace, body_stmt, body_type_id, FnBody, Span, BinOp, Type, type_kind, type_syntax]
+use jet_foundation.[BodyIfCond, BodyPlace, body_stmt, body_type_id, FnBody, Span, BinOp, Type, type_kind, type_syntax, TYPE_ID_BOOL, TypeID]
 
 // Which types of the checked body's type table are fixed (IRBuilder.fixed_ids).
 // An instance's types are its own, so it marks none.
-ir_fixed_types: fn(p: IRProgram, b: ^IRBuilder, function: FnBody) {
+ir_fixed_types: fn(m: IRModule, p: IRProgram, b: ^IRBuilder, function: FnBody) {
     if function.fixed_tags.len() == 0 || b.instance.names.len() > 0 {
         return
     }
     loop row in function.tree.expr_types {
         if b.fixed_ids.has_key(row.ty.id) { skip }
-        if type_kind(p.interner, row.ty) == .Tagged && ir_fixed_type(function.fixed_tags, type_syntax(p.interner, row.ty)) {
+        if ir_tid_kind(m, p, row.ty) == .Tagged && ir_fixed_type(m, p, function.fixed_tags, row.ty) {
             b.fixed_ids[row.ty.id] = true
         }
     }
 }
 
 // Whether `ty` carries one of `fixed_tags` on its own value.
-ir_fixed_type: fn(fixed_tags: [String], ty: Type) -> Bool {
-    if ty == .Tagged(marker, inner) {
+ir_fixed_type: fn(m: IRModule, p: IRProgram, fixed_tags: [String], ty: TypeID) -> Bool {
+    if ir_type_view(m, p, ty) == .Tagged(marker, inner) {
         if marker == .User(name) {
             if fixed_tags.contains(name) { return true }
         }
-        return ir_fixed_type(fixed_tags, inner)
+        return ir_fixed_type(m, p, fixed_tags, inner)
     }
     false
 }
@@ -81,18 +81,18 @@ ir_fix_expr: fn(m: IRModule, p: IRProgram, b: ^IRBuilder, expression: Int, slot:
         if (kind != .List && kind != .FixedListProof) || base <= IR_FIRST_NODE_ID {
             return
         }
-        if ir_fixed_element(function.fixed_tags, type_syntax(p.interner, body_type_id(function.tree, base))) {
+        if ir_fixed_element(m, p, function.fixed_tags, body_type_id(function.tree, base)) {
             ir_fix_slot(m, ^b, slot)
         }
     }
 }
 
 // Whether `ty` is a list (tagged or not) whose elements are fixed.
-ir_fixed_element: fn(fixed_tags: [String], ty: Type) -> Bool {
-    if ty == {
-        .Tagged(_, inner) -> return ir_fixed_element(fixed_tags, inner)
-        .List(element) -> return ir_fixed_type(fixed_tags, element)
-        .FixedList(element, _) -> return ir_fixed_type(fixed_tags, element)
+ir_fixed_element: fn(m: IRModule, p: IRProgram, fixed_tags: [String], ty: TypeID) -> Bool {
+    if ir_type_view(m, p, ty) == {
+        .Tagged(_, inner) -> return ir_fixed_element(m, p, fixed_tags, inner)
+        .List(element) -> return ir_fixed_type(m, p, fixed_tags, element)
+        .FixedList(element, _) -> return ir_fixed_type(m, p, fixed_tags, element)
         .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return false
     }
 }
@@ -179,14 +179,14 @@ ir_masked_if: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, condition: BodyIfCon
 }
 
 // A masked `if` value: both arms' values, then the selected one.
-ir_masked_if_value: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, condition: BodyIfCond, then_body: [Int], then_value: Int, else_body: [Int], else_value: Int, ty: Type, span: Span) -> Int {
+ir_masked_if_value: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, condition: BodyIfCond, then_body: [Int], then_value: Int, else_body: [Int], else_value: Int, ty: TypeID, span: Span) -> Int {
     test: ir_mask_test(^m, p, ^b, condition, span)
     if ir_failed(b) { return -1 }
-    unit: ir_unit_type(ty) || ir_never_type(ty)
+    unit: ir_unit_type(m, p, ty) || ir_never_type(m, p, ty)
     ^chosen: -1
     ^other: -1
     if !unit {
-        row: ir_value_type(^m, p, ty) ?? return ir_type_fail(^b, span, ty)
+        row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
         chosen = ir_temp(m, ^b, row)
         other = ir_temp(m, ^b, row)
     }
@@ -220,7 +220,7 @@ ir_masked_assign: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, place: BodyPlace
     ^result: right
     if op == .Val(binary) {
         left_ty: ir_row_ty(m, p, b.f.slot_type[current])
-        right_ty: ir_ty(m, p, b, value)
+        right_ty: ir_ty(^m, p, b, value)
         result = ir_binary(^m, p, ^b, binary, ir_assign_overflow(binary), b.line, left_ty, current, right, right_ty, span)
         if ir_failed(b) || result < 0 {
             return
@@ -264,7 +264,7 @@ ir_masked_exits: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, function: FnBody)
     if !found {
         return
     }
-    bool_row: ir_type_row(^m, Type.Bool) ?? 0
+    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
     b.live = ir_new_slot(^b, bool_row, IRSlotKind.Local, ir_intern_name(^m, "masked.live"))
     ir_emit(^b.f, IROp.Const, b.live, 1, -1, -1, b.line)
     if b.f.result < 0 {

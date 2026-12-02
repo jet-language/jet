@@ -23,7 +23,7 @@ use {
         jet_driver_present_diagnostics,
         jet_driver_report_problems,
     ]
-    jet_foundation.[BuildOptions, CompilerThreads, FnBody, build_option_int, build_options_list, build_options_value]
+    jet_foundation.[Interner, TypeID, type_is_none, type_syntax, type_view, BuildOptions, CompilerThreads, FnBody, build_option_int, build_options_list, build_options_value]
     jet_ir.[IRLibraryExportRow, ir_c_export_result, ir_untag, ir_x64_compile_module, ir_x64_library_object]
 }
 
@@ -84,7 +84,7 @@ jet_cli_build_library: fn(file: String, source: String, color: Bool, options: ^^
                 jet_cli_finish(jet_cli_report_output("", "E1341", "`{file}` exports no function, so its Library would be empty", jet_cli_why("E1341"), "mark the functions a C host calls with `#Export(c)`", color, JET_DRIVER_EXIT_USER_ERROR), trace_sink)
             }
             ^problems: [String]{}
-            prototypes: jet_cli_library_prototypes(rows, checked.functions, ^problems)
+            prototypes: jet_cli_library_prototypes(checked.interner, rows, checked.functions, ^problems)
             if problems.len() > 0 {
                 jet_cli_finish(jet_cli_report_output("", "E1341", problems.join("; "), jet_cli_why("E1341"), "export only functions whose parameters and result are C scalars (`Int`, `Float`, `F32`, `Bool`, `I8`-`I64`, `U8`-`U64`)", color, JET_DRIVER_EXIT_USER_ERROR), trace_sink)
             }
@@ -155,29 +155,38 @@ jet_cli_library_name: fn(file: String, source: String) -[FS]> String {
 // Never!` carrier an infallible export is checked with), and a parameter's
 // type is read without its tags. An export whose parameter or result has no
 // C spelling (jet_cli_inline_c_type) is a row in `problems`.
-jet_cli_library_prototypes: fn(rows: [IRLibraryExportRow], functions: [FnBody], problems: ^[String]) -> [String] {
+jet_cli_library_prototypes: fn(interner: Interner, rows: [IRLibraryExportRow], functions: [FnBody], problems: ^[String]) -> [String] {
     ^prototypes: [loop _ in rows { "" }]
     loop function in functions {
         loop (index, row) in rows {
             if row.key == function.key {
-                prototypes[index] = jet_cli_library_prototype(row.symbol, function, ^problems)
+                prototypes[index] = jet_cli_library_prototype(interner, row.symbol, function, ^problems)
             }
         }
     }
     prototypes
 }
 
-jet_cli_library_prototype: fn(symbol: String, function: FnBody, problems: ^[String]) -> String {
+jet_cli_library_untag: fn(interner: Interner, tid: TypeID) -> TypeID {
+    ^cur: tid
+    loop {
+        if type_view(interner, cur) == .Tagged(_, inner) { cur = inner } else { return cur }
+    }
+    cur
+}
+
+jet_cli_library_prototype: fn(interner: Interner, symbol: String, function: FnBody, problems: ^[String]) -> String {
     ^result: "void"
-    if ir_c_export_result(function) == .Val(ty) {
-        result = jet_cli_inline_c_type(ir_untag(ty)) ?? {
+    export_ret: ir_c_export_result(interner, function)
+    if !type_is_none(export_ret) {
+        result = jet_cli_inline_c_type(type_syntax(interner, jet_cli_library_untag(interner, export_ret))) ?? {
             problems.push("the export `{symbol}` returns a type a C header can't spell")
             "void"
         }
     }
     ^parameters: [String]{}
     loop (position, parameter) in function.params {
-        spelled: jet_cli_inline_c_type(ir_untag(parameter.ty)) ?? {
+        spelled: jet_cli_inline_c_type(type_syntax(interner, jet_cli_library_untag(interner, parameter.ty))) ?? {
             problems.push("parameter `{parameter.name}` of the export `{symbol}` has a type a C header can't spell")
             "void"
         }

@@ -51,6 +51,20 @@ use {
     ast_expr_ident,
     ast_expr_kind,
     ast_expr_span,
+    TYPE_ID_UNIT,
+    TypeID,
+    Interner,
+    interner,
+    type_is_none,
+    type_none,
+    type_syntax,
+    type_view,
+    TypeView,
+    types_make,
+    types_intern_syntax,
+    types_syntax,
+    types_view,
+    TYPE_ID_NEVER,
     ]
     jet_parser.[parse_type_text]
 }
@@ -58,20 +72,20 @@ use {
 // The module symbol of `item`, with no id: a snapshot mints its own
 // (sema_register_item), and a synthetic function no registration holds
 // keeps none. `tables` are the AST tables of the module that declares `item`.
-sema_item_symbol: fn(tables: ASTTables, item: Item, module_identity: ModuleID, module_name: String, fallback_source_file: String, fallback_source_origin: SemaSourceOrigin, source_segments: [SemaSourceSegment]) -> Symbol? {
+sema_item_symbol: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, item: Item, module_identity: ModuleID, module_name: String, fallback_source_file: String, fallback_source_origin: SemaSourceOrigin, source_segments: [SemaSourceSegment]) -> Symbol? {
     if item == {
         .Func(func) -> {
             id: symbol_none()
-            ty: sema_function_symbol_type(tables, tables, func, false, symbol_key_text(SymbolKind.Function, module_name, "", func.name), fallback_source_file, fallback_source_origin, source_segments)
+            ty: sema_function_symbol_type(type_table, ^type_delta, tables, tables, func, false, symbol_key_text(SymbolKind.Function, module_name, "", func.name), fallback_source_file, fallback_source_origin, source_segments)
             ^visibility: 0
             if func.is_package_pub { visibility = 1 }
             if func.is_pub { visibility = 2 }
-            Val(Symbol{id: id, kind: SymbolKind.Function, name: func.name, module_identity: module_identity, owner: None, span: func.name_span, ty: Val(ty), visibility: visibility})
+            Val(Symbol{id: id, kind: SymbolKind.Function, name: func.name, module_identity: module_identity, owner: None, span: func.name_span, ty: Val(types_syntax(type_table, type_delta, ty)), visibility: visibility})
         }
-        .Struct(value) -> Val(sema_named_type_symbol(module_identity, module_name, value.name, value.name_span, value.is_pub, value.is_package_pub))
-        .Enum(value) -> Val(sema_named_type_symbol(module_identity, module_name, value.name, value.name_span, value.is_pub, value.is_package_pub))
-        .Distinct(value) -> Val(sema_named_type_symbol(module_identity, module_name, value.name, value.name_span, value.is_pub, value.is_package_pub))
-        .TypeAlias(value) -> Val(sema_named_type_symbol(module_identity, module_name, value.name, value.name_span, value.is_pub, value.is_package_pub))
+        .Struct(value) -> Val(sema_named_type_symbol(type_table, ^type_delta, module_identity, module_name, value.name, value.name_span, value.is_pub, value.is_package_pub))
+        .Enum(value) -> Val(sema_named_type_symbol(type_table, ^type_delta, module_identity, module_name, value.name, value.name_span, value.is_pub, value.is_package_pub))
+        .Distinct(value) -> Val(sema_named_type_symbol(type_table, ^type_delta, module_identity, module_name, value.name, value.name_span, value.is_pub, value.is_package_pub))
+        .TypeAlias(value) -> Val(sema_named_type_symbol(type_table, ^type_delta, module_identity, module_name, value.name, value.name_span, value.is_pub, value.is_package_pub))
         .Trait(value) -> {
             id: symbol_none()
             ^visibility: 0
@@ -79,12 +93,12 @@ sema_item_symbol: fn(tables: ASTTables, item: Item, module_identity: ModuleID, m
             if value.is_pub { visibility = 2 }
             Val(Symbol{id: id, kind: SymbolKind.Trait, name: value.name, module_identity: module_identity, owner: None, span: value.name_span, ty: None, visibility: visibility})
         }
-        .Tag(value) -> Val(sema_named_type_symbol(module_identity, module_name, value.name, value.name_span, value.is_pub, value.is_package_pub))
+        .Tag(value) -> Val(sema_named_type_symbol(type_table, ^type_delta, module_identity, module_name, value.name, value.name_span, value.is_pub, value.is_package_pub))
         .Const(value) -> {
             id: symbol_none()
             Val(Symbol{id: id, kind: SymbolKind.Constant, name: value.name, module_identity: module_identity, owner: None, span: value.name_span, ty: value.ty, visibility: 0})
         }
-        .UnitFamily(value) -> Val(sema_named_type_symbol(module_identity, module_name, value.family, value.family_span, value.is_pub, value.is_package_pub))
+        .UnitFamily(value) -> Val(sema_named_type_symbol(type_table, ^type_delta, module_identity, module_name, value.family, value.family_span, value.is_pub, value.is_package_pub))
         .EffectDecl(_) | .Impl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> None
     }
 }
@@ -92,7 +106,7 @@ sema_item_symbol: fn(tables: ASTTables, item: Item, module_identity: ModuleID, m
 // A snapshot has no module table: its symbols carry the none module id, and
 // their ids are rows of the snapshot's own `symbols`, as are its struct,
 // enum and impl methods' (sema_call_method_candidate_from_func finds them).
-sema_register_item: fn(tables: ASTTables, scopes: ^SemaScopeTable, declarations: ^[SemaScopeDeclaration], symbols: ^SymbolTable, item: Item, module_name: String, source_file: String, source_origin: SemaSourceOrigin, source_segments: [SemaSourceSegment], diagnostics: ^[Diagnostic]) -> Bool {
+sema_register_item: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, scopes: ^SemaScopeTable, declarations: ^[SemaScopeDeclaration], symbols: ^SymbolTable, item: Item, module_name: String, source_file: String, source_origin: SemaSourceOrigin, source_segments: [SemaSourceSegment], diagnostics: ^[Diagnostic]) -> Bool {
     if item == {
         .Struct(value) -> {
             loop method in value.methods {
@@ -111,7 +125,7 @@ sema_register_item: fn(tables: ASTTables, scopes: ^SemaScopeTable, declarations:
         }
         .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
     }
-    ^symbol: sema_item_symbol(tables, item, module_none(), module_name, source_file, source_origin, source_segments) ?? return false
+    ^symbol: sema_item_symbol(type_table, ^type_delta, tables, item, module_none(), module_name, source_file, source_origin, source_segments) ?? return false
     key: symbol_key_text(symbol.kind, module_name, "", symbol.name)
     symbol.id = symbol_intern(^symbols, key)
     if sema_scope_add_module_symbol(^scopes, symbol, key) {
@@ -128,46 +142,46 @@ sema_append_function: fn(functions: ^[FnBody], value: ^^FnBody?) -> Bool {
     true
 }
 
-sema_named_type_symbol: fn(module_identity: ModuleID, module_name: String, name: String, span: Span, is_pub: Bool, is_package_pub: Bool) -> Symbol {
+sema_named_type_symbol: fn(type_table: Interner, type_delta: ^[InternerDelta], module_identity: ModuleID, module_name: String, name: String, span: Span, is_pub: Bool, is_package_pub: Bool) -> Symbol {
     ^visibility: 0
     if is_package_pub { visibility = 1 }
     if is_pub { visibility = 2 }
     id: symbol_none()
-    Symbol{id: id, kind: SymbolKind.Type, name: name, module_identity: module_identity, owner: None, span: span, ty: Val(Type.Named{name: name}), visibility: visibility}
+    Symbol{id: id, kind: SymbolKind.Type, name: name, module_identity: module_identity, owner: None, span: span, ty: Val(types_syntax(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.Named{name: name}))), visibility: visibility}
 }
 
-sema_failure_carrier: fn(return_type: Type?) -> TFailureCarrier {
-    if return_type == None {
-        return TFailureCarrier.Result{success: Type.Named{name: "Unit"}, error: Type.Named{name: "Err"}}
+sema_failure_carrier: fn(type_table: Interner, type_delta: ^[InternerDelta], return_type: TypeID) -> TFailureCarrier {
+    if type_is_none(return_type) {
+        return TFailureCarrier.Result{success: TYPE_ID_UNIT, error: types_make(type_table, ^type_delta, TypeView.Named{name: "Err"})}
     }
-    ty: return_type
-    if ty == {
+    ty: TypeID{id: return_type.id}
+    if types_view(type_table, type_delta, ty) == {
         .Never -> return TFailureCarrier.Diverges{value: ty}
         .Option(value) -> return TFailureCarrier.Optional{value: value}
         .Result(ok, err) -> {
-            if err == .Never { return TFailureCarrier.Infallible }
+            if types_view(type_table, type_delta, err) == .Never { return TFailureCarrier.Infallible }
             return TFailureCarrier.Result{success: ok, error: err}
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
-    TFailureCarrier.Result{success: ty, error: Type.Named{name: "Err"}}
+    TFailureCarrier.Result{success: ty, error: types_make(type_table, ^type_delta, TypeView.Named{name: "Err"})}
 }
 
 // A return that hands back a value: not `Unit` (bare or as a unit-fallible
 // success) and not a `Stream` generator.
-sema_function_returns_value: fn(effective_return: Type) -> Bool {
-    success: if effective_return == {
+sema_function_returns_value: fn(type_table: Interner, type_delta: [InternerDelta], effective_return: TypeID) -> Bool {
+    success: if types_view(type_table, type_delta, effective_return) == {
         // copy: `ok` is a payload of read parameter `effective_return`, which keeps the original; the assigned `success` owns this one
         .Result(ok, _) -> ok.copy()
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> effective_return
     }
-    if success == (Type.Named{name: "Unit"}) { return false }
-    if effective_return == .Apply(name, _) && name == "Stream" { return false }
-    if success == .Apply(name, _) && name == "Stream" { return false }
+    if types_view(type_table, type_delta, success) == TypeView.Named{name: "Unit"} { return false }
+    if types_view(type_table, type_delta, effective_return) == .Apply(name, _) && name == "Stream" { return false }
+    if types_view(type_table, type_delta, success) == .Apply(name, _) && name == "Stream" { return false }
     true
 }
 
-sema_function_generic_params: fn(func: Func, graph: SemaRegistrationGraph, module_identity: ModuleID, diagnostics: ^[Diagnostic], complete: ^Bool) -> [TGenericParam] {
+sema_function_generic_params: fn(type_delta: ^[InternerDelta], func: Func, graph: SemaRegistrationGraph, module_identity: ModuleID, diagnostics: ^[Diagnostic], complete: ^Bool) -> [TGenericParam] {
     ^params: [TGenericParam]{}
     ^index: 0
     loop index < func.type_params.len() {
@@ -190,9 +204,9 @@ sema_function_generic_params: fn(func: Func, graph: SemaRegistrationGraph, modul
             // on the parameter reports what the misspelling implies. Any
             // other unregistered bound has no trait identity to carry, so a
             // settled module drops it (sema_registration_identity_settled).
-            resolved: sema_type_graph_bound_symbol(graph, module_identity, bound) ?? {
+            resolved: sema_type_graph_bound_symbol(^type_delta, graph, module_identity, bound) ?? {
                 if !sema_registration_identity_settled(graph, module_identity) { complete = false }
-                if sema_type_bound_names_nothing(graph, module_identity, bound) {
+                if sema_type_bound_names_nothing(^type_delta, graph, module_identity, bound) {
                     diagnostics.push(sema_function_unknown_bound(graph, module_identity, bound, parameter.name, parameter.name_span))
                     poisoned = true
                     complete = false
@@ -267,23 +281,23 @@ sema_function_merge_generic_params: fn(enclosing: [TGenericParam], current: [TGe
     merged
 }
 
-sema_function_normalize_owner_type: fn(graph: SemaRegistrationGraph, owner_type: Type, caller_module_identity: ModuleID) -> Type {
-    if owner_type == {
+sema_function_normalize_owner_type: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, owner_type: TypeID, caller_module_identity: ModuleID) -> TypeID {
+    if types_view(graph.interner, type_delta, owner_type) == {
         .Named(_) | .Never -> {
-            name: type_written_head(owner_type)
-            nominal_row: sema_type_resolve_nominal_row(graph, owner_type, caller_module_identity) ?? return owner_type
+            name: type_written_head(types_syntax(graph.interner, type_delta, owner_type))
+            nominal_row: sema_type_resolve_nominal_row(^type_delta, graph, owner_type, caller_module_identity) ?? return owner_type
             nominal: graph.modules[nominal_row.module_index].nominals[nominal_row.row]
             // An impl of an imported type (`impl math.Decimal.Shown`) names it
             // through the caller's import; its methods' owner is the type's
             // own identity, the one its values carry, as the impl row's
             // self type is (sema_checked_impl_row).
-            owner_name: if name.contains(".") && sema_type_resolve_declared(graph, owner_type, caller_module_identity) == .Named(resolved) { resolved } else { name }
+            owner_name: if name.contains(".") && types_view(graph.interner, type_delta, sema_type_resolve_declared(^type_delta, graph, owner_type, caller_module_identity)) == .Named(resolved) { resolved } else { name }
             // copy: the normalized owner type is a new owned Type. For a non-generic nominal it
             // equals `owner_type`, the caller's owner type (a read parameter), which the caller
             // keeps.
-            if nominal.generic_params.len() == 0 { return Type.Named{name: owner_name} }
-            args: [loop parameter in nominal.generic_params { Type.Named{name: parameter.name} }]
-            return Type.Apply{name: owner_name, args: args}
+            if nominal.generic_params.len() == 0 { return types_make(graph.interner, ^type_delta, TypeView.Named{name: owner_name}) }
+            args: [loop parameter in nominal.generic_params { types_make(graph.interner, ^type_delta, TypeView.Named{name: parameter.name}) }]
+            return types_make(graph.interner, ^type_delta, TypeView.Apply{name: owner_name, args: args})
         }
         // copy: the normalized owner type is a new owned Type. For other kinds it equals
         // `owner_type`, the caller's owner type (a read parameter), which the caller keeps.
@@ -291,21 +305,21 @@ sema_function_normalize_owner_type: fn(graph: SemaRegistrationGraph, owner_type:
     }
 }
 
-sema_function_owner_generic_params: fn(graph: SemaRegistrationGraph, owner_type: Type, caller_module_identity: ModuleID, diagnostics: ^[Diagnostic], complete: ^Bool) -> [TGenericParam] {
-    normalized_owner_type: sema_function_normalize_owner_type(graph, owner_type, caller_module_identity)
-    nominal_row: sema_type_resolve_nominal_row(graph, normalized_owner_type, caller_module_identity) ?? {
-        if normalized_owner_type == .Apply(_, _) { complete = false }
+sema_function_owner_generic_params: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, owner_type: TypeID, caller_module_identity: ModuleID, diagnostics: ^[Diagnostic], complete: ^Bool) -> [TGenericParam] {
+    normalized_owner_type: sema_function_normalize_owner_type(^type_delta, graph, owner_type, caller_module_identity)
+    nominal_row: sema_type_resolve_nominal_row(^type_delta, graph, normalized_owner_type, caller_module_identity) ?? {
+        if types_view(graph.interner, type_delta, normalized_owner_type) == .Apply(_, _) { complete = false }
         // A structural impl's methods (`impl [T#N].Trait`) see its head's
         // parameters; a fixed array's length is a number parameter.
-        names: type_structural_head_names(normalized_owner_type) ?? return [TGenericParam]{}
+        names: type_structural_head_names(types_syntax(graph.interner, type_delta, normalized_owner_type)) ?? return [TGenericParam]{}
         ^fixed: false
-        if normalized_owner_type == .FixedList(_, _) { fixed = true }
+        if types_view(graph.interner, type_delta, normalized_owner_type) == .FixedList(_, _) { fixed = true }
         return [loop (index, name) in names { TGenericParam{name: name, bounds: [SymbolID]{}, number: fixed && index == 1} }]
     }
     nominal: graph.modules[nominal_row.module_index].nominals[nominal_row.row]
-    owner_args: if normalized_owner_type == {
+    owner_args: if types_view(graph.interner, type_delta, normalized_owner_type) == {
         .Apply(_, args) -> args
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> [Type]{}
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> [TypeID]{}
     }
     if nominal.generic_params.len() != owner_args.len() {
         if nominal.generic_params.len() > 0 || owner_args.len() > 0 { complete = false }
@@ -320,13 +334,13 @@ sema_function_owner_generic_params: fn(graph: SemaRegistrationGraph, owner_type:
     ^index: 0
     loop index < nominal.generic_params.len() {
         parameter: nominal.generic_params[index]
-        if owner_args[index] != (Type.Named{name: parameter.name}) {
+        if types_view(graph.interner, type_delta, owner_args[index]) != TypeView.Named{name: parameter.name} {
             index += 1
             skip
         }
         ^bounds: [SymbolID]{}
         loop bound in parameter.bounds {
-            resolved: sema_type_graph_bound_symbol(graph, owner_module.module_identity, bound)
+            resolved: sema_type_graph_bound_symbol(^type_delta, graph, owner_module.module_identity, bound)
             // An unregistered bound name is never rejected at the declaration.
             if resolved == None {
                 if !sema_registration_identity_settled(graph, owner_module.module_identity) {
@@ -356,10 +370,10 @@ sema_function_explicit_receiver: fn(function_kind: TFuncKind, parameter_index: I
     }
 }
 
-sema_function_kind_owner_type: fn(function_kind: TFuncKind) -> Type? {
+sema_function_kind_owner_type: fn(function_kind: TFuncKind) -> TypeID {
     if function_kind == {
-        .Method(_, owner_type) | .TraitMethod(_, _, owner_type, _, _) -> Val(owner_type)
-        .TopLevel -> None
+        .Method(_, owner_type) | .TraitMethod(_, _, owner_type, _, _) -> owner_type
+        .TopLevel -> type_none()
     }
 }
 
@@ -373,15 +387,15 @@ sema_function_kind_owner_type: fn(function_kind: TFuncKind) -> Type? {
 // its check and the body is checked in place on `module_scopes`, then both are
 // restored. Copying them per function cost a copy of the registration graph
 // and of every module declaration.
-sema_function_check: fn(tables: ASTTables, func: Func, owner_key: String, function_kind: TFuncKind, raw_protocol_return: Bool, environment: ^SemaScopeEnvironment, program: SemaProgramTables, module_scopes: ^SemaScopeTable, host_hooks: SemaHostServices, diagnostics: ^[Diagnostic], call_facts: ^[SemaCallSiteFact], comptime_requests: ^[SemaComptimeRequest], name_references: ^[SemaNameReferenceFact]) -> SemaFunctionResult {
+sema_function_check: fn(type_delta: ^[InternerDelta], tables: ASTTables, func: Func, owner_key: String, function_kind: TFuncKind, raw_protocol_return: Bool, environment: ^SemaScopeEnvironment, program: SemaProgramTables, module_scopes: ^SemaScopeTable, host_hooks: SemaHostServices, diagnostics: ^[Diagnostic], call_facts: ^[SemaCallSiteFact], comptime_requests: ^[SemaComptimeRequest], name_references: ^[SemaNameReferenceFact]) -> SemaFunctionResult {
     if sema_function_check_unregistered(func, owner_key, function_kind, module_scopes, program) == .Val(unavailable) {
         return unavailable
     }
     base_generic_params: environment.generic_params.copy()
-    generics: sema_function_check_generics(func, environment, program)
+    generics: sema_function_check_generics(^type_delta, func, environment, program)
     environment.generic_params = generics.merged.copy()
     environment.function_name = func.name
-    checked: sema_function_check_passes(tables, func, owner_key, function_kind, raw_protocol_return, environment, program, ^module_scopes, generics, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
+    checked: sema_function_check_passes(^type_delta, tables, func, owner_key, function_kind, raw_protocol_return, environment, program, ^module_scopes, generics, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
     environment.generic_params = base_generic_params.move()
     checked
 }
@@ -391,16 +405,16 @@ sema_function_check: fn(tables: ASTTables, func: Func, owner_key: String, functi
 // compiler thread checks one through sema_function_check_registered_on_thread.
 // The scope owns the panic location for the entire check; no shared write is
 // needed to the environment's callable name.
-sema_function_check_shared: fn(tables: ASTTables, func: Func, owner_key: String, function_kind: TFuncKind, raw_protocol_return: Bool, environment: SemaScopeEnvironment, program: SemaProgramTables, module_scopes: ^SemaScopeTable, host_hooks: SemaHostServices, diagnostics: ^[Diagnostic], call_facts: ^[SemaCallSiteFact], comptime_requests: ^[SemaComptimeRequest], name_references: ^[SemaNameReferenceFact]) -> SemaFunctionResult {
+sema_function_check_shared: fn(type_delta: ^[InternerDelta], tables: ASTTables, func: Func, owner_key: String, function_kind: TFuncKind, raw_protocol_return: Bool, environment: SemaScopeEnvironment, program: SemaProgramTables, module_scopes: ^SemaScopeTable, host_hooks: SemaHostServices, diagnostics: ^[Diagnostic], call_facts: ^[SemaCallSiteFact], comptime_requests: ^[SemaComptimeRequest], name_references: ^[SemaNameReferenceFact]) -> SemaFunctionResult {
     if sema_function_check_unregistered(func, owner_key, function_kind, module_scopes, program) == .Val(unavailable) {
         return unavailable
     }
-    generics: sema_function_check_generics(func, environment, program)
+    generics: sema_function_check_generics(^type_delta, func, environment, program)
     // copy: `previous_location` restores module_scopes.location_function after this function's
     // check overwrites it. Jet has no exchange on a field of the write-borrowed table.
     previous_location: module_scopes.location_function.copy()
     module_scopes.location_function = Val(func.name)
-    checked: sema_function_check_passes(tables, func, owner_key, function_kind, raw_protocol_return, environment, program, ^module_scopes, generics, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
+    checked: sema_function_check_passes(^type_delta, tables, func, owner_key, function_kind, raw_protocol_return, environment, program, ^module_scopes, generics, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
     module_scopes.location_function = previous_location
     checked
 }
@@ -429,11 +443,11 @@ SemaFunctionCheckGenerics: struct {
     complete: Bool,
 }
 
-sema_function_check_generics: fn(func: Func, environment: SemaScopeEnvironment, program: SemaProgramTables) -> SemaFunctionCheckGenerics {
+sema_function_check_generics: fn(type_delta: ^[InternerDelta], func: Func, environment: SemaScopeEnvironment, program: SemaProgramTables) -> SemaFunctionCheckGenerics {
     ^diagnostics: [Diagnostic]{}
     ^complete: true
     enclosing_names: [loop param in environment.generic_params { param.name }]
-    own: sema_function_generic_params(func, program.registration_graph, environment.module_identity, ^diagnostics, ^complete)
+    own: sema_function_generic_params(^type_delta, func, program.registration_graph, environment.module_identity, ^diagnostics, ^complete)
     merged: sema_function_merge_generic_params(environment.generic_params, own)
     SemaFunctionCheckGenerics{own: own, merged: merged, enclosing_names: enclosing_names, diagnostics: diagnostics, complete: complete}
 }
@@ -441,7 +455,7 @@ sema_function_check_generics: fn(func: Func, environment: SemaScopeEnvironment, 
 // The checks of one function (sema_function_check): again while share sites
 // are found or a use decides a changeable number name's type
 // (Expressions/NumberNames.jet), then its last pass's reports and facts are kept.
-sema_function_check_passes: fn(tables: ASTTables, func: Func, owner_key: String, function_kind: TFuncKind, raw_protocol_return: Bool, environment: SemaScopeEnvironment, program: SemaProgramTables, module_scopes: ^SemaScopeTable, generics: SemaFunctionCheckGenerics, host_hooks: SemaHostServices, diagnostics: ^[Diagnostic], call_facts: ^[SemaCallSiteFact], comptime_requests: ^[SemaComptimeRequest], name_references: ^[SemaNameReferenceFact]) -> SemaFunctionResult {
+sema_function_check_passes: fn(type_delta: ^[InternerDelta], tables: ASTTables, func: Func, owner_key: String, function_kind: TFuncKind, raw_protocol_return: Bool, environment: SemaScopeEnvironment, program: SemaProgramTables, module_scopes: ^SemaScopeTable, generics: SemaFunctionCheckGenerics, host_hooks: SemaHostServices, diagnostics: ^[Diagnostic], call_facts: ^[SemaCallSiteFact], comptime_requests: ^[SemaComptimeRequest], name_references: ^[SemaNameReferenceFact]) -> SemaFunctionResult {
     sema_comptime_body_work_count(environment.comptime_body_values, SemaComptimeBodyWorkOperation.FunctionsStarted)
     ^share_known: [Span]{}
     ^number_known: [SemaNumberRetype]{}
@@ -458,10 +472,10 @@ sema_function_check_passes: fn(tables: ASTTables, func: Func, owner_key: String,
         ^share_found: [SemaOwnershipShareSite]{}
         ^number_found: [SemaNumberRetype]{}
         mark: sema_scope_mark(^module_scopes)
-        ^checked: sema_function_check_pass(tables, func, owner_key, function_kind, raw_protocol_return, environment, program, ^module_scopes, generics, host_hooks, share_known, ^share_found, number_known, ^number_found, ^pass_diagnostics, ^pass_call_facts, ^pass_comptime_requests, ^pass_name_references)
+        ^checked: sema_function_check_pass(type_delta, tables, func, owner_key, function_kind, raw_protocol_return, environment, program, ^module_scopes, generics, host_hooks, share_known, ^share_found, number_known, ^number_found, ^pass_diagnostics, ^pass_call_facts, ^pass_comptime_requests, ^pass_name_references)
         sema_scope_rollback(^module_scopes, mark)
         loop answer in checked.eval_answers.move() { sema_eval_answer_put(^eval_answers, answer) }
-        shares: sema_function_accept_share_sites(^share_known, share_found, environment, program)
+        shares: sema_function_accept_share_sites(^module_scopes.type_delta, ^share_known, share_found, environment, program)
         retypes: sema_expr_number_accept_retypes(^number_known, number_found.move())
         if !shares && !retypes {
             graph: program.registration_graph
@@ -491,7 +505,7 @@ sema_function_check_passes: fn(tables: ASTTables, func: Func, owner_key: String,
 
 // Keep each newly found share site whose value copies under the registry.
 // Returns whether the known set grew, which is when another check is due.
-sema_function_accept_share_sites: fn(share_known: ^[Span], found: [SemaOwnershipShareSite], environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
+sema_function_accept_share_sites: fn(type_delta: ^[InternerDelta], share_known: ^[Span], found: [SemaOwnershipShareSite], environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
     ^added: false
     loop site in found {
         ^known: false
@@ -499,7 +513,7 @@ sema_function_accept_share_sites: fn(share_known: ^[Span], found: [SemaOwnership
             if span.start == site.span.start && span.end == site.span.end { known = true }
         }
         if known { skip }
-        facts: sema_copy_classify(site.ty, SemaCopyIntent.Clone, environment, program, environment.generic_params, false)
+        facts: sema_copy_classify(^type_delta, site.ty, SemaCopyIntent.Clone, environment, program, environment.generic_params, false)
         if !facts.accepted || facts.copyable || facts.materializes_view || facts.dynamic_loan {
             skip
         }
@@ -533,9 +547,9 @@ sema_function_persist_roots: fn(program: SemaProgramTables, module_identity: Mod
     sema_ownership_persist_roots(graph, module_identity)
 }
 
-sema_function_resolve_declared: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, ty: Type, module_identity: ModuleID, generic_params: [TGenericParam]) -> Type {
+sema_function_resolve_declared: fn(type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, program: SemaProgramTables, ty: TypeID, module_identity: ModuleID, generic_params: [TGenericParam]) -> TypeID {
     graph: program.registration_graph
-    sema_type_resolve_declared_with_generics(graph, ty, module_identity, generic_params)
+    sema_type_resolve_declared_with_generics(^type_delta, graph, ty, module_identity, generic_params)
 }
 
 // Whether written type `ty` mentions a type name that names nothing (E0119,
@@ -543,27 +557,27 @@ sema_function_resolve_declared: fn(environment: SemaScopeEnvironment, program: S
 // Core name no one Core declaration answers (E0179). A parameter of such a
 // type is in scope untyped, so its reads in the body check to nothing and add
 // no follow-on report.
-sema_function_type_names_nothing: fn(ty: Type, generic_names: [String], environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
-    if ty == {
-        .Never -> sema_failure_written_name_unknown("Never", generic_names, environment, program)
-        .Named(name) -> sema_failure_written_name_unknown(name, generic_names, environment, program) || sema_failure_core_leaf_unanswered(name, generic_names, environment, program)
+sema_function_type_names_nothing: fn(type_delta: ^[InternerDelta], ty: TypeID, generic_names: [String], environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
+    if types_view(program.registration_graph.interner, type_delta, ty) == {
+        .Never -> sema_failure_written_name_unknown(^type_delta, "Never", generic_names, environment, program)
+        .Named(name) -> sema_failure_written_name_unknown(^type_delta, name, generic_names, environment, program) || sema_failure_core_leaf_unanswered(^type_delta, name, generic_names, environment, program)
         .Apply(name, args) -> {
-            if sema_failure_written_name_unknown(name, generic_names, environment, program) || sema_failure_core_leaf_unanswered(name, generic_names, environment, program) {
+            if sema_failure_written_name_unknown(^type_delta, name, generic_names, environment, program) || sema_failure_core_leaf_unanswered(^type_delta, name, generic_names, environment, program) {
                 return true
             }
             loop arg in args {
-                if sema_function_type_names_nothing(arg, generic_names, environment, program) {
+                if sema_function_type_names_nothing(^type_delta, arg, generic_names, environment, program) {
                     return true
                 }
             }
             false
         }
-        .List(inner) | .Shared(inner) | .Option(inner) | .Tagged(_, inner) | .Case(_, inner) | .FixedList(inner, _) | .InlineRange(inner, _, _) | .Quantity(inner, _) -> sema_function_type_names_nothing(inner, generic_names, environment, program)
-        .Map(key, _, value) -> sema_function_type_names_nothing(key, generic_names, environment, program) || sema_function_type_names_nothing(value, generic_names, environment, program)
-        .Result(ok, error) -> sema_function_type_names_nothing(ok, generic_names, environment, program) || sema_function_type_names_nothing(error, generic_names, environment, program)
+        .List(inner) | .Shared(inner) | .Option(inner) | .Tagged(_, inner) | .Case(_, inner) | .FixedList(inner, _) | .InlineRange(inner, _, _) | .Quantity(inner, _) -> sema_function_type_names_nothing(^type_delta, inner, generic_names, environment, program)
+        .Map(key, _, value) -> sema_function_type_names_nothing(^type_delta, key, generic_names, environment, program) || sema_function_type_names_nothing(^type_delta, value, generic_names, environment, program)
+        .Result(ok, error) -> sema_function_type_names_nothing(^type_delta, ok, generic_names, environment, program) || sema_function_type_names_nothing(^type_delta, error, generic_names, environment, program)
         .Union(members) -> {
             loop member in members {
-                if sema_function_type_names_nothing(member, generic_names, environment, program) {
+                if sema_function_type_names_nothing(^type_delta, member, generic_names, environment, program) {
                     return true
                 }
             }
@@ -571,7 +585,7 @@ sema_function_type_names_nothing: fn(ty: Type, generic_names: [String], environm
         }
         .Tuple(fields) -> {
             loop field in fields {
-                if sema_function_type_names_nothing(field.ty, generic_names, environment, program) {
+                if sema_function_type_names_nothing(^type_delta, field.ty, generic_names, environment, program) {
                     return true
                 }
             }
@@ -579,12 +593,13 @@ sema_function_type_names_nothing: fn(ty: Type, generic_names: [String], environm
         }
         .Fn(params, ret, _, _, _, _) -> {
             loop param in params {
-                if sema_function_type_names_nothing(param, generic_names, environment, program) {
+                if sema_function_type_names_nothing(^type_delta, param, generic_names, environment, program) {
                     return true
                 }
             }
-            if ret == .Val(value) {
-                return sema_function_type_names_nothing(value, generic_names, environment, program)
+            if !type_is_none(ret) {
+                value: ret
+                return sema_function_type_names_nothing(^type_delta, value, generic_names, environment, program)
             }
             false
         }
@@ -594,9 +609,9 @@ sema_function_type_names_nothing: fn(ty: Type, generic_names: [String], environm
 
 // The scope row of a parameter: untyped when its written type names nothing
 // (sema_function_type_names_nothing), else `symbol` as declared.
-sema_function_param_scope_symbol: fn(symbol: Symbol, written: Type, generic_names: [String], environment: SemaScopeEnvironment, program: SemaProgramTables) -> Symbol {
+sema_function_param_scope_symbol: fn(type_delta: ^[InternerDelta], symbol: Symbol, written: TypeID, generic_names: [String], environment: SemaScopeEnvironment, program: SemaProgramTables) -> Symbol {
     ^scoped: symbol.copy()
-    if sema_function_type_names_nothing(written, generic_names, environment, program) {
+    if sema_function_type_names_nothing(^type_delta, written, generic_names, environment, program) {
         scoped.ty = None
     }
     scoped
@@ -652,7 +667,27 @@ sema_function_declares_span: fn(methods: [Func], span: Span) -> Bool {
 // pass's record collects its findings in `diagnostics`' place and checks on
 // the caller's scope table (sema_body_check_swap_diagnostics,
 // sema_body_check_swap_scopes) while the body is checked.
-sema_function_check_pass: fn(tables: ASTTables, func: Func, owner_key: String, function_kind: TFuncKind, raw_protocol_return: Bool, updated: SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, generics: SemaFunctionCheckGenerics, host_hooks: SemaHostServices, share_known: [Span], share_found: ^[SemaOwnershipShareSite], number_known: [SemaNumberRetype], number_found: ^[SemaNumberRetype], diagnostics: ^[Diagnostic], call_facts: ^[SemaCallSiteFact], comptime_requests: ^[SemaComptimeRequest], name_references: ^[SemaNameReferenceFact]) -> SemaFunctionResult {
+sema_function_pass_rebind_kind: fn(table: Interner, caller_delta: [InternerDelta], body_delta: ^[InternerDelta], kind: TFuncKind) -> TFuncKind {
+    if kind == {
+        .Method(self_convention, owner_type) -> {
+            if Int{owner_type.id} >= table.types.kind.len() {
+                return TFuncKind.Method{self_convention: self_convention, owner_type: types_intern_syntax(table, ^body_delta, types_syntax(table, caller_delta, owner_type))}
+            }
+            TFuncKind.Method{self_convention: self_convention, owner_type: owner_type}
+        }
+        .TraitMethod(is_unsafe, self_convention, owner_type, trait_name, serde_codec) -> {
+            if Int{owner_type.id} >= table.types.kind.len() {
+                return TFuncKind.TraitMethod{is_unsafe: is_unsafe, self_convention: self_convention, owner_type: types_intern_syntax(table, ^body_delta, types_syntax(table, caller_delta, owner_type)), trait_name: trait_name, serde_codec: serde_codec}
+            }
+            TFuncKind.TraitMethod{is_unsafe: is_unsafe, self_convention: self_convention, owner_type: owner_type, trait_name: trait_name, serde_codec: serde_codec}
+        }
+        .TopLevel -> TFuncKind.TopLevel
+    }
+}
+
+sema_function_check_pass: fn(caller_delta: [InternerDelta], tables: ASTTables, func: Func, owner_key: String, raw_function_kind: TFuncKind, raw_protocol_return: Bool, updated: SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, generics: SemaFunctionCheckGenerics, host_hooks: SemaHostServices, share_known: [Span], share_found: ^[SemaOwnershipShareSite], number_known: [SemaNumberRetype], number_found: ^[SemaNumberRetype], diagnostics: ^[Diagnostic], call_facts: ^[SemaCallSiteFact], comptime_requests: ^[SemaComptimeRequest], name_references: ^[SemaNameReferenceFact]) -> SemaFunctionResult {
+    ^type_delta: [InternerDelta]{}
+    function_kind: sema_function_pass_rebind_kind(program.registration_graph.interner, caller_delta, ^type_delta, raw_function_kind)
     diagnostics_start: diagnostics.len()
     module_identity: updated.module_identity
     // The module's identity text: the symbol keys and the checked function name it.
@@ -685,12 +720,13 @@ sema_function_check_pass: fn(tables: ASTTables, func: Func, owner_key: String, f
     check.state.persist_roots = sema_function_persist_roots(program, module_identity)
     // A raw protocol impl method (Comparable.compare, Display.display, …)
     // checks its body against the declared return, not the failure rail.
-    ^effective_return: sema_checked_return_type(func.return_type, raw_protocol_return)
-    effective_return = sema_function_resolve_declared(updated, program, effective_return, module_identity, generic_params)
+    written_ret_id: if func.return_type == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
+    ^effective_return: sema_checked_return_type(program.registration_graph.interner, ^type_delta, written_ret_id, raw_protocol_return)
+    effective_return = sema_function_resolve_declared(^type_delta, updated, program, effective_return, module_identity, generic_params)
     body_bindings_start: check.scopes.bindings.len()
     sema_scope_enter(^check.scopes, ^check.state, owner_key)
-    check.scopes.return_type = Val(effective_return)
-    check.scopes.failure_carrier = Val(sema_failure_carrier(Val(effective_return)))
+    check.scopes.return_type = effective_return
+    check.scopes.failure_carrier = Val(sema_failure_carrier(program.registration_graph.interner, ^type_delta, effective_return))
     check.scopes.loop_depth = 0
     check.scopes.ownership_call_depth = 0
     check.scopes.comptime_execution_depth = 0
@@ -699,17 +735,17 @@ sema_function_check_pass: fn(tables: ASTTables, func: Func, owner_key: String, f
     check.context.number_retypes_known = number_known
     check.context.generic_params = generic_params
     check.state.copy_generics = generic_params
-    check.context.failure_contract_source = sema_failure_contract_source(func.return_type)
+    check.context.failure_contract_source = sema_failure_contract_source(program.registration_graph.interner, type_delta, if func.return_type == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() })
     if func.return_type == .Val(.Result(success, _)) {
         // copy: `success` is a payload of `func`, which keeps the original; the repair fact owns this one
         if func.return_type_span == .Val(return_span) {
-            check.context.failure_repair = Val(SemaFailureRepair{return_span: return_span, success: success.copy(), declaration_end: func.span.end})
+            check.context.failure_repair = Val(SemaFailureRepair{return_span: return_span, success: types_intern_syntax(program.registration_graph.interner, ^type_delta, success.copy()), declaration_end: func.span.end})
         }
     }
     // A written body whose signature writes no failure contract permits no
     // errors; one passing up out of it is E2429, whose repair writes `Err!`
     // there.
-    if !raw_protocol_return && !func.compiler_generated && func.contract_at >= 0 && sema_return_writes_no_contract(func.return_type) {
+    if !raw_protocol_return && !func.compiler_generated && func.contract_at >= 0 && sema_return_writes_no_contract(program.registration_graph.interner, type_delta, if func.return_type == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }) {
         check.context.unwritten_failure_at = func.contract_at
     }
     // A lifted inline-module member reports its own body under its source name.
@@ -717,12 +753,24 @@ sema_function_check_pass: fn(tables: ASTTables, func: Func, owner_key: String, f
     // The written success names E0113's alias: a `T Never!` or `T Err!`
     // return shows as T.
     if func.return_type == .Val(written) {
-        check.context.return_alias = if written == .Result(success, error) && (sema_expr_unwrap_tag(error) == (Type.Never) || error == (Type.Named{name: "Err"}) || type_is_failure_inferred_mark(error)) { sema_call_alias_shown(success, updated, program) } else { sema_call_alias_shown(written, updated, program) }
+        check.context.return_alias = if written == .Result(success, error) {
+        err_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, error)
+        if sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, err_id) == TYPE_ID_NEVER || error == (Type.Named{name: "Err"}) || type_is_failure_inferred_mark(error) {
+            succ_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, success)
+            sema_call_alias_shown(^type_delta, succ_id, updated, program)
+        } else {
+            written_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, written)
+            sema_call_alias_shown(^type_delta, written_id, updated, program)
+        }
+    } else {
+        written_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, written)
+        sema_call_alias_shown(^type_delta, written_id, updated, program)
+    }
     }
     // The union solve reads this body's inferred route as
     // sema_failure_union_infer does: a top-level `Err!` candidate.
     // Snapshot: a lone program's check infers no failure union.
-    if function_kind == .TopLevel && sema_failure_inference_candidate(func) && program.registration_graph.mode == .Program {
+    if function_kind == .TopLevel && sema_failure_inference_candidate(program.registration_graph.interner, ^type_delta, func) && program.registration_graph.mode == .Program {
         check.context.failure_union_inferable = true
     }
     check.context.arithmetic_policy = sema_function_arithmetic_policy(func.markers)
@@ -742,7 +790,7 @@ sema_function_check_pass: fn(tables: ASTTables, func: Func, owner_key: String, f
     // The declared signature's failure
     // domains and `Never` slots (E2417, E2422).
     generic_names: [loop param in generic_params { param.name }]
-    if !sema_check_function_failure_contracts(func, updated, program, generic_names, ^check.diagnostics) {
+    if !sema_check_function_failure_contracts(^type_delta, func, updated, program, generic_names, ^check.diagnostics) {
         complete = false
     }
     // E0104: a parameter or result type that writes a user generic type bare
@@ -754,10 +802,12 @@ sema_function_check_pass: fn(tables: ASTTables, func: Func, owner_key: String, f
         bare_start: check.diagnostics.len()
         loop param in func.params {
             if param.name == "self" { skip }
-            sema_type_bare_generic_names(graph, caller, param.ty, param.ty_span, generic_names, ^check.diagnostics)
+            ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, param.ty)
+            sema_type_bare_generic_names(^type_delta, graph, caller, ty_id, param.ty_span, generic_names, ^check.diagnostics)
         }
         if func.return_type == .Val(written_return) {
-            sema_type_bare_generic_names(graph, caller, written_return, func.return_type_span ?? func.name_span, generic_names, ^check.diagnostics)
+            written_return_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, written_return)
+            sema_type_bare_generic_names(^type_delta, graph, caller, written_return_id, func.return_type_span ?? func.name_span, generic_names, ^check.diagnostics)
         }
         if check.diagnostics.len() > bare_start {
             complete = false
@@ -765,22 +815,22 @@ sema_function_check_pass: fn(tables: ASTTables, func: Func, owner_key: String, f
         }
     }
     // E2421: the public failure carrier, read from the declared signature.
-    sema_check_public_failure_carrier(func, updated, program, ^check.diagnostics)
+    sema_check_public_failure_carrier(^type_delta, func, updated, program, ^check.diagnostics)
     // E0939/E0940: the `#Memo` cache contract, also proven from the declared
     // signature.
-    sema_check_memoized_function(tables, func, updated, program, generic_params, ^check.diagnostics)
+    sema_check_memoized_function(^type_delta, tables, func, updated, program, generic_params, ^check.diagnostics)
     // E1411: a `#DevPanel` function's panel contract, also read from the
     // declared signature.
-    sema_check_devtools_panel(func, updated, program, ^check.diagnostics)
+    sema_check_devtools_panel(^type_delta, func, updated, program, ^check.diagnostics)
     // E2309: a `from` clause on a value with no borrowed form, also read from
     // the declared signature.
-    sema_check_from_clauses(func, program.registration_graph, program.copy_facts, sema_registration_module_index(program.registration_graph, module_identity), generic_params, ^check.diagnostics)
-    forward_defaults: sema_function_header_check_default_forward_refs(tables, func, ^check.diagnostics)
+    sema_check_from_clauses(^type_delta, func, program.registration_graph, program.copy_facts, sema_registration_module_index(program.registration_graph, module_identity), generic_params, ^check.diagnostics)
+    forward_defaults: sema_function_header_check_default_forward_refs(program.registration_graph.interner, ^type_delta, tables, func, ^check.diagnostics)
     if forward_defaults.len() > 0 { complete = false }
     if function_kind == .TopLevel && !module_is_core(module_identity) && !sema_module_no_prelude(updated, program) {
         sema_function_header_lint_prelude_shadow(func, ^check.diagnostics)
     }
-    if !sema_function_header_check_variadic_bound_shape(tables, func, updated, program, ^check.diagnostics) {
+    if !sema_function_header_check_variadic_bound_shape(^type_delta, tables, func, updated, program, ^check.diagnostics) {
         complete = false
     }
     // copy: a shared-facts handle and its frontier, not the facts.
@@ -788,7 +838,7 @@ sema_function_check_pass: fn(tables: ASTTables, func: Func, owner_key: String, f
     sema_comptime_body_work_count(check.context.comptime_body_values, SemaComptimeBodyWorkOperation.ContextAttached)
     ^unsafe_gate_valid: true
     if func.is_unsafe {
-        unsafe_source: sema_effect_source_from_function_key(tables, func, owner_key)
+        unsafe_source: sema_effect_source_from_function_key(program.registration_graph.interner, ^type_delta, tables, func, owner_key)
         unsafe_gate_valid = sema_effect_check_unsafe_function(unsafe_source, ^check.diagnostics)
         if !unsafe_gate_valid { complete = false }
     }
@@ -836,20 +886,23 @@ sema_function_check_pass: fn(tables: ASTTables, func: Func, owner_key: String, f
         ^parameter_ty: type_with_effective_parameter_fn_return(func.params[param_index].ty)
         if param_index == 0 && func.params[param_index].name == "self" {
             if function_kind == {
-                .Method(_, receiver_type) -> { parameter_ty = receiver_type }
-                .TraitMethod(_, _, receiver_type, _, _) -> { parameter_ty = receiver_type }
+                .Method(_, receiver_type) -> { parameter_ty = types_syntax(program.registration_graph.interner, type_delta, receiver_type) }
+                .TraitMethod(_, _, receiver_type, _, _) -> { parameter_ty = types_syntax(program.registration_graph.interner, type_delta, receiver_type) }
                 .TopLevel -> {}
             }
         }
-        if func.params[param_index].variadic { parameter_ty = Type.List{element: parameter_ty} }
-        parameter_ty = sema_function_resolve_declared(updated, program, parameter_ty, module_identity, generic_params)
+        parameter_ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, parameter_ty)
+        if func.params[param_index].variadic { parameter_ty = types_syntax(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: parameter_ty_id})) }
+        parameter_ty_id2: types_intern_syntax(program.registration_graph.interner, ^type_delta, parameter_ty)
+        parameter_ty = types_syntax(program.registration_graph.interner, type_delta, sema_function_resolve_declared(^type_delta, updated, program, parameter_ty_id2, module_identity, generic_params))
         // A `group: Group` parameter is the caller's live group: a `task` in
         // this body spawns into it, and the caller's `task.group` joins it.
         if parameter_ty == (Type.Named{name: "Group"}) {
             sema_taskgroup_push_parameter(^check.context, func.params[param_index].name)
         }
         // E0502: a map in a declared parameter type needs a key-eligible key.
-        if !(param_index == 0 && func.params[param_index].name == "self") && !sema_type_check_declared_map_keys(tables, updated, program, parameter_ty, func.params[param_index].ty_span, ^check.diagnostics) {
+        parameter_ty_id3: types_intern_syntax(program.registration_graph.interner, ^type_delta, parameter_ty)
+        if !(param_index == 0 && func.params[param_index].name == "self") && !sema_type_check_declared_map_keys(^type_delta, tables, updated, program, parameter_ty_id3, func.params[param_index].ty_span, ^check.diagnostics) {
             complete = false
         }
         ^default_expr: TExpr?{None}
@@ -866,7 +919,6 @@ sema_function_check_pass: fn(tables: ASTTables, func: Func, owner_key: String, f
             default_context.next_expr_id = check.context.next_expr_id
             // The default's TypeIDs are the function's: it interns into the
             // function's type delta.
-            sema_check_delta_pass(^check.context.type_delta, ^default_context.type_delta)
             // The default's flat nodes are rows of the function's arena: the
             // two contexts trade arenas for the default's check and trade back.
             function_arena: check.context.arena
@@ -879,9 +931,9 @@ sema_function_check_pass: fn(tables: ASTTables, func: Func, owner_key: String, f
             sema_site_here_default_check(tables, declared_default, ^check.diagnostics)
             caller_default: if ast_expr_kind(tables, declared_default) == .Ident && sema_site_is_caller(tables, tables, declared_default) { Val(sema_site_location_expr("", updated, program, ast_expr_ident(tables, declared_default).span, ^check)) } else { Expr?{None} }
             sema_body_check_swap_context(^check, ^default_context)
-            checked_default: sema_check_expression(tables, caller_default ?? declared_default, Val(parameter_ty), program, updated, ^check)
+            parameter_ty_id4: if Val(parameter_ty) == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
+            checked_default: sema_check_expression(^type_delta, tables, caller_default ?? declared_default, parameter_ty_id4, program, updated, ^check)
             sema_body_check_swap_context(^check, ^default_context)
-            sema_check_delta_pass(^default_context.type_delta, ^check.context.type_delta)
             default_arena: check.context.arena
             check.context.arena = default_context.arena
             default_context.arena = default_arena
@@ -903,7 +955,7 @@ sema_function_check_pass: fn(tables: ASTTables, func: Func, owner_key: String, f
         param_mutable: func.params[param_index].convention == AccessConvention.Write
         // A sized-integer parameter starts with its type's interval, which a
         // later exit guard narrows.
-        param_bounds: sema_expression_type_interval(parameter_ty)
+        param_bounds: sema_expression_type_interval(program.registration_graph.interner, type_delta, types_intern_syntax(program.registration_graph.interner, ^type_delta, parameter_ty))
         param_key: symbol_key_text(SymbolKind.Parameter, module_text_value, owner_key, func.params[param_index].name)
         param_symbol: Symbol{
             id: sema_symbol_id(program, ^check.context, SymbolKind.Parameter, module_text_value, owner_key, func.params[param_index].name),
@@ -915,10 +967,13 @@ sema_function_check_pass: fn(tables: ASTTables, func: Func, owner_key: String, f
             ty: Val(parameter_ty),
             visibility: 0,
         }
-        ^scope_symbol: sema_function_param_scope_symbol(param_symbol, func.params[param_index].ty, generic_names, updated, program)
+        ty_id2: types_intern_syntax(program.registration_graph.interner, ^type_delta, func.params[param_index].ty)
+        ^scope_symbol: sema_function_param_scope_symbol(^type_delta, param_symbol, ty_id2, generic_names, updated, program)
         if func.is_pure && scope_symbol.ty == .Val(scope_ty) {
-            if sema_clock_injected(scope_ty) == .Val(injected) {
-                scope_symbol.ty = Val(injected)
+            scope_ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, scope_ty)
+            injected: sema_clock_injected(program.registration_graph.interner, ^type_delta, scope_ty_id)
+            if !type_is_none(injected) {
+                scope_symbol.ty = Val(types_syntax(program.registration_graph.interner, type_delta, injected))
             }
         }
         if {
@@ -941,11 +996,11 @@ sema_function_check_pass: fn(tables: ASTTables, func: Func, owner_key: String, f
                 }
             }
         }
-        ^local: checked_symbol_local(func.params[param_index].name, func.params[param_index].name_span, param_symbol.id, parameter_ty)
+        ^local: checked_symbol_local(func.params[param_index].name, func.params[param_index].name_span, param_symbol.id, types_intern_syntax(program.registration_graph.interner, ^type_delta, parameter_ty))
         local.mutable = param_mutable
         if !sema_function_explicit_receiver(function_kind, param_index, func.params[param_index]) {
             public_label: func.params[param_index].public_label.map(fn(label) { label.name }) ?? func.params[param_index].name
-            params.push(TParameter{local: local, name: func.params[param_index].name, span: func.params[param_index].name_span, ty: parameter_ty, convention: func.params[param_index].convention, public_label: public_label, zone: func.params[param_index].zone, default: default_expr, variadic: func.params[param_index].variadic})
+            params.push(TParameter{local: local, name: func.params[param_index].name, span: func.params[param_index].name_span, ty: types_intern_syntax(program.registration_graph.interner, ^type_delta, parameter_ty), convention: func.params[param_index].convention, public_label: public_label, zone: func.params[param_index].zone, default: default_expr, variadic: func.params[param_index].variadic})
         } else if func.params[param_index].convention == AccessConvention.Read {
             place_borrow_receiver = param_symbol.id
         }
@@ -958,15 +1013,15 @@ sema_function_check_pass: fn(tables: ASTTables, func: Func, owner_key: String, f
     // `#Deadline` block around it would.
     marker_position_free: check.scopes.position_free
     check.scopes.position_free = true
-    markers_valid: sema_marker_rules_check_function_markers(tables, func, program, updated, ^check)
+    markers_valid: sema_marker_rules_check_function_markers(^type_delta, tables, func, program, updated, ^check)
     ^deadline_guards: [TContextGuard]{}
     loop marker in func.markers {
         if stand_in != None || !markers_valid || !sema_marker_is_hook(marker, MarkerHook.Deadline) || marker.negated || marker.args.len() != 1 {
             skip
         }
         if marker.args[0] == .Expr(value) {
-            limit: sema_check_expression(tables, value, None, program, updated, ^check) ?? skip
-            deadline_guards.push(sema_stmt_deadline_guard(limit, marker.span))
+            limit: sema_check_expression(^type_delta, tables, value, type_none(), program, updated, ^check) ?? skip
+            deadline_guards.push(sema_stmt_deadline_guard(program.registration_graph.interner, type_delta, limit, marker.span))
         }
     }
     check.scopes.position_free = marker_position_free
@@ -976,14 +1031,16 @@ sema_function_check_pass: fn(tables: ASTTables, func: Func, owner_key: String, f
     }
     if func.return_type == .Val(declared_return) {
         ^resolved_return: declared_return
-        resolved_return = sema_function_resolve_declared(updated, program, declared_return, module_identity, generic_params)
-        if !sema_type_check_declared_map_keys(tables, updated, program, resolved_return, func.return_type_span ?? func.name_span, ^check.diagnostics) {
+        declared_return_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, declared_return)
+        resolved_return = types_syntax(program.registration_graph.interner, type_delta, sema_function_resolve_declared(^type_delta, updated, program, declared_return_id, module_identity, generic_params))
+        resolved_return_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, resolved_return)
+        if !sema_type_check_declared_map_keys(^type_delta, tables, updated, program, resolved_return_id, func.return_type_span ?? func.name_span, ^check.diagnostics) {
             complete = false
         }
         // E1110: a group is call-stack-only spawn authority that flows down
         // through a direct parameter; a returned group would outlive the
         // block that joins it.
-        if sema_stmt_contains_taskgroup(resolved_return) {
+        if sema_stmt_contains_taskgroup(program.registration_graph.interner, type_delta, types_intern_syntax(program.registration_graph.interner, ^type_delta, resolved_return)) {
             check.diagnostics.push(sema_error("E1110", func.return_type_span ?? func.name_span, "`Group` cannot be returned", "a task group is call-stack-only spawn authority; a returned group would outlive the block that joins it", "pass `group: Group` down to the helper that spawns instead of returning it"))
         }
     }
@@ -991,12 +1048,12 @@ sema_function_check_pass: fn(tables: ASTTables, func: Func, owner_key: String, f
     // `#Kernel(.parallel)` (E1102); its effect and body obligations wait for
     // the effect rows (Kernel.jet).
     if func.kernel == .Val(kernel) {
-        if !sema_kernel_check_declaration(func, kernel, is_method, params, effective_return, updated, program, check.scopes, check.context, ^check.diagnostics) {
+        if !sema_kernel_check_declaration(type_delta, func, kernel, is_method, params, effective_return, updated, program, check.scopes, check.context, ^check.diagnostics) {
             complete = false
         }
     }
     if func.is_unsafe && unsafe_gate_valid { check.context.unsafe_depth = 1 }
-    contract: sema_contract_check_function(tables, func, program, updated, ^check)
+    contract: sema_contract_check_function(^type_delta, tables, func, program, updated, ^check)
     if !contract.complete { complete = false }
 
     ^body: [TStmt]{}
@@ -1007,7 +1064,7 @@ sema_function_check_pass: fn(tables: ASTTables, func: Func, owner_key: String, f
         // solve) the last line is the value handed back, and a table on the last
         // line hands back the value its arms end in. A `Never` function hands
         // back no value: E2423 (sema_check_never_fallthrough) owns its end.
-        returns_value: sema_function_returns_value(effective_return) && !sema_function_promises_never(func)
+        returns_value: sema_function_returns_value(program.registration_graph.interner, type_delta, effective_return) && !sema_function_promises_never(func)
         if func.body.len() > 0 && func.body[func.body.len() - 1] == .Expr(tail) {
             if {
                 returns_value -> check.context.value_tail_span = Val(ast_expr_span(tables, tail))
@@ -1031,28 +1088,29 @@ sema_function_check_pass: fn(tables: ASTTables, func: Func, owner_key: String, f
         if returns_value {
             sema_stmt_value_block_tail_lints(tables, func.body, !func.compiler_generated && !module_is_core(updated.module_identity), updated, program, ^check.context.fallback_tables, ^check.diagnostics)
         }
-        check.context.declared_emit_types = sema_function_declared_emit_types(func, updated, program, module_identity, generic_params)
+        check.context.declared_emit_types = sema_function_declared_emit_types(^type_delta, func, updated, program, module_identity, generic_params)
         if func.return_type == .Val(written_return) {
-            check.context.return_type_poisoned = sema_function_type_names_nothing(written_return, generic_names, updated, program)
+            written_return_id2: types_intern_syntax(program.registration_graph.interner, ^type_delta, written_return)
+            check.context.return_type_poisoned = sema_function_type_names_nothing(^type_delta, written_return_id2, generic_names, updated, program)
         }
-        statements: sema_check_statements(tables, func.body, Val(effective_return), program, updated, ^check, 0)
-        check.context.declared_emit_types = [Type]{}
+        statements: sema_check_statements(^type_delta, tables, func.body, effective_return, program, updated, ^check, 0)
+        check.context.declared_emit_types = [TypeID]{}
         // The caller's group joins every task this body spawned into a `Group`
         // parameter, so those handles owe no `join` here.
-        sema_taskgroup_mark_spawns_owned(tables, program, updated, ^check, SemaTaskGroupOrigin.Parameter)
+        sema_taskgroup_mark_spawns_owned(^type_delta, tables, program, updated, ^check, SemaTaskGroupOrigin.Parameter)
         check.context.lost_tail_span = None
         check.context.value_tail_span = None
         check.context.fallback_tables = [Int]{}
         loop site in check.state.share_found { share_found.push(site) }
         loop retype in check.context.number_retypes_found { number_found.push(retype) }
         if !statements.complete { complete = false }
-        if !sema_check_never_fallthrough(tables, func, updated, program, check.scopes, ^check.diagnostics) {
+        if !sema_check_never_fallthrough(^type_delta, tables, func, updated, program, check.scopes, ^check.diagnostics) {
             complete = false
         }
         sema_lint_inferred_never_return(func, owner_key, updated, program, ^check.diagnostics)
         sema_function_header_external_target(func, ^check.diagnostics, diagnostics_start)
         // A value body reports E0114 when it can reach its end without a value.
-        if returns_value && !sema_stmt_check_value_block_end(tables, tables, func.body, statements.value, Val(effective_return), func.span, check.context.function_name, check.scopes, ^check.diagnostics) {
+        if returns_value && !sema_stmt_check_value_block_end(program.registration_graph.interner, ^type_delta, tables, tables, func.body, statements.value, effective_return, func.span, check.context.function_name, check.scopes, ^check.diagnostics) {
             complete = false
         }
         // Validation borrows the original checked rows. Once that loan ends the
@@ -1072,7 +1130,7 @@ sema_function_check_pass: fn(tables: ASTTables, func: Func, owner_key: String, f
     // neither: reads and writes inside the deferred arm are not checked yet,
     // so a reassigned changeable name would look unwritten until the recheck.
     staged_incomplete: !complete && (check.context.comptime_requests.len() > 0 || check.context.comptime_body_sources.len() > 0)
-    if !check.context.compiler_generated && stand_in == None && !staged_incomplete && !sema_has_unresolved_name_since(check.diagnostics, diagnostics_start) && !sema_function_header_poisoned(func, generic_names, updated, program) {
+    if !check.context.compiler_generated && stand_in == None && !staged_incomplete && !sema_has_unresolved_name_since(check.diagnostics, diagnostics_start) && !sema_function_header_poisoned(^type_delta, func, generic_names, updated, program) {
         sema_ownership_finalize_references(^check)
         sema_ownership_report_never_written(^check)
         // E0518 judges a written body that checked whole: a refused write
@@ -1123,11 +1181,11 @@ sema_function_check_pass: fn(tables: ASTTables, func: Func, owner_key: String, f
     sema_body_check_swap_diagnostics(^check, ^diagnostics)
     sema_body_check_swap_scopes(^check, ^scopes)
     if !complete {
-        sema_function_pass_hand_delta(^scopes, ^check.context)
+        sema_function_pass_hand_delta(^scopes, ^type_delta)
         return sema_function_result(None, owner_key, check.context.move())
     }
     source_line_value: source_line ?? {
-        sema_function_pass_hand_delta(^scopes, ^check.context)
+        sema_function_pass_hand_delta(^scopes, ^type_delta)
         return sema_function_result(None, owner_key, check.context.move())
     }
     source_file: sema_source_file_at(updated.source_segments, fallback_source_file, updated.source_origin, func.span)
@@ -1144,7 +1202,7 @@ sema_function_check_pass: fn(tables: ASTTables, func: Func, owner_key: String, f
         line: sema_source_line_at(updated.source_segments, unsafe_span) ?? source_line_value
         unsafe_gate = Val(TUnsafeGate{file: sema_source_file_at(updated.source_segments, fallback_source_file, updated.source_origin, unsafe_span), line: line, reason: reason, enabled: true, fenced: false})
     }
-    sema_place_borrow_function(^body, params, place_borrow_receiver, program, check.context)
+    sema_place_borrow_function(type_delta, ^body, params, place_borrow_receiver, program, check.context)
     memo: sema_function_header_memo_config(tables, tables, func)
     // `#Scalar` keeps every loop of the body on the scalar path: its loops
     // record no loop proof (LoopFacts.jet).
@@ -1172,7 +1230,7 @@ sema_function_check_pass: fn(tables: ASTTables, func: Func, owner_key: String, f
         key: owner_key,
         source_file: source_file,
         source_span: func.span,
-        failure_carrier: sema_failure_carrier(Val(effective_return)),
+        failure_carrier: sema_failure_carrier(program.registration_graph.interner, ^type_delta, effective_return),
         effects: effects,
         web_bucket: None,
         web_marker: func.web_marker,
@@ -1183,7 +1241,7 @@ sema_function_check_pass: fn(tables: ASTTables, func: Func, owner_key: String, f
         foreign: None,
         params: params,
         web_param_reconstructions: [TWebParamReconstruction]{},
-        ret: Val(effective_return),
+        ret: effective_return,
         return_view_provenance: return_view_provenance,
         generic_params: function_generic_params,
         is_main: false,
@@ -1225,17 +1283,17 @@ sema_function_check_pass: fn(tables: ASTTables, func: Func, owner_key: String, f
     arena_tree: check.context.arena.tree.move()
     arena_syntax: check.context.arena.arena_syntax.move()
     check.context.arena.tree = body_tree_new()
-    check.context.arena.arena_syntax = [Type]{}
-    ^flat: body_flat_function(built.move(), arena_tree.move(), arena_syntax.move(), program, ^check.context)
+    check.context.arena.arena_syntax = [TypeID]{}
+    ^flat: body_flat_function(type_delta, built.move(), arena_tree.move(), arena_syntax.move(), program, ^check.context)
     if sema_footprint_has_receiver(func) {
         if sema_registration_module_index(graph, flat.module_identity) == .Val(module_index) {
             flat.receiver_footprint = sema_footprint_for_method_span(graph.modules[module_index], func.span)
         }
     }
     if stand_in == None && !func.compiler_generated && markers_valid && !sema_has_error_since(diagnostics, diagnostics_start) {
-        sema_every_field_check_function(tables, func, flat, updated, program, function_generic_params, check.context.type_delta, ^diagnostics)
+        sema_every_field_check_function(tables, func, flat, updated, program, function_generic_params, ^type_delta, ^diagnostics)
     }
-    sema_function_pass_hand_delta(^scopes, ^check.context)
+    sema_function_pass_hand_delta(^scopes, ^type_delta)
     if stand_in == None { return sema_function_result(Val(flat), owner_key, check.context.move()) }
     flat.stand_in = true
     ^result: sema_function_result(Val(flat), owner_key, check.context.move())
@@ -1247,10 +1305,10 @@ sema_function_check_pass: fn(tables: ASTTables, func: Func, owner_key: String, f
 // them and renumbers the body and the comptime requests the pass handed
 // out. A pass that ends without a body hands them over too: its requests
 // (a checked text's tree) still name them.
-sema_function_pass_hand_delta: fn(scopes: ^SemaScopeTable, context: ^SemaCheckContext) {
+sema_function_pass_hand_delta: fn(scopes: ^SemaScopeTable, type_delta: ^[InternerDelta]) {
     scopes.type_delta = [InternerDelta]{}
-    if context.type_delta.len() > 0 {
-        if context.type_delta.pop() == .Val(delta) {
+    if type_delta.len() > 0 {
+        if type_delta.pop() == .Val(delta) {
             if delta_has_rows(delta) { scopes.type_delta.push(delta) }
         }
     }
@@ -1269,27 +1327,28 @@ sema_function_trait_block_method: fn(program: SemaProgramTables, owner_key: Stri
 }
 
 // Resolved `T` element types named by `Emit<T>` entries in `func.declared_effects`.
-sema_function_declared_emit_types: fn(func: Func, env: SemaScopeEnvironment, program: SemaProgramTables, module_identity: ModuleID, generic_params: [TGenericParam]) -> [Type] {
-    ^elements: [Type]{}
-    entries: func.declared_effects ?? return elements
+sema_function_declared_emit_types: fn(type_delta: ^[InternerDelta], func: Func, env: SemaScopeEnvironment, program: SemaProgramTables, module_identity: ModuleID, generic_params: [TGenericParam]) -> [TypeID] {
+    ^elements: [TypeID]{}
+    entries: func.declared_effects ?? return [loop each_type in elements { types_intern_syntax(program.registration_graph.interner, ^type_delta, types_syntax(program.registration_graph.interner, type_delta, each_type)) }]
     loop entry in entries {
         if entry.name.starts_with("!") { skip }
         if !entry.name.starts_with("Emit<") || !entry.name.ends_with(">") { skip }
         if parse_type_text(entry.name) == .Val(.Apply(name, args)) && name == "Emit" && args.len() == 1 {
-            resolved: sema_function_resolve_declared(env, program, args[0], module_identity, generic_params)
+            args_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, args[0])
+            resolved: sema_function_resolve_declared(^type_delta, env, program, args_id, module_identity, generic_params)
             elements.push(resolved)
         }
     }
-    elements
+    [loop each_type in elements { types_intern_syntax(program.registration_graph.interner, ^type_delta, types_syntax(program.registration_graph.interner, type_delta, each_type)) }]
 }
 
 // Whether `func`'s written header is poisoned in its module
 // (sema_type_func_header_names_nothing). Its one report is at the header:
 // the body's parameters and bindings, typed from that header, give no unused
 // or never-written lint.
-sema_function_header_poisoned: fn(func: Func, generic_names: [String], environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
+sema_function_header_poisoned: fn(type_delta: ^[InternerDelta], func: Func, generic_names: [String], environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
     graph: program.registration_graph
     row: sema_scope_caller_row(environment, graph)
     if row < 0 || row >= graph.modules.len() { return false }
-    sema_type_func_header_names_nothing(graph, row, func, generic_names)
+    sema_type_func_header_names_nothing(^type_delta, graph, row, func, generic_names)
 }

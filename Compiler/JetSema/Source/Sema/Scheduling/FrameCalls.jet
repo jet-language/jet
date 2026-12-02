@@ -20,6 +20,8 @@ use jet_foundation.[
     ast_over_expr_call,
     ast_over_expr_kind,
     ast_over_expr_method_call,
+    InternerDelta,
+    interner,
 ]
 
 SemaFrameCallScan: struct {
@@ -31,14 +33,14 @@ SemaFrameCallScan: struct {
 
 // The schedule facts of `lambda`, the callback of one `on_frame` call, checked
 // against the scope that encloses the call.
-sema_frame_lambda_schedule: fn(tables: ASTTables, lambda: Lambda, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> SemaFrameScheduleFacts {
+sema_frame_lambda_schedule: fn(type_delta: ^[InternerDelta], tables: ASTTables, lambda: Lambda, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> SemaFrameScheduleFacts {
     ^scan: SemaFrameCallScan{operations: [FrameOperation]{}, refusal: None, refusal_index: -1}
     if lambda.body == {
         .Expr(value) -> {
-            ast_visit_expr(tables, check.tables_own, value, fn(expression: ExprNode) { sema_frame_note_call(tables, ^scan, expression, program, environment, check) })
+            ast_visit_expr(tables, check.tables_own, value, fn(expression: ExprNode) { sema_frame_note_call(^type_delta, tables, ^scan, expression, program, environment, check) })
         }
         .Block(body) -> {
-            ast_visit_body(tables, check.tables_own, body, fn(expression: ExprNode) { sema_frame_note_call(tables, ^scan, expression, program, environment, check) }, true)
+            ast_visit_body(tables, check.tables_own, body, fn(expression: ExprNode) { sema_frame_note_call(^type_delta, tables, ^scan, expression, program, environment, check) }, true)
         }
     }
     if scan.refusal != None {
@@ -66,7 +68,7 @@ sema_frame_note_fact: fn(scan: ^SemaFrameCallScan, fact: SemaFrameOperationFact,
     if fact.operation == .Val(operation) { scan.operations.push(operation.copy()) }
 }
 
-sema_frame_note_call: fn(tables: ASTTables, scan: ^SemaFrameCallScan, expression: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) {
+sema_frame_note_call: fn(type_delta: ^[InternerDelta], tables: ASTTables, scan: ^SemaFrameCallScan, expression: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) {
     if ast_over_expr_kind(tables, check.tables_own, expression) == {
         .Call -> {
             call_view: ast_over_expr_call(tables, check.tables_own, expression)
@@ -81,7 +83,7 @@ sema_frame_note_call: fn(tables: ASTTables, scan: ^SemaFrameCallScan, expression
             method_span: method_call_view.method_span
             args: method_call_view.args
             index: method_span.start
-            if sema_frame_module_call_operation(tables, receiver, method, args, index, program, environment, check) == .Val(fact) { sema_frame_note_fact(^scan, fact, index) }
+            if sema_frame_module_call_operation(^type_delta, tables, receiver, method, args, index, program, environment, check) == .Val(fact) { sema_frame_note_fact(^scan, fact, index) }
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
     }
@@ -99,7 +101,7 @@ sema_frame_direct_call_operation: fn(tables: ASTTables, name: String, args: [Cal
 // `alias.member(...)` through a visible import: a Core record, a Core
 // module's registered function, or a module's registered callable. None for
 // any other receiver.
-sema_frame_module_call_operation: fn(tables: ASTTables, receiver: ExprNode, method: String, args: [CallArg], index: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> SemaFrameOperationFact? {
+sema_frame_module_call_operation: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, method: String, args: [CallArg], index: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> SemaFrameOperationFact? {
     path: sema_expr_core_module_receiver_path(tables, check.tables_own, receiver) ?? return None
     if !sema_expr_core_module_alias_visible(path.alias, check.scopes) { return None }
     if sema_call_core_import_module(environment, program, path.alias) == .Val(core_module) {
@@ -112,12 +114,12 @@ sema_frame_module_call_operation: fn(tables: ASTTables, receiver: ExprNode, meth
         graph: program.registration_graph
         identity: sema_call_core_module_identity(environment, program, module_name) ?? return None
         module_index: sema_registration_module_index(graph, identity) ?? return None
-        export: sema_registration_resolve_export(graph, module_index, method, environment.module_identity, environment.package_identity) ?? return None
+        export: sema_registration_resolve_export(^type_delta, graph, module_index, method, environment.module_identity, environment.package_identity) ?? return None
         return Val(sema_frame_registered_call_operation(tables, check.tables_own, "{module_name}.{method}", args, export.symbol.id, index, program))
     }
     if path.leaves.len() > 0 { return None }
     graph: program.registration_graph
-    resolved: sema_registration_lookup_qualified(graph, environment.module_identity, path.alias, method) ?? return None
+    resolved: sema_registration_lookup_qualified(^type_delta, graph, environment.module_identity, path.alias, method) ?? return None
     Val(sema_frame_registered_call_operation(tables, check.tables_own, "{path.alias}.{method}", args, sema_resolved_id(graph, resolved), index, program))
 }
 

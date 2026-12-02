@@ -73,6 +73,25 @@ use {
         ast_over_pattern_str_match,
         ast_over_pattern_struct,
         ast_over_pattern_variant,
+        TYPE_ID_BOOL,
+        TYPE_ID_FLOAT,
+        TYPE_ID_INT,
+        TYPE_ID_NEVER,
+        TYPE_ID_STRING,
+        TypeID,
+        Interner,
+        InternerDelta,
+        interner,
+        type_is_none,
+        type_none,
+        type_syntax,
+        type_view,
+        TYPE_ID_U8,
+        TypeView,
+        types_make,
+        types_intern_syntax,
+        types_syntax,
+        types_view,
     ]
     jet_parser.[parse_type_text]
 }
@@ -93,7 +112,7 @@ SemaPatternCheck: struct {
 }
 
 SemaPatternPayload: struct {
-    types: [Type],
+    types: [TypeID],
     owner: SymbolID?,
     payload: VariantPayload?,
     known: Bool,
@@ -117,9 +136,9 @@ SemaPatternValidation: struct {
     complete: Bool,
 }
 
-sema_pattern_unwrap_tags: fn(ty: Type) -> Type {
-    if ty == {
-        .Tagged(_, inner) -> sema_pattern_unwrap_tags(inner)
+sema_pattern_unwrap_tags: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> TypeID {
+    if types_view(type_table, type_delta, ty) == {
+        .Tagged(_, inner) -> sema_pattern_unwrap_tags(type_table, type_delta, inner)
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ty
     }
 }
@@ -189,66 +208,76 @@ sema_pattern_span: fn(tables: ASTTables, own: ASTTables, pattern: PatternNode) -
     }
 }
 
-sema_pattern_nominal_type: fn(ty: Type) -> Type? {
-    if ty == {
-        .Named(_) | .Never | .Apply(_, _) -> Val(ty)
-        .Tagged(_, inner) -> sema_pattern_nominal_type(inner)
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+sema_pattern_nominal_type: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> TypeID {
+    if types_view(type_table, type_delta, ty) == {
+        .Named(_) | .Never | .Apply(_, _) -> ty
+        .Tagged(_, inner) -> sema_pattern_nominal_type(type_table, type_delta, inner)
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> type_none()
     }
 }
 
-sema_pattern_base_name: fn(ty: Type) -> String? {
-    if ty == {
+sema_pattern_base_name: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> String? {
+    if types_view(type_table, type_delta, ty) == {
         .Never -> Val("Never")
         .Named(name) -> Val(name)
         .Apply(name, _) -> Val(name)
-        .Tagged(_, inner) -> sema_pattern_base_name(inner)
+        .Tagged(_, inner) -> sema_pattern_base_name(type_table, type_delta, inner)
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
     }
 }
 
-sema_pattern_subject_args: fn(ty: Type) -> [Type] {
-    if ty == {
+sema_pattern_subject_args: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> [TypeID] {
+    if types_view(type_table, type_delta, ty) == {
         .Apply(_, args) -> args
-        .Tagged(_, inner) -> sema_pattern_subject_args(inner)
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> [Type]{}
+        .Tagged(_, inner) -> sema_pattern_subject_args(type_table, type_delta, inner)
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> [TypeID]{}
     }
 }
 
-sema_pattern_nominal_row: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, ty: Type) -> SemaRegistrationRowRef? {
-    sema_type_resolve_nominal_row(graph, sema_pattern_nominal_type(ty) ?? return None, module_identity)
+sema_pattern_nominal_row: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_identity: ModuleID, ty: TypeID) -> SemaRegistrationRowRef? {
+    nominal_type: sema_pattern_nominal_type(graph.interner, type_delta, ty)
+    if type_is_none(nominal_type) { return None }
+    sema_type_resolve_nominal_row(^type_delta, graph, nominal_type, module_identity)
 }
 
 // A variant's payload types for a subject of `subject_ty`. Each payload type is
 // resolved in the enum's own module, where it is spelled (a binding in another
 // package must not keep the declaring module's bare name), then takes the
 // subject's generic arguments.
-sema_pattern_variant_types: fn(graph: SemaRegistrationGraph, payload: VariantPayload, nominal: SemaRegistrationNominal, subject_ty: Type) -> [Type] {
+sema_pattern_variant_types: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, payload: VariantPayload, nominal: SemaRegistrationNominal, subject_ty: TypeID) -> [TypeID] {
     names: [loop parameter in nominal.generic_params { parameter.name }]
-    actuals: sema_pattern_subject_args(subject_ty)
-    ^result: [Type]{}
+    actuals: sema_pattern_subject_args(graph.interner, type_delta, subject_ty)
+    ^result: [TypeID]{}
     if nominal.source == .SourceAST(.Enum(definition)) {
         loop field in definition.fields {
-            result.push(sema_inference_substitute_type(sema_type_resolve_member_type(graph, nominal, field.ty), names, actuals))
+            ty_id: types_intern_syntax(graph.interner, ^type_delta, field.ty)
+            member_type: sema_type_resolve_member_type(^type_delta, graph, nominal, ty_id)
+            result.push(sema_inference_substitute_type(graph.interner, ^type_delta, member_type, names, actuals))
         }
     }
     if payload == {
         .Unit -> {}
-        .Single(ty, _) -> result.push(sema_inference_substitute_type(sema_type_resolve_member_type(graph, nominal, ty), names, actuals))
+        .Single(ty, _) -> {
+            ty_id: types_intern_syntax(graph.interner, ^type_delta, ty)
+            resolved_ty: sema_type_resolve_member_type(^type_delta, graph, nominal, ty_id)
+            result.push(sema_inference_substitute_type(graph.interner, ^type_delta, resolved_ty, names, actuals))
+        }
         .Named(fields) -> {
             loop field in fields {
-                result.push(sema_inference_substitute_type(sema_type_resolve_member_type(graph, nominal, field.ty), names, actuals))
+                ty_id2: types_intern_syntax(graph.interner, ^type_delta, field.ty)
+                member_type2: sema_type_resolve_member_type(^type_delta, graph, nominal, ty_id2)
+                result.push(sema_inference_substitute_type(graph.interner, ^type_delta, member_type2, names, actuals))
             }
         }
     }
-    result
+    [loop each_type in result { types_intern_syntax(graph.interner, ^type_delta, types_syntax(graph.interner, type_delta, each_type)) }]
 }
 
 // The tag an arm names for member `ty` of the union `members`
 // (type_union_member_tag_in), read without module qualifiers (`.LocalDate`,
 // `.M__String_`) unless two members share it.
-sema_pattern_union_tag: fn(members: [Type], ty: Type) -> String {
-    type_union_member_tag_in(members, sema_pattern_unwrap_tags(ty))
+sema_pattern_union_tag: fn(type_table: Interner, type_delta: [InternerDelta], members: [TypeID], ty: TypeID) -> String {
+    type_union_member_tag_in([loop each_type in members { types_syntax(type_table, type_delta, each_type) }], types_syntax(type_table, type_delta, sema_pattern_unwrap_tags(type_table, type_delta, ty)))
 }
 
 // What a union arm's name names among the union's members: the members it
@@ -257,18 +286,19 @@ sema_pattern_union_tag: fn(members: [Type], ty: Type) -> String {
 // member. Neither means the name names nothing.
 SemaUnionArm: struct {
     indexes: [Int],
-    outside: Type?,
+    outside: TypeID,
 }
 
 // The canonical name of the source type `variant` names in type position in
 // the caller's module (`Point`, `geo.Point`), when it names one.
-sema_pattern_arm_type_name: fn(graph: SemaRegistrationGraph, caller: Int, variant: String) -> String? {
-    resolved: sema_type_graph_lookup_symbol_at(graph, caller, variant) ?? return None
+sema_pattern_arm_type_name: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, caller: Int, variant: String) -> String? {
+    resolved: sema_type_graph_lookup_symbol_at(^type_delta, graph, caller, variant) ?? return None
     if sema_resolved_kind(graph, resolved) != SymbolKind.Type || module_is_core(resolved.source_module_identity) {
         return None
     }
     if sema_type_graph_resolved_nominal_row(graph, resolved) == None { return None }
-    if sema_type_graph_resolve_named(graph, variant, caller) == .Named(name) { return Val(name) }
+    resolved_variant: sema_type_graph_resolve_named(^type_delta, graph, variant, caller)
+            if types_view(graph.interner, type_delta, resolved_variant) == .Named(name) { return Val(name) }
     None
 }
 
@@ -279,71 +309,74 @@ sema_pattern_arm_type_name: fn(graph: SemaRegistrationGraph, caller: Int, varian
 // falls back to the member whose type has that leaf name, so `.Point` over
 // `Int | geo.Point` names `geo.Point` when no `Point` is in scope. A builtin
 // or compound member is named by its tag (`.Int`, `.M__String_`).
-sema_pattern_union_arm: fn(members: [Type], variant: String, env: SemaScopeEnvironment, program: SemaProgramTables) -> SemaUnionArm {
+sema_pattern_union_arm: fn(type_delta: ^[InternerDelta], members: [TypeID], variant: String, env: SemaScopeEnvironment, program: SemaProgramTables) -> SemaUnionArm {
     if variant.contains("<") {
-        return sema_pattern_union_instance_arm(members, variant, env, program)
+        return sema_pattern_union_instance_arm(^type_delta, members, variant, env, program)
     }
     loop (index, member) in members {
-        if sema_pattern_unwrap_tags(member) == .Case(name, _) {
-            if name == variant { return SemaUnionArm{indexes: [Int]{index}, outside: None} }
+        if types_view(program.registration_graph.interner, type_delta, sema_pattern_unwrap_tags(program.registration_graph.interner, type_delta, member)) == .Case(name, _) {
+            if name == variant { return SemaUnionArm{indexes: [Int]{index}, outside: type_none()} }
         }
     }
     graph: program.registration_graph
-    if sema_pattern_arm_type_name(graph, sema_scope_caller_row(env, graph), variant) == .Val(named) {
+    if sema_pattern_arm_type_name(^type_delta, graph, sema_scope_caller_row(env, graph), variant) == .Val(named) {
         ^matches: [Int]{}
         loop (index, member) in members {
-            if sema_pattern_base_name(sema_pattern_unwrap_tags(member)) == .Val(base) {
+            if sema_pattern_base_name(program.registration_graph.interner, type_delta, sema_pattern_unwrap_tags(program.registration_graph.interner, type_delta, member)) == .Val(base) {
                 if base == named { matches.push(index) }
             }
         }
-        if matches.len() > 0 { return SemaUnionArm{indexes: matches, outside: None} }
-        return SemaUnionArm{indexes: [Int]{}, outside: Val(Type.Named{name: named})}
+        if matches.len() > 0 { return SemaUnionArm{indexes: matches, outside: type_none()} }
+        return SemaUnionArm{indexes: [Int]{}, outside: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: named})}
     }
     ^leaves: [Int]{}
     loop (index, member) in members {
-        if sema_pattern_base_name(sema_pattern_unwrap_tags(member)) == .Val(base) {
+        if sema_pattern_base_name(program.registration_graph.interner, type_delta, sema_pattern_unwrap_tags(program.registration_graph.interner, type_delta, member)) == .Val(base) {
             if type_unqualified_name(base) == variant { leaves.push(index) }
         }
     }
-    if leaves.len() > 0 { return SemaUnionArm{indexes: leaves, outside: None} }
+    if leaves.len() > 0 { return SemaUnionArm{indexes: leaves, outside: type_none()} }
     loop (index, member) in members {
-        if sema_pattern_union_tag(members, member) == variant {
-            return SemaUnionArm{indexes: [Int]{index}, outside: None}
+        if sema_pattern_union_tag(program.registration_graph.interner, type_delta, members, member) == variant {
+            return SemaUnionArm{indexes: [Int]{index}, outside: type_none()}
         }
     }
-    SemaUnionArm{indexes: [Int]{}, outside: None}
+    SemaUnionArm{indexes: [Int]{}, outside: type_none()}
 }
 
 // The members an arm with type arguments names (`.Box<Int>`,
 // `.geo.Box<Int>`): the instance its generic's name names in type position
 // with those arguments, or, when the name names no type in scope, the
 // instances with that leaf and those arguments.
-sema_pattern_union_instance_arm: fn(members: [Type], variant: String, env: SemaScopeEnvironment, program: SemaProgramTables) -> SemaUnionArm {
-    nothing: SemaUnionArm{indexes: [Int]{}, outside: None}
+sema_pattern_union_instance_arm: fn(type_delta: ^[InternerDelta], members: [TypeID], variant: String, env: SemaScopeEnvironment, program: SemaProgramTables) -> SemaUnionArm {
+    nothing: SemaUnionArm{indexes: [Int]{}, outside: type_none()}
     graph: program.registration_graph
     // Snapshot: a lone program registers no generic for the arm to name.
     if graph.mode == .Snapshot { return nothing }
     written: parse_type_text(variant) ?? return nothing
     written == .Apply(head, arguments) ?? return nothing
     caller: sema_scope_caller_row(env, graph)
-    resolved: [loop argument in arguments { sema_type_resolve_declared_recursive(graph, argument, caller, [TGenericParam]{}) }]
+    resolved: [loop argument in arguments { 
+        _tid_354: types_intern_syntax(program.registration_graph.interner, ^type_delta, argument)
+        sema_type_resolve_declared_recursive(^type_delta, graph, _tid_354, caller, [TGenericParam]{})
+    }]
     ^matches: [Int]{}
-    if sema_pattern_arm_type_name(graph, caller, head) == .Val(named) {
-        instance: Type.Apply{name: named, args: resolved}
-        shown: type_name(instance)
+    if sema_pattern_arm_type_name(^type_delta, graph, caller, head) == .Val(named) {
+        instance: types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: named, args: resolved})
+        shown: type_name(types_syntax(program.registration_graph.interner, type_delta, instance))
         loop (index, member) in members {
-            if type_name(sema_pattern_unwrap_tags(member)) == shown { matches.push(index) }
+            if type_name(types_syntax(program.registration_graph.interner, type_delta, sema_pattern_unwrap_tags(program.registration_graph.interner, type_delta, member))) == shown { matches.push(index) }
         }
-        if matches.len() > 0 { return SemaUnionArm{indexes: matches, outside: None} }
-        return SemaUnionArm{indexes: matches, outside: Val(instance)}
+        if matches.len() > 0 { return SemaUnionArm{indexes: matches, outside: type_none()} }
+        return SemaUnionArm{indexes: matches, outside: instance}
     }
-    leaf: type_name(type_unqualified_nominals(Type.Apply{name: head, args: resolved}))
+    leaf: type_name(type_unqualified_nominals(types_syntax(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: head, args: resolved}))))
     loop (index, member) in members {
-        if type_name(type_unqualified_nominals(sema_pattern_unwrap_tags(member))) == leaf {
+        if type_name(type_unqualified_nominals(types_syntax(program.registration_graph.interner, type_delta, sema_pattern_unwrap_tags(program.registration_graph.interner, type_delta, member)))) == leaf {
             matches.push(index)
         }
     }
-    SemaUnionArm{indexes: matches, outside: None}
+    SemaUnionArm{indexes: matches, outside: type_none()}
 }
 
 // The arm that names member `index` of union `members` from the caller's
@@ -352,31 +385,31 @@ sema_pattern_union_instance_arm: fn(members: [Type], variant: String, env: SemaS
 // (`.geo.Point`), with a generic member's arguments (`.boxes.Box<Int>`). None
 // when no name in the caller's scope reaches it, and for a member whose type
 // has no arm spelling (`[Int]`, `Int?`), which the table's `else` reaches.
-sema_pattern_member_arm: fn(members: [Type], index: Int, env: SemaScopeEnvironment, program: SemaProgramTables) -> String? {
-    member: sema_pattern_unwrap_tags(members[index])
-    if member == .Case(name, _) { return Val(".{name}") }
-    base: sema_pattern_base_name(member) ?? {
-        tag: sema_pattern_union_tag(members, member)
-        if tag != type_name(member) { return None }
+sema_pattern_member_arm: fn(type_delta: ^[InternerDelta], members: [TypeID], index: Int, env: SemaScopeEnvironment, program: SemaProgramTables) -> String? {
+    member: sema_pattern_unwrap_tags(program.registration_graph.interner, type_delta, members[index])
+    if types_view(program.registration_graph.interner, type_delta, member) == .Case(name, _) { return Val(".{name}") }
+    base: sema_pattern_base_name(program.registration_graph.interner, type_delta, member) ?? {
+        tag: sema_pattern_union_tag(program.registration_graph.interner, type_delta, members, member)
+        if tag != type_name(types_syntax(program.registration_graph.interner, type_delta, member)) { return None }
         return Val(".{tag}")
     }
     leaf: type_unqualified_name(base)
-    found: sema_pattern_union_arm(members, leaf, env, program).indexes
+    found: sema_pattern_union_arm(^type_delta, members, leaf, env, program).indexes
     if found.len() == 1 && found[0] == index { return Val(".{leaf}") }
     graph: program.registration_graph
     caller: sema_scope_caller_index(env, graph) ?? return None
     ^arguments: ""
-    if member == .Apply(_, args) {
-        shown: [loop arg in args { type_name(type_unqualified_nominals(arg)) }]
+    if types_view(program.registration_graph.interner, type_delta, member) == .Apply(_, args) {
+        shown: [loop arg in args { type_name(type_unqualified_nominals(types_syntax(program.registration_graph.interner, type_delta, arg))) }]
         arguments = "<{shown.join(", ")}>"
     }
-    if sema_pattern_arm_type_name(graph, caller, leaf) == .Val(named) {
+    if sema_pattern_arm_type_name(^type_delta, graph, caller, leaf) == .Val(named) {
         if named == base { return Val(".{leaf}{arguments}") }
     }
     loop import in graph.modules[caller].imports {
         alias: import.declaration.alias
         if alias == "" { skip }
-        if sema_pattern_arm_type_name(graph, caller, "{alias}.{leaf}") == .Val(named) {
+        if sema_pattern_arm_type_name(^type_delta, graph, caller, "{alias}.{leaf}") == .Val(named) {
             if named == base { return Val(".{alias}.{leaf}{arguments}") }
         }
     }
@@ -385,10 +418,10 @@ sema_pattern_member_arm: fn(members: [Type], index: Int, env: SemaScopeEnvironme
 
 // The arms that name members `indexes`, joined for a fix, as `.geo.Point`
 // or `.kit.Box`; members with no arm are left out.
-sema_pattern_member_arms_text: fn(members: [Type], indexes: [Int], env: SemaScopeEnvironment, program: SemaProgramTables) -> String {
+sema_pattern_member_arms_text: fn(type_delta: ^[InternerDelta], members: [TypeID], indexes: [Int], env: SemaScopeEnvironment, program: SemaProgramTables) -> String {
     ^arms: [String]{}
     loop index in indexes {
-        if sema_pattern_member_arm(members, index, env, program) == .Val(arm) {
+        if sema_pattern_member_arm(^type_delta, members, index, env, program) == .Val(arm) {
             arms.push("`{arm}`")
         }
     }
@@ -399,46 +432,50 @@ sema_pattern_member_arms_text: fn(members: [Type], indexes: [Int], env: SemaScop
 // names as `variant` (sema_pattern_union_arm). A name that names several
 // members, a type in scope that is no member, and a name that is no member
 // are E0305, each fix naming the arms that name the members.
-sema_pattern_union_member: fn(subject: Type, members: [Type], variant: String, env: SemaScopeEnvironment, program: SemaProgramTables, span: Span, diagnostics: ^[Diagnostic]) -> Int? {
-    arm: sema_pattern_union_arm(members, variant, env, program)
+sema_pattern_union_member: fn(type_delta: ^[InternerDelta], subject: TypeID, members: [TypeID], variant: String, env: SemaScopeEnvironment, program: SemaProgramTables, span: Span, diagnostics: ^[Diagnostic]) -> Int? {
+    arm: sema_pattern_union_arm(^type_delta, members, variant, env, program)
     if arm.indexes.len() == 1 { return Val(arm.indexes[0]) }
     if arm.indexes.len() > 1 {
-        arms: sema_pattern_member_arms_text(members, arm.indexes, env, program)
+        arms: sema_pattern_member_arms_text(^type_delta, members, arm.indexes, env, program)
         fix: if arms == "" { "name the member through the module that declares its type" } else { "name the member by its arm: {arms}" }
-        diagnostics.push(sema_error("E0305", span, "pattern `{variant}` names more than one member of `{type_name(subject)}`", "the union holds {arm.indexes.len()} members whose type is named `{variant}`, and an arm names one member", fix))
+        diagnostics.push(sema_error("E0305", span, "pattern `{variant}` names more than one member of `{type_name(types_syntax(program.registration_graph.interner, type_delta, subject))}`", "the union holds {arm.indexes.len()} members whose type is named `{variant}`, and an arm names one member", fix))
         return None
     }
-    if arm.outside == .Val(outside) {
-        leaf: type_unqualified_name(sema_pattern_base_name(outside) ?? "")
+    if !type_is_none(arm.outside) {
+        outside: arm.outside
+        leaf: type_unqualified_name(sema_pattern_base_name(program.registration_graph.interner, type_delta, outside) ?? "")
         ^same_leaf: [Int]{}
         loop (index, member) in members {
-            if sema_pattern_base_name(sema_pattern_unwrap_tags(member)) == .Val(base) {
+            if sema_pattern_base_name(program.registration_graph.interner, type_delta, sema_pattern_unwrap_tags(program.registration_graph.interner, type_delta, member)) == .Val(base) {
                 if type_unqualified_name(base) == leaf { same_leaf.push(index) }
             }
         }
-        arms: sema_pattern_member_arms_text(members, same_leaf, env, program)
+        arms: sema_pattern_member_arms_text(^type_delta, members, same_leaf, env, program)
         fix: if arms == "" { "use one of the subject union member types" } else { "name the member by its arm: {arms}" }
-        diagnostics.push(sema_error("E0305", span, "pattern `{variant}` names `{type_name(outside)}`, which isn't a member of `{type_name(subject)}`", "an arm names the type its name names in type position", fix))
+        diagnostics.push(sema_error("E0305", span, "pattern `{variant}` names `{type_name(types_syntax(program.registration_graph.interner, type_delta, outside))}`, which isn't a member of `{type_name(types_syntax(program.registration_graph.interner, type_delta, subject))}`", "an arm names the type its name names in type position", fix))
         return None
     }
-    diagnostics.push(sema_error("E0305", span, "pattern `{variant}` doesn't belong to `{type_name(subject)}`", "union pattern arms name one member type of the subject union", "use one of the subject union member types"))
+    diagnostics.push(sema_error("E0305", span, "pattern `{variant}` doesn't belong to `{type_name(types_syntax(program.registration_graph.interner, type_delta, subject))}`", "union pattern arms name one member type of the subject union", "use one of the subject union member types"))
     None
 }
 
 // The payload of the `Dyn` case `variant`.
-sema_pattern_dyn_payload: fn(variant: String) -> [Type]? {
+sema_pattern_dyn_payload: fn(type_table: Interner, type_delta: ^[InternerDelta], variant: String) -> [TypeID]? {
     if variant == {
-        "Null" -> Val([Type]{})
-        "Bool" -> Val([Type.Bool])
-        "Int" -> Val([Type.Int])
-        "Float" -> Val([Type.Float])
-        "Text" -> Val([Type.String])
-        "Bytes" -> Val([Type.List{element: Type.IntN{signed: false, bits: 8}}])
-        "DateTime" -> Val([Type.Named{name: SEMA_CORE_ZONED_DATE_TIME}])
-        "Array" -> Val([Type.List{element: sema_dyn_type()}])
+        "Null" -> Val([TypeID]{})
+        "Bool" -> Val([TYPE_ID_BOOL])
+        "Int" -> Val([TYPE_ID_INT])
+        "Float" -> Val([TYPE_ID_FLOAT])
+        "Text" -> Val([TYPE_ID_STRING])
+        "Bytes" -> Val([types_make(type_table, ^type_delta, TypeView.List{element: TYPE_ID_U8})])
+        "DateTime" -> Val([types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_CORE_ZONED_DATE_TIME})])
+        "Array" -> {
+            dyn_elem: sema_dyn_type(type_table, ^type_delta)
+            Val([TypeID]{types_make(type_table, ^type_delta, TypeView.List{element: dyn_elem})})
+        }
         // An object is its fields in arrival order.
-        "Object" -> Val([sema_data_object_pairs_type()])
-        "Number" -> Val([Type.String])
+        "Object" -> Val([sema_data_object_pairs_type(type_table, ^type_delta)])
+        "Number" -> Val([TYPE_ID_STRING])
         else -> None
     }
 }
@@ -447,8 +484,8 @@ sema_pattern_dyn_payload: fn(variant: String) -> [Type]? {
 // source declares (`IOError`, `PreparedValue`) or a declared one its module
 // does not load (a bare `Key`). The variant's payload comes from the Core
 // enum rows.
-sema_pattern_core_enum_payload: fn(owner_name: String, variant: String, span: Span, diagnostics: ^[Diagnostic]) -> SemaPatternPayload {
-    ^result: SemaPatternPayload{types: [Type]{}, owner: None, payload: None, known: false, group: false, range_forbidden: false, tag: None}
+sema_pattern_core_enum_payload: fn(type_table: Interner, type_delta: ^[InternerDelta], owner_name: String, variant: String, span: Span, diagnostics: ^[Diagnostic]) -> SemaPatternPayload {
+    ^result: SemaPatternPayload{types: [TypeID]{}, owner: None, payload: None, known: false, group: false, range_forbidden: false, tag: None}
     if core_enum_payload_variants(owner_name) == None && core_enum_cases(owner_name) == None {
         diagnostics.push(sema_error("E0305", span, "pattern `{variant}` doesn't match `{owner_name}`", "pattern tests must name a variant on the value's enum type", "check the variant spelling"))
         return result
@@ -458,7 +495,7 @@ sema_pattern_core_enum_payload: fn(owner_name: String, variant: String, span: Sp
         diagnostics.push(sema_error("E0305", span, "pattern `{variant}` doesn't belong to `{owner_name}`", "pattern tests must name a variant on the value's enum type", "check the variant spelling"))
         return result
     }
-    result.types = payload
+    result.types = [loop each_type in payload { types_intern_syntax(type_table, ^type_delta, each_type) }]
     result.known = true
     result
 }
@@ -466,45 +503,46 @@ sema_pattern_core_enum_payload: fn(owner_name: String, variant: String, span: Sp
 // The one union member whose enum declares the case
 // `variant`, when `variant` names no member itself. `None` for an
 // unknown or ambiguous case, which reaches the ordinary E0305 member check.
-sema_pattern_flat_union_owner: fn(carrier: Type, variant: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, span: Span) -> Type? {
-    members: if carrier == {
+sema_pattern_flat_union_owner: fn(type_delta: ^[InternerDelta], carrier: TypeID, variant: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, span: Span) -> TypeID {
+    members: if types_view(program.registration_graph.interner, type_delta, carrier) == {
         .Union(values) -> values
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> [Type]{}
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> [TypeID]{}
     }
-    if members.len() == 0 { return None }
-    if sema_pattern_union_arm(members, variant, environment, program).indexes.len() > 0 {
-        return None
+    if members.len() == 0 { return type_none() }
+    if sema_pattern_union_arm(^type_delta, members, variant, environment, program).indexes.len() > 0 {
+        return type_none()
     }
-    ^owners: [Type]{}
+    ^owners: [TypeID]{}
     loop member in members {
         ^probe: [Diagnostic]{}
-        if sema_pattern_payload(member, variant, environment, program, span, ^probe).known {
+        if sema_pattern_payload(^type_delta, member, variant, environment, program, span, ^probe).known {
             owners.push(member)
         }
     }
-    if owners.len() != 1 { return None }
-    Val(owners[0])
+    if owners.len() != 1 { return type_none() }
+    if Val(owners[0]) == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, types_syntax(program.registration_graph.interner, type_delta, each_type)) } else { type_none() }
 }
 
 // The flat-case owner's checked type name, which a leading-dot constructor
 // resolves as its enum.
-sema_pattern_flat_union_owner_name: fn(carrier: Type, variant: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, span: Span) -> String? {
-    owner: sema_pattern_flat_union_owner(carrier, variant, program, environment, check, span) ?? return None
-    Val(type_name(sema_pattern_unwrap_tags(owner)))
+sema_pattern_flat_union_owner_name: fn(type_delta: ^[InternerDelta], carrier: TypeID, variant: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, span: Span) -> String? {
+    owner: sema_pattern_flat_union_owner(^type_delta, carrier, variant, program, environment, check, span)
+    if type_is_none(owner) { return None }
+    Val(type_name(types_syntax(program.registration_graph.interner, type_delta, sema_pattern_unwrap_tags(program.registration_graph.interner, type_delta, owner))))
 }
 
 // The type a trait-value arm's variant names. The written arm (`Box<Int>`)
 // parses as type position does; the checked tree's variant is the arm's tag
 // (`key<Int>`, a declaration key with its arguments' carrier identities),
 // which a later pass over the tree reads back to the same type.
-sema_pattern_trait_arm_written: fn(variant: String) -[]> Type {
+sema_pattern_trait_arm_written: fn(type_table: Interner, type_delta: ^[InternerDelta], variant: String) -[]> TypeID {
     if !variant.contains(".") || !variant.ends_with(">") {
-        return parse_type_text(variant) ?? Type.Named{name: variant}
+        return if parse_type_text(variant) == .Val(written) { types_intern_syntax(type_table, ^type_delta, written) } else { types_make(type_table, ^type_delta, TypeView.Named{name: variant}) }
     }
-    parts: variant.split_once("<") ?? return Type.Named{name: variant}
+    parts: variant.split_once("<") ?? return types_make(type_table, ^type_delta, TypeView.Named{name: variant})
     inner: parts.after.removesuffix(">")
     bytes: inner.bytes()
-    ^args: [Type]{}
+    ^args: [TypeID]{}
     ^depth: 0
     ^start: 0
     loop index in 0..<bytes.len() {
@@ -512,12 +550,12 @@ sema_pattern_trait_arm_written: fn(variant: String) -[]> Type {
         if byte == (U8{60}) || byte == (U8{91}) || byte == (U8{40}) { depth += 1 }
         if byte == (U8{62}) || byte == (U8{93}) || byte == (U8{41}) { depth -= 1 }
         if byte == (U8{44}) && depth == 0 {
-            args.push(sema_pattern_trait_arm_written((String.from_bytes(bytes.slice(start, index)) !! "").trim()))
+            args.push(sema_pattern_trait_arm_written(type_table, ^type_delta, (String.from_bytes(bytes.slice(start, index)) !! "").trim()))
             start = index + 1
         }
     }
-    args.push(sema_pattern_trait_arm_written((String.from_bytes(bytes.slice(start, bytes.len())) !! "").trim()))
-    Type.Apply{name: parts.before, args: args}
+    args.push(sema_pattern_trait_arm_written(type_table, ^type_delta, (String.from_bytes(bytes.slice(start, bytes.len())) !! "").trim()))
+    types_make(type_table, ^type_delta, TypeView.Apply{name: parts.before, args: args})
 }
 
 // A type arm over a trait value of `bounds` (`.Square(q)`, `.geo.Point(p)`,
@@ -526,28 +564,28 @@ sema_pattern_trait_arm_written: fn(variant: String) -[]> Type {
 // Its tag is the identity the held value's payload key hashes (a declared
 // type's checked key, a builtin's carrier identity), which the trait box
 // stores and the arm's test compares.
-sema_pattern_trait_arm: fn(subject: Type, bounds: [String], variant: String, env: SemaScopeEnvironment, program: SemaProgramTables, span: Span, diagnostics: ^[Diagnostic]) -> SemaPatternPayload {
-    ^result: SemaPatternPayload{types: [Type]{}, owner: None, payload: None, known: false, group: false, range_forbidden: false, tag: None}
+sema_pattern_trait_arm: fn(type_delta: ^[InternerDelta], subject: TypeID, bounds: [String], variant: String, env: SemaScopeEnvironment, program: SemaProgramTables, span: Span, diagnostics: ^[Diagnostic]) -> SemaPatternPayload {
+    ^result: SemaPatternPayload{types: [TypeID]{}, owner: None, payload: None, known: false, group: false, range_forbidden: false, tag: None}
     trait_shown: bounds.join(" + ")
     graph: program.registration_graph
     // Snapshot: a lone program registers no type that implements the trait.
     if graph.mode == .Snapshot { return result }
     caller: sema_scope_caller_row(env, graph)
-    written: sema_pattern_trait_arm_written(variant)
-    held: sema_type_resolve_declared_recursive(graph, written, caller, env.generic_params)
-    if held == .TraitObject(_) {
+    written: sema_pattern_trait_arm_written(program.registration_graph.interner, ^type_delta, variant)
+    held: sema_type_resolve_declared_recursive(^type_delta, graph, written, caller, env.generic_params)
+    if types_view(program.registration_graph.interner, type_delta, held) == .TraitObject(_) {
         diagnostics.push(sema_error("E0305", span, "pattern `{variant}` names a trait, not a type", "a trait value always holds a value of one concrete type, and an arm names that type", "name a type that implements `{trait_shown}`"))
         return result
     }
-    ^identity: type_carrier_identity(held)
-    if held == .Named(_) || held == .Apply(_, _) {
-        row: sema_type_resolve_nominal_row_at(graph, held, caller) ?? {
+    ^identity: type_carrier_identity(types_syntax(program.registration_graph.interner, type_delta, held))
+    if types_view(program.registration_graph.interner, type_delta, held) == .Named(_) || types_view(program.registration_graph.interner, type_delta, held) == .Apply(_, _) {
+        row: sema_type_resolve_nominal_row_at(^type_delta, graph, held, caller) ?? {
             diagnostics.push(sema_error("E0305", span, "pattern `{variant}` names no type", "an arm over a trait value names a type that implements `{trait_shown}`, as type position names it", "name a type in scope that implements `{trait_shown}`, or match the rest with `else`"))
             return result
         }
         // A trait value holds one instance of a generic, so the arm spells
         // which: the bare name of a generic names no one type it could hold.
-        if held == .Named(_) && graph.modules[row.module_index].nominals[row.row].generic_params.len() > 0 {
+        if types_view(program.registration_graph.interner, type_delta, held) == .Named(_) && graph.modules[row.module_index].nominals[row.row].generic_params.len() > 0 {
             params: [loop param in graph.modules[row.module_index].nominals[row.row].generic_params { param.name }]
             diagnostics.push(sema_error("E0305", span, "pattern `{variant}` doesn't say which instance of the generic `{variant}` it tests", "a trait value holds one instance of a generic, and `{variant}<Int>` and `{variant}<String>` are different types, so an arm over a trait value spells the instance's type arguments", "spell them in the arm, one for each of `{variant}`'s type parameters (`{params.join("`, `")}`), for example `.{variant}<Int>(b)`"))
             return result
@@ -556,13 +594,13 @@ sema_pattern_trait_arm: fn(subject: Type, bounds: [String], variant: String, env
         // A generic instance's identity spells its arguments, as the boxed
         // instance's payload key does (`Box<Int>` and `Box<String>` are two).
         identity = key
-        if held == .Apply(_, args) {
-            spelled: [loop arg in args { type_carrier_identity(arg) }]
+        if types_view(program.registration_graph.interner, type_delta, held) == .Apply(_, args) {
+            spelled: [loop arg in args { type_carrier_identity(types_syntax(program.registration_graph.interner, type_delta, arg)) }]
             identity = "{identity}<{spelled.join(", ")}>"
         }
     }
-    if sema_type_assignable_in_graph_at(graph, subject, held, caller, env.generic_params) != .Val(true) {
-        diagnostics.push(sema_error("E0305", span, "pattern `{variant}` names `{type_name(held)}`, which doesn't implement `{trait_shown}`", "a `{trait_shown}` value only ever holds a type that implements `{trait_shown}`, so this arm could never match", "implement `{trait_shown}` for `{type_name(held)}`, or name a type that implements it"))
+    if sema_type_assignable_in_graph_at(^type_delta, graph, subject, held, caller, env.generic_params) != .Val(true) {
+        diagnostics.push(sema_error("E0305", span, "pattern `{variant}` names `{type_name(types_syntax(program.registration_graph.interner, type_delta, held))}`, which doesn't implement `{trait_shown}`", "a `{trait_shown}` value only ever holds a type that implements `{trait_shown}`, so this arm could never match", "implement `{trait_shown}` for `{type_name(types_syntax(program.registration_graph.interner, type_delta, held))}`, or name a type that implements it"))
         return result
     }
     result.types.push(held)
@@ -571,18 +609,18 @@ sema_pattern_trait_arm: fn(subject: Type, bounds: [String], variant: String, env
     result
 }
 
-sema_pattern_payload: fn(subject_ty: Type, variant: String, env: SemaScopeEnvironment, program: SemaProgramTables, span: Span, diagnostics: ^[Diagnostic]) -> SemaPatternPayload {
-    normalized: sema_pattern_unwrap_tags(subject_ty)
-    ^result: SemaPatternPayload{types: [Type]{}, owner: None, payload: None, known: false, group: false, range_forbidden: false, tag: None}
-    if normalized == {
+sema_pattern_payload: fn(type_delta: ^[InternerDelta], subject_ty: TypeID, variant: String, env: SemaScopeEnvironment, program: SemaProgramTables, span: Span, diagnostics: ^[Diagnostic]) -> SemaPatternPayload {
+    normalized: sema_pattern_unwrap_tags(program.registration_graph.interner, type_delta, subject_ty)
+    ^result: SemaPatternPayload{types: [TypeID]{}, owner: None, payload: None, known: false, group: false, range_forbidden: false, tag: None}
+    if types_view(program.registration_graph.interner, type_delta, normalized) == {
         .Union(members) -> {
-            index: sema_pattern_union_member(normalized, members, variant, env, program, span, ^diagnostics) ?? return result
-            result.types.push(type_union_member_payload(members[index]))
-            result.tag = Val(sema_pattern_union_tag(members, members[index]))
+            index: sema_pattern_union_member(^type_delta, normalized, members, variant, env, program, span, ^diagnostics) ?? return result
+            result.types.push(types_intern_syntax(program.registration_graph.interner, ^type_delta, type_union_member_payload(types_syntax(program.registration_graph.interner, type_delta, members[index]))))
+            result.tag = Val(sema_pattern_union_tag(program.registration_graph.interner, type_delta, members, members[index]))
             result.known = true
             return result
         }
-        .TraitObject(bounds) -> return sema_pattern_trait_arm(normalized, bounds, variant, env, program, span, ^diagnostics)
+        .TraitObject(bounds) -> return sema_pattern_trait_arm(^type_delta, normalized, bounds, variant, env, program, span, ^diagnostics)
         .Apply(name, args) -> {
             if name == "HookDecision" || name == "HookOutcome" {
                 if variant == {
@@ -607,7 +645,7 @@ sema_pattern_payload: fn(subject_ty: Type, variant: String, env: SemaScopeEnviro
             }
             if name == "DispatchFailure" {
                 if variant == "Handler" && args.len() > 0 { result.types.push(args[0]) }
-                if variant == "Panic" { result.types.push(Type.String) }
+                if variant == "Panic" { result.types.push(TYPE_ID_STRING) }
                 if result.types.len() > 0 {
                     result.known = true
                     return result
@@ -618,22 +656,22 @@ sema_pattern_payload: fn(subject_ty: Type, variant: String, env: SemaScopeEnviro
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
-    if normalized == .Result(_, _) && (variant == "Val" || variant == "None") {
-        diagnostics.push(sema_pattern_option_result_mismatch(subject_ty, variant, "", span))
+    if types_view(program.registration_graph.interner, type_delta, normalized) == .Result(_, _) && (variant == "Val" || variant == "None") {
+        diagnostics.push(sema_pattern_option_result_mismatch(program.registration_graph.interner, type_delta, subject_ty, variant, "", span))
         return result
     }
-    if normalized == .Option(_) && (variant == "Ok" || variant == "Err") {
-        diagnostics.push(sema_pattern_option_result_mismatch(subject_ty, variant, "", span))
+    if types_view(program.registration_graph.interner, type_delta, normalized) == .Option(_) && (variant == "Ok" || variant == "Err") {
+        diagnostics.push(sema_pattern_option_result_mismatch(program.registration_graph.interner, type_delta, subject_ty, variant, "", span))
         return result
     }
-    owner_name: sema_pattern_base_name(normalized) ?? {
-        diagnostics.push(sema_error("E0305", span, "pattern `{variant}` doesn't match `{type_name(normalized)}`", "variant patterns only work on enum values", "match a value with a pattern for its type"))
+    owner_name: sema_pattern_base_name(program.registration_graph.interner, type_delta, normalized) ?? {
+        diagnostics.push(sema_error("E0305", span, "pattern `{variant}` doesn't match `{type_name(types_syntax(program.registration_graph.interner, type_delta, normalized))}`", "variant patterns only work on enum values", "match a value with a pattern for its type"))
         return result
     }
     if sema_data_is_json_name(owner_name) {
         result.range_forbidden = true
-        core_payload: sema_pattern_dyn_payload(variant)
-        result.types = core_payload ?? [Type]{}
+        core_payload: sema_pattern_dyn_payload(program.registration_graph.interner, ^type_delta, variant)
+        result.types = core_payload ?? [TypeID]{}
         result.known = core_payload != None
         if !result.known {
             diagnostics.push(sema_error("E0305", span, "pattern `{variant}` doesn't belong to `{owner_name}`", "pattern tests must name a variant on the value's enum type", "check the variant spelling"))
@@ -648,10 +686,10 @@ sema_pattern_payload: fn(subject_ty: Type, variant: String, env: SemaScopeEnviro
     graph: program.registration_graph
     // A compiler-owned runtime enum (`Ordering`) is registered once and
     // seen from every module, as its canonical owner.
-    ^found_row: sema_pattern_nominal_row(graph, env.module_identity, normalized)
+    ^found_row: sema_pattern_nominal_row(^type_delta, graph, env.module_identity, normalized)
     if found_row == None { found_row = sema_registration_compiler_builtin_row(graph, owner_name) }
     nominal_row: found_row ?? {
-        return sema_pattern_core_enum_payload(owner_name, variant, span, ^diagnostics)
+        return sema_pattern_core_enum_payload(program.registration_graph.interner, ^type_delta, owner_name, variant, span, ^diagnostics)
     }
     nominal: graph.modules[nominal_row.module_index].nominals[nominal_row.row]
     result.owner = Val(nominal.symbol.id)
@@ -671,13 +709,13 @@ sema_pattern_payload: fn(subject_ty: Type, variant: String, env: SemaScopeEnviro
                     }
                 }
                 .Func(_) | .Struct(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {
-                    diagnostics.push(sema_error("E0305", span, "pattern `{variant}` doesn't match `{type_name(normalized)}`", "`{owner_name}` is not an enum with variant constructors", "use a struct field or constructor pattern for this type"))
+                    diagnostics.push(sema_error("E0305", span, "pattern `{variant}` doesn't match `{type_name(types_syntax(program.registration_graph.interner, type_delta, normalized))}`", "`{owner_name}` is not an enum with variant constructors", "use a struct field or constructor pattern for this type"))
                     return result
                 }
             }
         }
         .ForeignHandle(_) | .CompilerBuiltinTrait(_) -> {
-            diagnostics.push(sema_error("E0305", span, "pattern `{variant}` doesn't match `{type_name(normalized)}`", "variant patterns only work on enum values", "match an enum value or use its constructor"))
+            diagnostics.push(sema_error("E0305", span, "pattern `{variant}` doesn't match `{type_name(types_syntax(program.registration_graph.interner, type_delta, normalized))}`", "variant patterns only work on enum values", "match an enum value or use its constructor"))
             return result
         }
     }
@@ -685,7 +723,7 @@ sema_pattern_payload: fn(subject_ty: Type, variant: String, env: SemaScopeEnviro
         if row.symbol.name == variant {
             result.payload = Val(row.payload)
             result.variant = Val(row.symbol)
-            result.types = sema_pattern_variant_types(program.registration_graph, row.payload, nominal, normalized)
+            result.types = sema_pattern_variant_types(^type_delta, program.registration_graph, row.payload, nominal, normalized)
             result.known = true
             return result
         }
@@ -697,16 +735,16 @@ sema_pattern_payload: fn(subject_ty: Type, variant: String, env: SemaScopeEnviro
 // A bare name `light == Red` compares against: when no binding has that name
 // but the subject's enum declares a case of it, the leading `.` of `.Red` is
 // missing (E0367), not the name. None when the name is no such case.
-sema_pattern_bare_case: fn(subject_ty: Type, name: String, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Diagnostic? {
+sema_pattern_bare_case: fn(type_delta: ^[InternerDelta], subject_ty: TypeID, name: String, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Diagnostic? {
     if name.len() == 0 || (Int{name.bytes()[0]}) < 65 || (Int{name.bytes()[0]}) > 90 { return None }
     ^probe: [Diagnostic]{}
-    payload: sema_pattern_payload(subject_ty, name, environment, program, span, ^probe)
+    payload: sema_pattern_payload(^type_delta, subject_ty, name, environment, program, span, ^probe)
     if !payload.known || payload.group || payload.owner == None { return None }
     written: if payload.types.len() > 0 { ".{name}(…)" } else { ".{name}" }
     Val(sema_error("E0367", span, "pattern `{name}` needs a leading `.`", "match patterns take a leading dot so the name isn't read as a variable or call", "write `{written}`"))
 }
 
-sema_pattern_fact: fn(name: String, span: Span, ty: Type, mutable: Bool) -> TPatternBindingFact {
+sema_pattern_fact: fn(name: String, span: Span, ty: TypeID, mutable: Bool) -> TPatternBindingFact {
     TPatternBindingFact{name: name, span: span, ty: ty, mutable: mutable, symbol_id: None}
 }
 
@@ -714,38 +752,38 @@ sema_pattern_binding_shape: fn(name: String, span: Span) -> TPatternBinding {
     if name == "_" { TPatternBinding.Wildcard } else { TPatternBinding.Bind{name: name, span: span} }
 }
 
-sema_pattern_is_range_type: fn(ty: Type) -> Bool {
-    if ty == {
+sema_pattern_is_range_type: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    if types_view(type_table, type_delta, ty) == {
         .Int | .Char | .InlineRange(_, _, _) -> true
         .Float | .Bool | .String | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
 }
 
-sema_pattern_is_option: fn(ty: Type) -> Bool {
-    if ty == {
+sema_pattern_is_option: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    if types_view(type_table, type_delta, ty) == {
         .Option(_) -> true
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
 }
 
-sema_pattern_is_result: fn(ty: Type) -> Bool {
-    if ty == {
+sema_pattern_is_result: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    if types_view(type_table, type_delta, ty) == {
         .Result(_, _) -> true
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
 }
 
-sema_pattern_is_text_hole_type: fn(ty: Type) -> Bool {
-    if ty == {
+sema_pattern_is_text_hole_type: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    if types_view(type_table, type_delta, ty) == {
         .Int | .Float | .Bool | .String | .InlineRange(_, _, _) -> true
         .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
 }
 
-sema_pattern_range_valid: fn(ty: Type, lo: Int, hi: Int, span: Span, diagnostics: ^[Diagnostic]) -> Bool {
+sema_pattern_range_valid: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, lo: Int, hi: Int, span: Span, diagnostics: ^[Diagnostic]) -> Bool {
     if {
-        !sema_pattern_is_range_type(ty) -> {
-            diagnostics.push(sema_error("E0316", span, "range pattern `{lo}..{hi}` used on `{type_name(ty)}`", "range patterns only work on Int, Char, or an already bounded integer value", "bind the value and check it with a regular condition"))
+        !sema_pattern_is_range_type(type_table, type_delta, ty) -> {
+            diagnostics.push(sema_error("E0316", span, "range pattern `{lo}..{hi}` used on `{type_name(types_syntax(type_table, type_delta, ty))}`", "range patterns only work on Int, Char, or an already bounded integer value", "bind the value and check it with a regular condition"))
             false
         }
         lo > hi -> {
@@ -756,7 +794,7 @@ sema_pattern_range_valid: fn(ty: Type, lo: Int, hi: Int, span: Span, diagnostics
     }
 }
 
-sema_pattern_slot_facts: fn(tables: ASTTables, slots: [PatSlot], expected: [Type], variant: String, range_forbidden: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, span: Span, mutable: Bool, facts: ^[TPatternBindingFact], tree_bindings: ^[TPatternBinding]) -> Bool {
+sema_pattern_slot_facts: fn(type_delta: ^[InternerDelta], tables: ASTTables, slots: [PatSlot], expected: [TypeID], variant: String, range_forbidden: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, span: Span, mutable: Bool, facts: ^[TPatternBindingFact], tree_bindings: ^[TPatternBinding]) -> Bool {
     ^complete: true
     loop (index, slot) in slots {
         has_type: index < expected.len()
@@ -778,7 +816,7 @@ sema_pattern_slot_facts: fn(tables: ASTTables, slots: [PatSlot], expected: [Type
                         check.diagnostics.push(sema_error("E0316", span, "range pattern `{lo}..{hi}` is not valid for `{variant}` payloads", "this payload does not expose an ordered integer carrier", "bind the payload and compare it explicitly"))
                         complete = false
                     }
-                    !sema_pattern_range_valid(expected[index], lo, hi, span, ^check.diagnostics) -> {
+                    !sema_pattern_range_valid(program.registration_graph.interner, type_delta, expected[index], lo, hi, span, ^check.diagnostics) -> {
                         complete = false
                     }
                 }
@@ -788,7 +826,7 @@ sema_pattern_slot_facts: fn(tables: ASTTables, slots: [PatSlot], expected: [Type
             // slot's payload type; its bindings join this pattern's.
             .Nested(nested) -> {
                 if has_type {
-                    nested_check: sema_pattern_validate_nested(tables, expected[index], nested, program, environment, ^check, mutable)
+                    nested_check: sema_pattern_validate_nested(^type_delta, tables, expected[index], nested, program, environment, ^check, mutable)
                     if !nested_check.complete { complete = false }
                     loop fact in nested_check.bindings { facts.push(fact) }
                     tree_bindings.push(TPatternBinding.Nested{pattern: TNestedPattern{shape: nested_check.shape, enum_type: nested_check.enum_type}})
@@ -796,10 +834,10 @@ sema_pattern_slot_facts: fn(tables: ASTTables, slots: [PatSlot], expected: [Type
             }
             .Value(value) -> {
                 if has_type {
-                    checked: sema_check_expression(tables, value, Val(expected[index]), program, environment, ^check)
+                    checked: sema_check_expression(^type_delta, tables, value, expected[index], program, environment, ^check)
                     if checked == .Val(typed) {
-                        if !sema_type_assignable(expected[index], typed.ty) {
-                            check.diagnostics.push(sema_type_mismatch(expected[index], typed.ty, typed.span, program))
+                        if !sema_type_assignable(program.registration_graph.interner, type_delta, expected[index], typed.ty) {
+                            check.diagnostics.push(sema_type_mismatch(^type_delta, expected[index], typed.ty, typed.span, program))
                             complete = false
                         }
                         tree_bindings.push(TPatternBinding.Value{value: typed})
@@ -1008,10 +1046,10 @@ sema_payload_label_suggestion: fn(label: String, declared: [String], written: [B
 
 // The case a dotless `Name.Case` pattern names when `Name` is the subject's
 // own enum, which it tests exactly as `.Case`. None for any other path.
-sema_pattern_qualified_case: fn(subject_ty: Type, variant: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> String? {
+sema_pattern_qualified_case: fn(type_delta: ^[InternerDelta], subject_ty: TypeID, variant: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> String? {
     qualified: variant.split_once(".") ?? return None
     graph: program.registration_graph
-    owner: sema_pattern_nominal_row(graph, environment.module_identity, sema_pattern_unwrap_tags(subject_ty)) ?? return None
+    owner: sema_pattern_nominal_row(^type_delta, graph, environment.module_identity, sema_pattern_unwrap_tags(program.registration_graph.interner, type_delta, subject_ty)) ?? return None
     if graph.modules[owner.module_index].nominals[owner.row].symbol.name == qualified.before {
         return Val(qualified.after)
     }
@@ -1020,13 +1058,13 @@ sema_pattern_qualified_case: fn(subject_ty: Type, variant: String, program: Sema
 
 // `name_start` is where the arm writes the case's name, past its leading `.`
 // or its type's name.
-sema_pattern_validate_variant: fn(tables: ASTTables, subject_ty: Type, variant: String, written_slots: [PatSlot], leading_dot: Bool, span: Span, name_start: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, mutable: Bool) -> SemaPatternValidation {
-    if !leading_dot && sema_pattern_qualified_case(subject_ty, variant, program, environment, check) == .Val(named_case) {
-        return sema_pattern_validate_variant(tables, subject_ty, named_case, written_slots, true, span, name_start + variant.count_bytes() - named_case.count_bytes(), program, environment, ^check, mutable)
+sema_pattern_validate_variant: fn(type_delta: ^[InternerDelta], tables: ASTTables, subject_ty: TypeID, variant: String, written_slots: [PatSlot], leading_dot: Bool, span: Span, name_start: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, mutable: Bool) -> SemaPatternValidation {
+    if !leading_dot && sema_pattern_qualified_case(^type_delta, subject_ty, variant, program, environment, check) == .Val(named_case) {
+        return sema_pattern_validate_variant(^type_delta, tables, subject_ty, named_case, written_slots, true, span, name_start + variant.count_bytes() - named_case.count_bytes(), program, environment, ^check, mutable)
     }
     named: sema_pattern_has_named_slots(written_slots)
-    carrier: sema_pattern_unwrap_tags(subject_ty)
-    if named && (sema_pattern_is_option(carrier) || sema_pattern_is_result(carrier)) && (variant == "Val" || variant == "None" || variant == "Ok" || variant == "Err") {
+    carrier: sema_pattern_unwrap_tags(program.registration_graph.interner, type_delta, subject_ty)
+    if named && (sema_pattern_is_option(program.registration_graph.interner, type_delta, carrier) || sema_pattern_is_result(program.registration_graph.interner, type_delta, carrier)) && (variant == "Val" || variant == "None" || variant == "Ok" || variant == "Err") {
         arity: if variant == "None" { 0 } else { 1 }
         check.diagnostics.push(sema_pattern_unnamed_payload_error(tables, check.tables_own, variant, written_slots, arity, span))
         return SemaPatternValidation{shape: TPatternShape.Variant{variant: variant, bindings: [TPatternBinding]{}, leading_dot: leading_dot, span: span}, enum_type: None, bindings: [TPatternBindingFact]{}, complete: false}
@@ -1034,16 +1072,17 @@ sema_pattern_validate_variant: fn(tables: ASTTables, subject_ty: Type, variant: 
     // A case that exactly one union member declares may be
     // matched flat (`.Err(.NotFound(w))` over `FindError | ParseError`); it is
     // checked as the member arm `.FindError(.NotFound(w))`.
-    if sema_pattern_flat_union_owner(carrier, variant, program, environment, check, span) == .Val(owner) {
+    owner: sema_pattern_flat_union_owner(^type_delta, carrier, variant, program, environment, check, span)
+    if !type_is_none(owner) {
         // copy: `variant` and `written_slots` are read parameters the caller keeps; the flat arm owns these
         flat: ast_add_pattern_variant(^check.tables_own, variant.copy(), written_slots.copy(), leading_dot, span)
-        owner_tag: if carrier == .Union(members) { sema_pattern_union_tag(members, owner) } else { type_union_member_tag(owner) }
-        return sema_pattern_validate_variant(tables, subject_ty, owner_tag, [PatSlot.Nested{pattern: flat}], true, span, name_start, program, environment, ^check, mutable)
+        owner_tag: if types_view(program.registration_graph.interner, type_delta, carrier) == .Union(members) { sema_pattern_union_tag(program.registration_graph.interner, type_delta, members, owner) } else { type_union_member_tag(types_syntax(program.registration_graph.interner, type_delta, owner)) }
+        return sema_pattern_validate_variant(^type_delta, tables, subject_ty, owner_tag, [PatSlot.Nested{pattern: flat}], true, span, name_start, program, environment, ^check, mutable)
     }
     // A compiler-owned fact enum has no registered nominal.
-    fact_enum: sema_fact_enum_pattern(carrier, variant, written_slots, leading_dot, span, environment, program, ^check.diagnostics)
+    fact_enum: sema_fact_enum_pattern(^type_delta, carrier, variant, written_slots, leading_dot, span, environment, program, ^check.diagnostics)
     if fact_enum == .Val(validation) { return validation }
-    payload: sema_pattern_payload(subject_ty, variant, environment, program, span, ^check.diagnostics)
+    payload: sema_pattern_payload(^type_delta, subject_ty, variant, environment, program, span, ^check.diagnostics)
     ^facts: [TPatternBindingFact]{}
     ^tree_bindings: [TPatternBinding]{}
     ^complete: payload.known
@@ -1058,7 +1097,7 @@ sema_pattern_validate_variant: fn(tables: ASTTables, subject_ty: Type, variant: 
     ^slots: written_slots
     // A union or trait-value arm may name its type without binding it
     // (`.Int -> …`); it tests the type exactly as `.Int(_)` does.
-    if written_slots.len() == 0 && payload.types.len() == 1 && (carrier == .Union(_) || carrier == .TraitObject(_)) {
+    if written_slots.len() == 0 && payload.types.len() == 1 && (types_view(program.registration_graph.interner, type_delta, carrier) == .Union(_) || types_view(program.registration_graph.interner, type_delta, carrier) == .TraitObject(_)) {
         slots = [PatSlot]{PatSlot.Wildcard}
     }
     // A bare unit case pattern (`.Ping`) on an enum with shared fields matches
@@ -1104,7 +1143,7 @@ sema_pattern_validate_variant: fn(tables: ASTTables, subject_ty: Type, variant: 
             }
         }
         else -> {
-            if !sema_pattern_slot_facts(tables, slots, payload.types, variant, payload.range_forbidden, program, environment, ^check, span, mutable, ^facts, ^tree_bindings) {
+            if !sema_pattern_slot_facts(^type_delta, tables, slots, payload.types, variant, payload.range_forbidden, program, environment, ^check, span, mutable, ^facts, ^tree_bindings) {
                 complete = false
             }
         }
@@ -1112,28 +1151,28 @@ sema_pattern_validate_variant: fn(tables: ASTTables, subject_ty: Type, variant: 
     SemaPatternValidation{shape: TPatternShape.Variant{variant: shape_variant, bindings: tree_bindings, leading_dot: leading_dot, span: span}, enum_type: payload.owner, bindings: facts, complete: complete}
 }
 
-sema_pattern_invalid_value: fn(span: Span, context: ^SemaCheckContext) -> TExpr {
-    sema_node(^context, Type.Never, NodeKind.InvariantViolation{construct: "invalid pattern value", span: span}, span)
+sema_pattern_invalid_value: fn(type_table: Interner, span: Span, context: ^SemaCheckContext) -> TExpr {
+    sema_node(type_table, ^context, TYPE_ID_NEVER, NodeKind.InvariantViolation{construct: "invalid pattern value", span: span}, span)
 }
 
-sema_pattern_struct: fn(tables: ASTTables, subject_ty: Type, fields: [StructPatField], rest: Span?, span: Span, type_head: PatternTypeHead?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, mutable: Bool) -> SemaPatternValidation {
+sema_pattern_struct: fn(type_delta: ^[InternerDelta], tables: ASTTables, subject_ty: TypeID, fields: [StructPatField], rest: Span?, span: Span, type_head: PatternTypeHead?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, mutable: Bool) -> SemaPatternValidation {
     // Snapshot: a struct pattern reads registered fields, and a lone program registers none.
     if program.registration_graph.mode == .Snapshot {
         check.diagnostics.push(sema_error("E0313", span, "a struct pattern needs the declaration graph", "struct patterns read registered fields", "resolve the subject declaration before matching it"))
         return SemaPatternValidation{shape: TPatternShape.Struct{fields: [TPatternField]{}, span: span}, enum_type: None, bindings: [TPatternBindingFact]{}, complete: false}
     }
     graph: program.registration_graph
-    nominal_row: sema_pattern_nominal_row(graph, environment.module_identity, subject_ty) ?? {
-        check.diagnostics.push(sema_error("E0313", span, "`{{ … }}` can only match a struct value, but this is `{type_name(subject_ty)}`", "a struct pattern reads named fields from a struct value", "match a struct value instead"))
+    nominal_row: sema_pattern_nominal_row(^type_delta, graph, environment.module_identity, subject_ty) ?? {
+        check.diagnostics.push(sema_error("E0313", span, "`{{ … }}` can only match a struct value, but this is `{type_name(types_syntax(program.registration_graph.interner, type_delta, subject_ty))}`", "a struct pattern reads named fields from a struct value", "match a struct value instead"))
         return SemaPatternValidation{shape: TPatternShape.Struct{fields: [TPatternField]{}, span: span}, enum_type: None, bindings: [TPatternBindingFact]{}, complete: false}
     }
     nominal: graph.modules[nominal_row.module_index].nominals[nominal_row.row]
     is_struct: nominal.kind == SemaRegistrationNominalKind.Struct
     if type_head == .Val(head) && head.name != nominal.symbol.name {
-        check.diagnostics.push(sema_error("E0305", head.span, "pattern `{head.name}` does not match `{type_name(subject_ty)}`", "a named pattern must name the subject's struct type", "use `{nominal.symbol.name}` as the pattern head"))
+        check.diagnostics.push(sema_error("E0305", head.span, "pattern `{head.name}` does not match `{type_name(types_syntax(program.registration_graph.interner, type_delta, subject_ty))}`", "a named pattern must name the subject's struct type", "use `{nominal.symbol.name}` as the pattern head"))
     }
     if !is_struct {
-        check.diagnostics.push(sema_error("E0313", span, "`{{ … }}` can only match a struct value, but this is `{type_name(subject_ty)}`", "a struct pattern reads named fields from a struct value", "match a struct value instead"))
+        check.diagnostics.push(sema_error("E0313", span, "`{{ … }}` can only match a struct value, but this is `{type_name(types_syntax(program.registration_graph.interner, type_delta, subject_ty))}`", "a struct pattern reads named fields from a struct value", "match a struct value instead"))
     }
     names: [loop field in fields { if field == {
         .Bind(field_name, _, _, _) -> field_name
@@ -1142,7 +1181,7 @@ sema_pattern_struct: fn(tables: ASTTables, subject_ty: Type, fields: [StructPatF
     ^facts: [TPatternBindingFact]{}
     ^tree_fields: [TPatternField]{}
     ^complete: is_struct
-    nominal_args: sema_pattern_subject_args(subject_ty)
+    nominal_args: sema_pattern_subject_args(program.registration_graph.interner, type_delta, subject_ty)
     generic_names: [loop parameter in nominal.generic_params { parameter.name }]
     loop field in fields {
         field_name: if field == {
@@ -1154,7 +1193,8 @@ sema_pattern_struct: fn(tables: ASTTables, subject_ty: Type, fields: [StructPatF
         loop registered in nominal.fields {
             if registered.symbol.name == field_name {
                 known = true
-                field_ty = Val(sema_inference_substitute_type(registered.ty, generic_names, nominal_args))
+                sub_ty: sema_inference_substitute_type(program.registration_graph.interner, ^type_delta, registered.ty, generic_names, nominal_args)
+            field_ty = Val(types_syntax(program.registration_graph.interner, type_delta, sub_ty))
             }
         }
         if !known {
@@ -1170,27 +1210,30 @@ sema_pattern_struct: fn(tables: ASTTables, subject_ty: Type, fields: [StructPatF
         if field_ty == .Val(resolved_ty) {
             if field == {
                 .Bind(_, _, local, local_span) -> {
-                    facts.push(sema_pattern_fact(local, local_span, resolved_ty, mutable))
+                    facts.push(sema_pattern_fact(local, local_span, types_intern_syntax(program.registration_graph.interner, ^type_delta, resolved_ty), mutable))
                     tree_fields.push(TPatternField.Bind{field: field_name, local: local, span: local_span})
                 }
                 .Value(_, field_span, value) -> {
-                    checked: sema_check_expression(tables, value, Val(resolved_ty), program, environment, ^check)
+                    resolved_ty_id: if Val(resolved_ty) == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
+                    checked: sema_check_expression(^type_delta, tables, value, resolved_ty_id, program, environment, ^check)
                     if checked == {
                         .Val(typed) -> {
-                            if !sema_type_assignable(resolved_ty, typed.ty) {
-                                check.diagnostics.push(sema_type_mismatch(resolved_ty, typed.ty, typed.span, program))
+                            if !sema_type_assignable(program.registration_graph.interner, type_delta, types_intern_syntax(program.registration_graph.interner, ^type_delta, resolved_ty), typed.ty) {
+                                resolved_ty_id2: types_intern_syntax(program.registration_graph.interner, ^type_delta, resolved_ty)
+                                check.diagnostics.push(sema_type_mismatch(^type_delta, resolved_ty_id2, typed.ty, typed.span, program))
                                 complete = false
                             }
                             tree_fields.push(TPatternField.Value{field: field_name, value: typed, span: field_span})
                         }
                         .None -> {
                             complete = false
-                            tree_fields.push(TPatternField.Value{field: field_name, value: sema_pattern_invalid_value(field_span, ^check.context), span: field_span})
+                            tree_fields.push(TPatternField.Value{field: field_name, value: sema_pattern_invalid_value(program.registration_graph.interner, field_span, ^check.context), span: field_span})
                         }
                     }
                 }
                 .Nested(_, field_span, nested) -> {
-                    checked: sema_pattern_validate_nested(tables, resolved_ty, nested, program, environment, ^check, mutable)
+                    resolved_ty_id3: types_intern_syntax(program.registration_graph.interner, ^type_delta, resolved_ty)
+                    checked: sema_pattern_validate_nested(^type_delta, tables, resolved_ty_id3, nested, program, environment, ^check, mutable)
                     if !checked.complete { complete = false }
                     loop fact in checked.bindings { facts.push(fact) }
                     tree_fields.push(TPatternField.Nested{field: field_name, pattern: TNestedPattern{shape: checked.shape, enum_type: checked.enum_type}, span: field_span})
@@ -1212,29 +1255,29 @@ sema_pattern_struct: fn(tables: ASTTables, subject_ty: Type, fields: [StructPatF
     SemaPatternValidation{shape: TPatternShape.Struct{fields: tree_fields, span: span}, enum_type: None, bindings: facts, complete: complete}
 }
 
-sema_pattern_list: fn(tables: ASTTables, subject_ty: Type, items: [PatSlot], rest: ListPatRest?, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaPatternValidation {
-    ^elem: Type.Never
+sema_pattern_list: fn(type_delta: ^[InternerDelta], tables: ASTTables, subject_ty: TypeID, items: [PatSlot], rest: ListPatRest?, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaPatternValidation {
+    ^elem: TYPE_ID_NEVER
     ^complete: true
-    if sema_pattern_unwrap_tags(subject_ty) == {
+    if types_view(program.registration_graph.interner, type_delta, sema_pattern_unwrap_tags(program.registration_graph.interner, type_delta, subject_ty)) == {
         .List(element) -> { elem = element }
         .FixedList(element, length) -> {
             elem = element
             if measure_literal_value(length) == .Val(count) {
                 if (rest == None && items.len() != count) || items.len() > count {
-                    check.diagnostics.push(sema_error("E0305", span, "this list pattern can never match a `{sema_type_show(subject_ty)}` value", "a `{sema_type_show(subject_ty)}` value always holds exactly {count} item{if count == 1 { "" } else { "s" }}", "write a pattern with {count} item{if count == 1 { "" } else { "s" }}, or end it with `..`"))
+                    check.diagnostics.push(sema_error("E0305", span, "this list pattern can never match a `{sema_type_show(program.registration_graph.interner, type_delta, subject_ty)}` value", "a `{sema_type_show(program.registration_graph.interner, type_delta, subject_ty)}` value always holds exactly {count} item{if count == 1 { "" } else { "s" }}", "write a pattern with {count} item{if count == 1 { "" } else { "s" }}, or end it with `..`"))
                     complete = false
                 }
             }
         }
         .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
-            check.diagnostics.push(sema_error("E0305", span, "a list pattern cannot match `{type_name(subject_ty)}`", "list patterns match list values", "match a list value"))
+            check.diagnostics.push(sema_error("E0305", span, "a list pattern cannot match `{type_name(types_syntax(program.registration_graph.interner, type_delta, subject_ty))}`", "list patterns match list values", "match a list value"))
             complete = false
         }
     }
     ^facts: [TPatternBindingFact]{}
     ^slots: [TPatternBinding]{}
     expected: [loop _ in items { elem.copy() }]
-    if !sema_pattern_slot_facts(tables, items, expected, "list", false, program, environment, ^check, span, false, ^facts, ^slots) {
+    if !sema_pattern_slot_facts(^type_delta, tables, items, expected, "list", false, program, environment, ^check, span, false, ^facts, ^slots) {
         complete = false
     }
     ^lowered_rest: TListPatternRest?{None}
@@ -1242,7 +1285,7 @@ sema_pattern_list: fn(tables: ASTTables, subject_ty: Type, items: [PatSlot], res
         ^name: String?{None}
         if tail.name == .Val(binding) {
             name = Val(binding.name)
-            facts.push(sema_pattern_fact(binding.name, binding.span, Type.List{element: elem}, false))
+            facts.push(sema_pattern_fact(binding.name, binding.span, types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: elem}), false))
         }
         lowered_rest = Val(TListPatternRest{name: name, span: tail.span})
     }
@@ -1290,7 +1333,7 @@ sema_pattern_map_key_written: fn(tables: ASTTables, own: ASTTables, key: ExprNod
     }
 }
 
-sema_pattern_map_resolve_key: fn(key: TExpr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TExpr {
+sema_pattern_map_resolve_key: fn(type_delta: ^[InternerDelta], key: TExpr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TExpr {
     graph: program.registration_graph
     if key.kind == .Flat(index) && check.context.arena.tree.nodes[index - check.context.arena.tree.node_base].kind == .ConstRef(symbol) {
         loop module_row_index in 0..<graph.modules.len() {
@@ -1299,7 +1342,7 @@ sema_pattern_map_resolve_key: fn(key: TExpr, program: SemaProgramTables, environ
                     skip
                 }
                 if graph.modules[module_row_index].constants[constant_index].declaration.ct == .Val(value) {
-                    if sema_checked_comptime(value) == .Val(known) {
+                    if sema_checked_comptime(program.registration_graph.interner, ^type_delta, value) == .Val(known) {
                         ^resolved: key
                         resolved.kind = TExprKind.CtLit{value: known}
                         return resolved
@@ -1313,25 +1356,25 @@ sema_pattern_map_resolve_key: fn(key: TExpr, program: SemaProgramTables, environ
     key.copy()
 }
 
-sema_pattern_map: fn(tables: ASTTables, subject_ty: Type, entries: [MapPatEntry], rest: Span?, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaPatternValidation {
-    ^key_ty: Type.Never
-    ^value_ty: Type.Never
+sema_pattern_map: fn(type_delta: ^[InternerDelta], tables: ASTTables, subject_ty: TypeID, entries: [MapPatEntry], rest: Span?, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaPatternValidation {
+    ^key_ty: TYPE_ID_NEVER
+    ^value_ty: TYPE_ID_NEVER
     ^complete: true
     // A Dyn object's payload is its pair list `[{key: String, value: Dyn}]`
     // in arrival order (sema_pattern_dyn_payload): `.Object(["type": t, ..])`
     // looks its keys up there as in a Map.
-    unwrapped: sema_pattern_unwrap_tags(subject_ty)
+    unwrapped: sema_pattern_unwrap_tags(program.registration_graph.interner, type_delta, subject_ty)
     if {
-        unwrapped == .Map(key, _, value) -> {
+        types_view(program.registration_graph.interner, type_delta, unwrapped) == .Map(key, _, value) -> {
             key_ty = key
             value_ty = value
         }
-        unwrapped == sema_data_object_pairs_type() -> {
-            key_ty = Type.String
-            value_ty = sema_dyn_type()
+        unwrapped == sema_data_object_pairs_type(program.registration_graph.interner, ^type_delta) -> {
+            key_ty = TYPE_ID_STRING
+            value_ty = sema_dyn_type(program.registration_graph.interner, ^type_delta)
         }
         else -> {
-            check.diagnostics.push(sema_error("E0305", span, "a map pattern cannot match `{type_name(subject_ty)}`", "map patterns match map values", "match a map value"))
+            check.diagnostics.push(sema_error("E0305", span, "a map pattern cannot match `{type_name(types_syntax(program.registration_graph.interner, type_delta, subject_ty))}`", "map patterns match map values", "match a map value"))
             complete = false
         }
     }
@@ -1343,8 +1386,8 @@ sema_pattern_map: fn(tables: ASTTables, subject_ty: Type, entries: [MapPatEntry]
             check.diagnostics.push(sema_error("E0305", ast_over_expr_span(tables, check.tables_own, entry.key), "a map-pattern key must be written out", "each arm looks its keys up directly, so a key is a literal, an enum case or an ALL_CAPS constant", "write the key as a literal or a constant, or test a computed key with a guard: `m.get(key) == .Val(v)`"))
             complete = false
         }
-        checked: sema_check_expression(tables, entry.key, Val(key_ty), program, environment, ^check)
-        key: sema_pattern_map_resolve_key(
+        checked: sema_check_expression(^type_delta, tables, entry.key, key_ty, program, environment, ^check)
+        key: sema_pattern_map_resolve_key(^type_delta,
             checked ?? {
                 complete = false
                 skip
@@ -1361,8 +1404,8 @@ sema_pattern_map: fn(tables: ASTTables, subject_ty: Type, entries: [MapPatEntry]
             keys.push(identity)
         }
         ^slots: [TPatternBinding]{}
-        slot_ty: if entry.optional { Type.Option{inner: value_ty.copy()} } else { value_ty }
-        if !sema_pattern_slot_facts(tables, [PatSlot]{entry.slot}, [Type]{slot_ty}, "map", false, program, environment, ^check, entry.span, false, ^facts, ^slots) {
+        slot_ty: if entry.optional { types_make(program.registration_graph.interner, ^type_delta, TypeView.Option{inner: value_ty.copy()}) } else { value_ty }
+        if !sema_pattern_slot_facts(^type_delta, tables, [PatSlot]{entry.slot}, [TypeID]{slot_ty}, "map", false, program, environment, ^check, entry.span, false, ^facts, ^slots) {
             complete = false
         }
         if slots.len() == 1 {
@@ -1536,9 +1579,9 @@ sema_pattern_text_comparison: fn(parts: [StrMatchPart]) -> String {
     "(\"{text}\")"
 }
 
-sema_pattern_text: fn(subject_ty: Type, parts: [StrMatchPart], span: Span, check: ^SemaBodyCheck, mutable: Bool, introduces_names: Bool) -> SemaPatternValidation {
-    if sema_pattern_unwrap_tags(subject_ty) != Type.String {
-        check.diagnostics.push(sema_error("E0305", span, "this pattern matches text, but the subject is {sema_type_show(subject_ty)}", "a string-interpolation pattern only matches String", "match a String subject instead"))
+sema_pattern_text: fn(type_table: Interner, type_delta: ^[InternerDelta], subject_ty: TypeID, parts: [StrMatchPart], span: Span, check: ^SemaBodyCheck, mutable: Bool, introduces_names: Bool) -> SemaPatternValidation {
+    if sema_pattern_unwrap_tags(type_table, type_delta, subject_ty) != TYPE_ID_STRING {
+        check.diagnostics.push(sema_error("E0305", span, "this pattern matches text, but the subject is {sema_type_show(type_table, type_delta, subject_ty)}", "a string-interpolation pattern only matches String", "match a String subject instead"))
         return SemaPatternValidation{shape: TPatternShape.Text{parts: [TTextPatternPart]{}, span: span}, enum_type: None, bindings: [TPatternBindingFact]{}, complete: false}
     }
     ^typed_parts: [TTextPatternPart]{}
@@ -1560,14 +1603,14 @@ sema_pattern_text: fn(subject_ty: Type, parts: [StrMatchPart], span: Span, check
                         skip
                     }
                 }
-                ^hole_ty: ty ?? Type.String
-                if !sema_pattern_is_text_hole_type(hole_ty) {
-                    check.diagnostics.push(sema_error("E0305", hole_span, "`{{{name}:{type_name(hole_ty)}}}` cannot read text as `{type_name(hole_ty)}`", "typed text holes support integer carriers, Float, Bool, and String", "use one of the supported hole types or omit the type"))
+                ^hole_ty: if ty == .Val(written_ty) { types_intern_syntax(type_table, ^type_delta, written_ty) } else { TYPE_ID_STRING }
+                if !sema_pattern_is_text_hole_type(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, types_syntax(type_table, type_delta, hole_ty))) {
+                    check.diagnostics.push(sema_error("E0305", hole_span, "`{{{name}:{type_name(types_syntax(type_table, type_delta, hole_ty))}}}` cannot read text as `{type_name(types_syntax(type_table, type_delta, hole_ty))}`", "typed text holes support integer carriers, Float, Bool, and String", "use one of the supported hole types or omit the type"))
                     complete = false
-                    hole_ty = Type.String
+                    hole_ty = TYPE_ID_STRING
                 }
-                typed_parts.push(TTextPatternPart.Hole{name: name, ty: hole_ty, span: hole_span})
-                facts.push(sema_pattern_fact(name, hole_span, hole_ty, mutable))
+                typed_parts.push(TTextPatternPart.Hole{name: name, ty: types_intern_syntax(type_table, ^type_delta, types_syntax(type_table, type_delta, hole_ty)), span: hole_span})
+                facts.push(sema_pattern_fact(name, hole_span, types_intern_syntax(type_table, ^type_delta, types_syntax(type_table, type_delta, hole_ty)), mutable))
             }
         }
     }
@@ -1580,14 +1623,14 @@ sema_binary_alignment_error: fn(span: Span) -> Diagnostic {
     sema_error("E1011", span, "this part of the binary pattern doesn't start on a byte boundary", "fixed bytes and a `{{rest:...}}` capture are read whole-byte, so every bit-field before them must add up to a multiple of 8 bits", "pad the preceding holes to a byte boundary (e.g. add a reserved `{{_:U4}}`)")
 }
 
-sema_pattern_binary: fn(subject_ty: Type, parts: [BinMatchPart], span: Span, check: ^SemaBodyCheck, mutable: Bool, introduces_names: Bool) -> SemaPatternValidation {
-    normalized: sema_pattern_unwrap_tags(subject_ty)
-    bytes: if normalized == {
-        .List(element) -> element == Type.IntN{signed: false, bits: 8}
+sema_pattern_binary: fn(type_table: Interner, type_delta: ^[InternerDelta], subject_ty: TypeID, parts: [BinMatchPart], span: Span, check: ^SemaBodyCheck, mutable: Bool, introduces_names: Bool) -> SemaPatternValidation {
+    normalized: sema_pattern_unwrap_tags(type_table, type_delta, subject_ty)
+    bytes: if types_view(type_table, type_delta, normalized) == {
+        .List(element) -> types_view(type_table, type_delta, element) == TypeView.IntN{signed: false, bits: 8}
         .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
     if !bytes {
-        check.diagnostics.push(sema_error("E1010", span, "this pattern matches raw bytes, but the subject is {sema_type_show(subject_ty)}", "an `[U8].{{\"…\"}}` binary pattern only matches a `[U8]` byte buffer", "match a `[U8]` subject, or use a pattern for this type instead"))
+        check.diagnostics.push(sema_error("E1010", span, "this pattern matches raw bytes, but the subject is {sema_type_show(type_table, type_delta, subject_ty)}", "an `[U8].{{\"…\"}}` binary pattern only matches a `[U8]` byte buffer", "match a `[U8]` subject, or use a pattern for this type instead"))
         return SemaPatternValidation{shape: TPatternShape.Binary{parts: [TBinaryPatternPart]{}, span: span}, enum_type: None, bindings: [TPatternBindingFact]{}, complete: false}
     }
     ^typed_parts: [TBinaryPatternPart]{}
@@ -1619,7 +1662,7 @@ sema_pattern_binary: fn(subject_ty: Type, parts: [BinMatchPart], span: Span, che
                             check.diagnostics.push(sema_binary_alignment_error(hole_span))
                             complete = false
                         }
-                        rest_ty: Type.List{element: Type.IntN{signed: false, bits: 8}}
+                        rest_ty: types_make(type_table, ^type_delta, TypeView.List{element: TYPE_ID_U8})
                         typed_parts.push(TBinaryPatternPart.Rest{name: name, ty: rest_ty, span: hole_span})
                         if available {
                             facts.push(sema_pattern_fact(name, hole_span, rest_ty, mutable))
@@ -1640,7 +1683,7 @@ sema_pattern_binary: fn(subject_ty: Type, parts: [BinMatchPart], span: Span, che
                             width <= 32 -> 32
                             else -> 64
                         }
-                        hole_ty: Type.IntN{signed: false, bits: bits}
+                        hole_ty: types_make(type_table, ^type_delta, TypeView.IntN{signed: false, bits: bits})
                         typed_parts.push(TBinaryPatternPart.Bits{name: name, width: width, big_endian: endian == BinEndian.Big, ty: hole_ty, span: hole_span})
                         if available {
                             facts.push(sema_pattern_fact(name, hole_span, hole_ty, mutable))
@@ -1663,9 +1706,9 @@ sema_pattern_normalize_contextual_binding: fn(slot: PatSlot, fallback: Span) -> 
 }
 
 // S31: a nested payload pattern normalized against its payload type.
-sema_pattern_normalize_nested: fn(tables: ASTTables, own: ^ASTTables, slot: PatSlot, payload_ty: Type) -> PatternNode? {
+sema_pattern_normalize_nested: fn(type_table: Interner, type_delta: [InternerDelta], tables: ASTTables, own: ^ASTTables, slot: PatSlot, payload_ty: TypeID) -> PatternNode? {
     if slot == {
-        .Nested(nested) -> Val(sema_pattern_normalize_contextual(tables, ^own, nested, payload_ty))
+        .Nested(nested) -> Val(sema_pattern_normalize_contextual(type_table, type_delta, tables, ^own, nested, payload_ty))
         .Wildcard | .Bind(_, _) | .Range(_, _) | .Named(_, _, _) | .Rest(_) | .Value(_) -> None
     }
 }
@@ -1684,13 +1727,13 @@ sema_pattern_tests_absence: fn(tables: ASTTables, own: ASTTables, pattern: Patte
     false
 }
 
-sema_pattern_normalize_contextual: fn(tables: ASTTables, own: ^ASTTables, pattern: PatternNode, subject_ty: Type) -> PatternNode {
+sema_pattern_normalize_contextual: fn(type_table: Interner, type_delta: [InternerDelta], tables: ASTTables, own: ^ASTTables, pattern: PatternNode, subject_ty: TypeID) -> PatternNode {
     if ast_over_pattern_kind(tables, own, pattern) == {
         .Or -> {
             or_view: ast_over_pattern_or(tables, own, pattern)
             alternatives: or_view.alternatives
             span: or_view.span
-            normalized: [loop alternative in alternatives { sema_pattern_normalize_contextual(tables, ^own, alternative, subject_ty) }]
+            normalized: [loop alternative in alternatives { sema_pattern_normalize_contextual(type_table, type_delta, tables, ^own, alternative, subject_ty) }]
             return ast_add_pattern_or(^own, normalized, span)
         }
         .Variant -> {
@@ -1699,25 +1742,25 @@ sema_pattern_normalize_contextual: fn(tables: ASTTables, own: ^ASTTables, patter
             slots: variant_view.bindings
             leading_dot: variant_view.leading_dot
             span: variant_view.span
-            normalized_ty: sema_pattern_unwrap_tags(subject_ty)
+            normalized_ty: sema_pattern_unwrap_tags(type_table, type_delta, subject_ty)
             // `T? E!` names its success states directly;
             // `.Val(x)` / `.None` test the carrier's `Ok` payload.
-            if normalized_ty == .Result(ok, _) && (variant == "Val" || variant == "None") {
-                if sema_pattern_is_option(sema_pattern_unwrap_tags(ok)) {
-                    state: sema_pattern_normalize_contextual(tables, ^own, pattern, ok)
+            if types_view(type_table, type_delta, normalized_ty) == .Result(ok, _) && (variant == "Val" || variant == "None") {
+                if sema_pattern_is_option(type_table, type_delta, sema_pattern_unwrap_tags(type_table, type_delta, ok)) {
+                    state: sema_pattern_normalize_contextual(type_table, type_delta, tables, ^own, pattern, ok)
                     return ast_add_pattern_ok(^own, "_", span, Val(state), span)
                 }
             }
             if variant == {
                 "None" -> {
-                    if slots.len() == 0 && (!leading_dot || sema_pattern_is_option(normalized_ty)) {
+                    if slots.len() == 0 && (!leading_dot || sema_pattern_is_option(type_table, type_delta, normalized_ty)) {
                         return ast_add_pattern_absent(^own, span)
                     }
                 }
                 "Val" -> {
-                    if slots.len() == 1 && (!leading_dot || sema_pattern_is_option(normalized_ty)) {
-                        if normalized_ty == .Option(payload_ty) {
-                            nested: sema_pattern_normalize_nested(tables, ^own, slots[0], payload_ty)
+                    if slots.len() == 1 && (!leading_dot || sema_pattern_is_option(type_table, type_delta, normalized_ty)) {
+                        if types_view(type_table, type_delta, normalized_ty) == .Option(payload_ty) {
+                            nested: sema_pattern_normalize_nested(type_table, type_delta, tables, ^own, slots[0], payload_ty)
                             if nested != None {
                                 return ast_add_pattern_present(^own, "_", span, nested, span)
                             }
@@ -1729,9 +1772,9 @@ sema_pattern_normalize_contextual: fn(tables: ASTTables, own: ^ASTTables, patter
                     }
                 }
                 "Ok" -> {
-                    if slots.len() == 1 && sema_pattern_is_result(normalized_ty) {
-                        if normalized_ty == .Result(ok, _) {
-                            nested: sema_pattern_normalize_nested(tables, ^own, slots[0], ok)
+                    if slots.len() == 1 && sema_pattern_is_result(type_table, type_delta, normalized_ty) {
+                        if types_view(type_table, type_delta, normalized_ty) == .Result(ok, _) {
+                            nested: sema_pattern_normalize_nested(type_table, type_delta, tables, ^own, slots[0], ok)
                             if nested != None {
                                 return ast_add_pattern_ok(^own, "_", span, nested, span)
                             }
@@ -1743,9 +1786,9 @@ sema_pattern_normalize_contextual: fn(tables: ASTTables, own: ^ASTTables, patter
                     }
                 }
                 "Err" -> {
-                    if slots.len() == 1 && sema_pattern_is_result(normalized_ty) {
-                        if normalized_ty == .Result(_, err) {
-                            nested: sema_pattern_normalize_nested(tables, ^own, slots[0], err)
+                    if slots.len() == 1 && sema_pattern_is_result(type_table, type_delta, normalized_ty) {
+                        if types_view(type_table, type_delta, normalized_ty) == .Result(_, err) {
+                            nested: sema_pattern_normalize_nested(type_table, type_delta, tables, ^own, slots[0], err)
                             if nested != None {
                                 return ast_add_pattern_err(^own, "_", span, nested, span)
                             }
@@ -1768,9 +1811,9 @@ sema_pattern_normalize_contextual: fn(tables: ASTTables, own: ^ASTTables, patter
 
 // S31: normalize a nested payload pattern against its payload type, then
 // validate it there.
-sema_pattern_validate_nested: fn(tables: ASTTables, payload_ty: Type, pattern: PatternNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, mutable: Bool) -> SemaPatternValidation {
-    normalized: sema_pattern_normalize_contextual(tables, ^check.tables_own, pattern, payload_ty)
-    sema_pattern_validate_internal(tables, payload_ty, normalized, program, environment, ^check, mutable)
+sema_pattern_validate_nested: fn(type_delta: ^[InternerDelta], tables: ASTTables, payload_ty: TypeID, pattern: PatternNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, mutable: Bool) -> SemaPatternValidation {
+    normalized: sema_pattern_normalize_contextual(program.registration_graph.interner, type_delta, tables, ^check.tables_own, pattern, payload_ty)
+    sema_pattern_validate_internal(^type_delta, tables, payload_ty, normalized, program, environment, ^check, mutable)
 }
 
 sema_pattern_carrier_shape: fn(kind: String, binding: String, binding_span: Span, inner: TNestedPattern?, span: Span) -> TPatternShape {
@@ -1783,9 +1826,9 @@ sema_pattern_carrier_shape: fn(kind: String, binding: String, binding_span: Span
 
 // A `.Val`, `.Ok`, or `.Err` pattern over its payload type: the carrier
 // binding, or an S31 nested pattern that binds its own names.
-sema_pattern_validate_carrier: fn(tables: ASTTables, kind: String, payload_ty: Type, binding: String, binding_span: Span, inner: PatternNode?, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, mutable: Bool) -> SemaPatternValidation {
+sema_pattern_validate_carrier: fn(type_delta: ^[InternerDelta], tables: ASTTables, kind: String, payload_ty: TypeID, binding: String, binding_span: Span, inner: PatternNode?, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, mutable: Bool) -> SemaPatternValidation {
     if inner == .Val(nested) {
-        nested_check: sema_pattern_validate_nested(tables, payload_ty, nested, program, environment, ^check, mutable)
+        nested_check: sema_pattern_validate_nested(^type_delta, tables, payload_ty, nested, program, environment, ^check, mutable)
         return SemaPatternValidation{shape: sema_pattern_carrier_shape(kind, binding, binding_span, Val(TNestedPattern{shape: nested_check.shape, enum_type: nested_check.enum_type}), span), enum_type: None, bindings: nested_check.bindings, complete: nested_check.complete}
     }
     ^facts: [TPatternBindingFact]{}
@@ -1793,9 +1836,9 @@ sema_pattern_validate_carrier: fn(tables: ASTTables, kind: String, payload_ty: T
     SemaPatternValidation{shape: sema_pattern_carrier_shape(kind, binding, binding_span, None, span), enum_type: None, bindings: facts, complete: true}
 }
 
-sema_pattern_option_result_mismatch: fn(subject_ty: Type, variant: String, binding: String, span: Span) -> Diagnostic {
+sema_pattern_option_result_mismatch: fn(type_table: Interner, type_delta: [InternerDelta], subject_ty: TypeID, variant: String, binding: String, span: Span) -> Diagnostic {
     bind_name: if binding == "" || binding == "_" { "v" } else { binding }
-    shown: if sema_pattern_unwrap_tags(subject_ty) == .Result(ok_ty, err_ty) { "Result<{type_name(ok_ty)}, {type_name(err_ty)}>" } else { type_name(subject_ty) }
+    shown: if types_view(type_table, type_delta, sema_pattern_unwrap_tags(type_table, type_delta, subject_ty)) == .Result(ok_ty, err_ty) { "Result<{type_name(types_syntax(type_table, type_delta, ok_ty))}, {type_name(types_syntax(type_table, type_delta, err_ty))}>" } else { type_name(types_syntax(type_table, type_delta, subject_ty)) }
     if variant == {
         "Val" -> sema_error("E0305", span, "pattern `.Val(...)` matches an `Option`, not the `Result` `{shown}`", "`{shown}` is a `Result` whose cases are `.Ok(value)` and `.Err(error)`, whereas `.Val(value)` and `.None` belong to `Option`", "match `.Ok({bind_name})` and `.Err(err)` on this `Result`, or unwrap with `!` / `!!`")
         "None" -> sema_error("E0305", span, "pattern `.None` matches an `Option`, not the `Result` `{shown}`", "`{shown}` is a `Result` whose cases are `.Ok(value)` and `.Err(error)`, whereas `.None` belongs to `Option`", "match `.Err(err)` for the failure case of this `Result`, or handle it with `!` / `!!`")
@@ -1804,7 +1847,7 @@ sema_pattern_option_result_mismatch: fn(subject_ty: Type, variant: String, bindi
     }
 }
 
-sema_pattern_validate_internal: fn(tables: ASTTables, subject_ty: Type, pattern: PatternNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, mutable: Bool) -> SemaPatternValidation {
+sema_pattern_validate_internal: fn(type_delta: ^[InternerDelta], tables: ASTTables, subject_ty: TypeID, pattern: PatternNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, mutable: Bool) -> SemaPatternValidation {
     span: sema_pattern_span(tables, check.tables_own, pattern)
     if ast_over_pattern_kind(tables, check.tables_own, pattern) == {
         .Present -> {
@@ -1812,26 +1855,26 @@ sema_pattern_validate_internal: fn(tables: ASTTables, subject_ty: Type, pattern:
             binding: present_view.binding
             binding_span: present_view.binding_span
             inner: present_view.inner
-            if sema_pattern_unwrap_tags(subject_ty) == {
-                .Option(payload) -> sema_pattern_validate_carrier(tables, "Val", payload, binding, binding_span, inner, span, program, environment, ^check, mutable)
+            if types_view(program.registration_graph.interner, type_delta, sema_pattern_unwrap_tags(program.registration_graph.interner, type_delta, subject_ty)) == {
+                .Option(payload) -> sema_pattern_validate_carrier(^type_delta, tables, "Val", payload, binding, binding_span, inner, span, program, environment, ^check, mutable)
                 .Result(_, _) -> {
-                    check.diagnostics.push(sema_pattern_option_result_mismatch(subject_ty, "Val", binding, span))
+                    check.diagnostics.push(sema_pattern_option_result_mismatch(program.registration_graph.interner, type_delta, subject_ty, "Val", binding, span))
                     SemaPatternValidation{shape: TPatternShape.Present{binding: binding, binding_span: binding_span, inner: None, span: span}, enum_type: None, bindings: [TPatternBindingFact]{}, complete: false}
                 }
                 .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
-                    check.diagnostics.push(sema_error("E0305", span, "this pattern belongs to an optional value, not `{type_name(subject_ty)}`", "present-value patterns work on Option values", "match an optional value or use its enum pattern"))
+                    check.diagnostics.push(sema_error("E0305", span, "this pattern belongs to an optional value, not `{type_name(types_syntax(program.registration_graph.interner, type_delta, subject_ty))}`", "present-value patterns work on Option values", "match an optional value or use its enum pattern"))
                     SemaPatternValidation{shape: TPatternShape.Present{binding: binding, binding_span: binding_span, inner: None, span: span}, enum_type: None, bindings: [TPatternBindingFact]{}, complete: false}
                 }
             }
         }
         .Absent -> if {
-            sema_pattern_is_option(sema_pattern_unwrap_tags(subject_ty)) -> SemaPatternValidation{shape: TPatternShape.Absent{span: span}, enum_type: None, bindings: [TPatternBindingFact]{}, complete: true}
-            sema_pattern_is_result(sema_pattern_unwrap_tags(subject_ty)) -> {
-                check.diagnostics.push(sema_pattern_option_result_mismatch(subject_ty, "None", "", span))
+            sema_pattern_is_option(program.registration_graph.interner, type_delta, sema_pattern_unwrap_tags(program.registration_graph.interner, type_delta, subject_ty)) -> SemaPatternValidation{shape: TPatternShape.Absent{span: span}, enum_type: None, bindings: [TPatternBindingFact]{}, complete: true}
+            sema_pattern_is_result(program.registration_graph.interner, type_delta, sema_pattern_unwrap_tags(program.registration_graph.interner, type_delta, subject_ty)) -> {
+                check.diagnostics.push(sema_pattern_option_result_mismatch(program.registration_graph.interner, type_delta, subject_ty, "None", "", span))
                 SemaPatternValidation{shape: TPatternShape.Absent{span: span}, enum_type: None, bindings: [TPatternBindingFact]{}, complete: false}
             }
             else -> {
-                check.diagnostics.push(sema_error("E0305", span, "this pattern belongs to an optional value, not `{type_name(subject_ty)}`", "absent patterns work on Option values", "match an optional value or use its enum pattern"))
+                check.diagnostics.push(sema_error("E0305", span, "this pattern belongs to an optional value, not `{type_name(types_syntax(program.registration_graph.interner, type_delta, subject_ty))}`", "absent patterns work on Option values", "match an optional value or use its enum pattern"))
                 SemaPatternValidation{shape: TPatternShape.Absent{span: span}, enum_type: None, bindings: [TPatternBindingFact]{}, complete: false}
             }
         }
@@ -1840,14 +1883,14 @@ sema_pattern_validate_internal: fn(tables: ASTTables, subject_ty: Type, pattern:
             binding: ok_view.binding
             binding_span: ok_view.binding_span
             inner: ok_view.inner
-            if sema_pattern_unwrap_tags(subject_ty) == {
-                .Result(ok, _) -> sema_pattern_validate_carrier(tables, "Ok", ok, binding, binding_span, inner, span, program, environment, ^check, mutable)
+            if types_view(program.registration_graph.interner, type_delta, sema_pattern_unwrap_tags(program.registration_graph.interner, type_delta, subject_ty)) == {
+                .Result(ok, _) -> sema_pattern_validate_carrier(^type_delta, tables, "Ok", ok, binding, binding_span, inner, span, program, environment, ^check, mutable)
                 .Option(_) -> {
-                    check.diagnostics.push(sema_pattern_option_result_mismatch(subject_ty, "Ok", binding, span))
+                    check.diagnostics.push(sema_pattern_option_result_mismatch(program.registration_graph.interner, type_delta, subject_ty, "Ok", binding, span))
                     SemaPatternValidation{shape: TPatternShape.Ok{binding: binding, binding_span: binding_span, inner: None, span: span}, enum_type: None, bindings: [TPatternBindingFact]{}, complete: false}
                 }
                 .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
-                    check.diagnostics.push(sema_error("E0305", span, "this pattern belongs to a fallible result, not `{type_name(subject_ty)}`", "Ok patterns work on Result values", "match a Result value instead"))
+                    check.diagnostics.push(sema_error("E0305", span, "this pattern belongs to a fallible result, not `{type_name(types_syntax(program.registration_graph.interner, type_delta, subject_ty))}`", "Ok patterns work on Result values", "match a Result value instead"))
                     SemaPatternValidation{shape: TPatternShape.Ok{binding: binding, binding_span: binding_span, inner: None, span: span}, enum_type: None, bindings: [TPatternBindingFact]{}, complete: false}
                 }
             }
@@ -1857,14 +1900,14 @@ sema_pattern_validate_internal: fn(tables: ASTTables, subject_ty: Type, pattern:
             binding: err_view.binding
             binding_span: err_view.binding_span
             inner: err_view.inner
-            if sema_pattern_unwrap_tags(subject_ty) == {
-                .Result(_, err) -> sema_pattern_validate_carrier(tables, "Err", err, binding, binding_span, inner, span, program, environment, ^check, mutable)
+            if types_view(program.registration_graph.interner, type_delta, sema_pattern_unwrap_tags(program.registration_graph.interner, type_delta, subject_ty)) == {
+                .Result(_, err) -> sema_pattern_validate_carrier(^type_delta, tables, "Err", err, binding, binding_span, inner, span, program, environment, ^check, mutable)
                 .Option(_) -> {
-                    check.diagnostics.push(sema_pattern_option_result_mismatch(subject_ty, "Err", binding, span))
+                    check.diagnostics.push(sema_pattern_option_result_mismatch(program.registration_graph.interner, type_delta, subject_ty, "Err", binding, span))
                     SemaPatternValidation{shape: TPatternShape.Err{binding: binding, binding_span: binding_span, inner: None, span: span}, enum_type: None, bindings: [TPatternBindingFact]{}, complete: false}
                 }
                 .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
-                    check.diagnostics.push(sema_error("E0305", span, "this pattern belongs to a fallible result, not `{type_name(subject_ty)}`", "Err patterns work on Result values", "match a Result value instead"))
+                    check.diagnostics.push(sema_error("E0305", span, "this pattern belongs to a fallible result, not `{type_name(types_syntax(program.registration_graph.interner, type_delta, subject_ty))}`", "Err patterns work on Result values", "match a Result value instead"))
                     SemaPatternValidation{shape: TPatternShape.Err{binding: binding, binding_span: binding_span, inner: None, span: span}, enum_type: None, bindings: [TPatternBindingFact]{}, complete: false}
                 }
             }
@@ -1873,7 +1916,7 @@ sema_pattern_validate_internal: fn(tables: ASTTables, subject_ty: Type, pattern:
             range_view: ast_over_pattern_range(tables, check.tables_own, pattern)
             lo: range_view.lo
             hi: range_view.hi
-            complete: sema_pattern_range_valid(sema_pattern_unwrap_tags(subject_ty), lo, hi, span, ^check.diagnostics)
+            complete: sema_pattern_range_valid(program.registration_graph.interner, type_delta, sema_pattern_unwrap_tags(program.registration_graph.interner, type_delta, subject_ty), lo, hi, span, ^check.diagnostics)
             SemaPatternValidation{shape: TPatternShape.Range{lo: lo, hi: hi, span: span}, enum_type: None, bindings: [TPatternBindingFact]{}, complete: complete}
         }
         .Struct -> {
@@ -1881,36 +1924,36 @@ sema_pattern_validate_internal: fn(tables: ASTTables, subject_ty: Type, pattern:
             fields: struct_view.fields
             rest: struct_view.rest
             type_head: struct_view.type_name
-            sema_pattern_struct(tables, subject_ty, fields, rest, span, type_head, program, environment, ^check, mutable)
+            sema_pattern_struct(^type_delta, tables, subject_ty, fields, rest, span, type_head, program, environment, ^check, mutable)
         }
         .List -> {
             list_view: ast_over_pattern_list(tables, check.tables_own, pattern)
             items: list_view.items
             rest: list_view.rest
-            sema_pattern_list(tables, subject_ty, items, rest, span, program, environment, ^check)
+            sema_pattern_list(^type_delta, tables, subject_ty, items, rest, span, program, environment, ^check)
         }
         .Map -> {
             map_view: ast_over_pattern_map(tables, check.tables_own, pattern)
             entries: map_view.entries
             rest: map_view.rest
-            sema_pattern_map(tables, subject_ty, entries, rest, span, program, environment, ^check)
+            sema_pattern_map(^type_delta, tables, subject_ty, entries, rest, span, program, environment, ^check)
         }
         .StrMatch -> {
             str_match_view: ast_over_pattern_str_match(tables, check.tables_own, pattern)
             parts: str_match_view.parts
-            sema_pattern_text(subject_ty, parts, span, ^check, mutable, true)
+            sema_pattern_text(program.registration_graph.interner, ^type_delta, subject_ty, parts, span, ^check, mutable, true)
         }
         .BinMatch -> {
             bin_match_view: ast_over_pattern_bin_match(tables, check.tables_own, pattern)
             parts: bin_match_view.parts
-            sema_pattern_binary(subject_ty, parts, span, ^check, mutable, true)
+            sema_pattern_binary(program.registration_graph.interner, ^type_delta, subject_ty, parts, span, ^check, mutable, true)
         }
         .Variant -> {
             variant_view: ast_over_pattern_variant(tables, check.tables_own, pattern)
             variant: variant_view.variant
             slots: variant_view.bindings
             leading_dot: variant_view.leading_dot
-            sema_pattern_validate_variant(tables, subject_ty, variant, slots, leading_dot, span, span.start + (if leading_dot { 1 } else { 0 }), program, environment, ^check, mutable)
+            sema_pattern_validate_variant(^type_delta, tables, subject_ty, variant, slots, leading_dot, span, span.start + (if leading_dot { 1 } else { 0 }), program, environment, ^check, mutable)
         }
         .Or -> {
             or_view: ast_over_pattern_or(tables, check.tables_own, pattern)
@@ -1919,12 +1962,12 @@ sema_pattern_validate_internal: fn(tables: ASTTables, subject_ty: Type, pattern:
                 check.diagnostics.push(sema_error("E0317", span, "an or-pattern needs at least one alternative", "or-patterns compare one or more valid pattern shapes", "write a pattern before the `|`"))
                 return SemaPatternValidation{shape: TPatternShape.Or{alternatives: [TPatternShape]{}, span: span}, enum_type: None, bindings: [TPatternBindingFact]{}, complete: false}
             }
-            results: [loop alternative in alternatives { sema_pattern_validate_internal(tables, subject_ty, alternative, program, environment, ^check, mutable) }]
+            results: [loop alternative in alternatives { sema_pattern_validate_internal(^type_delta, tables, subject_ty, alternative, program, environment, ^check, mutable) }]
             shapes: [loop result in results { result.shape }]
             ^complete: results[0].complete
             loop index in 1..<results.len() {
                 alternative: results[index]
-                if !alternative.complete || !sema_pattern_facts_equal(results[0].bindings, alternative.bindings) {
+                if !alternative.complete || !sema_pattern_facts_equal(program.registration_graph.interner, type_delta, results[0].bindings, alternative.bindings) {
                     check.diagnostics.push(sema_error("E0317", span, "or-pattern alternatives bind different names or types", "every arm of `A(x) | B(y)` must bind the same names at the same types", "rename bindings so both alternatives bind identical names"))
                     complete = false
                 }
@@ -1934,13 +1977,13 @@ sema_pattern_validate_internal: fn(tables: ASTTables, subject_ty: Type, pattern:
     }
 }
 
-sema_pattern_facts_equal: fn(left: [TPatternBindingFact], right: [TPatternBindingFact]) -> Bool {
+sema_pattern_facts_equal: fn(type_table: Interner, type_delta: [InternerDelta], left: [TPatternBindingFact], right: [TPatternBindingFact]) -> Bool {
     if left.len() != right.len() { return false }
     loop left_fact in left {
         ^found: false
         loop right_fact in right {
             if right_fact.name == left_fact.name {
-                if !type_identity_equal(left_fact.ty, right_fact.ty) { return false }
+                if !type_identity_equal(types_syntax(type_table, type_delta, left_fact.ty), types_syntax(type_table, type_delta, right_fact.ty)) { return false }
                 found = true
                 break
             }
@@ -1991,10 +2034,10 @@ sema_pattern_source_text: fn(tables: ASTTables, own: ASTTables, pattern: Pattern
     }
 }
 
-sema_check_pattern: fn(tables: ASTTables, subject: TExpr, pattern: PatternNode, position: TPatternPosition, mutable: Bool, boxed: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaPatternCheck {
+sema_check_pattern: fn(type_delta: ^[InternerDelta], tables: ASTTables, subject: TExpr, pattern: PatternNode, position: TPatternPosition, mutable: Bool, boxed: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaPatternCheck {
     before: check.diagnostics.len()
-    normalized: sema_pattern_normalize_contextual(tables, ^check.tables_own, pattern, subject.ty)
-    validation: sema_pattern_validate_internal(tables, subject.ty, normalized, program, environment, ^check, mutable)
+    normalized: sema_pattern_normalize_contextual(program.registration_graph.interner, type_delta, tables, ^check.tables_own, pattern, subject.ty)
+    validation: sema_pattern_validate_internal(^type_delta, tables, subject.ty, normalized, program, environment, ^check, mutable)
     if position == TPatternPosition.Binding {
         loop index in before..<check.diagnostics.len() {
             diagnostic: check.diagnostics[index]

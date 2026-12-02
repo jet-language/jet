@@ -24,6 +24,15 @@ use jet_foundation.[
     ast_over_expr_span,
     ast_over_expr_str,
     ast_over_expr_unary,
+    TYPE_ID_STRING,
+    TypeID,
+    Interner,
+    InternerDelta,
+    interner,
+    type_is_none,
+    TypeView,
+    types_make,
+    types_view,
 ]
 
 // L0516: `request.body().text(limit)` with the default
@@ -31,7 +40,7 @@ use jet_foundation.[
 // The default is Core/HTTP/HTTP.jet `C_MAX_BODY_BYTES`.
 SEMA_HTTP_DEFAULT_TEXT_LIMIT: 1048576
 
-sema_expr_lint_default_body_text: fn(tables: ASTTables, receiver: ExprNode, receiver_type: Type, args: [CallArg], check: ^SemaBodyCheck) {
+sema_expr_lint_default_body_text: fn(type_table: Interner, type_delta: [InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_type: TypeID, args: [CallArg], check: ^SemaBodyCheck) {
     if args.len() != 1 {
         return
     }
@@ -47,7 +56,7 @@ sema_expr_lint_default_body_text: fn(tables: ASTTables, receiver: ExprNode, rece
     } else {
         return
     }
-    if receiver_type == .Named(name) {
+    if types_view(type_table, type_delta, receiver_type) == .Named(name) {
         if sema_call_reflection_leaf_name(name) != "Body" {
             return
         }
@@ -66,8 +75,8 @@ sema_expr_lint_default_body_text: fn(tables: ASTTables, receiver: ExprNode, rece
 // plain `Fixed(n)` output never has, so the cleanup changes nothing. The AST
 // keeps no call-end span, so the edit deletes from the receiver's end through
 // the byte after the last argument, the call's `)` as written.
-sema_expr_lint_fixed_cleanup: fn(tables: ASTTables, own: ASTTables, receiver: ExprNode, receiver_type: Type, args: [CallArg], method_span: Span, diagnostics: ^[Diagnostic]) {
-    if receiver_type != Type.String || args.len() != 2 {
+sema_expr_lint_fixed_cleanup: fn(tables: ASTTables, own: ASTTables, receiver: ExprNode, receiver_type: TypeID, args: [CallArg], method_span: Span, diagnostics: ^[Diagnostic]) {
+    if receiver_type != TYPE_ID_STRING || args.len() != 2 {
         return
     }
     loop arg in args {
@@ -133,12 +142,12 @@ sema_expr_lint_inline_autodiff: fn(tables: ASTTables, callee: ExprNode, program:
 // L0519: `Meter.from_float(value.raw() * 2)` unwraps a linear unit, scales the
 // scalar and rewraps the same unit, which `value * 2` says directly. A point of
 // an affine family, or a rewrap inside `#Overflow`, keeps its explicit form.
-sema_expr_lint_unit_scalar_rewrap: fn(tables: ASTTables, receiver: ExprNode, method: String, args: [CallArg], method_span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+sema_expr_lint_unit_scalar_rewrap: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, method: String, args: [CallArg], method_span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
     if !method.starts_with("from_") || args.len() != 1 || args[0].label != None || args[0].spread || check.context.arithmetic_policy != None {
         return
     }
     unit_name: sema_shared_access_without_parens_name(tables, check.tables_own, receiver) ?? return
-    unit: sema_expr_unit_fact(Type.Named{name: unit_name}, environment, program) ?? return
+    unit: sema_expr_unit_fact(type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: unit_name}), environment, program) ?? return
     if unit.kind == QuantityKind.Point {
         return
     }
@@ -151,15 +160,15 @@ sema_expr_lint_unit_scalar_rewrap: fn(tables: ASTTables, receiver: ExprNode, met
         if operator != BinOp.Mul && operator != BinOp.Div {
             return
         }
-        scaled: sema_expr_lint_unit_projection(tables, left, unit.name, program, environment, check) && sema_expr_lint_direct_scalar(tables, check.tables_own, right)
-        if scaled || (operator == BinOp.Mul && sema_expr_lint_direct_scalar(tables, check.tables_own, left) && sema_expr_lint_unit_projection(tables, right, unit.name, program, environment, check)) {
+        scaled: sema_expr_lint_unit_projection(^type_delta, tables, left, unit.name, program, environment, check) && sema_expr_lint_direct_scalar(tables, check.tables_own, right)
+        if scaled || (operator == BinOp.Mul && sema_expr_lint_direct_scalar(tables, check.tables_own, left) && sema_expr_lint_unit_projection(^type_delta, tables, right, unit.name, program, environment, check)) {
             check.diagnostics.push(sema_lint("L0519", method_span, "A policy-free unit unwrap/scale/rewrap can use direct scalar unit arithmetic", "The expression unwraps a linear unit, applies one scalar operation, and immediately rewraps the same unit", "Use `unit * scalar`, `scalar * unit`, or `unit / scalar` directly"))
         }
     }
 }
 
 // `name.raw()` where `name` is a binding of the unit `unit_name`.
-sema_expr_lint_unit_projection: fn(tables: ASTTables, expr: ExprNode, unit_name: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+sema_expr_lint_unit_projection: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr: ExprNode, unit_name: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     unparened: sema_failure_union_unparen(tables, check.tables_own, expr)
     if ast_over_expr_kind(tables, check.tables_own, unparened) == .MethodCall {
         method_view: ast_over_expr_method_call(tables, check.tables_own, unparened)
@@ -171,8 +180,9 @@ sema_expr_lint_unit_projection: fn(tables: ASTTables, expr: ExprNode, unit_name:
             ident_view: ast_over_expr_ident(tables, check.tables_own, inner)
             name: ident_view.name.move()
             index: sema_scope_resolve_index(check.scopes, name) ?? return false
-            ty: sema_scope_binding_type(environment, check.scopes, index) ?? return false
-            fact: sema_expr_unit_fact(ty, environment, program) ?? return false
+            ty: sema_scope_binding_type(program.registration_graph.interner, ^type_delta, environment, check.scopes, index)
+            if type_is_none(ty) { return false }
+            fact: sema_expr_unit_fact(type_delta, ty, environment, program) ?? return false
             return fact.name == unit_name
         }
     }
@@ -481,7 +491,7 @@ sema_expr_lint_normalized_path_text: fn(name: String, scopes: SemaScopeTable) ->
 // L0532: an integer `/`, `/%`, `%` or `%%` whose divisor is a literal or
 // constant-folded zero stops every run with E3010. Only integer operands are
 // read; Float, Decimal and unit carriers keep their own zero rules.
-sema_expr_lint_zero_divisor: fn(tables: ASTTables, own: ASTTables, op: BinOp, right: ExprNode, dividend: Type, divisor: Type, span: Span, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) {
+sema_expr_lint_zero_divisor: fn(type_table: Interner, type_delta: [InternerDelta], tables: ASTTables, own: ASTTables, op: BinOp, right: ExprNode, dividend: TypeID, divisor: TypeID, span: Span, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) {
     if op != BinOp.Div && op != BinOp.FloorDiv && op != BinOp.Mod && op != BinOp.Rem {
         return
     }
@@ -491,7 +501,7 @@ sema_expr_lint_zero_divisor: fn(tables: ASTTables, own: ASTTables, op: BinOp, ri
         .Mod -> "%"
         .Add | .Sub | .Mul | .Rem | .Pow | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Gt | .Le | .Ge | .Compare | .And | .Or -> "%%"
     }
-    if !sema_expr_is_integer(dividend) || !sema_expr_is_integer(divisor) {
+    if !sema_expr_is_integer(type_table, type_delta, dividend) || !sema_expr_is_integer(type_table, type_delta, divisor) {
         return
     }
     value: sema_expr_lint_int_constant(tables, own, right, scopes) ?? return

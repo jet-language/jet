@@ -18,6 +18,12 @@ use jet_foundation.[
     type_name,
     TraitImplBlock,
     ASTTables,
+    TypeID,
+    InternerDelta,
+    interner,
+    type_is_none,
+    type_syntax,
+    types_view,
 ]
 
 // Preparation is identical on the calling thread and a body-job thread.
@@ -27,14 +33,14 @@ SemaMethodInput: struct {
     memory_position: Int?,
     diagnostics: [Diagnostic],
     generic_params: [TGenericParam],
-    normalized_owner_type: Type,
+    normalized_owner_type: TypeID,
     function_kind: TFuncKind,
     memory_found: Bool,
     memory_complete: Bool,
     owner_generic_complete: Bool,
 }
 
-sema_check_method_input_row: fn(module_identity: ModuleID, job: SemaBodyJob, memory_plan: SemaFunctionMemoryPlan, memory_position: Int?, registered: SemaRegistrationFunction, owner_type: Type, trait_symbol: Symbol?, environment: SemaScopeEnvironment, program: SemaProgramTables) -> SemaMethodInput {
+sema_check_method_input_row: fn(type_delta: ^[InternerDelta], module_identity: ModuleID, job: SemaBodyJob, memory_plan: SemaFunctionMemoryPlan, memory_position: Int?, registered: SemaRegistrationFunction, owner_type: TypeID, trait_symbol: Symbol?, environment: SemaScopeEnvironment, program: SemaProgramTables) -> SemaMethodInput {
     ^diagnostics: [Diagnostic]{}
     ^memory_complete: false
     if memory_position == .Val(position) {
@@ -46,22 +52,20 @@ sema_check_method_input_row: fn(module_identity: ModuleID, job: SemaBodyJob, mem
     ^method_generic_params: environment.generic_params.copy()
     ^owner_generic_complete: true
     ^normalized_owner_type: owner_type
-    normalized: sema_comptime_normalize_owner(environment, program, owner_type, module_identity)
-    if normalized == {
-        .Val(owner) -> {
-            normalized_owner_type = owner
-            method_generic_params = sema_comptime_owner_generic_params(environment, program, normalized_owner_type, module_identity, ^diagnostics, ^owner_generic_complete)
-        }
-        .None -> {
-            if owner_type == {
-                .Apply(_, _) -> owner_generic_complete = false
-                .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
-            }
+    normalized: sema_comptime_normalize_owner(^type_delta, environment, program, owner_type, module_identity)
+    if !type_is_none(normalized) {
+        owner: normalized
+        normalized_owner_type = owner
+        method_generic_params = sema_comptime_owner_generic_params(^type_delta, environment, program, normalized_owner_type, module_identity, ^diagnostics, ^owner_generic_complete)
+    } else {
+        if types_view(program.registration_graph.interner, type_delta, owner_type) == {
+            .Apply(_, _) -> owner_generic_complete = false
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
         }
     }
     graph: program.registration_graph
     if registered.impl_conditions.len() > 0 {
-        sema_check_method_impl_conditions(graph, module_identity, registered, ^method_generic_params, ^diagnostics)
+        sema_check_method_impl_conditions(^type_delta, graph, module_identity, registered, ^method_generic_params, ^diagnostics)
     }
     function_kind: sema_check_method_input_kind(memory_plan, memory_position, registered.declaration, normalized_owner_type, trait_symbol)
     SemaMethodInput{job: job, memory_position: memory_position, diagnostics: diagnostics.move(), generic_params: method_generic_params.move(), normalized_owner_type: normalized_owner_type.move(), function_kind: function_kind.move(), memory_found: memory_position != None, memory_complete: memory_complete, owner_generic_complete: owner_generic_complete}
@@ -70,12 +74,12 @@ sema_check_method_input_row: fn(module_identity: ModuleID, job: SemaBodyJob, mem
 // A conditional impl's method (`impl Pair<T: Priced>.Describe`) sees its
 // owner's parameters with the impl's bounds too: in `describe`, `T` is
 // `Priced`. A bound that names no trait is E0301, as on a declaration.
-sema_check_method_impl_conditions: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, registered: SemaRegistrationFunction, params: ^[TGenericParam], diagnostics: ^[Diagnostic]) {
+sema_check_method_impl_conditions: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_identity: ModuleID, registered: SemaRegistrationFunction, params: ^[TGenericParam], diagnostics: ^[Diagnostic]) {
     loop condition in registered.impl_conditions {
         loop index in 0..<params.len() {
             if params[index].name != condition.name { skip }
             loop bound in condition.bounds {
-                symbol: sema_type_graph_bound_symbol(graph, module_identity, bound) ?? skip
+                symbol: sema_type_graph_bound_symbol(^type_delta, graph, module_identity, bound) ?? skip
                 if sema_resolved_kind(graph, symbol) != SymbolKind.Trait {
                     diagnostics.push(sema_error("E0301", condition.name_span, "the generic bound `{bound}` is not a trait", "generic bounds refer to trait contracts", "use a trait name as the generic bound"))
                     skip
@@ -94,7 +98,7 @@ sema_check_method_impl_conditions: fn(graph: SemaRegistrationGraph, module_ident
 
 // Select before computing the kind: a rewritten function does not also pay
 // for a discarded kind computation on the original declaration.
-sema_check_method_input_kind: fn(memory_plan: SemaFunctionMemoryPlan, memory_position: Int?, declaration: Func, owner_type: Type, trait_symbol: Symbol?) -> TFuncKind {
+sema_check_method_input_kind: fn(memory_plan: SemaFunctionMemoryPlan, memory_position: Int?, declaration: Func, owner_type: TypeID, trait_symbol: Symbol?) -> TFuncKind {
     if memory_position == .Val(position) {
         if memory_plan.functions[position].function == .Val(planned) {
             return sema_comptime_method_kind(planned, owner_type, trait_symbol)
@@ -103,17 +107,17 @@ sema_check_method_input_kind: fn(memory_plan: SemaFunctionMemoryPlan, memory_pos
     sema_comptime_method_kind(declaration, owner_type, trait_symbol)
 }
 
-sema_check_method_input: fn(method: SemaMethodJob, module_index_value: Int, memory_plan: SemaFunctionMemoryPlan, memory_position: Int?, environment: SemaScopeEnvironment, program: SemaProgramTables) -> SemaMethodInput {
+sema_check_method_input: fn(type_delta: ^[InternerDelta], method: SemaMethodJob, module_index_value: Int, memory_plan: SemaFunctionMemoryPlan, memory_position: Int?, environment: SemaScopeEnvironment, program: SemaProgramTables) -> SemaMethodInput {
     graph: program.registration_graph
     job: sema_method_body_job(method)
     owner: method.owner
     row: method.method_index
     if method.kind == {
         .Nominal -> {
-            sema_check_method_input_row(graph.modules[module_index_value].module_identity, job, memory_plan, memory_position, graph.modules[module_index_value].nominals[owner].methods[row], graph.modules[module_index_value].nominals[owner].ty, None, environment, program)
+            sema_check_method_input_row(^type_delta, graph.modules[module_index_value].module_identity, job, memory_plan, memory_position, graph.modules[module_index_value].nominals[owner].methods[row], graph.modules[module_index_value].nominals[owner].ty, None, environment, program)
         }
         .Impl -> {
-            sema_check_method_input_row(graph.modules[module_index_value].module_identity, job, memory_plan, memory_position, graph.modules[module_index_value].impls[owner].methods[row], graph.modules[module_index_value].impls[owner].target_type, graph.modules[module_index_value].impls[owner].trait_symbol, environment, program)
+            sema_check_method_input_row(^type_delta, graph.modules[module_index_value].module_identity, job, memory_plan, memory_position, graph.modules[module_index_value].impls[owner].methods[row], graph.modules[module_index_value].impls[owner].target_type, graph.modules[module_index_value].impls[owner].trait_symbol, environment, program)
         }
     }
 }
@@ -123,15 +127,15 @@ sema_check_method_input: fn(method: SemaMethodJob, module_index_value: Int, memo
 // for every body, not only the subset admitted to compiler-thread workers.
 // `declaration` is the function `job` checks, read once where the job is
 // entered: its top-level item, or its method row's declaration.
-sema_function_check_registered: fn(tables: ASTTables, job: SemaBodyJob, declaration: Func, module_index_value: Int, memory_plan: SemaFunctionMemoryPlan, memory_position: Int?, owner_id: SymbolID, function_kind: TFuncKind, raw_protocol_return: Bool, environment: ^SemaScopeEnvironment, program: SemaProgramTables, module_scopes: ^SemaScopeTable, host_hooks: SemaHostServices, diagnostics: ^[Diagnostic], call_facts: ^[SemaCallSiteFact], comptime_requests: ^[SemaComptimeRequest], name_references: ^[SemaNameReferenceFact]) -> SemaFunctionResult {
+sema_function_check_registered: fn(type_delta: ^[InternerDelta], tables: ASTTables, job: SemaBodyJob, declaration: Func, module_index_value: Int, memory_plan: SemaFunctionMemoryPlan, memory_position: Int?, owner_id: SymbolID, function_kind: TFuncKind, raw_protocol_return: Bool, environment: ^SemaScopeEnvironment, program: SemaProgramTables, module_scopes: ^SemaScopeTable, host_hooks: SemaHostServices, diagnostics: ^[Diagnostic], call_facts: ^[SemaCallSiteFact], comptime_requests: ^[SemaComptimeRequest], name_references: ^[SemaNameReferenceFact]) -> SemaFunctionResult {
     if sema_function_check_registered_unregistered(job, declaration, module_index_value, memory_plan, memory_position, owner_id, function_kind, environment, program, module_scopes) == .Val(unavailable) {
         return unavailable
     }
     base_generic_params: environment.generic_params.copy()
-    generics: sema_function_check_registered_generics(declaration, memory_plan, memory_position, environment, program)
+    generics: sema_function_check_registered_generics(^type_delta, declaration, memory_plan, memory_position, environment, program)
     environment.generic_params = generics.merged.copy()
     sema_function_check_registered_name(declaration, memory_plan, memory_position, ^environment)
-    checked: sema_function_check_registered_passes(tables, job, declaration, module_index_value, memory_plan, memory_position, owner_id, function_kind, raw_protocol_return, environment, program, ^module_scopes, generics, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
+    checked: sema_function_check_registered_passes(^type_delta, tables, job, declaration, module_index_value, memory_plan, memory_position, owner_id, function_kind, raw_protocol_return, environment, program, ^module_scopes, generics, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
     environment.generic_params = base_generic_params.move()
     checked
 }
@@ -216,82 +220,82 @@ sema_function_check_registered_name: fn(declaration: Func, memory_plan: SemaFunc
     environment.function_name = declaration.name
 }
 
-sema_function_check_registered_passes: fn(tables: ASTTables, job: SemaBodyJob, declaration: Func, module_index_value: Int, memory_plan: SemaFunctionMemoryPlan, memory_position: Int?, owner_id: SymbolID, function_kind: TFuncKind, raw_protocol_return: Bool, environment: SemaScopeEnvironment, program: SemaProgramTables, module_scopes: ^SemaScopeTable, generics: SemaFunctionCheckGenerics, host_hooks: SemaHostServices, diagnostics: ^[Diagnostic], call_facts: ^[SemaCallSiteFact], comptime_requests: ^[SemaComptimeRequest], name_references: ^[SemaNameReferenceFact]) -> SemaFunctionResult {
+sema_function_check_registered_passes: fn(type_delta: ^[InternerDelta], tables: ASTTables, job: SemaBodyJob, declaration: Func, module_index_value: Int, memory_plan: SemaFunctionMemoryPlan, memory_position: Int?, owner_id: SymbolID, function_kind: TFuncKind, raw_protocol_return: Bool, environment: SemaScopeEnvironment, program: SemaProgramTables, module_scopes: ^SemaScopeTable, generics: SemaFunctionCheckGenerics, host_hooks: SemaHostServices, diagnostics: ^[Diagnostic], call_facts: ^[SemaCallSiteFact], comptime_requests: ^[SemaComptimeRequest], name_references: ^[SemaNameReferenceFact]) -> SemaFunctionResult {
     owner_key: sema_program_symbol_key(program, owner_id)
     if memory_position == .Val(position) {
         if memory_plan.functions[position].function == .Val(planned) {
-            return sema_function_check_passes(tables, planned, owner_key, function_kind, raw_protocol_return, environment, program, ^module_scopes, generics, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
+            return sema_function_check_passes(^type_delta, tables, planned, owner_key, function_kind, raw_protocol_return, environment, program, ^module_scopes, generics, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
         }
     }
     graph: program.registration_graph
-    sema_function_check_passes_in_graph(tables, graph, job, declaration, module_index_value, owner_key, function_kind, raw_protocol_return, environment, program, ^module_scopes, generics, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
+    sema_function_check_passes_in_graph(^type_delta, tables, graph, job, declaration, module_index_value, owner_key, function_kind, raw_protocol_return, environment, program, ^module_scopes, generics, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
 }
 
-sema_function_check_passes_method: fn(tables: ASTTables, module_row: SemaRegistrationModule, method: SemaRegistrationFunction, owner_key: String, function_kind: TFuncKind, raw_protocol_return: Bool, environment: SemaScopeEnvironment, program: SemaProgramTables, module_scopes: ^SemaScopeTable, generics: SemaFunctionCheckGenerics, host_hooks: SemaHostServices, diagnostics: ^[Diagnostic], call_facts: ^[SemaCallSiteFact], comptime_requests: ^[SemaComptimeRequest], name_references: ^[SemaNameReferenceFact]) -> SemaFunctionResult {
+sema_function_check_passes_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, module_row: SemaRegistrationModule, method: SemaRegistrationFunction, owner_key: String, function_kind: TFuncKind, raw_protocol_return: Bool, environment: SemaScopeEnvironment, program: SemaProgramTables, module_scopes: ^SemaScopeTable, generics: SemaFunctionCheckGenerics, host_hooks: SemaHostServices, diagnostics: ^[Diagnostic], call_facts: ^[SemaCallSiteFact], comptime_requests: ^[SemaComptimeRequest], name_references: ^[SemaNameReferenceFact]) -> SemaFunctionResult {
     if method.declaration.body.len() == 0 && method.item_index >= 0 && method.item_index < module_row.program.items.len() {
         method_index: method.method_index
         trait_block_index: method.trait_block_index
         if module_row.program.items[method.item_index] == {
             .Impl(item_impl) -> {
                 if method_index >= 0 && method_index < item_impl.methods.len() && item_impl.methods[method_index].return_type == method.declaration.return_type && item_impl.methods[method_index].return_type_span == method.declaration.return_type_span {
-                    return sema_function_check_passes(tables, item_impl.methods[method_index], owner_key, function_kind, raw_protocol_return, environment, program, ^module_scopes, generics, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
+                    return sema_function_check_passes(^type_delta, tables, item_impl.methods[method_index], owner_key, function_kind, raw_protocol_return, environment, program, ^module_scopes, generics, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
                 }
             }
             .Struct(item_struct) -> {
                 if trait_block_index >= 0 {
                     if trait_block_index < item_struct.trait_impls.len() && method_index >= 0 && method_index < item_struct.trait_impls[trait_block_index].methods.len() && item_struct.trait_impls[trait_block_index].methods[method_index].return_type == method.declaration.return_type && item_struct.trait_impls[trait_block_index].methods[method_index].return_type_span == method.declaration.return_type_span {
-                        return sema_function_check_passes(tables, item_struct.trait_impls[trait_block_index].methods[method_index], owner_key, function_kind, raw_protocol_return, environment, program, ^module_scopes, generics, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
+                        return sema_function_check_passes(^type_delta, tables, item_struct.trait_impls[trait_block_index].methods[method_index], owner_key, function_kind, raw_protocol_return, environment, program, ^module_scopes, generics, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
                     }
                 } else if method_index >= 0 && method_index < item_struct.methods.len() && item_struct.methods[method_index].return_type == method.declaration.return_type && item_struct.methods[method_index].return_type_span == method.declaration.return_type_span {
-                    return sema_function_check_passes(tables, item_struct.methods[method_index], owner_key, function_kind, raw_protocol_return, environment, program, ^module_scopes, generics, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
+                    return sema_function_check_passes(^type_delta, tables, item_struct.methods[method_index], owner_key, function_kind, raw_protocol_return, environment, program, ^module_scopes, generics, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
                 }
             }
             .Enum(item_enum) -> {
                 if trait_block_index >= 0 {
                     if trait_block_index < item_enum.trait_impls.len() && method_index >= 0 && method_index < item_enum.trait_impls[trait_block_index].methods.len() && item_enum.trait_impls[trait_block_index].methods[method_index].return_type == method.declaration.return_type && item_enum.trait_impls[trait_block_index].methods[method_index].return_type_span == method.declaration.return_type_span {
-                        return sema_function_check_passes(tables, item_enum.trait_impls[trait_block_index].methods[method_index], owner_key, function_kind, raw_protocol_return, environment, program, ^module_scopes, generics, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
+                        return sema_function_check_passes(^type_delta, tables, item_enum.trait_impls[trait_block_index].methods[method_index], owner_key, function_kind, raw_protocol_return, environment, program, ^module_scopes, generics, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
                     }
                 } else if method_index >= 0 && method_index < item_enum.methods.len() && item_enum.methods[method_index].return_type == method.declaration.return_type && item_enum.methods[method_index].return_type_span == method.declaration.return_type_span {
-                    return sema_function_check_passes(tables, item_enum.methods[method_index], owner_key, function_kind, raw_protocol_return, environment, program, ^module_scopes, generics, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
+                    return sema_function_check_passes(^type_delta, tables, item_enum.methods[method_index], owner_key, function_kind, raw_protocol_return, environment, program, ^module_scopes, generics, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
                 }
             }
             .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
-        return sema_function_check_passes(tables, sema_registration_function_with_body(module_row, method), owner_key, function_kind, raw_protocol_return, environment, program, ^module_scopes, generics, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
+        return sema_function_check_passes(^type_delta, tables, sema_registration_function_with_body(module_row, method), owner_key, function_kind, raw_protocol_return, environment, program, ^module_scopes, generics, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
     }
-    sema_function_check_passes(tables, method.declaration, owner_key, function_kind, raw_protocol_return, environment, program, ^module_scopes, generics, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
+    sema_function_check_passes(^type_delta, tables, method.declaration, owner_key, function_kind, raw_protocol_return, environment, program, ^module_scopes, generics, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
 }
 
-sema_function_check_passes_in_graph: fn(tables: ASTTables, graph: SemaRegistrationGraph, job: SemaBodyJob, declaration: Func, module_index_value: Int, owner_key: String, function_kind: TFuncKind, raw_protocol_return: Bool, environment: SemaScopeEnvironment, program: SemaProgramTables, module_scopes: ^SemaScopeTable, generics: SemaFunctionCheckGenerics, host_hooks: SemaHostServices, diagnostics: ^[Diagnostic], call_facts: ^[SemaCallSiteFact], comptime_requests: ^[SemaComptimeRequest], name_references: ^[SemaNameReferenceFact]) -> SemaFunctionResult {
+sema_function_check_passes_in_graph: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph: SemaRegistrationGraph, job: SemaBodyJob, declaration: Func, module_index_value: Int, owner_key: String, function_kind: TFuncKind, raw_protocol_return: Bool, environment: SemaScopeEnvironment, program: SemaProgramTables, module_scopes: ^SemaScopeTable, generics: SemaFunctionCheckGenerics, host_hooks: SemaHostServices, diagnostics: ^[Diagnostic], call_facts: ^[SemaCallSiteFact], comptime_requests: ^[SemaComptimeRequest], name_references: ^[SemaNameReferenceFact]) -> SemaFunctionResult {
     if job.kind == {
-        .TopLevel -> sema_function_check_passes(tables, declaration, owner_key, function_kind, raw_protocol_return, environment, program, ^module_scopes, generics, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
-        .NominalMethod -> sema_function_check_passes_method(tables, graph.modules[module_index_value], graph.modules[module_index_value].nominals[job.owner].methods[job.method_index], owner_key, function_kind, raw_protocol_return, environment, program, ^module_scopes, generics, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
-        .ImplMethod -> sema_function_check_passes_method(tables, graph.modules[module_index_value], graph.modules[module_index_value].impls[job.owner].methods[job.method_index], owner_key, function_kind, raw_protocol_return, environment, program, ^module_scopes, generics, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
+        .TopLevel -> sema_function_check_passes(^type_delta, tables, declaration, owner_key, function_kind, raw_protocol_return, environment, program, ^module_scopes, generics, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
+        .NominalMethod -> sema_function_check_passes_method(^type_delta, tables, graph.modules[module_index_value], graph.modules[module_index_value].nominals[job.owner].methods[job.method_index], owner_key, function_kind, raw_protocol_return, environment, program, ^module_scopes, generics, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
+        .ImplMethod -> sema_function_check_passes_method(^type_delta, tables, graph.modules[module_index_value], graph.modules[module_index_value].impls[job.owner].methods[job.method_index], owner_key, function_kind, raw_protocol_return, environment, program, ^module_scopes, generics, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
     }
 }
 
 // Read only within this thunk: neither the selected declaration nor the plan's
 // rewritten function escapes into an owning Func temporary. Top-level targets
 // retain the original source cursor, including duplicate-name/span failures.
-sema_function_check_registered_generics: fn(declaration: Func, memory_plan: SemaFunctionMemoryPlan, memory_position: Int?, environment: SemaScopeEnvironment, program: SemaProgramTables) -> SemaFunctionCheckGenerics {
+sema_function_check_registered_generics: fn(type_delta: ^[InternerDelta], declaration: Func, memory_plan: SemaFunctionMemoryPlan, memory_position: Int?, environment: SemaScopeEnvironment, program: SemaProgramTables) -> SemaFunctionCheckGenerics {
     if memory_position == .Val(position) {
         if memory_plan.functions[position].function == .Val(planned) {
-            return sema_function_check_generics(planned, environment, program)
+            return sema_function_check_generics(^type_delta, planned, environment, program)
         }
     }
-    sema_function_check_generics(declaration, environment, program)
+    sema_function_check_generics(^type_delta, declaration, environment, program)
 }
 
 // The read checker a compiler thread runs for a body that declares no generic
 // parameters (sema_function_check_registered_on_thread): the existing scalar
 // source selector in place of an owning planned Func input.
-sema_function_check_registered_shared: fn(tables: ASTTables, job: SemaBodyJob, declaration: Func, module_index_value: Int, memory_plan: SemaFunctionMemoryPlan, memory_position: Int?, owner_id: SymbolID, function_kind: TFuncKind, raw_protocol_return: Bool, environment: SemaScopeEnvironment, program: SemaProgramTables, module_scopes: ^SemaScopeTable, host_hooks: SemaHostServices, diagnostics: ^[Diagnostic], call_facts: ^[SemaCallSiteFact], comptime_requests: ^[SemaComptimeRequest], name_references: ^[SemaNameReferenceFact]) -> SemaFunctionResult {
+sema_function_check_registered_shared: fn(type_delta: ^[InternerDelta], tables: ASTTables, job: SemaBodyJob, declaration: Func, module_index_value: Int, memory_plan: SemaFunctionMemoryPlan, memory_position: Int?, owner_id: SymbolID, function_kind: TFuncKind, raw_protocol_return: Bool, environment: SemaScopeEnvironment, program: SemaProgramTables, module_scopes: ^SemaScopeTable, host_hooks: SemaHostServices, diagnostics: ^[Diagnostic], call_facts: ^[SemaCallSiteFact], comptime_requests: ^[SemaComptimeRequest], name_references: ^[SemaNameReferenceFact]) -> SemaFunctionResult {
     if sema_function_check_registered_unregistered(job, declaration, module_index_value, memory_plan, memory_position, owner_id, function_kind, environment, program, module_scopes) == .Val(unavailable) {
         return unavailable
     }
-    generics: sema_function_check_registered_generics(declaration, memory_plan, memory_position, environment, program)
+    generics: sema_function_check_registered_generics(^type_delta, declaration, memory_plan, memory_position, environment, program)
     sema_function_check_registered_location(declaration, memory_plan, memory_position, ^module_scopes)
-    sema_function_check_registered_passes(tables, job, declaration, module_index_value, memory_plan, memory_position, owner_id, function_kind, raw_protocol_return, environment, program, ^module_scopes, generics, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
+    sema_function_check_registered_passes(^type_delta, tables, job, declaration, module_index_value, memory_plan, memory_position, owner_id, function_kind, raw_protocol_return, environment, program, ^module_scopes, generics, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
 }
 
 // A body check on a compiler thread. A function that declares generic
@@ -299,11 +303,11 @@ sema_function_check_registered_shared: fn(tables: ASTTables, job: SemaBodyJob, d
 // SemaMethodInput.generic_params), checks as the module check does
 // (sema_function_check_registered_with_generics). Any other body reads the
 // shared environment as it is (sema_function_check_registered_shared).
-sema_function_check_registered_on_thread: fn(tables: ASTTables, job: SemaBodyJob, declaration: Func, module_index_value: Int, memory_plan: SemaFunctionMemoryPlan, memory_position: Int?, owner_id: SymbolID, function_kind: TFuncKind, raw_protocol_return: Bool, generic_params: [TGenericParam], environment: SemaScopeEnvironment, program: SemaProgramTables, module_scopes: ^SemaScopeTable, host_hooks: SemaHostServices, diagnostics: ^[Diagnostic], call_facts: ^[SemaCallSiteFact], comptime_requests: ^[SemaComptimeRequest], name_references: ^[SemaNameReferenceFact]) -> SemaFunctionResult {
+sema_function_check_registered_on_thread: fn(type_delta: ^[InternerDelta], tables: ASTTables, job: SemaBodyJob, declaration: Func, module_index_value: Int, memory_plan: SemaFunctionMemoryPlan, memory_position: Int?, owner_id: SymbolID, function_kind: TFuncKind, raw_protocol_return: Bool, generic_params: [TGenericParam], environment: SemaScopeEnvironment, program: SemaProgramTables, module_scopes: ^SemaScopeTable, host_hooks: SemaHostServices, diagnostics: ^[Diagnostic], call_facts: ^[SemaCallSiteFact], comptime_requests: ^[SemaComptimeRequest], name_references: ^[SemaNameReferenceFact]) -> SemaFunctionResult {
     // copy: `previous_location` restores module_scopes.location_function after this function's
     // check overwrites it. Jet has no exchange on a field of the write-borrowed table.
     previous_location: module_scopes.location_function.copy()
-    checked: if generic_params.len() == 0 && !sema_function_registered_declares_generics(declaration, memory_plan, memory_position) { sema_function_check_registered_shared(tables, job, declaration, module_index_value, memory_plan, memory_position, owner_id, function_kind, raw_protocol_return, environment, program, ^module_scopes, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references) } else { sema_function_check_registered_with_generics(job, declaration, module_index_value, memory_plan, memory_position, owner_id, function_kind, raw_protocol_return, generic_params, environment, program, ^module_scopes, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references) }
+    checked: if generic_params.len() == 0 && !sema_function_registered_declares_generics(declaration, memory_plan, memory_position) { sema_function_check_registered_shared(^type_delta, tables, job, declaration, module_index_value, memory_plan, memory_position, owner_id, function_kind, raw_protocol_return, environment, program, ^module_scopes, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references) } else { sema_function_check_registered_with_generics(^type_delta, job, declaration, module_index_value, memory_plan, memory_position, owner_id, function_kind, raw_protocol_return, generic_params, environment, program, ^module_scopes, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references) }
     module_scopes.location_function = previous_location
     checked
 }
@@ -313,11 +317,11 @@ sema_function_check_registered_on_thread: fn(tables: ASTTables, job: SemaBodyJob
 // from the environment, so it runs on this job's own environment with them
 // set, which shares the shared environment's rows until the check sets its
 // generic parameters and name.
-sema_function_check_registered_with_generics: fn(job: SemaBodyJob, declaration: Func, module_index_value: Int, memory_plan: SemaFunctionMemoryPlan, memory_position: Int?, owner_id: SymbolID, function_kind: TFuncKind, raw_protocol_return: Bool, generic_params: [TGenericParam], environment: SemaScopeEnvironment, program: SemaProgramTables, module_scopes: ^SemaScopeTable, host_hooks: SemaHostServices, diagnostics: ^[Diagnostic], call_facts: ^[SemaCallSiteFact], comptime_requests: ^[SemaComptimeRequest], name_references: ^[SemaNameReferenceFact]) -> SemaFunctionResult {
+sema_function_check_registered_with_generics: fn(type_delta: ^[InternerDelta], job: SemaBodyJob, declaration: Func, module_index_value: Int, memory_plan: SemaFunctionMemoryPlan, memory_position: Int?, owner_id: SymbolID, function_kind: TFuncKind, raw_protocol_return: Bool, generic_params: [TGenericParam], environment: SemaScopeEnvironment, program: SemaProgramTables, module_scopes: ^SemaScopeTable, host_hooks: SemaHostServices, diagnostics: ^[Diagnostic], call_facts: ^[SemaCallSiteFact], comptime_requests: ^[SemaComptimeRequest], name_references: ^[SemaNameReferenceFact]) -> SemaFunctionResult {
     ^job_environment: environment
     job_environment.generic_params = generic_params
     sema_function_check_registered_location(declaration, memory_plan, memory_position, ^module_scopes)
-    sema_function_check_registered(program.registration_graph.modules[job_environment.module_row].program.tables, job, declaration, module_index_value, memory_plan, memory_position, owner_id, function_kind, raw_protocol_return, ^job_environment, program, ^module_scopes, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
+    sema_function_check_registered(^type_delta, program.registration_graph.modules[job_environment.module_row].program.tables, job, declaration, module_index_value, memory_plan, memory_position, owner_id, function_kind, raw_protocol_return, ^job_environment, program, ^module_scopes, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
 }
 
 // Whether the function `declaration` declares generic parameters of its own:
@@ -368,8 +372,8 @@ sema_check_registered_memory_position: fn(job: SemaBodyJob, declaration: Func, m
     graph: program.registration_graph
     if job.kind == {
         .TopLevel -> sema_function_memory_position(memory_plan, graph.modules[module_index_value].module_identity, "", declaration.name, declaration.span)
-        .NominalMethod -> sema_function_memory_position(memory_plan, graph.modules[module_index_value].module_identity, sema_type_graph_base_name(graph.modules[module_index_value].nominals[job.owner].ty) ?? "", graph.modules[module_index_value].nominals[job.owner].methods[job.method_index].declaration.name, graph.modules[module_index_value].nominals[job.owner].methods[job.method_index].declaration.span)
-        .ImplMethod -> sema_function_memory_position(memory_plan, graph.modules[module_index_value].module_identity, sema_function_memory_type_owner(graph.modules[module_index_value].impls[job.owner].target_type), graph.modules[module_index_value].impls[job.owner].methods[job.method_index].declaration.name, graph.modules[module_index_value].impls[job.owner].methods[job.method_index].declaration.span)
+        .NominalMethod -> sema_function_memory_position(memory_plan, graph.modules[module_index_value].module_identity, sema_type_graph_base_name(program.registration_graph.interner, [InternerDelta]{}, graph.modules[module_index_value].nominals[job.owner].ty) ?? "", graph.modules[module_index_value].nominals[job.owner].methods[job.method_index].declaration.name, graph.modules[module_index_value].nominals[job.owner].methods[job.method_index].declaration.span)
+        .ImplMethod -> sema_function_memory_position(memory_plan, graph.modules[module_index_value].module_identity, sema_function_memory_type_owner(program.registration_graph.interner, [InternerDelta]{}, graph.modules[module_index_value].impls[job.owner].target_type), graph.modules[module_index_value].impls[job.owner].methods[job.method_index].declaration.name, graph.modules[module_index_value].impls[job.owner].methods[job.method_index].declaration.span)
     }
 }
 
@@ -389,8 +393,8 @@ sema_check_registered_method_label: fn(method: SemaMethodJob, module_index_value
     owner: method.owner
     row: method.method_index
     if method.kind == {
-        .Nominal -> "method `{type_name(graph.modules[module_index_value].nominals[owner].ty)}.{graph.modules[module_index_value].nominals[owner].methods[row].symbol.name}`"
-        .Impl -> "method `{type_name(graph.modules[module_index_value].impls[owner].target_type)}.{graph.modules[module_index_value].impls[owner].methods[row].symbol.name}`"
+        .Nominal -> "method `{type_name(type_syntax(program.registration_graph.interner, graph.modules[module_index_value].nominals[owner].ty))}.{graph.modules[module_index_value].nominals[owner].methods[row].symbol.name}`"
+        .Impl -> "method `{type_name(type_syntax(program.registration_graph.interner, graph.modules[module_index_value].impls[owner].target_type))}.{graph.modules[module_index_value].impls[owner].methods[row].symbol.name}`"
     }
 }
 

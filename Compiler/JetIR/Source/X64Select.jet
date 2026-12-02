@@ -29,7 +29,7 @@
 // hot path proved them inline. Eq and Ne against a constant compare words.
 use {
     core.collections.[Rows]
-    jet_foundation.[Type, compiler_threads_single, name_count, name_empty, name_find]
+    jet_foundation.[Type, compiler_threads_single, name_count, name_empty, name_find, TYPE_ID_BOOL, TYPE_ID_FLOAT, TYPE_ID_I64, TYPE_ID_I8, TYPE_ID_INT, TYPE_ID_STRING, TYPE_ID_U16, TYPE_ID_U64, TYPE_ID_U8]
     jet_backend.[
         X64Alu,
         X64CallArgument,
@@ -1885,7 +1885,7 @@ ir_x64_alloc_type: fn(m: IRModule, f: IRFunction, dst: Int, symbol: String) -> I
     if !m.alloc_types || dst < 0 || !symbol.starts_with("jet_rt_alloc") { return -1 }
     row: f.slot_type[dst]
     if ir_box_row(m, row) { return row }
-    if ir_module_row_ty(m, row) == .Apply(name, _) {
+    if ir_module_type_view(m, ir_module_row_ty(m, row)) == .Apply(name, _) {
         if name == IR_ALLOC_TYPE { return row }
     }
     -1
@@ -5676,7 +5676,7 @@ ir_x64_log_text: fn(m: IRModule, f: IRFunction, code: X64Code) -> [String] {
         lines.push(sites.join(" "))
     }
     loop slot in 0..<f.slot_type.len() {
-        lines.push("type s{slot} {ir_type_name(ir_module_row_ty(m, f.slot_type[slot]))}")
+        lines.push("type s{slot} {ir_module_tid_carrier_identity(m, ir_module_row_ty(m, f.slot_type[slot]))}")
     }
     loop row in code.log { lines.push(x64_emit_row_text(row)) }
     lines.push("end")
@@ -6625,7 +6625,7 @@ ir_x64_compile_body: fn(m: IRModule, f: IRFunction, tables: IRX64FunctionTables,
 // is none.
 #Test("A frame over sema's frame bound is a selection error") {
     ^m: ir_module_new()
-    word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
+    word: ir_scalar_type_row(^m, TYPE_ID_I64)
     ^f: ir_function_new(^m, "twice", "test:frame.jet.twice", "", "frame.jet", 1)
     x: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "x"), 1)
     f.result = word
@@ -6649,7 +6649,7 @@ ir_x64_compile_body: fn(m: IRModule, f: IRFunction, tables: IRX64FunctionTables,
 // bridge word, calls twice itself on the segment, then jet_rt_stack_shrink.
 #Test("A body with a stack check compares rsp with the thread's limit first and grows onto a segment") {
     ^m: ir_module_new()
-    word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
+    word: ir_scalar_type_row(^m, TYPE_ID_I64)
     ^f: ir_function_new(^m, "twice", "test:grow.jet.twice", "", "grow.jet", 1)
     x: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "x"), 1)
     f.result = word
@@ -6678,7 +6678,7 @@ ir_x64_compile_body: fn(m: IRModule, f: IRFunction, tables: IRX64FunctionTables,
 // one scaled-index load on the slots' registers (or the scratch ones).
 #Test("An element address folds into the Load that reads it") {
     ^m: ir_module_new()
-    word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
+    word: ir_scalar_type_row(^m, TYPE_ID_I64)
     ^f: ir_function_new(^m, "load", "test:index.jet.load", "", "index.jet", 1)
     data: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "data"), 1)
     i: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "i"), 1)
@@ -6725,7 +6725,7 @@ ir_x64_compile_body: fn(m: IRModule, f: IRFunction, tables: IRX64FunctionTables,
 // scaled-index load, as the plain element address is.
 #Test("A pointer step folds into the Load that reads it") {
     ^m: ir_module_new()
-    word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
+    word: ir_scalar_type_row(^m, TYPE_ID_I64)
     pointer_row: ir_pointer_row(^m)
     ^f: ir_function_new(^m, "load", "test:step.jet.load", "", "step.jet", 1)
     data: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "data"), 1)
@@ -6775,7 +6775,7 @@ ir_x64_compile_body: fn(m: IRModule, f: IRFunction, tables: IRX64FunctionTables,
 // on top: the sum is that one load at data + 24.
 #Test("A constant offset folds into the displacement of the Load that reads it") {
     ^m: ir_module_new()
-    word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
+    word: ir_scalar_type_row(^m, TYPE_ID_I64)
     ^f: ir_function_new(^m, "load", "test:offset.jet.load", "", "offset.jet", 1)
     data: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "data"), 1)
     f.result = word
@@ -6821,7 +6821,7 @@ ir_x64_compile_body: fn(m: IRModule, f: IRFunction, tables: IRX64FunctionTables,
     signs: [Bool]{true, false}
     factors: [Int]{24, 3}
     loop signed in signs {
-        word: ir_type_row(^m, Type.IntN{signed: signed, bits: 64}) ?? panic("no 64-bit row")
+        word: ir_type_row(^m, if signed { TYPE_ID_I64 } else { TYPE_ID_U64 }) ?? panic("no 64-bit row")
         ^f: ir_function_new(^m, "scale", "test:scale.jet.scale{signed}", "", "scale.jet", 1)
         x: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "x"), 1)
         f.result = word
@@ -6863,9 +6863,9 @@ ir_x64_compile_body: fn(m: IRModule, f: IRFunction, tables: IRX64FunctionTables,
 
 #Test("Mixed-sign fixed-width shifts pass the shift count's own signedness to jet_rt_fixed_shift_stop") {
     ^m: ir_module_new()
-    u8_row: ir_type_row(^m, Type.IntN{signed: false, bits: 8}) ?? panic("no U8 row")
-    i8_row: ir_type_row(^m, Type.IntN{signed: true, bits: 8}) ?? panic("no I8 row")
-    u64_row: ir_type_row(^m, Type.IntN{signed: false, bits: 64}) ?? panic("no U64 row")
+    u8_row: ir_type_row(^m, TYPE_ID_U8) ?? panic("no U8 row")
+    i8_row: ir_type_row(^m, TYPE_ID_I8) ?? panic("no I8 row")
+    u64_row: ir_type_row(^m, TYPE_ID_U64) ?? panic("no U64 row")
     // Case 1: U8 << I8 -> count is signed (rdx = 0)
     ^f_signed_count: ir_function_new(^m, "shl_u8_i8", "test:shift.jet.shl_u8_i8", "", "shift.jet", 1)
     v1: ir_slot(^f_signed_count, u8_row, IRSlotKind.Param, ir_intern_name(^m, "v"), 1)
@@ -6943,8 +6943,8 @@ ir_x64_compile_body: fn(m: IRModule, f: IRFunction, tables: IRX64FunctionTables,
     x64_store_indexed_imm(^probe, X64_RAX, -1, 1, 16, -1, 8)
     assert(probe.bytes == [U8]{0x48, 0xc7, 0x40, 0x10, 0xff, 0xff, 0xff, 0xff})
     ^m: ir_module_new()
-    word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
-    byte: ir_scalar_type_row(^m, Type.IntN{signed: false, bits: 8})
+    word: ir_scalar_type_row(^m, TYPE_ID_I64)
+    byte: ir_scalar_type_row(^m, TYPE_ID_U8)
     ^f: ir_function_new(^m, "store", "test:store.jet.store", "", "store.jet", 1)
     data: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "data"), 1)
     f.result = word
@@ -7011,8 +7011,8 @@ ir_x64_code_find: fn(code: [U8], want: [U8], from: Int) -> Int {
     x64_movnti(^probe, X64_R10, X64_R11, 8, 0, X64_RDX, 4)
     assert(probe.bytes == [U8]{0x43, 0x0f, 0xc3, 0x14, 0xda})
     ^m: ir_module_new()
-    word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
-    half: ir_scalar_type_row(^m, Type.IntN{signed: false, bits: 16})
+    word: ir_scalar_type_row(^m, TYPE_ID_I64)
+    half: ir_scalar_type_row(^m, TYPE_ID_U16)
     ^f: ir_function_new(^m, "stream", "test:stream.jet.stream", "", "stream.jet", 1)
     data: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "data"), 1)
     value: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "value"), 1)
@@ -7162,8 +7162,8 @@ ir_x64_test_sha_line: fn(line: String) -> [U8] {
 // innermost loop's alignment, which the function's start keeps.
 #Test("A rotated innermost Loop's passes start on its alignment") {
     ^m: ir_module_new()
-    word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
-    truth: ir_scalar_type_row(^m, Type.Bool)
+    word: ir_scalar_type_row(^m, TYPE_ID_I64)
+    truth: ir_scalar_type_row(^m, TYPE_ID_BOOL)
     ^f: ir_function_new(^m, "count", "test:head.jet.count", "", "head.jet", 1)
     n: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
     f.result = word
@@ -7199,8 +7199,8 @@ ir_x64_test_sha_line: fn(line: String) -> [U8] {
 #Test("An If whose arms only compute one slot picks it with a cmov") {
     loop reads_result in [false, true] {
         ^m: ir_module_new()
-        word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
-        truth: ir_scalar_type_row(^m, Type.Bool)
+        word: ir_scalar_type_row(^m, TYPE_ID_I64)
+        truth: ir_scalar_type_row(^m, TYPE_ID_BOOL)
         ^f: ir_function_new(^m, "step", "test:select.jet.step", "", "select.jet", 1)
         x: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "x"), 1)
         f.result = word
@@ -7256,8 +7256,8 @@ ir_x64_test_sha_line: fn(line: String) -> [U8] {
 
 #Test("A self-updating Collatz step on Mod 2 == 0 picks with a branchless cmov") {
     ^m: ir_module_new()
-    word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
-    truth: ir_scalar_type_row(^m, Type.Bool)
+    word: ir_scalar_type_row(^m, TYPE_ID_I64)
+    truth: ir_scalar_type_row(^m, TYPE_ID_BOOL)
     ^f: ir_function_new(^m, "collatz_step", "test:select.jet.collatz_step", "", "select.jet", 1)
     n: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
     f.result = word
@@ -7290,8 +7290,8 @@ ir_x64_test_sha_line: fn(line: String) -> [U8] {
 
 #Test("Bit-test fusion of Mod 8 == 0 inside a rotated loop fuses both entry and back-edge") {
     ^m: ir_module_new()
-    word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
-    truth: ir_scalar_type_row(^m, Type.Bool)
+    word: ir_scalar_type_row(^m, TYPE_ID_I64)
+    truth: ir_scalar_type_row(^m, TYPE_ID_BOOL)
     ^f: ir_function_new(^m, "pad8", "test:select.jet.pad8", "", "select.jet", 1)
     n: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
     f.result = word
@@ -7381,7 +7381,7 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
     assert_eq(probe.bytes, [U8]{0x0f, 0xa2, 0x0f, 0x01, 0xd0})
     loop calls in [false, true] {
         ^m: ir_module_new()
-        float: ir_scalar_type_row(^m, Type.Float)
+        float: ir_scalar_type_row(^m, TYPE_ID_FLOAT)
         ^f: ir_function_new(^m, "fused", "test:fma.jet.fused", "", "fma.jet", 1)
         a: ir_slot(^f, float, IRSlotKind.Param, ir_intern_name(^m, "a"), 1)
         b: ir_slot(^f, float, IRSlotKind.Param, ir_intern_name(^m, "b"), 1)
@@ -7436,11 +7436,11 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
 // the slow path holding the one runtime call.
 #Test("An exact Int's widening runs inline, the runtime call its slow path") {
     ^m: ir_module_new()
-    float: ir_scalar_type_row(^m, Type.Float)
-    int_row: ir_scalar_type_row(^m, Type.Int)
-    flag: ir_scalar_type_row(^m, Type.Bool)
-    text: ir_scalar_type_row(^m, Type.String)
-    word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
+    float: ir_scalar_type_row(^m, TYPE_ID_FLOAT)
+    int_row: ir_scalar_type_row(^m, TYPE_ID_INT)
+    flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
+    text: ir_scalar_type_row(^m, TYPE_ID_STRING)
+    word: ir_scalar_type_row(^m, TYPE_ID_I64)
     symbol: "jet_int_checked_widen"
     ^f: ir_function_new(^m, "conv", "test:bits.jet.conv", "", "bits.jet", 1)
     x: ir_slot(^f, int_row, IRSlotKind.Param, ir_intern_name(^m, "x"), 1)
@@ -7481,8 +7481,8 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
 // prologue (ir_x64_wrap): `xor edx, edx; ret` falls straight into it.
 #Test("An early Return leaves before the frame is built") {
     ^m: ir_module_new()
-    word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
-    truth: ir_scalar_type_row(^m, Type.Bool)
+    word: ir_scalar_type_row(^m, TYPE_ID_I64)
+    truth: ir_scalar_type_row(^m, TYPE_ID_BOOL)
     ^f: ir_function_new(^m, "early", "test:wrap.jet.early", "", "wrap.jet", 1)
     data: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "data"), 1)
     f.result = word
@@ -7564,7 +7564,7 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
 // take r8 and r9 and it saves no callee-saved register.
 #Test("A leaf keeps its values in caller-saved registers") {
     ^m: ir_module_new()
-    word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
+    word: ir_scalar_type_row(^m, TYPE_ID_I64)
     ^f: ir_function_new(^m, "square", "test:leaf.jet.square", "", "leaf.jet", 1)
     x: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "x"), 1)
     f.result = word
@@ -7591,8 +7591,8 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
 // the Bool. So a function of them stays a leaf, whose values take r8 first.
 #Test("A 64-bit atomic is its locked instruction on the word in place") {
     ^m: ir_module_new()
-    word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
-    flag: ir_scalar_type_row(^m, Type.Bool)
+    word: ir_scalar_type_row(^m, TYPE_ID_I64)
+    flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
     ^f: ir_function_new(^m, "atomics", "test:atomics.jet.atomics", "", "atomics.jet", 1)
     place: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "place"), 1)
     delta: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "delta"), 1)
@@ -7650,8 +7650,8 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
 // with no sete.
 #Test("A compare_exchange read only by an If branches on its ZF") {
     ^m: ir_module_new()
-    word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
-    truth: ir_scalar_type_row(^m, Type.Bool)
+    word: ir_scalar_type_row(^m, TYPE_ID_I64)
+    truth: ir_scalar_type_row(^m, TYPE_ID_BOOL)
     ^f: ir_function_new(^m, "claim", "test:atomics.jet.claim", "", "atomics.jet", 1)
     place: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "place"), 1)
     seen: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "seen"), 1)
@@ -7690,7 +7690,7 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
     assert(!x64_assemble_template("mov rax, {{e}} ; -> return", [String]{"a", "b", "c", "d", "e"}, true, false).quiet)
     assert(!x64_assemble_template("call {{target}}", [String]{"target"}, false, false).quiet)
     ^m: ir_module_new()
-    word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
+    word: ir_scalar_type_row(^m, TYPE_ID_I64)
     ^tls: ir_function_new(^m, "tls", "test:quiet.jet.tls#asm", "tls__asm", "quiet.jet", 1)
     tls.result = word
     ir_x64_test_leaf(^tls, "mov rax, qword ptr gs:[0] ; -> return", [String]{}, true)
@@ -7741,7 +7741,7 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
 // it lives in rdi, moves to r10 before it.
 #Test("A small leaf keeps its values in rsi and rdi too") {
     ^m: ir_module_new()
-    word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
+    word: ir_scalar_type_row(^m, TYPE_ID_I64)
     ^spill: ir_function_new(^m, "spill", "test:open.jet.spill", "", "open.jet", 1)
     x: ir_slot(^spill, word, IRSlotKind.Param, ir_intern_name(^m, "x"), 1)
     spill.result = word
@@ -7811,7 +7811,7 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
 // read from registers that the loads before them fill.
 #Test("A tail call moves a source passed twice aside once") {
     ^m: ir_module_new()
-    word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
+    word: ir_scalar_type_row(^m, TYPE_ID_I64)
     ^slow: ir_function_new(^m, "slow", "test:twice.jet.slow", "", "twice.jet", 1)
     loop name in ([String]{"first", "second", "third", "fourth"}) {
         ^_: ir_slot(^slow, word, IRSlotKind.Param, ir_intern_name(^m, name), 1)
@@ -7855,7 +7855,7 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
 #Test("A leaf's values move onto scratch registers no template over them writes") {
     loop op in ([IROp]{IROp.Add, IROp.Mul}) {
         ^m: ir_module_new()
-        word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
+        word: ir_scalar_type_row(^m, TYPE_ID_I64)
         ^f: ir_function_new(^m, "sum", "test:sum.jet.sum", "", "sum.jet", 1)
         x: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "x"), 1)
         f.result = word
@@ -7896,7 +7896,7 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
 // two, each stored to its home before a route call and loaded back after it.
 #Test("Values live across exact Int routes take r8 and r9") {
     ^m: ir_module_new()
-    int_row: ir_scalar_type_row(^m, Type.Int)
+    int_row: ir_scalar_type_row(^m, TYPE_ID_INT)
     ^f: ir_function_new(^m, "spread", "test:spread.jet.spread", "", "spread.jet", 1)
     n: ir_slot(^f, int_row, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
     f.result = int_row
@@ -7954,7 +7954,7 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
 // with bit 62 set. One in the inline range stays a runtime parse.
 #Test("A big-integer constant is a static exact Int") {
     ^m: ir_module_new()
-    int_row: ir_scalar_type_row(^m, Type.Int)
+    int_row: ir_scalar_type_row(^m, TYPE_ID_INT)
     ^f: ir_function_new(^m, "big", "test:big.jet.big", "", "big.jet", 1)
     f.result = int_row
     texts: [String]{"-123456789012345678901234567890", "4611686018427387904", "4611686018427387903", "-4611686018427387904", "-4611686018427387905"}
@@ -7993,7 +7993,7 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
 // those two.
 #Test("A module carries only the numeric stop texts its code can name") {
     ^plain: ir_module_new()
-    int_row: ir_scalar_type_row(^plain, Type.Int)
+    int_row: ir_scalar_type_row(^plain, TYPE_ID_INT)
     ^sum: ir_function_new(^plain, "sum", "test:stop.jet.sum", "", "stop.jet", 1)
     a: ir_slot(^sum, int_row, IRSlotKind.Param, ir_intern_name(^plain, "a"), 1)
     b: ir_slot(^sum, int_row, IRSlotKind.Param, ir_intern_name(^plain, "b"), 1)
@@ -8008,7 +8008,7 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
         assert(ir_x64_text_rows_get(none.texts, text) < 0)
     }
     ^fixed: ir_module_new()
-    word: ir_scalar_type_row(^fixed, Type.IntN{signed: true, bits: 64})
+    word: ir_scalar_type_row(^fixed, TYPE_ID_I64)
     ^quotient: ir_function_new(^fixed, "quotient", "test:stop.jet.quotient", "", "stop.jet", 1)
     x: ir_slot(^quotient, word, IRSlotKind.Param, ir_intern_name(^fixed, "x"), 1)
     y: ir_slot(^quotient, word, IRSlotKind.Param, ir_intern_name(^fixed, "y"), 1)
@@ -8030,9 +8030,9 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
     loop key in ([String]{IR_STOP_POLL_KEY, IR_STOP_TURN_KEY}) {
         ^m: ir_module_new()
         m.stop_points = true
-        int_row: ir_scalar_type_row(^m, Type.Int)
-        word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
-        flag: ir_scalar_type_row(^m, Type.Bool)
+        int_row: ir_scalar_type_row(^m, TYPE_ID_INT)
+        word: ir_scalar_type_row(^m, TYPE_ID_I64)
+        flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
         route: ir_intern_name(^m, "jet_int_owned_to_i64")
         poll: ir_stop_poll(^m, key)
         ^f: ir_function_new(^m, "at", "test:route.jet.at", "", "route.jet", 1)
@@ -8077,8 +8077,8 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
         loop indirect in ([Bool]{false, true}) {
             ^m: ir_module_new()
             m.stop_points = true
-            int_row: ir_scalar_type_row(^m, Type.Int)
-            flag: ir_scalar_type_row(^m, Type.Bool)
+            int_row: ir_scalar_type_row(^m, TYPE_ID_INT)
+            flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
             word: ir_word_row(^m)
             poll: ir_stop_poll(^m, key)
             ^g: ir_function_new(^m, "g", "test:turn.jet.g", "", "turn.jet", 1)
@@ -8137,8 +8137,8 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
     loop cycle in ([Bool]{false, true}) {
         ^m: ir_module_new()
         m.stop_points = true
-        int_row: ir_scalar_type_row(^m, Type.Int)
-        flag: ir_scalar_type_row(^m, Type.Bool)
+        int_row: ir_scalar_type_row(^m, TYPE_ID_INT)
+        flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
         poll: ir_stop_poll(^m, IR_STOP_POLL_KEY)
         ^g: ir_function_new(^m, "g", "test:cycle.jet.g", "", "cycle.jet", 1)
         n: ir_slot(^g, int_row, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
@@ -8220,8 +8220,8 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
 #Test("A stop edge runs another's tail only when that tail keeps the values read after it") {
     loop shape in 0..<3 {
         ^m: ir_module_new()
-        float: ir_scalar_type_row(^m, Type.Float)
-        flag: ir_scalar_type_row(^m, Type.Bool)
+        float: ir_scalar_type_row(^m, TYPE_ID_FLOAT)
+        flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
         word: ir_word_row(^m)
         enter: ir_intern_name(^m, "jet_rt_cleanup_enter")
         leave: ir_intern_name(^m, "jet_rt_cleanup_leave")
@@ -8278,7 +8278,7 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
 #Test("Stop edges of different lines keep layouts of their own") {
     loop apart in ([Bool]{false, true}) {
         ^m: ir_module_new()
-        flag: ir_scalar_type_row(^m, Type.Bool)
+        flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
         word: ir_word_row(^m)
         enter: ir_intern_name(^m, "jet_rt_cleanup_enter")
         leave: ir_intern_name(^m, "jet_rt_cleanup_leave")
@@ -8461,8 +8461,8 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
 // variable's ranges name more than one place and never overlap.
 #Test("A Loop split's variable is in the split's place over the split's range") {
     ^m: ir_module_new()
-    word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
-    truth: ir_scalar_type_row(^m, Type.Bool)
+    word: ir_scalar_type_row(^m, TYPE_ID_I64)
+    truth: ir_scalar_type_row(^m, TYPE_ID_BOOL)
     ^f: ir_function_new(^m, "count", "test:split.jet.count", "", "split.jet", 1)
     n: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
     f.result = word
@@ -8517,7 +8517,7 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
 // and x, folded into n, is in n's place.
 #Test("A named slot folded into another is located in that slot's place") {
     ^m: ir_module_new()
-    word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
+    word: ir_scalar_type_row(^m, TYPE_ID_I64)
     ^f: ir_function_new(^m, "twice", "test:fold.jet.twice", "", "fold.jet", 1)
     n: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
     f.result = word
@@ -8552,7 +8552,7 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
 // reads no position past the code's.
 #Test("A named slot that never lives has no location") {
     ^m: ir_module_new()
-    word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
+    word: ir_scalar_type_row(^m, TYPE_ID_I64)
     ^f: ir_function_new(^m, "keep", "test:dead.jet.keep", "", "dead.jet", 1)
     n: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
     f.result = word
@@ -8569,10 +8569,10 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
 #Test("A spilled String's DWARF range ends at its moved free point and its cold drop keeps that line") {
     ^m: ir_module_new()
     m.single_thread = true
-    word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
-    bool_row: ir_scalar_type_row(^m, Type.Bool)
-    int_row: ir_scalar_type_row(^m, Type.Int)
-    str_row: ir_scalar_type_row(^m, Type.String)
+    word: ir_scalar_type_row(^m, TYPE_ID_I64)
+    bool_row: ir_scalar_type_row(^m, TYPE_ID_BOOL)
+    int_row: ir_scalar_type_row(^m, TYPE_ID_INT)
+    str_row: ir_scalar_type_row(^m, TYPE_ID_STRING)
     string_drop: ir_name_of(^m, "jet_rt_string_drop")
     m.types[str_row].drop = string_drop
     ^f: ir_function_new(^m, "spilled_free", "test:free.jet.spilled_free", "", "free.jet", 1)
@@ -8652,10 +8652,10 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
         loop proven in ([Bool]{true, false}) {
             ^m: ir_module_new()
             m.zone_table = listed
-            int_row: ir_scalar_type_row(^m, Type.Int)
-            float: ir_scalar_type_row(^m, Type.Float)
-            flag: ir_scalar_type_row(^m, Type.Bool)
-            text: ir_scalar_type_row(^m, Type.String)
+            int_row: ir_scalar_type_row(^m, TYPE_ID_INT)
+            float: ir_scalar_type_row(^m, TYPE_ID_FLOAT)
+            flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
+            text: ir_scalar_type_row(^m, TYPE_ID_STRING)
             word: ir_word_row(^m)
             poll: ir_stop_poll(^m, IR_STOP_POLL_KEY)
             ^f: ir_function_new(^m, "plotted", "test:plot.jet.plotted", "", "plot.jet", 1)
@@ -8752,9 +8752,9 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
 #Test("A zone site on a stop edge gets its stub like a site of the body") {
     ^m: ir_module_new()
     m.zone_table = true
-    int_row: ir_scalar_type_row(^m, Type.Int)
-    flag: ir_scalar_type_row(^m, Type.Bool)
-    text: ir_scalar_type_row(^m, Type.String)
+    int_row: ir_scalar_type_row(^m, TYPE_ID_INT)
+    flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
+    text: ir_scalar_type_row(^m, TYPE_ID_STRING)
     poll: ir_stop_poll(^m, IR_STOP_POLL_KEY)
     ^f: ir_function_new(^m, "marked", "test:zone.jet.marked", "", "zone.jet", 1)
     name: ir_slot(^f, text, IRSlotKind.Temp, -1, 0)
@@ -8800,8 +8800,8 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
     loop listed in ([Bool]{false, true}) {
         ^m: ir_module_new()
         m.zone_table = listed
-        int_row: ir_scalar_type_row(^m, Type.Int)
-        text: ir_scalar_type_row(^m, Type.String)
+        int_row: ir_scalar_type_row(^m, TYPE_ID_INT)
+        text: ir_scalar_type_row(^m, TYPE_ID_STRING)
         ^f: ir_function_new(^m, "zoned", "test:zone.jet.zoned", "", "zone.jet", 1)
         name: ir_slot(^f, text, IRSlotKind.Temp, -1, 0)
         ^_: ir_emit(^f, IROp.ConstText, name, ir_intern_text(^m, "zoned"), -1, -1, 2)
@@ -8846,7 +8846,7 @@ ir_x64_test_stop_edge: fn(f: ^IRFunction, flag: Int, callee: Int, exit: IROp, li
 
 #Test("A dying r8 operand of an exact Int route needs no routed frame home") {
     ^m: ir_module_new()
-    int_row: ir_scalar_type_row(^m, Type.Int)
+    int_row: ir_scalar_type_row(^m, TYPE_ID_INT)
     word_row: ir_word_row(^m)
     ^f: ir_function_new(^m, "dying_r8", "test:route.jet.dying_r8", "", "route.jet", 1)
     ptr: ir_slot(^f, word_row, IRSlotKind.Param, ir_intern_name(^m, "ptr"), 1)
@@ -8881,7 +8881,7 @@ ir_x64_test_stop_edge: fn(f: ^IRFunction, flag: Int, callee: Int, exit: IROp, li
 #Test("Exact Int Mod and FloorDiv by a non-zero constant skip session propagate") {
     ^m: ir_module_new()
     m.stop_points = true
-    int_row: ir_scalar_type_row(^m, Type.Int)
+    int_row: ir_scalar_type_row(^m, TYPE_ID_INT)
     ^f: ir_function_new(^m, "div2", "test:div2.jet.div2", "", "div2.jet", 1)
     x: ir_slot(^f, int_row, IRSlotKind.Param, ir_intern_name(^m, "x"), 1)
     f.result = int_row

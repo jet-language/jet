@@ -4,7 +4,7 @@
 // enum payloads hold. A trait's row is the union of its implementing types'
 // rows. Field types refer back to other types, so the rows are solved to a
 // fixed point, and a recursive type settles on the union of its cycle.
-use jet_foundation.[ModuleID, Span, Type, name_column, name_column_get, name_column_set, name_column_table, symbol_table_key, type_written_head]
+use jet_foundation.[ModuleID, Span, Type, name_column, name_column_get, name_column_set, name_column_table, symbol_table_key, type_written_head, TypeID, InternerDelta, interner, type_is_none, type_syntax, type_view, types_syntax, types_view]
 
 // One source of a type's effects. A `method` names its function in
 // `function_key` and takes that function's solved row; a `field` carries the
@@ -46,7 +46,7 @@ SemaEffectTypeRow: struct {
 
 // The shapes of the types `source_module` declares, and of those it adds
 // methods to or implements traits for in `impl` blocks.
-sema_effect_type_shapes: fn(graph: SemaRegistrationGraph, source_module: SemaRegistrationModule) -> [SemaEffectTypeShape] {
+sema_effect_type_shapes: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, source_module: SemaRegistrationModule) -> [SemaEffectTypeShape] {
     module_identity: source_module.module_identity
     ^shapes: [SemaEffectTypeShape]{}
     loop nominal in source_module.nominals {
@@ -56,16 +56,17 @@ sema_effect_type_shapes: fn(graph: SemaRegistrationGraph, source_module: SemaReg
             shape.sources.push(sema_effect_type_method_source(graph, function))
         }
         loop field in nominal.fields {
-            sema_effect_type_add_held(graph, module_identity, field.symbol.name, field.symbol.span, field.ty, ^shape.sources)
+            sema_effect_type_add_held(^type_delta, graph, module_identity, field.symbol.name, field.symbol.span, field.ty, ^shape.sources)
         }
         loop variant in nominal.variants {
-            payload: variant.payload_type ?? skip
-            sema_effect_type_add_held(graph, module_identity, variant.symbol.name, variant.symbol.span, payload, ^shape.sources)
+            payload: variant.payload_type
+            if type_is_none(payload) { skip }
+            sema_effect_type_add_held(^type_delta, graph, module_identity, variant.symbol.name, variant.symbol.span, payload, ^shape.sources)
         }
         shapes.push(shape)
         if nominal.source == .SourceAST(item) {
             loop block in sema_registration_item_trait_blocks(item) {
-                trait_symbol: sema_type_graph_trait_symbol(graph, module_identity, block.trait_name) ?? skip
+                trait_symbol: sema_type_graph_trait_symbol(^type_delta, graph, module_identity, block.trait_name) ?? skip
                 shapes.push(sema_effect_type_impl_shape(symbol_table_key(graph.symbols, trait_symbol.id), key, nominal.symbol.name, nominal.symbol.span))
             }
         }
@@ -82,7 +83,7 @@ sema_effect_type_shapes: fn(graph: SemaRegistrationGraph, source_module: SemaReg
         trait_name: implementation.trait_name ?? skip
         ^trait_symbol: implementation.trait_symbol
         if trait_symbol == None {
-            trait_symbol = sema_type_graph_trait_symbol(graph, module_identity, trait_name)
+            trait_symbol = sema_type_graph_trait_symbol(^type_delta, graph, module_identity, trait_name)
         }
         if trait_symbol == .Val(symbol) {
             shapes.push(sema_effect_type_impl_shape(symbol_table_key(graph.symbols, symbol.id), target, implementation.target_type_name, span))
@@ -104,8 +105,8 @@ sema_effect_type_impl_shape: fn(trait_key: String, implementer_key: String, impl
 // The sources a field or payload named `label` of type `ty` adds: the row
 // written on a function type, and each struct, enum or trait the type holds,
 // through lists, maps, optionals, results, tuples and type arguments.
-sema_effect_type_add_held: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, label: String, span: Span, ty: Type, sources: ^[SemaEffectTypeSource]) {
-    if ty == {
+sema_effect_type_add_held: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_identity: ModuleID, label: String, span: Span, ty: TypeID, sources: ^[SemaEffectTypeSource]) {
+    if types_view(graph.interner, type_delta, ty) == {
         .Fn(_, _, bound, _, _, _) -> {
             row: bound ?? return
             ^effects: [String]{}
@@ -119,51 +120,51 @@ sema_effect_type_add_held: fn(graph: SemaRegistrationGraph, module_identity: Mod
             }
         }
         .Named(_) | .Never -> {
-            name: type_written_head(ty)
-            sema_effect_type_add_named(graph, module_identity, label, span, name, ^sources)
+            name: type_written_head(types_syntax(graph.interner, type_delta, ty))
+            sema_effect_type_add_named(^type_delta, graph, module_identity, label, span, name, ^sources)
         }
         .Apply(name, args) -> {
-            sema_effect_type_add_named(graph, module_identity, label, span, name, ^sources)
+            sema_effect_type_add_named(^type_delta, graph, module_identity, label, span, name, ^sources)
             loop arg in args {
-                sema_effect_type_add_held(graph, module_identity, label, span, arg, ^sources)
+                sema_effect_type_add_held(^type_delta, graph, module_identity, label, span, arg, ^sources)
             }
         }
         .TraitObject(bounds) -> {
             loop bound_name in bounds {
-                sema_effect_type_add_named(graph, module_identity, label, span, bound_name, ^sources)
+                sema_effect_type_add_named(^type_delta, graph, module_identity, label, span, bound_name, ^sources)
             }
         }
         .List(element) -> {
-            sema_effect_type_add_held(graph, module_identity, label, span, element, ^sources)
+            sema_effect_type_add_held(^type_delta, graph, module_identity, label, span, element, ^sources)
         }
         .FixedList(element, _) -> {
-            sema_effect_type_add_held(graph, module_identity, label, span, element, ^sources)
+            sema_effect_type_add_held(^type_delta, graph, module_identity, label, span, element, ^sources)
         }
         .Map(key, _, value) -> {
-            sema_effect_type_add_held(graph, module_identity, label, span, key, ^sources)
-            sema_effect_type_add_held(graph, module_identity, label, span, value, ^sources)
+            sema_effect_type_add_held(^type_delta, graph, module_identity, label, span, key, ^sources)
+            sema_effect_type_add_held(^type_delta, graph, module_identity, label, span, value, ^sources)
         }
         .Shared(inner) -> {
-            sema_effect_type_add_held(graph, module_identity, label, span, inner, ^sources)
+            sema_effect_type_add_held(^type_delta, graph, module_identity, label, span, inner, ^sources)
         }
         .Option(inner) -> {
-            sema_effect_type_add_held(graph, module_identity, label, span, inner, ^sources)
+            sema_effect_type_add_held(^type_delta, graph, module_identity, label, span, inner, ^sources)
         }
         .Tagged(_, inner) | .Case(_, inner) -> {
-            sema_effect_type_add_held(graph, module_identity, label, span, inner, ^sources)
+            sema_effect_type_add_held(^type_delta, graph, module_identity, label, span, inner, ^sources)
         }
         .Result(ok, err) -> {
-            sema_effect_type_add_held(graph, module_identity, label, span, ok, ^sources)
-            sema_effect_type_add_held(graph, module_identity, label, span, err, ^sources)
+            sema_effect_type_add_held(^type_delta, graph, module_identity, label, span, ok, ^sources)
+            sema_effect_type_add_held(^type_delta, graph, module_identity, label, span, err, ^sources)
         }
         .Tuple(fields) -> {
             loop field in fields {
-                sema_effect_type_add_held(graph, module_identity, label, span, field.ty, ^sources)
+                sema_effect_type_add_held(^type_delta, graph, module_identity, label, span, field.ty, ^sources)
             }
         }
         .Union(members) -> {
             loop member in members {
-                sema_effect_type_add_held(graph, module_identity, label, span, member, ^sources)
+                sema_effect_type_add_held(^type_delta, graph, module_identity, label, span, member, ^sources)
             }
         }
         .Int | .Float | .Bool | .String | .Char | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> {}
@@ -172,15 +173,15 @@ sema_effect_type_add_held: fn(graph: SemaRegistrationGraph, module_identity: Mod
 
 // A `field type` source for the struct, enum or trait `name` resolves to
 // from `module_identity`; nothing for a name that resolves to neither.
-sema_effect_type_add_named: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, label: String, span: Span, name: String, sources: ^[SemaEffectTypeSource]) {
+sema_effect_type_add_named: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_identity: ModuleID, label: String, span: Span, name: String, sources: ^[SemaEffectTypeSource]) {
     ^key: ""
-    if sema_type_graph_lookup_symbol(graph, module_identity, name) == .Val(resolved) {
+    if sema_type_graph_lookup_symbol(^type_delta, graph, module_identity, name) == .Val(resolved) {
         if sema_type_graph_resolved_nominal_row(graph, resolved) == .Val(row) {
             key = symbol_table_key(graph.symbols, graph.modules[row.module_index].nominals[row.row].symbol.id)
         }
     }
     if key == "" {
-        if sema_type_graph_trait_symbol(graph, module_identity, name) == .Val(symbol) {
+        if sema_type_graph_trait_symbol(^type_delta, graph, module_identity, name) == .Val(symbol) {
             key = symbol_table_key(graph.symbols, symbol.id)
         }
     }
@@ -211,7 +212,7 @@ SemaEffectTypeSolvedAt: struct {
 // trait it implements, in declaration order. A method takes the solved row
 // `modules` publish for it; a source naming a type no module declares adds
 // nothing.
-sema_effect_graph_type_rows: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult]) -> [SemaEffectTypeRow] {
+sema_effect_graph_type_rows: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult]) -> [SemaEffectTypeRow] {
     // Each function key's place in `solved`; a later module's function with
     // the same key replaces an earlier one.
     ^solved_keys: name_column_table()
@@ -228,7 +229,7 @@ sema_effect_graph_type_rows: fn(graph: SemaRegistrationGraph, modules: [SemaGrap
     ^index_rows: name_column()
     ^rows: [SemaEffectTypeRow]{}
     loop source_module in graph.modules {
-        ^shapes: sema_effect_type_shapes(graph, source_module)
+        ^shapes: sema_effect_type_shapes(^type_delta, graph, source_module)
         shapes.reverse()
         loop shapes.len() > 0 {
             shape: shapes.pop() ?? break

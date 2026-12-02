@@ -42,6 +42,15 @@ use jet_foundation.[
     ast_expr_type_value,
     ast_expr_typed_lit,
     ast_expr_source_start,
+    TypeID,
+    type_is_none,
+    type_none,
+    type_view,
+    TypeView,
+    types_make,
+    types_intern_syntax,
+    types_view,
+    types_syntax,
 ]
 
 SemaEveryFieldTarget: struct {
@@ -49,7 +58,7 @@ SemaEveryFieldTarget: struct {
     module_index: Int,
     nominal_row: Int,
     display_name: String,
-    type_args: [Type]?,
+    type_args: [TypeID]?,
     marker_span: Span,
     // The stored field names `except:` skips, each interned once.
     skipped: NameTable,
@@ -57,11 +66,11 @@ SemaEveryFieldTarget: struct {
 
 // Check every `#EveryField(of: T)` marker attached to `func` against its
 // checked `flat` body. Skips zero-marker functions immediately.
-sema_every_field_check_function: fn(tables: ASTTables, func: Func, flat: FnBody, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam], type_delta: [InternerDelta], diagnostics: ^[Diagnostic]) {
+sema_every_field_check_function: fn(tables: ASTTables, func: Func, flat: FnBody, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam], type_delta: ^[InternerDelta], diagnostics: ^[Diagnostic]) {
     ^targets: [SemaEveryFieldTarget]{}
     loop marker in func.markers {
         if marker.negated || !sema_marker_is_hook(marker, MarkerHook.EveryField) { skip }
-        target: sema_every_field_resolve_target(tables, marker, environment, program, generic_params, ^diagnostics) ?? skip
+        target: sema_every_field_resolve_target(^type_delta, tables, marker, environment, program, generic_params, ^diagnostics) ?? skip
         if sema_every_field_target_duplicate(targets, target) {
             diagnostics.push(sema_error("E0974", marker.span, "duplicate `#EveryField` marker for `{target.display_name}`", "each struct needs at most one `#EveryField` marker on a function", "remove the duplicate `#EveryField` marker"))
             skip
@@ -82,7 +91,7 @@ sema_every_field_check_function: fn(tables: ASTTables, func: Func, flat: FnBody,
 
     graph: program.registration_graph
     loop target in targets {
-        read: sema_every_field_collect_reads(tree, written, target, environment, program, generic_params, type_delta)
+        read: sema_every_field_collect_reads(tree, written, target, environment, program, generic_params, ^type_delta)
         nominal: graph.modules[target.module_index].nominals[target.nominal_row]
         ^missed: [String]{}
         loop field in nominal.fields {
@@ -101,35 +110,38 @@ sema_every_field_check_function: fn(tables: ASTTables, func: Func, flat: FnBody,
     }
 }
 
-sema_every_field_resolve_expr_type: fn(tables: ASTTables, expr: ExprNode, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam]) -> Type? {
+sema_every_field_resolve_expr_type: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr: ExprNode, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam]) -> TypeID {
     if ast_expr_kind(tables, expr) == {
         .Paren -> {
             paren_view: ast_expr_paren(tables, expr)
             inner: paren_view.value
-            sema_every_field_resolve_expr_type(tables, inner, environment, program, generic_params)
+            sema_every_field_resolve_expr_type(^type_delta, tables, inner, environment, program, generic_params)
         }
         .TypeValue -> {
             type_value_view: ast_expr_type_value(tables, expr)
             ty: type_value_view.ty
-            Val(sema_every_field_unwrap_tag(sema_function_resolve_declared(environment, program, ty, environment.module_identity, generic_params)))
+            ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, ty)
+            sema_every_field_unwrap_tag(program.registration_graph.interner, type_delta, sema_function_resolve_declared(^type_delta, environment, program, ty_id, environment.module_identity, generic_params))
         }
         .Ident -> {
             ident_view: ast_expr_ident(tables, expr)
             name: ident_view.name
-            Val(sema_every_field_unwrap_tag(sema_function_resolve_declared(environment, program, Type.Named{name: "{name}"}, environment.module_identity, generic_params)))
+            named_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "{name}"})
+            sema_every_field_unwrap_tag(program.registration_graph.interner, type_delta, sema_function_resolve_declared(^type_delta, environment, program, named_id, environment.module_identity, generic_params))
         }
         .Field -> {
-            path: sema_marker_rules_argument_path(tables, tables, expr) ?? return None
-            Val(sema_every_field_unwrap_tag(sema_function_resolve_declared(environment, program, Type.Named{name: path}, environment.module_identity, generic_params)))
+            path: sema_marker_rules_argument_path(tables, tables, expr) ?? return type_none()
+            named_id2: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: path})
+            sema_every_field_unwrap_tag(program.registration_graph.interner, type_delta, sema_function_resolve_declared(^type_delta, environment, program, named_id2, environment.module_identity, generic_params))
         }
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe -> None
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe -> type_none()
     }
 }
 
-sema_every_field_unwrap_tag: fn(ty: ^^Type) -> Type {
+sema_every_field_unwrap_tag: fn(type_table: Interner, type_delta: [InternerDelta], ty: ^^TypeID) -> TypeID {
     ^current: ty
     loop {
-        if current == .Tagged(_, inner) {
+        if types_view(type_table, type_delta, current) == .Tagged(_, inner) {
             current = inner
         } else {
             return current
@@ -174,7 +186,7 @@ sema_every_field_nearest_stored: fn(name: String, stored: [String]) -> String? {
     if best == "" || ambiguous { None } else { Val(best) }
 }
 
-sema_every_field_parse_except: fn(tables: ASTTables, 
+sema_every_field_parse_except: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, 
     except_expr: ExprNode,
     display_name: String,
     stored_fields: [String],
@@ -259,17 +271,18 @@ sema_every_field_parse_except: fn(tables: ASTTables,
     if had_error { None } else { Val(skipped) }
 }
 
-sema_every_field_resolve_target: fn(tables: ASTTables, marker: Marker, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam], diagnostics: ^[Diagnostic]) -> SemaEveryFieldTarget? {
+sema_every_field_resolve_target: fn(type_delta: ^[InternerDelta], tables: ASTTables, marker: Marker, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam], diagnostics: ^[Diagnostic]) -> SemaEveryFieldTarget? {
     if marker.args.len() < 1 || marker.args.len() > 2 { return None }
     of_index: sema_every_field_arg_index(marker, "of", Val(0)) ?? return None
     arg_expr: sema_marker_rules_marker_expression(marker, of_index) ?? return None
-    resolved: sema_every_field_resolve_expr_type(tables, arg_expr, environment, program, generic_params) ?? {
+    resolved: sema_every_field_resolve_expr_type(^type_delta, tables, arg_expr, environment, program, generic_params)
+    if type_is_none(resolved) {
         diagnostics.push(sema_error("E0974", marker.span, "`#EveryField(of: ...)` requires a struct type", "`#EveryField` checks every stored field of one struct type", "pass a struct type name, such as `#EveryField(of: Order)`"))
         return None
     }
     graph: program.registration_graph
-    row_ref: sema_type_resolve_nominal_row(graph, resolved, environment.module_identity) ?? {
-        shown: type_name(resolved)
+    row_ref: sema_type_resolve_nominal_row(^type_delta, graph, resolved, environment.module_identity) ?? {
+        shown: type_name(types_syntax(program.registration_graph.interner, type_delta, resolved))
         diagnostics.push(sema_error("E0974", marker.span, "`#EveryField(of: {shown})` requires a struct type", "`{shown}` is not a struct type, so it has no stored struct fields to check", "name a struct type in `#EveryField(of: ...)`"))
         return None
     }
@@ -280,9 +293,9 @@ sema_every_field_resolve_target: fn(tables: ASTTables, marker: Marker, environme
         return None
     }
     ^type_args: [Type]?{None}
-    if resolved == .Apply(_, args) {
-        resolved_args: [loop arg in args { sema_every_field_unwrap_tag(sema_function_resolve_declared(environment, program, arg, environment.module_identity, generic_params)) }]
-        type_args = Val(resolved_args)
+    if types_view(program.registration_graph.interner, type_delta, resolved) == .Apply(_, args) {
+        resolved_args: [loop arg in args { sema_every_field_unwrap_tag(program.registration_graph.interner, type_delta, sema_function_resolve_declared(^type_delta, environment, program, arg, environment.module_identity, generic_params)) }]
+        type_args = Val([loop each_type in resolved_args { types_syntax(program.registration_graph.interner, type_delta, each_type) }])
     }
     display_name: if type_args == .Val(args) {
         shown_args: ([loop arg in args { type_name(arg) }]).join(", ")
@@ -319,16 +332,21 @@ sema_every_field_resolve_target: fn(tables: ASTTables, marker: Marker, environme
     except_index: sema_every_field_arg_index(marker, "except", if marker.args.len() == 2 && of_index == 0 { Val(1) } else { None })
     if except_index == .Val(ex_idx) {
         if sema_marker_rules_marker_expression(marker, ex_idx) == .Val(except_expr) {
-            parsed_skipped: sema_every_field_parse_except(tables, except_expr, display_name, stored_fields, computed_fields, ^diagnostics) ?? return None
+            parsed_skipped: sema_every_field_parse_except(program.registration_graph.interner, ^type_delta, tables, except_expr, display_name, stored_fields, computed_fields, ^diagnostics) ?? return None
             skipped = parsed_skipped
         }
+    }
+    type_args_ids: if type_args == .Val(items) {
+        Val([loop item in items { types_intern_syntax(program.registration_graph.interner, ^type_delta, item) }])
+    } else {
+        None
     }
     Val(SemaEveryFieldTarget{
         symbol_id: nominal.symbol.id,
         module_index: row_ref.module_index,
         nominal_row: row_ref.row,
         display_name: display_name,
-        type_args: type_args,
+        type_args: type_args_ids,
         marker_span: marker.span,
         skipped: skipped,
     })
@@ -343,22 +361,23 @@ sema_every_field_target_duplicate: fn(targets: [SemaEveryFieldTarget], candidate
     false
 }
 
-sema_every_field_node_type: fn(interner: Interner, type_delta: [InternerDelta], tree: BodyTree, id: Int) -> Type? {
-    tid: checked_expr_type_id(tree.expr_types, id) ?? return None
-    Val(if type_delta.len() > 0 { delta_type_syntax(interner, type_delta[0], tid) } else { type_syntax(interner, tid) })
+sema_every_field_node_type: fn(interner: Interner, type_delta: [InternerDelta], tree: BodyTree, id: Int) -> TypeID {
+    _: interner
+    _: type_delta
+    checked_expr_type_id(tree.expr_types, id) ?? type_none()
 }
 
-sema_every_field_type_matches: fn(ty: Type, target: SemaEveryFieldTarget, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam]) -> Bool {
-    resolved: sema_every_field_unwrap_tag(sema_function_resolve_declared(environment, program, ty, environment.module_identity, generic_params))
+sema_every_field_type_matches: fn(type_delta: ^[InternerDelta], ty: TypeID, target: SemaEveryFieldTarget, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam]) -> Bool {
+    resolved: sema_every_field_unwrap_tag(program.registration_graph.interner, type_delta, sema_function_resolve_declared(^type_delta, environment, program, ty, environment.module_identity, generic_params))
     graph: program.registration_graph
-    row_ref: sema_type_resolve_nominal_row(graph, resolved, environment.module_identity) ?? return false
+    row_ref: sema_type_resolve_nominal_row(^type_delta, graph, resolved, environment.module_identity) ?? return false
     nominal: graph.modules[row_ref.module_index].nominals[row_ref.row]
     if nominal.symbol.id != target.symbol_id { return false }
     if target.type_args == .Val(expected_args) {
-        if resolved == .Apply(_, actual_args) {
+        if types_view(program.registration_graph.interner, type_delta, resolved) == .Apply(_, actual_args) {
             if actual_args.len() != expected_args.len() { return false }
             loop index in 0..<expected_args.len() {
-                actual: sema_every_field_unwrap_tag(sema_function_resolve_declared(environment, program, actual_args[index], environment.module_identity, generic_params))
+                actual: sema_every_field_unwrap_tag(program.registration_graph.interner, type_delta, sema_function_resolve_declared(^type_delta, environment, program, actual_args[index], environment.module_identity, generic_params))
                 if actual != expected_args[index] { return false }
             }
             return true
@@ -368,89 +387,95 @@ sema_every_field_type_matches: fn(ty: Type, target: SemaEveryFieldTarget, enviro
     true
 }
 
-sema_every_field_struct_field_type: fn(struct_ty: Type, field_name: String, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam]) -> Type? {
-    resolved: sema_every_field_unwrap_tag(sema_function_resolve_declared(environment, program, struct_ty, environment.module_identity, generic_params))
+sema_every_field_struct_field_type: fn(type_delta: ^[InternerDelta], struct_ty: TypeID, field_name: String, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam]) -> TypeID {
+    resolved: sema_every_field_unwrap_tag(program.registration_graph.interner, type_delta, sema_function_resolve_declared(^type_delta, environment, program, struct_ty, environment.module_identity, generic_params))
     graph: program.registration_graph
-    row_ref: sema_type_resolve_nominal_row(graph, resolved, environment.module_identity) ?? return None
+    row_ref: sema_type_resolve_nominal_row(^type_delta, graph, resolved, environment.module_identity) ?? return type_none()
     nominal: graph.modules[row_ref.module_index].nominals[row_ref.row]
-    if nominal.kind != SemaRegistrationNominalKind.Struct { return None }
+    if nominal.kind != SemaRegistrationNominalKind.Struct { return type_none() }
     generic_names: [loop parameter in nominal.generic_params { parameter.name }]
-    actual_args: if resolved == .Apply(_, args) { args } else { [Type]{} }
+    actual_args: if types_view(program.registration_graph.interner, type_delta, resolved) == .Apply(_, args) { args } else { [TypeID]{} }
     loop field in nominal.fields {
         if field.symbol.name == field_name {
-            resolved_field: sema_type_resolve_member_type(graph, nominal, field.ty)
+            resolved_field: sema_type_resolve_member_type(^type_delta, graph, nominal, field.ty)
             if generic_names.len() > 0 && actual_args.len() == generic_names.len() {
-                return Val(sema_inference_substitute_type(resolved_field, generic_names, actual_args))
+                return sema_inference_substitute_type(program.registration_graph.interner, ^type_delta, resolved_field, generic_names, actual_args)
             }
-            return Val(resolved_field)
+            return resolved_field
         }
     }
-    None
+    type_none()
 }
 
-sema_every_field_variant_payload_types: fn(enum_ty: Type, variant_name: String, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam]) -> [Type] {
-    resolved: sema_every_field_unwrap_tag(sema_function_resolve_declared(environment, program, enum_ty, environment.module_identity, generic_params))
+sema_every_field_variant_payload_types: fn(type_delta: ^[InternerDelta], enum_ty: TypeID, variant_name: String, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam]) -> [TypeID] {
+    resolved: sema_every_field_unwrap_tag(program.registration_graph.interner, type_delta, sema_function_resolve_declared(^type_delta, environment, program, enum_ty, environment.module_identity, generic_params))
     graph: program.registration_graph
-    row_ref: sema_type_resolve_nominal_row(graph, resolved, environment.module_identity) ?? return [Type]{}
+    row_ref: sema_type_resolve_nominal_row(^type_delta, graph, resolved, environment.module_identity) ?? return [TypeID]{}
     nominal: graph.modules[row_ref.module_index].nominals[row_ref.row]
-    if nominal.kind != SemaRegistrationNominalKind.Enum { return [Type]{} }
+    if nominal.kind != SemaRegistrationNominalKind.Enum { return [TypeID]{} }
     generic_names: [loop parameter in nominal.generic_params { parameter.name }]
-    actual_args: if resolved == .Apply(_, args) { args } else { [Type]{} }
+    actual_args: if types_view(program.registration_graph.interner, type_delta, resolved) == .Apply(_, args) { args } else { [TypeID]{} }
     ^out: [Type]{}
     loop variant in nominal.variants {
         if variant.symbol.name != variant_name { skip }
         if variant.payload == {
             .Unit -> {}
             .Single(ty, _) -> {
-                resolved_ty: sema_type_resolve_member_type(graph, nominal, ty)
-                out.push(if generic_names.len() > 0 && actual_args.len() == generic_names.len() { sema_inference_substitute_type(resolved_ty, generic_names, actual_args) } else { resolved_ty })
+                ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, ty)
+                resolved_ty: sema_type_resolve_member_type(^type_delta, graph, nominal, ty_id)
+                out.push(if generic_names.len() > 0 && actual_args.len() == generic_names.len() { types_syntax(program.registration_graph.interner, type_delta, sema_inference_substitute_type(program.registration_graph.interner, ^type_delta, resolved_ty, generic_names, actual_args)) } else { types_syntax(program.registration_graph.interner, type_delta, resolved_ty) })
             }
             .Named(fields) -> {
                 loop field in fields {
-                    resolved_ty: sema_type_resolve_member_type(graph, nominal, field.ty)
-                    out.push(if generic_names.len() > 0 && actual_args.len() == generic_names.len() { sema_inference_substitute_type(resolved_ty, generic_names, actual_args) } else { resolved_ty })
+                    ty_id2: types_intern_syntax(program.registration_graph.interner, ^type_delta, field.ty)
+                    resolved_ty: sema_type_resolve_member_type(^type_delta, graph, nominal, ty_id2)
+                    out.push(if generic_names.len() > 0 && actual_args.len() == generic_names.len() { types_syntax(program.registration_graph.interner, type_delta, sema_inference_substitute_type(program.registration_graph.interner, ^type_delta, resolved_ty, generic_names, actual_args)) } else { types_syntax(program.registration_graph.interner, type_delta, resolved_ty) })
                 }
             }
         }
         break
     }
-    out
+    [loop each_type in out { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
 }
 
-sema_every_field_option_inner: fn(subject_ty: Type?) -> Type? {
-    st: subject_ty ?? return None
-    if st == .Tagged(_, inner) { return sema_every_field_option_inner(Val(inner)) }
-    if st == .Option(value_ty) { return Val(value_ty) }
-    None
+sema_every_field_option_inner: fn(type_table: Interner, type_delta: [InternerDelta], subject_ty: TypeID) -> TypeID {
+    st: TypeID{id: subject_ty.id}
+    if type_is_none(st) { return type_none() }
+    if types_view(type_table, type_delta, st) == .Tagged(_, inner) { return sema_every_field_option_inner(type_table, type_delta, inner) }
+    if types_view(type_table, type_delta, st) == .Option(value_ty) { return value_ty }
+    type_none()
 }
 
-sema_every_field_result_part: fn(subject_ty: Type?, is_ok: Bool) -> Type? {
-    st: subject_ty ?? return None
-    if st == .Tagged(_, inner) { return sema_every_field_result_part(Val(inner), is_ok) }
-    if st == .Result(ok_ty, err_ty) { return Val(if is_ok { ok_ty } else { err_ty }) }
-    None
+sema_every_field_result_part: fn(type_table: Interner, type_delta: [InternerDelta], subject_ty: TypeID, is_ok: Bool) -> TypeID {
+    st: TypeID{id: subject_ty.id}
+    if type_is_none(st) { return type_none() }
+    if types_view(type_table, type_delta, st) == .Tagged(_, inner) { return sema_every_field_result_part(type_table, type_delta, inner, is_ok) }
+    if types_view(type_table, type_delta, st) == .Result(ok_ty, err_ty) { return if is_ok { ok_ty } else { err_ty } }
+    type_none()
 }
 
-sema_every_field_list_elem: fn(subject_ty: Type?) -> Type? {
-    st: subject_ty ?? return None
-    if st == .Tagged(_, inner) { return sema_every_field_list_elem(Val(inner)) }
-    if st == {
-        .List(inner) | .FixedList(inner, _) -> Val(inner)
-        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+sema_every_field_list_elem: fn(type_table: Interner, type_delta: [InternerDelta], subject_ty: TypeID) -> TypeID {
+    st: TypeID{id: subject_ty.id}
+    if type_is_none(st) { return type_none() }
+    if types_view(type_table, type_delta, st) == .Tagged(_, inner) { return sema_every_field_list_elem(type_table, type_delta, inner) }
+    if types_view(type_table, type_delta, st) == {
+        .List(inner) | .FixedList(inner, _) -> inner
+        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> type_none()
     }
 }
 
-sema_every_field_map_value: fn(subject_ty: Type?) -> Type? {
-    st: subject_ty ?? return None
-    if st == .Tagged(_, inner) { return sema_every_field_map_value(Val(inner)) }
-    if st == .Map(_, _, value_ty) { return Val(value_ty) }
-    None
+sema_every_field_map_value: fn(type_table: Interner, type_delta: [InternerDelta], subject_ty: TypeID) -> TypeID {
+    st: TypeID{id: subject_ty.id}
+    if type_is_none(st) { return type_none() }
+    if types_view(type_table, type_delta, st) == .Tagged(_, inner) { return sema_every_field_map_value(type_table, type_delta, inner) }
+    if types_view(type_table, type_delta, st) == .Map(_, _, value_ty) { return value_ty }
+    type_none()
 }
 
-sema_every_field_pattern: fn(shape: BodyPatternShape, subject_ty: Type?, target: SemaEveryFieldTarget, read: ^NameTable, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam]) {
+sema_every_field_pattern: fn(type_delta: ^[InternerDelta], shape: BodyPatternShape, subject_ty: TypeID, target: SemaEveryFieldTarget, read: ^NameTable, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam]) {
     if shape == {
         .Struct(fields, _) -> {
-            matched: if subject_ty == .Val(st) { sema_every_field_type_matches(st, target, environment, program, generic_params) } else { false }
+            matched: if !type_is_none(subject_ty) { sema_every_field_type_matches(^type_delta, subject_ty, target, environment, program, generic_params) } else { false }
             loop field in fields {
                 if field == {
                     .Bind(field_name, local, _) -> {
@@ -461,54 +486,54 @@ sema_every_field_pattern: fn(shape: BodyPatternShape, subject_ty: Type?, target:
                     }
                     .Nested(field_name, nested, _) -> {
                         if matched { ^_: name_intern(^read, field_name) }
-                        nested_ty: if subject_ty == .Val(st) { sema_every_field_struct_field_type(st, field_name, environment, program, generic_params) } else { None }
-                        sema_every_field_pattern(nested.shape, nested_ty, target, ^read, environment, program, generic_params)
+                        nested_ty: if !type_is_none(subject_ty) { sema_every_field_struct_field_type(^type_delta, subject_ty, field_name, environment, program, generic_params) } else { type_none() }
+                        sema_every_field_pattern(^type_delta, nested.shape, nested_ty, target, ^read, environment, program, generic_params)
                     }
                 }
             }
         }
         .Or(alternatives, _) -> {
             loop alternative in alternatives {
-                sema_every_field_pattern(alternative, subject_ty, target, ^read, environment, program, generic_params)
+                sema_every_field_pattern(^type_delta, alternative, subject_ty, target, ^read, environment, program, generic_params)
             }
         }
         .Present(_, _, inner, _) -> {
             if inner == .Val(nested) {
-                sema_every_field_pattern(nested.shape, sema_every_field_option_inner(subject_ty), target, ^read, environment, program, generic_params)
+                sema_every_field_pattern(^type_delta, nested.shape, sema_every_field_option_inner(program.registration_graph.interner, type_delta, subject_ty), target, ^read, environment, program, generic_params)
             }
         }
         .Ok(_, _, inner, _) -> {
             if inner == .Val(nested) {
-                sema_every_field_pattern(nested.shape, sema_every_field_result_part(subject_ty, true), target, ^read, environment, program, generic_params)
+                sema_every_field_pattern(^type_delta, nested.shape, sema_every_field_result_part(program.registration_graph.interner, type_delta, subject_ty, true), target, ^read, environment, program, generic_params)
             }
         }
         .Err(_, _, inner, _) -> {
             if inner == .Val(nested) {
-                sema_every_field_pattern(nested.shape, sema_every_field_result_part(subject_ty, false), target, ^read, environment, program, generic_params)
+                sema_every_field_pattern(^type_delta, nested.shape, sema_every_field_result_part(program.registration_graph.interner, type_delta, subject_ty, false), target, ^read, environment, program, generic_params)
             }
         }
         .List(items, _, _) -> {
-            elem_ty: sema_every_field_list_elem(subject_ty)
+            elem_ty: sema_every_field_list_elem(program.registration_graph.interner, type_delta, subject_ty)
             loop item in items {
                 if item == .Nested(nested) {
-                    sema_every_field_pattern(nested.shape, elem_ty, target, ^read, environment, program, generic_params)
+                    sema_every_field_pattern(^type_delta, nested.shape, elem_ty, target, ^read, environment, program, generic_params)
                 }
             }
         }
         .Map(entries, _, _) -> {
-            val_ty: sema_every_field_map_value(subject_ty)
+            val_ty: sema_every_field_map_value(program.registration_graph.interner, type_delta, subject_ty)
             loop entry in entries {
                 if entry.slot == .Nested(nested) {
-                    sema_every_field_pattern(nested.shape, val_ty, target, ^read, environment, program, generic_params)
+                    sema_every_field_pattern(^type_delta, nested.shape, val_ty, target, ^read, environment, program, generic_params)
                 }
             }
         }
         .Variant(variant_name, bindings, _, _) -> {
-            payload_tys: if subject_ty == .Val(st) { sema_every_field_variant_payload_types(st, variant_name, environment, program, generic_params) } else { [Type]{} }
+            payload_tys: if !type_is_none(subject_ty) { sema_every_field_variant_payload_types(^type_delta, subject_ty, variant_name, environment, program, generic_params) } else { [TypeID]{} }
             loop (index, binding) in bindings {
                 if binding == .Nested(nested) {
                     slot_ty: if index < payload_tys.len() { Val(payload_tys[index]) } else { None }
-                    sema_every_field_pattern(nested.shape, slot_ty, target, ^read, environment, program, generic_params)
+                    sema_every_field_pattern(^type_delta, nested.shape, slot_ty ?? type_none(), target, ^read, environment, program, generic_params)
                 }
             }
         }
@@ -516,16 +541,16 @@ sema_every_field_pattern: fn(shape: BodyPatternShape, subject_ty: Type?, target:
     }
 }
 
-sema_every_field_if_cond: fn(condition: BodyIfCond, tree: BodyTree, target: SemaEveryFieldTarget, read: ^NameTable, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam], type_delta: [InternerDelta]) {
+sema_every_field_if_cond: fn(condition: BodyIfCond, tree: BodyTree, target: SemaEveryFieldTarget, read: ^NameTable, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam], type_delta: ^[InternerDelta]) {
     if condition == {
         .Plain(_) -> {}
         .And(left, right) -> {
-            sema_every_field_if_cond(left, tree, target, ^read, environment, program, generic_params, type_delta)
-            sema_every_field_if_cond(right, tree, target, ^read, environment, program, generic_params, type_delta)
+            sema_every_field_if_cond(left, tree, target, ^read, environment, program, generic_params, ^type_delta)
+            sema_every_field_if_cond(right, tree, target, ^read, environment, program, generic_params, ^type_delta)
         }
         .IfLet(pattern, subj) -> {
             subj_ty: sema_every_field_node_type(program.registration_graph.interner, type_delta, tree, subj)
-            sema_every_field_pattern(pattern.shape, subj_ty, target, ^read, environment, program, generic_params)
+            sema_every_field_pattern(^type_delta, pattern.shape, subj_ty, target, ^read, environment, program, generic_params)
         }
     }
 }
@@ -538,26 +563,28 @@ sema_every_field_note_guard_path: fn(path: [TFieldRef], target: SemaEveryFieldTa
     }
 }
 
-sema_every_field_field_node_matches: fn(receiver: Int, field: TFieldRef, tree: BodyTree, target: SemaEveryFieldTarget, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam], type_delta: [InternerDelta]) -> Bool {
+sema_every_field_field_node_matches: fn(receiver: Int, field: TFieldRef, tree: BodyTree, target: SemaEveryFieldTarget, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam], type_delta: ^[InternerDelta]) -> Bool {
     if target.type_args != None {
-        recv_ty: sema_every_field_node_type(program.registration_graph.interner, type_delta, tree, receiver) ?? return false
-        return sema_every_field_type_matches(recv_ty, target, environment, program, generic_params)
+        recv_ty: sema_every_field_node_type(program.registration_graph.interner, type_delta, tree, receiver)
+        if type_is_none(recv_ty) { return false }
+        return sema_every_field_type_matches(^type_delta, recv_ty, target, environment, program, generic_params)
     }
     if field.owner == Val(target.symbol_id) { return true }
     if field.owner == None {
-        recv_ty: sema_every_field_node_type(program.registration_graph.interner, type_delta, tree, receiver) ?? return false
-        return sema_every_field_type_matches(recv_ty, target, environment, program, generic_params)
+        recv_ty: sema_every_field_node_type(program.registration_graph.interner, type_delta, tree, receiver)
+        if type_is_none(recv_ty) { return false }
+        return sema_every_field_type_matches(^type_delta, recv_ty, target, environment, program, generic_params)
     }
     false
 }
 
 // The stored field names of `target` the body reads, each interned once.
-sema_every_field_collect_reads: fn(tree: BodyTree, written: [Int:Bool], target: SemaEveryFieldTarget, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam], type_delta: [InternerDelta]) -> NameTable {
+sema_every_field_collect_reads: fn(tree: BodyTree, written: [Int:Bool], target: SemaEveryFieldTarget, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam], type_delta: ^[InternerDelta]) -> NameTable {
     ^read: name_table_sized(16)
     interner: program.registration_graph.interner
     loop statement in tree.stmts {
         if statement == .StructDestructure(temp, _, _, binds, _) {
-            if sema_every_field_type_matches(temp.ty, target, environment, program, generic_params) {
+            if sema_every_field_type_matches(^type_delta, temp.ty, target, environment, program, generic_params) {
                 loop bind in binds {
                     if bind.local.name != "_" { ^_: name_intern(^read, bind.field) }
                 }
@@ -565,44 +592,45 @@ sema_every_field_collect_reads: fn(tree: BodyTree, written: [Int:Bool], target: 
         }
         if statement == .RefutableBind(pattern, init, _, _) {
             init_ty: sema_every_field_node_type(interner, type_delta, tree, init)
-            sema_every_field_pattern(pattern.shape, init_ty, target, ^read, environment, program, generic_params)
+            sema_every_field_pattern(^type_delta, pattern.shape, init_ty, target, ^read, environment, program, generic_params)
         }
         if statement == .If(condition, _, _, _, _) {
-            sema_every_field_if_cond(condition, tree, target, ^read, environment, program, generic_params, type_delta)
+            sema_every_field_if_cond(condition, tree, target, ^read, environment, program, generic_params, ^type_delta)
         }
         if statement == .Match(subject, arms, _, _) {
             subj_ty: sema_every_field_node_type(interner, type_delta, tree, subject)
             loop arm in arms {
-                sema_every_field_pattern(arm.pattern.shape, subj_ty, target, ^read, environment, program, generic_params)
+                sema_every_field_pattern(^type_delta, arm.pattern.shape, subj_ty, target, ^read, environment, program, generic_params)
             }
         }
         if statement == .EnumMatch(scrutinee, arms, _, _, _) {
             subj_ty: sema_every_field_node_type(interner, type_delta, tree, scrutinee)
             loop arm in arms {
-                sema_every_field_pattern(arm.pattern.shape, subj_ty, target, ^read, environment, program, generic_params)
+                sema_every_field_pattern(^type_delta, arm.pattern.shape, subj_ty, target, ^read, environment, program, generic_params)
             }
         }
     }
     loop node in tree.nodes {
         kind: node.kind
         if kind == .Field(receiver, field) && written.get(node.id) == None {
-            if sema_every_field_field_node_matches(receiver, field, tree, target, environment, program, generic_params, type_delta) {
+            if sema_every_field_field_node_matches(receiver, field, tree, target, environment, program, generic_params, ^type_delta) {
                 ^_: name_intern(^read, field.name)
             }
         }
         if kind == .OptField(base, member, _) {
-            if sema_every_field_option_inner(sema_every_field_node_type(interner, type_delta, tree, base)) == .Val(inner) {
-                if sema_every_field_type_matches(inner, target, environment, program, generic_params) {
+            inner: sema_every_field_option_inner(program.registration_graph.interner, type_delta, sema_every_field_node_type(interner, type_delta, tree, base))
+            if !type_is_none(inner) {
+                if sema_every_field_type_matches(^type_delta, inner, target, environment, program, generic_params) {
                     ^_: name_intern(^read, member)
                 }
             }
         }
         if kind == .PatternMatches(subject, pattern) {
             subj_ty: sema_every_field_node_type(interner, type_delta, tree, subject)
-            sema_every_field_pattern(pattern.shape, subj_ty, target, ^read, environment, program, generic_params)
+            sema_every_field_pattern(^type_delta, pattern.shape, subj_ty, target, ^read, environment, program, generic_params)
         }
         if kind == .IfExpr(condition, _, _, _, _) {
-            sema_every_field_if_cond(condition, tree, target, ^read, environment, program, generic_params, type_delta)
+            sema_every_field_if_cond(condition, tree, target, ^read, environment, program, generic_params, ^type_delta)
         }
         if kind == .SharedGuardMap(_, path, _) {
             sema_every_field_note_guard_path(path, target, ^read)

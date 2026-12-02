@@ -59,7 +59,7 @@
 //
 // Each site taken is one IROptReport.inlines row with the reason it was
 // taken; `jet inspect choices` lists them as its inlining choices.
-use jet_foundation.[CompilerThreads, Type, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, compiler_threads_single, name_count, name_empty]
+use jet_foundation.[CompilerThreads, Type, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, compiler_threads_single, name_count, name_empty, TYPE_ID_BOOL, TYPE_ID_I64, TYPE_ID_INT, TYPE_ID_STRING, TYPE_ID_U64, TypeID]
 
 IR_OPT_INLINE_CALLEE_O1: 40
 
@@ -765,8 +765,8 @@ ir_opt_emit_mapped: fn(f: ^IRFunction, callee: IRFunction, k: Int, map: [Int], l
 #Test("The inline cost leaves out fail arms and stop edges, not other Ifs") {
     ^m: ir_module_new()
     poll: ir_stop_poll(^m, IR_STOP_POLL_KEY)
-    int: ir_scalar_type_row(^m, Type.Int)
-    flag: ir_scalar_type_row(^m, Type.Bool)
+    int: ir_scalar_type_row(^m, TYPE_ID_INT)
+    flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
     ^f: ir_function_new(^m, "f", "test:cost.jet.f", "", "cost.jet", 1)
     n: ir_slot(^f, int, IRSlotKind.Param, -1, 1)
     f.result = int
@@ -800,8 +800,8 @@ ir_opt_emit_mapped: fn(f: ^IRFunction, callee: IRFunction, k: Int, map: [Int], l
 ir_opt_inline_test_calls_left: fn(op: IROp) -> Int? {
     ^m: ir_module_new()
     poll: ir_stop_poll(^m, IR_STOP_POLL_KEY)
-    int: ir_scalar_type_row(^m, Type.Int)
-    flag: ir_scalar_type_row(^m, Type.Bool)
+    int: ir_scalar_type_row(^m, TYPE_ID_INT)
+    flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
     ^g: ir_function_new(^m, "g", "test:quiet.jet.g", "", "quiet.jet", 1)
     n: ir_slot(^g, int, IRSlotKind.Param, -1, 1)
     g.result = int
@@ -846,8 +846,8 @@ ir_opt_inline_test_calls_left: fn(op: IROp) -> Int? {
 #Test("An inlined glue leaves the stop point after it to the call before the Drop") {
     ^m: ir_module_new()
     poll: ir_stop_poll(^m, IR_STOP_POLL_KEY)
-    text: ir_scalar_type_row(^m, Type.String)
-    flag: ir_scalar_type_row(^m, Type.Bool)
+    text: ir_scalar_type_row(^m, TYPE_ID_STRING)
+    flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
     zone_tid: ir_module_intern_tid(^m, Type.Named{name: "Zone"})
     zone_drop: ir_name_of(^m, "#drop<Zone>")
     zone: ir_intern_type(^m, "Zone", ir_layout(IRTypeKind.Aggregate, zone_tid, 24, 8, IRClass.Memory, false, 0, zone_drop))
@@ -905,7 +905,7 @@ ir_opt_inline_test_calls: fn(f: IRFunction) -> Int {
 
 #Test("Every marked call is inlined, each marked callee first; a cycle of marked calls stays a call") {
     ^m: ir_module_new()
-    int: ir_scalar_type_row(^m, Type.Int)
+    int: ir_scalar_type_row(^m, TYPE_ID_INT)
     ^g: ir_function_new(^m, "g", "test:marked.jet.g", "", "marked.jet", 1)
     g.inline_always = true
     n: ir_slot(^g, int, IRSlotKind.Param, -1, 1)
@@ -1000,7 +1000,7 @@ ir_opt_inline_test_splice: fn(m: ^IRModule) -> IROptInlineTestSplice? {
 // value `body` makes from it, returned, then unmarked f of marked.jet,
 // whose parameter and result have row `arg`, which returns g's result for
 // its parameter. None when `param` or `arg` has no type row.
-ir_opt_inline_test_module: fn(file: String, body: IROp, write_param: Bool, param: Type, arg: Type) -> IRModule? {
+ir_opt_inline_test_module: fn(file: String, body: IROp, write_param: Bool, param: TypeID, arg: TypeID) -> IRModule? {
     ^m: ir_module_new()
     row: ir_type_row(^m, param) ?? return None
     passed: ir_type_row(^m, arg) ?? return None
@@ -1018,7 +1018,7 @@ ir_opt_inline_test_module: fn(file: String, body: IROp, write_param: Bool, param
 }
 
 #Test("A marked callee is inlined though it writes its parameter") {
-    ^m: ir_opt_inline_test_module("marked.jet", IROp.Add, true, Type.Int, Type.Int) ?? panic("no type rows")
+    ^m: ir_opt_inline_test_module("marked.jet", IROp.Add, true, TYPE_ID_INT, TYPE_ID_INT) ?? panic("no type rows")
     splice: ir_opt_inline_test_splice(^m) ?? panic("g was not inlined")
     // Unmarked, the written parameter refuses it.
     assert_eq(splice.unmarked, -1)
@@ -1032,7 +1032,7 @@ ir_opt_inline_test_module: fn(file: String, body: IROp, write_param: Bool, param
 
 #Test("A marked callee is inlined though it can stop in another file") {
     // g of other.jet divides its parameter by itself, a stop located there.
-    ^m: ir_opt_inline_test_module("other.jet", IROp.FloorDiv, false, Type.Int, Type.Int) ?? panic("no type rows")
+    ^m: ir_opt_inline_test_module("other.jet", IROp.FloorDiv, false, TYPE_ID_INT, TYPE_ID_INT) ?? panic("no type rows")
     splice: ir_opt_inline_test_splice(^m) ?? panic("g was not inlined")
     // Unmarked, the stop in another file refuses it.
     assert_eq(splice.unmarked, -1)
@@ -1046,7 +1046,7 @@ ir_opt_inline_test_module: fn(file: String, body: IROp, write_param: Bool, param
 #Test("A marked callee is inlined though its argument has another type row of the same layout") {
     // g takes and returns an I64; f passes and returns a U64, a word of the
     // same size.
-    ^m: ir_opt_inline_test_module("marked.jet", IROp.BitOr, false, Type.IntN{signed: true, bits: 64}, Type.IntN{signed: false, bits: 64}) ?? panic("no type rows")
+    ^m: ir_opt_inline_test_module("marked.jet", IROp.BitOr, false, TYPE_ID_I64, TYPE_ID_U64) ?? panic("no type rows")
     splice: ir_opt_inline_test_splice(^m) ?? panic("g was not inlined")
     // Unmarked, only the same row may stand for the parameter.
     assert_eq(splice.unmarked, -1)
@@ -1056,7 +1056,7 @@ ir_opt_inline_test_module: fn(file: String, body: IROp, write_param: Bool, param
 
 #Test("A last-owner routine is never marked, and a marked caller of it is still inlined") {
     ^m: ir_module_new()
-    int: ir_scalar_type_row(^m, Type.Int)
+    int: ir_scalar_type_row(^m, TYPE_ID_INT)
     // Made as BuildOwn.jet makes every last-owner routine: one shared copy
     // the drop sites call, unmarked.
     ^last: ir_hashed_function(^m, IR_LAST_OWNER, "#box.last<test>", "jet_ir_last_", "", 0)
@@ -1085,7 +1085,7 @@ ir_opt_inline_test_module: fn(file: String, body: IROp, write_param: Bool, param
 // parameter itself when None) is located.
 ir_opt_inline_test_located: fn(divisor: Int?) -> Bool {
     ^m: ir_module_new()
-    int: ir_scalar_type_row(^m, Type.Int)
+    int: ir_scalar_type_row(^m, TYPE_ID_INT)
     ^g: ir_function_new(^m, "g", "test:kernel.jet.g", "", "kernel.jet", 1)
     n: ir_slot(^g, int, IRSlotKind.Param, -1, 1)
     g.result = int
@@ -1116,7 +1116,7 @@ ir_opt_inline_test_located: fn(divisor: Int?) -> Bool {
 #Test("An inlined body's parameter and folded locals are located in its inline site") {
     loop level in 1..<3 {
         ^m: ir_module_new()
-        word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
+        word: ir_scalar_type_row(^m, TYPE_ID_I64)
         ^g: ir_function_new(^m, "bump", "test:bump.jet.bump", "", "bump.jet", 1)
         by: ir_slot(^g, word, IRSlotKind.Param, ir_intern_name(^m, "by"), 1)
         g.result = word
@@ -1172,8 +1172,8 @@ ir_opt_inline_test_located: fn(divisor: Int?) -> Bool {
 #Test("An inlined parameter bound to a variable written again is located only in its site") {
     loop level in 1..<3 {
         ^m: ir_module_new()
-        word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
-        truth: ir_scalar_type_row(^m, Type.Bool)
+        word: ir_scalar_type_row(^m, TYPE_ID_I64)
+        truth: ir_scalar_type_row(^m, TYPE_ID_BOOL)
         ^g: ir_function_new(^m, "square", "test:sum.jet.square", "", "sum.jet", 1)
         i: ir_slot(^g, word, IRSlotKind.Param, ir_intern_name(^m, "i"), 1)
         g.result = word

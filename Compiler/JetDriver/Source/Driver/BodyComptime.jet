@@ -2,17 +2,21 @@
 // canonical driver evaluator remains the sole execution path; this file owns
 // body-site discovery, staging, and the value-fed function recheck boundary.
 use {
-    jet_foundation.[
+    jet_foundation.[InternerDelta,
         CompilerTraceSink,
         Diagnostic,
         FnBody,
         ModuleTable,
         compiler_take_rows,
+        comptime_value_remap_types,
+        delta_has_rows,
+        interner_merge_delta,
         module_text,
         name_column_table,
         name_find,
         name_index,
         name_intern,
+        type_id_remap,
     ]
     jet_sema.[
         SemaComptimeBodySource,
@@ -473,10 +477,24 @@ jet_driver_comptime_body_pass: fn(
     ^default_aliases: [SemaRunDefaultAlias]{}
     loop source in pending {
         if source.rule != None || rules_only { skip }
-        sema_run_default_dedup_add(registration, source, ^known, default_cache, ^batch_primaries, ^body_sources, ^run_sources, ^default_aliases)
+        ^td: [InternerDelta]{}
+        sema_run_default_dedup_add(^td, registration, source, ^known, default_cache, ^batch_primaries, ^body_sources, ^run_sources, ^default_aliases)
     }
     before_batches: run_sources.len()
-    batches: sema_call_rule_batches(registration, ^pending, pass, ^run_sources, current_graph.modules)
+    ^td_b: [InternerDelta]{}
+    batches: sema_call_rule_batches(^td_b, registration, ^pending, pass, ^run_sources, current_graph.modules)
+    if td_b.pop() == .Val(d) {
+        ^mut_d: d
+        if delta_has_rows(mut_d) {
+            remap: interner_merge_delta(^registration.interner, ^mut_d)
+            loop si in before_batches..<run_sources.len() {
+                run_sources[si].expected_type = type_id_remap(run_sources[si].expected_type, remap)
+                loop pi in 0..<run_sources[si].prepared.len() {
+                    run_sources[si].prepared[pi].ty = type_id_remap(run_sources[si].prepared[pi].ty, remap)
+                }
+            }
+        }
+    }
     if run_sources.len() == 0 && default_aliases.len() > 0 {
         ^trail: sema_graph_trail_init()
         landed: sema_run_default_aliases_land(default_aliases, ^values)
@@ -561,7 +579,18 @@ jet_driver_comptime_body_pass: fn(
     values = run.values.move()
     functions = run.functions.move()
     ^_: sema_run_default_aliases_land(default_aliases, ^values)
-    rejected: sema_call_rule_batches_land(batches, ^values)
+    ^td_land: [InternerDelta]{}
+    rejected: sema_call_rule_batches_land(registration.interner, ^td_land, batches, ^values)
+    if td_land.pop() == .Val(d) {
+        ^mut_d: d
+        if delta_has_rows(mut_d) {
+            remap: interner_merge_delta(^registration.interner, ^mut_d)
+            loop vi in 0..<values.len() {
+                values[vi].ty = type_id_remap(values[vi].ty, remap)
+                comptime_value_remap_types(^values[vi].value, remap)
+            }
+        }
+    }
     // A pass that ran only rules, none of which rejected a call or kept a
     // call's errors waiting, changes no checked body: the graph stands.
     if batches.len() > 0 && run_sources.len() == batches.len() && default_aliases.len() == 0 && !held && !rejected && current_graph.complete {
@@ -574,7 +603,8 @@ jet_driver_comptime_body_pass: fn(
     ^full_input: SemaGraphResult?{None}
     if request.recheck_verify { full_input = Val(current_graph) }
     jet_driver_trace_body_begin(request.trace_sink, "comptime.body.splice", body_sources, pass)
-    splice: sema_local_value_splice(registration, ^run.trail, ^current_graph, body_sources, earlier_values, earlier_functions, values, functions, request.host_hooks, ^core_cache, request.compiler_threads, request.trace_sink)!
+    ^td_splice: [InternerDelta]{}
+    splice: sema_local_value_splice(^td_splice, registration, ^run.trail, ^current_graph, body_sources, earlier_values, earlier_functions, values, functions, request.host_hooks, ^core_cache, request.compiler_threads, request.trace_sink)!
     jet_driver_trace_step_end(request.trace_sink, "comptime.body.splice", body_sources.len())
     registration = splice.graph.move()
     if splice.spliced {
@@ -844,7 +874,8 @@ jet_driver_recheck_comptime_bodies: fn(
 ) -> SemaFinalized Err! {
     jet_driver_trace_body_begin(request.trace_sink, "comptime.body.recheck", body_sources, pass)
     body_stage: jet_driver_comptime_body_stage(stage, semantic_graph, body_sources)
-    rechecked: sema_finalize_graph(graph, ^trail, body_stage, values, comptime_functions, request.host_hooks, ^core_cache, request.compiler_threads, true, request.trace_sink)!
+    ^td: [InternerDelta]{}
+    rechecked: sema_finalize_graph(^td, graph, ^trail, body_stage, values, comptime_functions, request.host_hooks, ^core_cache, request.compiler_threads, true, request.trace_sink)!
     jet_driver_trace_step_end(request.trace_sink, "comptime.body.recheck", rechecked.result.modules.len())
     rechecked
 }
@@ -937,7 +968,7 @@ jet_driver_land_local_values: fn(
         // The sites whose values the comptime phase computed ahead land
         // those (sema_comptime_local_values_ahead); a run computes the rest,
         // and none runs when no site is left.
-        ahead: sema_comptime_local_values_ahead(values, pending)
+        ahead: sema_comptime_local_values_ahead(registration.interner, [InternerDelta]{}, values, pending)
         ^body_sources: [SemaComptimeItemSource]{}
         ^run_sources: [SemaComptimeItemSource]{}
         ^known: SemaComptimeKeySet{}
@@ -955,7 +986,8 @@ jet_driver_land_local_values: fn(
             ^landed_values: values.copy()
             landed_values.extend(ahead.values.move())
             ^trail: sema_graph_trail_init()
-            splice: sema_local_value_land(registration, ^trail, ^bodies.modules, into, body_sources, values, functions, landed_values, functions, request.host_hooks, ^core_cache, request.compiler_threads, request.trace_sink, ^bodies.carried)!
+            ^td_l: [InternerDelta]{}
+            splice: sema_local_value_land(^td_l, registration, ^trail, ^bodies.modules, into, body_sources, values, functions, landed_values, functions, request.host_hooks, ^core_cache, request.compiler_threads, request.trace_sink, ^bodies.carried)!
             registration = splice.graph.move()
             jet_driver_trace_step_end(request.trace_sink, "comptime.land.splice", body_sources.len())
             sema_graph_trail_undo(^registration, ^trail)
@@ -1014,7 +1046,8 @@ jet_driver_land_local_values: fn(
         landing.staging = run.carried_staging.move()
         run.values.extend(ahead.values.move())
         jet_driver_trace_step_begin(request.trace_sink, "comptime.land.splice")
-        splice: sema_local_value_land(registration, ^run.trail, ^bodies.modules, into, body_sources, values, functions, run.values, run.functions, request.host_hooks, ^core_cache, request.compiler_threads, request.trace_sink, ^bodies.carried)!
+        ^td_l2: [InternerDelta]{}
+        splice: sema_local_value_land(^td_l2, registration, ^run.trail, ^bodies.modules, into, body_sources, values, functions, run.values, run.functions, request.host_hooks, ^core_cache, request.compiler_threads, request.trace_sink, ^bodies.carried)!
         registration = splice.graph.move()
         jet_driver_trace_step_end(request.trace_sink, "comptime.land.splice", body_sources.len())
         jet_driver_trace_step_begin(request.trace_sink, "comptime.land.undo")
@@ -1153,7 +1186,8 @@ jet_driver_verify_landed_values: fn(
     registration.core_stand_ins = stand_ins.move()
     ^trail: sema_graph_trail_init()
     sema_comptime_graph_apply_values(^registration, values, ^trail)
-    full: sema_finalize_graph(registration, ^trail, stage, values, functions, request.host_hooks, ^core_cache, request.compiler_threads, false, None)!
+    ^td_f: [InternerDelta]{}
+    full: sema_finalize_graph(^td_f, registration, ^trail, stage, values, functions, request.host_hooks, ^core_cache, request.compiler_threads, false, None)!
     registration = full.graph.move()
     sema_graph_trail_undo(^registration, ^trail)
     registration.core_stand_ins = None

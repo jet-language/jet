@@ -13,8 +13,8 @@ checked_cost_bounded: fn(lo: Int, hi: Int) -> TIntegerBounds? {
     Val(TIntegerBounds{lo: lo, hi: hi})
 }
 
-checked_cost_type_bounds: fn(ty: Type) -> TIntegerBounds? {
-    if ty == {
+checked_cost_type_bounds: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> TIntegerBounds? {
+    if types_view(type_table, type_delta, ty) == {
         .InlineRange(_, lo, hi) -> checked_cost_bounded(lo, hi)
         .IntN(signed, bits) -> {
             if bits <= 0 || bits > 128 || (!signed && bits == 128) { return None }
@@ -24,7 +24,7 @@ checked_cost_type_bounds: fn(ty: Type) -> TIntegerBounds? {
             }
             Val(TIntegerBounds{lo: 0, hi: (1 << bits) - 1})
         }
-        .Tagged(_, inner) -> checked_cost_type_bounds(inner)
+        .Tagged(_, inner) -> checked_cost_type_bounds(type_table, type_delta, inner)
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
     }
 }
@@ -115,9 +115,9 @@ body_cost_type_id: fn(tree: BodyTree, id: Int) -> TypeID? {
 }
 
 // The checked written type of node `id` of `tree`, when the tree files one.
-body_cost_type: fn(table: Interner, tree: BodyTree, id: Int) -> Type? {
-    tid: checked_expr_type_id(tree.expr_types, id) ?? return None
-    Val(type_syntax(table, tid))
+body_cost_type: fn(type_delta: ^[InternerDelta], table: Interner, tree: BodyTree, id: Int) -> TypeID {
+    tid: checked_expr_type_id(tree.expr_types, id) ?? return type_none()
+    if Val(type_syntax(table, tid)) == .Val(each_type) { types_intern_syntax(table, ^type_delta, each_type) } else { type_none() }
 }
 
 // Whether `bounds` stays on the packed Int rail, which never spills.
@@ -186,7 +186,7 @@ body_cost_integer_bounds_in: fn(table: Interner, tree: BodyTree, id: Int, node: 
 }
 
 body_cost_loop_counter_bounds: fn(table: Interner, tree: BodyTree, local: TLocal) -> TIntegerBounds? {
-    if local.mutable || local.ty != Type.Int || local.symbol_id == None { return None }
+    if local.mutable || local.ty != TYPE_ID_INT || local.symbol_id == None { return None }
     loop statement in tree.stmts {
         if statement == .ForRange(_, counter, start, end, step, exclusive, _, _, _) && counter.symbol_id == local.symbol_id {
             return body_cost_range_bounds(table, tree, start, end, step, if exclusive { 1 } else { 0 })

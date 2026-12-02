@@ -14,6 +14,15 @@ use jet_foundation.[
     type_written_head,
     ASTTables,
     ast_over_expr_source_span,
+    TYPE_ID_STRING,
+    TYPE_ID_UNIT,
+    TypeID,
+    Interner,
+    InternerDelta,
+    interner,
+    type_view,
+    types_syntax,
+    types_view,
 ]
 
 SemaSerdeDirection: enum {
@@ -30,19 +39,19 @@ sema_serde_named_leaf: fn(name: String) -> String {
     symbol_key_leaf(name)
 }
 
-sema_serde_type_definition: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, name: String) -> TTypeDef? {
-    sema_serde_type_definition_in(environment, program, environment.module_identity, name)
+sema_serde_type_definition: fn(type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, program: SemaProgramTables, name: String) -> TTypeDef? {
+    sema_serde_type_definition_in(^type_delta, environment, program, environment.module_identity, name)
 }
 
 // The checked declaration `name` names as module `module_identity` reads it.
-sema_serde_type_definition_in: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, module_identity: ModuleID, name: String) -> TTypeDef? {
+sema_serde_type_definition_in: fn(type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, program: SemaProgramTables, module_identity: ModuleID, name: String) -> TTypeDef? {
     graph: program.registration_graph
     // Snapshot: the empty graph resolves no name; a lone program's checked
     // types are matched by key or leaf.
     if graph.mode == .Snapshot { return sema_serde_checked_type_named(program, name) }
     // A resolved type carries its canonical identity (`module.Name`),
     // which the graph lookup resolves in its declaring module.
-    resolved: sema_type_graph_lookup_symbol(graph, module_identity, name) ?? return None
+    resolved: sema_type_graph_lookup_symbol(^type_delta, graph, module_identity, name) ?? return None
     row: sema_scope_checked_type_row(environment, program, resolved.target_module_identity, sema_resolved_name(graph, resolved)) ?? return None
     Val(program.checked_types[row])
 }
@@ -97,33 +106,33 @@ sema_serde_lack_why: fn(lacking: String, shown: String) -> String {
     "{lacking} has no wire form, so {shown} has none"
 }
 
-sema_serde_check_admissible: fn(direction: SemaSerdeDirection, ty: Type, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
-    lack: sema_serde_lack(program, environment, check, ty, direction) ?? return
-    shown: sema_type_show_quoted(ty)
+sema_serde_check_admissible: fn(type_delta: ^[InternerDelta], direction: SemaSerdeDirection, ty: TypeID, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+    lack: sema_serde_lack(^type_delta, program, environment, check, ty, direction) ?? return
+    shown: sema_type_show_quoted(program.registration_graph.interner, type_delta, ty)
     check.diagnostics.push(sema_error("E2411", span, "{shown} can't be {if direction == SemaSerdeDirection.Encode { "serialized" } else { "decoded" }}", sema_serde_lack_why(lack.shown, shown), lack.fix))
 }
 
 // The type on `ty`'s path with no `direction` codec, innermost first: an
 // element, a map value, a union member or a type argument that has none,
 // else `ty` itself. None when `ty` has the codec.
-sema_serde_lack: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, ty: Type, direction: SemaSerdeDirection) -> SemaSerdeLack? {
-    if sema_serde_type_is_admissible(environment, program, ty, direction) {
+sema_serde_lack: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, ty: TypeID, direction: SemaSerdeDirection) -> SemaSerdeLack? {
+    if sema_serde_type_is_admissible(^type_delta, environment, program, ty, direction) {
         return None
     }
-    inner: if ty == {
-        .List(element) | .Option(element) | .Shared(element) | .FixedList(element, _) -> sema_serde_lack(program, environment, check, element, direction)
-        .Map(key, _, value) -> if key == Type.String { sema_serde_lack(program, environment, check, value, direction) } else { None }
-        .Union(members) -> sema_serde_lack_first(program, environment, check, members, direction)
-        .Apply(_, args) -> sema_serde_lack_first(program, environment, check, args, direction)
+    inner: if types_view(program.registration_graph.interner, type_delta, ty) == {
+        .List(element) | .Option(element) | .Shared(element) | .FixedList(element, _) -> sema_serde_lack(^type_delta, program, environment, check, element, direction)
+        .Map(key, _, value) -> if key == TYPE_ID_STRING { sema_serde_lack(^type_delta, program, environment, check, value, direction) } else { None }
+        .Union(members) -> sema_serde_lack_first(^type_delta, program, environment, check, members, direction)
+        .Apply(_, args) -> sema_serde_lack_first(^type_delta, program, environment, check, args, direction)
         .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
     }
-    found: inner ?? return Val(sema_serde_lack_of(program, environment, check, ty, direction))
+    found: inner ?? return Val(sema_serde_lack_of(^type_delta, program, environment, check, ty, direction))
     Val(found)
 }
 
-sema_serde_lack_first: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, types: [Type], direction: SemaSerdeDirection) -> SemaSerdeLack? {
+sema_serde_lack_first: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, types: [TypeID], direction: SemaSerdeDirection) -> SemaSerdeLack? {
     loop ty in types {
-        lack: sema_serde_lack(program, environment, check, ty, direction) ?? skip
+        lack: sema_serde_lack(^type_delta, program, environment, check, ty, direction) ?? skip
         return Val(lack)
     }
     None
@@ -132,10 +141,10 @@ sema_serde_lack_first: fn(program: SemaProgramTables, environment: SemaScopeEnvi
 // `ty` itself has no `direction` codec. A distinct type codes as its base:
 // when the base has one the type was refused one, otherwise the fix is the
 // base's.
-sema_serde_lack_of: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, ty: Type, direction: SemaSerdeDirection) -> SemaSerdeLack {
-    shown: sema_type_show_quoted(ty)
-    if ty == .Named(name) && sema_serde_type_definition(environment, program, name) == .Val(definition) && definition.kind == .Distinct(base, _) {
-        fix: if sema_serde_type_is_admissible(environment, program, base, direction) { sema_serde_distinct_wire_fix(shown, direction) } else { sema_serde_distinct_base_wire_fix(shown, sema_type_show_quoted(base)) }
+sema_serde_lack_of: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, ty: TypeID, direction: SemaSerdeDirection) -> SemaSerdeLack {
+    shown: sema_type_show_quoted(program.registration_graph.interner, type_delta, ty)
+    if types_view(program.registration_graph.interner, type_delta, ty) == .Named(name) && sema_serde_type_definition(^type_delta, environment, program, name) == .Val(definition) && definition.kind == .Distinct(base, _) {
+        fix: if sema_serde_type_is_admissible(^type_delta, environment, program, base, direction) { sema_serde_distinct_wire_fix(shown, direction) } else { sema_serde_distinct_base_wire_fix(shown, sema_type_show_quoted(program.registration_graph.interner, type_delta, base)) }
         return SemaSerdeLack{shown: shown, fix: fix}
     }
     fix: sema_serde_wire_fix(shown, direction)
@@ -153,11 +162,11 @@ sema_serde_implementation: fn(environment: SemaScopeEnvironment, program: SemaPr
 // `direction` codec: a compile-time run checks its items before any
 // declaration is checked, so it reads the codec impls registration made,
 // derived or written.
-sema_serde_registered_implementation: fn(program: SemaProgramTables, module_identity: ModuleID, name: String, direction: SemaSerdeDirection) -> Bool {
+sema_serde_registered_implementation: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, module_identity: ModuleID, name: String, direction: SemaSerdeDirection) -> Bool {
     graph: program.registration_graph
     // Snapshot: a lone Snapshot program has no registered cross-module codec impl rows.
     if graph.mode == .Snapshot { return false }
-    resolved: sema_type_graph_lookup_symbol(graph, module_identity, name) ?? return false
+    resolved: sema_type_graph_lookup_symbol(^type_delta, graph, module_identity, name) ?? return false
     sema_serde_impl_rows(graph, resolved.target_module_identity, sema_resolved_name(graph, resolved), sema_serde_codec_name(direction))
 }
 
@@ -206,86 +215,86 @@ sema_serde_generic_bound: fn(environment: SemaScopeEnvironment, program: SemaPro
     false
 }
 
-sema_serde_mentions_parameter: fn(ty: Type, name: String) -> Bool {
-    if ty == {
+sema_serde_mentions_parameter: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, name: String) -> Bool {
+    if types_view(type_table, type_delta, ty) == {
         .Never -> "Never" == name
         .Named(candidate) -> candidate == name
-        .List(inner) | .Shared(inner) | .Option(inner) | .FixedList(inner, _) | .InlineRange(inner, _, _) | .Tagged(_, inner) | .Case(_, inner) -> sema_serde_mentions_parameter(inner, name)
-        .Map(key, _, value) | .Result(key, value) -> sema_serde_mentions_parameter(key, name) || sema_serde_mentions_parameter(value, name)
+        .List(inner) | .Shared(inner) | .Option(inner) | .FixedList(inner, _) | .InlineRange(inner, _, _) | .Tagged(_, inner) | .Case(_, inner) -> sema_serde_mentions_parameter(type_table, type_delta, inner, name)
+        .Map(key, _, value) | .Result(key, value) -> sema_serde_mentions_parameter(type_table, type_delta, key, name) || sema_serde_mentions_parameter(type_table, type_delta, value, name)
         .Tuple(fields) -> {
             loop field in fields {
-                if sema_serde_mentions_parameter(field.ty, name) { return true }
+                if sema_serde_mentions_parameter(type_table, type_delta, field.ty, name) { return true }
             }
             false
         }
         .Union(members) -> {
             loop member in members {
-                if sema_serde_mentions_parameter(member, name) { return true }
+                if sema_serde_mentions_parameter(type_table, type_delta, member, name) { return true }
             }
             false
         }
         .Apply(_, args) -> {
             loop arg in args {
-                if sema_serde_mentions_parameter(arg, name) { return true }
+                if sema_serde_mentions_parameter(type_table, type_delta, arg, name) { return true }
             }
             false
         }
-        .Quantity(base, _) -> sema_serde_mentions_parameter(base, name)
+        .Quantity(base, _) -> sema_serde_mentions_parameter(type_table, type_delta, base, name)
         .Int | .Float | .Bool | .String | .Char | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> false
     }
 }
 
-sema_serde_field_reaches_wire: fn(field: TField, param: String) -> Bool {
-    !field.skip && sema_serde_mentions_parameter(field.ty, param)
+sema_serde_field_reaches_wire: fn(type_table: Interner, type_delta: [InternerDelta], field: TField, param: String) -> Bool {
+    !field.skip && sema_serde_mentions_parameter(type_table, type_delta, field.ty, param)
 }
 
-sema_serde_definition_reaches_parameter: fn(definition: TTypeDef, param: String) -> Bool {
+sema_serde_definition_reaches_parameter: fn(type_table: Interner, type_delta: [InternerDelta], definition: TTypeDef, param: String) -> Bool {
     if definition.kind == {
         .Struct(fields, _) -> {
             loop field in fields {
-                if sema_serde_field_reaches_wire(field, param) { return true }
+                if sema_serde_field_reaches_wire(type_table, type_delta, field, param) { return true }
             }
         }
         .Enum(variants, _) -> {
             loop variant in variants {
                 if variant.payload == {
                     .Single(ty) -> {
-                        if sema_serde_mentions_parameter(ty, param) { return true }
+                        if sema_serde_mentions_parameter(type_table, type_delta, ty, param) { return true }
                     }
                     .Named(fields) -> {
                         loop field in fields {
-                            if sema_serde_field_reaches_wire(field, param) { return true }
+                            if sema_serde_field_reaches_wire(type_table, type_delta, field, param) { return true }
                         }
                     }
                     .Unit -> {}
                 }
             }
         }
-        .Distinct(base, _) | .Alias(base) -> return sema_serde_mentions_parameter(base, param)
+        .Distinct(base, _) | .Alias(base) -> return sema_serde_mentions_parameter(type_table, type_delta, base, param)
         .UnitFamily(_, _) -> {}
     }
     false
 }
 
-sema_serde_apply_head: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, module_identity: ModuleID, name: String, args: [Type], direction: SemaSerdeDirection) -> Bool {
-    definition: sema_serde_type_definition_in(environment, program, module_identity, name) ?? return false
+sema_serde_apply_head: fn(type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, program: SemaProgramTables, module_identity: ModuleID, name: String, args: [TypeID], direction: SemaSerdeDirection) -> Bool {
+    definition: sema_serde_type_definition_in(^type_delta, environment, program, module_identity, name) ?? return false
     if !sema_serde_implementation(environment, program, definition, direction) { return false }
     if definition.generic_params.len() == 0 { return args.len() == 0 }
     if args.len() != definition.generic_params.len() { return false }
     loop (index, parameter) in definition.generic_params {
-        if sema_serde_definition_reaches_parameter(definition, parameter.name) && !sema_serde_type_is_admissible_in(environment, program, module_identity, args[index], direction) {
+        if sema_serde_definition_reaches_parameter(program.registration_graph.interner, type_delta, definition, parameter.name) && !sema_serde_type_is_admissible_in(^type_delta, environment, program, module_identity, args[index], direction) {
             return false
         }
     }
     true
 }
 
-sema_serde_core_data_name: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, module_identity: ModuleID, name: String, direction: SemaSerdeDirection) -> Bool {
+sema_serde_core_data_name: fn(type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, program: SemaProgramTables, module_identity: ModuleID, name: String, direction: SemaSerdeDirection) -> Bool {
     if name != "Dyn" && name != "JSON" && name != "TOML" && name != "YAML" && name != "CSV" {
         return false
     }
     if direction == SemaSerdeDirection.Decode && name != "Dyn" { return false }
-    definition: sema_serde_type_definition_in(environment, program, module_identity, name) ?? return true
+    definition: sema_serde_type_definition_in(^type_delta, environment, program, module_identity, name) ?? return true
     graph: program.registration_graph
     // Snapshot: the empty graph holds no module to place the definition in.
     if graph.mode == .Snapshot { return true }
@@ -293,40 +302,40 @@ sema_serde_core_data_name: fn(environment: SemaScopeEnvironment, program: SemaPr
     graph.modules[module_index].module_name == "core.data" || graph.modules[module_index].module_name == "core.encoding"
 }
 
-sema_serde_type_is_admissible: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, ty: Type, direction: SemaSerdeDirection) -> Bool {
-    sema_serde_type_is_admissible_in(environment, program, environment.module_identity, ty, direction)
+sema_serde_type_is_admissible: fn(type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, program: SemaProgramTables, ty: TypeID, direction: SemaSerdeDirection) -> Bool {
+    sema_serde_type_is_admissible_in(^type_delta, environment, program, environment.module_identity, ty, direction)
 }
 
 // Whether `ty` has the storage codec in `direction` (`value.encode_stored()`,
 // `tree.decode_stored<T>()`): what has the wire codec, and `#Secret T` when T
 // has it.
-sema_serde_stored_is_admissible: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, ty: Type, direction: SemaSerdeDirection) -> Bool {
-    if ty == .Tagged(marker, inner) {
+sema_serde_stored_is_admissible: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, ty: TypeID, direction: SemaSerdeDirection) -> Bool {
+    if types_view(program.registration_graph.interner, type_delta, ty) == .Tagged(marker, inner) {
         if marker == .User(name) {
             if name == "Secret" {
-                return sema_serde_type_is_admissible(environment, program, inner, direction)
+                return sema_serde_type_is_admissible(^type_delta, environment, program, inner, direction)
             }
         }
     }
-    sema_serde_type_is_admissible(environment, program, ty, direction)
+    sema_serde_type_is_admissible(^type_delta, environment, program, ty, direction)
 }
 
 // Whether `ty`, as module `module_identity` names it, has the `direction`
 // codec; generic parameters are `environment`'s.
-sema_serde_type_is_admissible_in: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, module_identity: ModuleID, ty: Type, direction: SemaSerdeDirection) -> Bool {
+sema_serde_type_is_admissible_in: fn(type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, program: SemaProgramTables, module_identity: ModuleID, ty: TypeID, direction: SemaSerdeDirection) -> Bool {
     ^resolved: ty
     graph: program.registration_graph
-    resolved = sema_type_resolve_declared_with_generics(graph, ty, module_identity, environment.generic_params)
+    resolved = sema_type_resolve_declared_with_generics(^type_delta, graph, ty, module_identity, environment.generic_params)
     // Demand: a data codec call requires the codecs of the
     // types it encodes or decodes.
-    sema_codec_demand_type(graph, sema_serde_codec_name(direction), resolved)
-    return if resolved == {
+    sema_codec_demand_type(graph, type_delta, sema_serde_codec_name(direction), resolved)
+    return if types_view(program.registration_graph.interner, type_delta, resolved) == {
         .Int | .Float | .Bool | .String | .Char | .Float32 | .IntN(_, _) | .InlineRange(_, _, _) -> true
-        .List(inner) | .Option(inner) | .Shared(inner) | .FixedList(inner, _) -> sema_serde_type_is_admissible_in(environment, program, module_identity, inner, direction)
-        .Map(key, _, value) -> key == Type.String && sema_serde_type_is_admissible_in(environment, program, module_identity, value, direction)
+        .List(inner) | .Option(inner) | .Shared(inner) | .FixedList(inner, _) -> sema_serde_type_is_admissible_in(^type_delta, environment, program, module_identity, inner, direction)
+        .Map(key, _, value) -> key == TYPE_ID_STRING && sema_serde_type_is_admissible_in(^type_delta, environment, program, module_identity, value, direction)
         .Union(members) -> {
             loop member in members {
-                if !sema_serde_type_is_admissible_in(environment, program, module_identity, member, direction) {
+                if !sema_serde_type_is_admissible_in(^type_delta, environment, program, module_identity, member, direction) {
                     return false
                 }
             }
@@ -334,22 +343,22 @@ sema_serde_type_is_admissible_in: fn(environment: SemaScopeEnvironment, program:
         }
         .Tagged(_, _) | .Case(_, _) -> false
         .Named(_) | .Never -> {
-            name: type_written_head(resolved)
+            name: type_written_head(types_syntax(program.registration_graph.interner, type_delta, resolved))
             if sema_serde_builtin_codec_name(name) { return true }
             // Core's ZonedDateTime declares both codecs (core.time, as the
             // `Dyn.DateTime` payload), wherever its name is written.
             if sema_serde_named_leaf(name) == "ZonedDateTime" && (name == "ZonedDateTime" || core_identity_in_module(name, "core.time")) {
                 return true
             }
-            if sema_serde_core_data_name(environment, program, module_identity, name, direction) {
+            if sema_serde_core_data_name(^type_delta, environment, program, module_identity, name, direction) {
                 return true
             }
             if direction == SemaSerdeDirection.Decode && name == "Secret" { return true }
             if sema_serde_generic_bound(environment, program, name, direction) { return true }
-            definition: sema_serde_type_definition_in(environment, program, module_identity, name) ?? return sema_serde_registered_implementation(program, module_identity, name, direction)
+            definition: sema_serde_type_definition_in(^type_delta, environment, program, module_identity, name) ?? return sema_serde_registered_implementation(^type_delta, program, module_identity, name, direction)
             sema_serde_implementation(environment, program, definition, direction)
         }
-        .Apply(name, args) -> sema_serde_apply_head(environment, program, module_identity, name, args, direction)
+        .Apply(name, args) -> sema_serde_apply_head(^type_delta, environment, program, module_identity, name, args, direction)
         .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .Quantity(_, _) | .Measure(_) -> false
     }
 }
@@ -364,20 +373,20 @@ sema_serde_builtin_codec_name: fn(name: String) -> Bool {
 // but `String`, or a compiler-owned type without a built-in codec, reached
 // through lists, optionals, fixed lists and map values. None otherwise: a
 // declared type's repair is to derive or implement the codec on it.
-sema_serde_shape_fix: fn(ty: Type, codec: String) -> String? {
-    if ty == {
+sema_serde_shape_fix: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, codec: String) -> String? {
+    if types_view(type_table, type_delta, ty) == {
         .Map(key, _, value) -> {
-            if key != Type.String {
+            if key != TYPE_ID_STRING {
                 // The suggested map is spelled the way the type printer
                 // spells the refused one (`[K:V]`), each part printed by it.
-                keyed: "[{type_name(Type.String)}:{type_name(value)}]"
+                keyed: "[{type_name(types_syntax(type_table, type_delta, TYPE_ID_STRING))}:{type_name(types_syntax(type_table, type_delta, value))}]"
                 return Val("a map's keys are text on the wire, so only a map keyed by `String` has `{codec}`: use `{keyed}` and convert each key to and from its text")
             }
-            return sema_serde_shape_fix(value, codec)
+            return sema_serde_shape_fix(type_table, type_delta, value, codec)
         }
-        .List(inner) | .Option(inner) | .Shared(inner) | .FixedList(inner, _) -> return sema_serde_shape_fix(inner, codec)
+        .List(inner) | .Option(inner) | .Shared(inner) | .FixedList(inner, _) -> return sema_serde_shape_fix(type_table, type_delta, inner, codec)
         .Named(_) | .Never -> {
-            name: type_written_head(ty)
+            name: type_written_head(types_syntax(type_table, type_delta, ty))
             if sema_reserved_type_name(name) && !sema_serde_builtin_codec_name(name) {
                 return Val("`{name}` is built into the compiler without `{codec}`, and no impl can add it; convert the value to a type that has `{codec}` first")
             }
@@ -391,7 +400,7 @@ sema_serde_shape_fix: fn(ty: Type, codec: String) -> String? {
 // answers for a generic codec's head, so `Wrap<Plain>` passes it even when
 // `Plain` has no wire form. The applied value is E2411 at the argument
 // (a non-codable type argument fails at the use site).
-sema_data_encode_check_value: fn(tables: ASTTables, target: SemaCallDirectTarget, args: [CallArg], checked: TExpr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+sema_data_encode_check_value: fn(type_delta: ^[InternerDelta], tables: ASTTables, target: SemaCallDirectTarget, args: [CallArg], checked: TExpr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     if target.symbol.name != "to_string" || args.len() != 1 { return true }
     ^encoder: false
     loop module_name in ["core.encoding.json", "core.encoding.toml", "core.encoding.yaml"] {
@@ -400,15 +409,15 @@ sema_data_encode_check_value: fn(tables: ASTTables, target: SemaCallDirectTarget
         }
     }
     if !encoder { return true }
-    ^value: Type.Named{name: "Unit"}
+    ^value: TYPE_ID_UNIT
     if checked.kind == .Call(_, inferred, _) {
         if inferred.len() != 1 { return true }
         value = inferred[0]
     } else { return true }
-    applied: value == .Apply(_, _)
-    if !applied || sema_serde_type_is_admissible(environment, program, value, SemaSerdeDirection.Encode) {
+    applied: types_view(program.registration_graph.interner, type_delta, value) == .Apply(_, _)
+    if !applied || sema_serde_type_is_admissible(^type_delta, environment, program, value, SemaSerdeDirection.Encode) {
         return true
     }
-    sema_serde_check_admissible(SemaSerdeDirection.Encode, value, ast_over_expr_source_span(tables, check.tables_own, args[0].expr), program, environment, ^check)
+    sema_serde_check_admissible(^type_delta, SemaSerdeDirection.Encode, value, ast_over_expr_source_span(tables, check.tables_own, args[0].expr), program, environment, ^check)
     false
 }

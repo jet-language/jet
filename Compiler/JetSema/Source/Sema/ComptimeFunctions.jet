@@ -28,6 +28,9 @@ use jet_foundation.[
     TGenericParam,
     Type,
     symbol_table_key,
+    TypeID,
+    interner,
+    type_is_none,
 ]
 
 SemaComptimeItemKind: enum {
@@ -47,7 +50,7 @@ SemaComptimeItemSource: struct {
     source_file: String,
     kind: SemaComptimeItemKind,
     expression: Expr,
-    expected_type: Type?,
+    expected_type: TypeID,
     span: Span,
     dependencies: [String],
     dsl: SemaDSLEvaluation?,
@@ -103,7 +106,7 @@ SemaComptimeItemRequest: struct {
     kind: SemaComptimeItemKind,
     // The item expression's flat form (sema_publish_expression).
     expression: BodyExpr,
-    expected_type: Type?,
+    expected_type: TypeID,
     span: Span,
     dependencies: [String],
     calls: [SemaComptimeRequest],
@@ -121,7 +124,7 @@ SemaComptimeItemValue: struct {
     destination_key: String,
     kind: SemaComptimeItemKind,
     value: TComptimeValue,
-    ty: Type,
+    ty: TypeID,
     // A module `Shared{X}` holder (sema_comptime_shared_payload): `value` is
     // the payload the build folded, `ty` the holder's Shared type.
     shared_holder: Bool{false},
@@ -360,7 +363,7 @@ SemaComptimeFunctionSource: struct {
     tables_own: ASTTables?,
 }
 
-sema_comptime_method_kind: fn(function: Func, owner_type: Type, trait_symbol: Symbol?) -> TFuncKind {
+sema_comptime_method_kind: fn(function: Func, owner_type: TypeID, trait_symbol: Symbol?) -> TFuncKind {
     ^self_convention: AccessConvention?{None}
     if function.params.len() > 0 && function.params[0].name == "self" {
         self_convention = Val(function.params[0].convention)
@@ -371,9 +374,9 @@ sema_comptime_method_kind: fn(function: Func, owner_type: Type, trait_symbol: Sy
     }
 }
 
-sema_comptime_find_function_source: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, function_key: String) -> SemaComptimeFunctionSource? {
+sema_comptime_find_function_source: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_identity: ModuleID, function_key: String) -> SemaComptimeFunctionSource? {
     module_index_value: sema_registration_module_index(graph, module_identity) ?? return None
-    sema_comptime_indexed_function_source(graph, module_index_value, function_key)
+    sema_comptime_indexed_function_source(^type_delta, graph, module_index_value, function_key)
 }
 
 // The checked foreign row of the foreign function registered under
@@ -382,22 +385,22 @@ sema_comptime_find_function_source: fn(graph: SemaRegistrationGraph, module_iden
 // row as a runtime route on every tier, compile time included. Validation
 // findings are the module check's to report (sema_checked_foreign_functions),
 // so this lookup drops them.
-sema_comptime_foreign_row: fn(graph: SemaRegistrationGraph, function_key: String) -> SemaCheckedForeignFunction? {
+sema_comptime_foreign_row: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, function_key: String) -> SemaCheckedForeignFunction? {
     row: sema_registration_callable_row(graph, function_key) ?? return None
     if row == .Function(declaring, index) {
         if sema_function_is_guest_import(graph.modules[declaring].program.tables, graph.modules[declaring].functions[index].declaration) {
-            return sema_checked_guest_import_foreign_row(graph, graph.modules[declaring], graph.modules[declaring].functions[index])
+            return sema_checked_guest_import_foreign_row(^type_delta, graph, graph.modules[declaring], graph.modules[declaring].functions[index])
         }
         ^reported: [Diagnostic]{}
         ^source: [U8]{}
-        return sema_checked_inline_foreign_row(graph, graph.modules[declaring], graph.modules[declaring].functions[index], ^source, ^reported)
+        return sema_checked_inline_foreign_row(^type_delta, graph, graph.modules[declaring], graph.modules[declaring].functions[index], ^source, ^reported)
     }
     None
 }
 
 // The staged source of the callable registered under `function_key`, through
 // its SymbolId; `module_index` >= 0 keeps only a row that module declares.
-sema_comptime_indexed_function_source: fn(graph: SemaRegistrationGraph, module_index_value: Int, function_key: String) -> SemaComptimeFunctionSource? {
+sema_comptime_indexed_function_source: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_index_value: Int, function_key: String) -> SemaComptimeFunctionSource? {
     row: sema_registration_callable_row(graph, function_key) ?? return None
     if row == {
         .Function(declaring, index) -> {
@@ -419,7 +422,7 @@ sema_comptime_indexed_function_source: fn(graph: SemaRegistrationGraph, module_i
                     }
                     sema_codec_generated_position(graph, codec.module_index, codec.row) == .Val(position) -> {
                         ^built: ast_tables_over(graph.modules[codec.module_index].program.tables)
-                        if sema_codec_generated_body(^built, graph, codec.module_index, codec.row, position, graph.modules[codec.module_index].impls[codec.row].methods[codec.method_row].declaration.name) == .Val(body) {
+                        if sema_codec_generated_body(^type_delta, ^built, graph, codec.module_index, codec.row, position, graph.modules[codec.module_index].impls[codec.row].methods[codec.method_row].declaration.name) == .Val(body) {
                             declaration.body = body
                             tables_own = Val(built)
                         }
@@ -435,7 +438,7 @@ sema_comptime_indexed_function_source: fn(graph: SemaRegistrationGraph, module_i
             ^tables_own: ASTTables?{None}
             if sema_codec_impl_pending(graph.modules[declaring].impls[owner]) && sema_codec_generated_position(graph, declaring, owner) == .Val(position) {
                 ^built: ast_tables_over(graph.modules[declaring].program.tables)
-                if sema_codec_generated_body(^built, graph, declaring, owner, position, declaration.name) == .Val(body) {
+                if sema_codec_generated_body(^type_delta, ^built, graph, declaring, owner, position, declaration.name) == .Val(body) {
                     declaration.body = body
                     tables_own = Val(built)
                 }
@@ -449,14 +452,14 @@ sema_comptime_indexed_function_source: fn(graph: SemaRegistrationGraph, module_i
 
 // Read the environment's staged graph only inside these checks; subsequent
 // environment writes must not turn the graph payload into an owned snapshot.
-sema_comptime_normalize_owner: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, owner: Type, module_identity: ModuleID) -> Type? {
+sema_comptime_normalize_owner: fn(type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, program: SemaProgramTables, owner: TypeID, module_identity: ModuleID) -> TypeID {
     graph: program.registration_graph
-    Val(sema_function_normalize_owner_type(graph, owner, module_identity))
+    sema_function_normalize_owner_type(^type_delta, graph, owner, module_identity)
 }
 
-sema_comptime_owner_generic_params: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, owner: Type, module_identity: ModuleID, diagnostics: ^[Diagnostic], complete: ^Bool) -> [TGenericParam] {
+sema_comptime_owner_generic_params: fn(type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, program: SemaProgramTables, owner: TypeID, module_identity: ModuleID, diagnostics: ^[Diagnostic], complete: ^Bool) -> [TGenericParam] {
     graph: program.registration_graph
-    sema_function_owner_generic_params(graph, owner, module_identity, ^diagnostics, ^complete)
+    sema_function_owner_generic_params(^type_delta, graph, owner, module_identity, ^diagnostics, ^complete)
 }
 
 // The result of a comptime function check that could not run, with `reason`
@@ -495,12 +498,13 @@ sema_check_comptime_function: fn(graph: SemaRegistrationGraph, environment: ^Sem
 }
 
 sema_check_comptime_function_with_hooks: fn(graph: SemaRegistrationGraph, environment: ^SemaScopeEnvironment, program: SemaProgramTables, comptime_scopes: ^SemaComptimeScopes, available: SemaComptimeAvailableConstants, memory_plan: SemaFunctionMemoryPlan, values: [SemaComptimeItemValue], module_identity: ModuleID, function_key: String, host_hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache) -> SemaComptimeFunctionResult {
+    ^type_delta: [InternerDelta]{}
     ^unresolved: sema_comptime_function_unresolved(module_identity, function_key, "`{function_key}` has no registered comptime function source in module `{module_text(graph.module_table, module_identity)}`")
-    source: sema_comptime_find_function_source(graph, module_identity, function_key) ?? return unresolved
+    source: sema_comptime_find_function_source(^type_delta, graph, module_identity, function_key) ?? return unresolved
     declaring_index: sema_registration_module_index(graph, module_identity) ?? return unresolved
     if source.declaration.inline_foreign != None || sema_function_is_guest_import(graph.modules[declaring_index].program.tables, source.declaration) {
         unresolved.incomplete_reasons = [String]{}
-        unresolved.foreign = sema_comptime_foreign_row(graph, function_key)
+        unresolved.foreign = sema_comptime_foreign_row(^type_delta, graph, function_key)
         if unresolved.foreign == None {
             unresolved.incomplete_reasons.push("the foreign function `{source.declaration.name}` has no checked foreign row")
             return unresolved
@@ -525,7 +529,7 @@ sema_check_comptime_function_with_hooks: fn(graph: SemaRegistrationGraph, enviro
     entered: sema_scope_environment_enter_comptime_module(^environment, program, module_identity, body_values)
     if !entered { return unresolved }
     ^diagnostics: [Diagnostic]{}
-    memory_row: sema_function_memory_position(memory_plan, module_identity, sema_function_memory_owner(source.kind), source.declaration.name, source.declaration.span)
+    memory_row: sema_function_memory_position(memory_plan, module_identity, sema_function_memory_owner(program.registration_graph.interner, [InternerDelta]{}, source.kind), source.declaration.name, source.declaration.span)
     ^memory_func: source.declaration
     ^memory_complete: true
     if memory_row == {
@@ -558,10 +562,11 @@ sema_check_comptime_function_with_hooks: fn(graph: SemaRegistrationGraph, enviro
     ^owner_generic_complete: true
     ^function_kind: source.kind
     owner_type: sema_function_kind_owner_type(source.kind)
-    if owner_type != None {
+    if !type_is_none(owner_type) {
         owner: owner_type
-        normalized_owner_type: sema_comptime_normalize_owner(environment, program, owner, module_identity) ?? return unresolved
-        environment.generic_params = sema_comptime_owner_generic_params(environment, program, normalized_owner_type, module_identity, ^diagnostics, ^owner_generic_complete)
+        normalized_owner_type: sema_comptime_normalize_owner(^type_delta, environment, program, owner, module_identity)
+        if type_is_none(normalized_owner_type) { return unresolved }
+        environment.generic_params = sema_comptime_owner_generic_params(^type_delta, environment, program, normalized_owner_type, module_identity, ^diagnostics, ^owner_generic_complete)
         function_kind = if source.kind == {
             .Method(convention, _) -> TFuncKind.Method{self_convention: convention, owner_type: normalized_owner_type}
             .TraitMethod(is_unsafe, convention, _, trait_symbol, codec) -> TFuncKind.TraitMethod{is_unsafe: is_unsafe, self_convention: convention, owner_type: normalized_owner_type, trait_name: trait_symbol, serde_codec: codec}
@@ -579,7 +584,7 @@ sema_check_comptime_function_with_hooks: fn(graph: SemaRegistrationGraph, enviro
     module_index_value: sema_registration_module_index(graph, module_identity) ?? -1
     comptime_scopes.slots[comptime_scopes.current].table.type_delta = [InternerDelta]{}
     loaded: if module_index_value >= 0 { sema_core_body_loaded(program, host_hooks, ^core_cache, module_index_value, source.symbol.id, ^comptime_scopes.slots[comptime_scopes.current].table.type_delta, ^diagnostics, ^call_facts, ^calls, ^name_references) } else { None }
-    ^checked: loaded ?? sema_function_check(program.registration_graph.modules[environment.module_row].program.tables, memory_func, sema_program_symbol_key(program, source.symbol.id), function_kind, source.raw_protocol_return, ^environment, program, ^comptime_scopes.slots[comptime_scopes.current].table, comptime_scopes.host_hooks, ^diagnostics, ^call_facts, ^calls, ^name_references)
+    ^checked: loaded ?? sema_function_check(^type_delta, program.registration_graph.modules[environment.module_row].program.tables, memory_func, sema_program_symbol_key(program, source.symbol.id), function_kind, source.raw_protocol_return, ^environment, program, ^comptime_scopes.slots[comptime_scopes.current].table, comptime_scopes.host_hooks, ^diagnostics, ^call_facts, ^calls, ^name_references)
     ^fn_delta: [InternerDelta]{}
     sema_drain_scope_delta(program, ^fn_delta, ^comptime_scopes.slots[comptime_scopes.current].table, ^checked, ^calls, 0)
     // A propagation site that reaches `Err` from a Core error family member
@@ -658,7 +663,7 @@ sema_check_comptime_function_with_hooks: fn(graph: SemaRegistrationGraph, enviro
     }
     if checked.value == .Val(body) {
         resolved_graph: program.registration_graph
-        sema_comptime_drop_close_keys(resolved_graph, fn_delta, body.tree, module_identity, ^reachable)
+        sema_comptime_drop_close_keys(resolved_graph, ^fn_delta, body.tree, module_identity, ^reachable)
     }
     SemaComptimeFunctionResult{
         module_identity: module_identity,

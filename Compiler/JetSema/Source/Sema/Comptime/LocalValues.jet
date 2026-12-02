@@ -110,6 +110,16 @@ use jet_foundation.[
     ast_over_expr_tuple_lit,
     ast_over_expr_typed_lit,
     ast_over_expr_unary,
+    TypeID,
+    Interner,
+    InternerDelta,
+    interner,
+    type_none,
+    type_view,
+    types_intern_syntax,
+    type_is_none,
+    types_syntax,
+    types_view,
 ]
 
 // What a local's computed initializer became: the value's expression, or
@@ -120,7 +130,7 @@ SemaComptimeLocalValue: struct {
     reason: String?,
 }
 
-sema_comptime_local_value: fn(tables: ASTTables, 
+sema_comptime_local_value: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
     name: String,
     name_span: Span,
     expression: ExprNode,
@@ -133,7 +143,7 @@ sema_comptime_local_value: fn(tables: ASTTables,
     check: ^SemaBodyCheck,
 ) -> SemaComptimeLocalValue {
     none: SemaComptimeLocalValue{value: None, reason: None}
-    if !sema_comptime_local_value_candidate(tables, expression, init.ty, fact_start, reference_start, node_start, program, environment, check) {
+    if !sema_comptime_local_value_candidate(^type_delta, tables, expression, init.ty, fact_start, reference_start, node_start, program, environment, check) {
         return none
     }
     // `#Runtime` keeps a local that could be computed to run time, and that
@@ -143,12 +153,12 @@ sema_comptime_local_value: fn(tables: ASTTables,
     }
     source_span: ast_over_expr_span(tables, check.tables_own, expression)
     staged: sema_comptime_body_value_find_in(check.context, environment, environment.module_identity, sema_scope_function_owner_key(check.scopes), source_span, name_span) ?? {
-        sema_comptime_body_capture_local(program, environment, ^check, name, expression, init.ty, source_span, name_span)
+        sema_comptime_body_capture_local(^type_delta, program, environment, ^check, name, expression, init.ty, source_span, name_span)
         return none
     }
     why: sema_comptime_local_value_reason(staged.value)
     if why != None { return SemaComptimeLocalValue{value: None, reason: why} }
-    SemaComptimeLocalValue{value: sema_fact_prepared_expr(staged.value, init.ty, init.span, environment, program, ^check.context), reason: None}
+    SemaComptimeLocalValue{value: sema_fact_prepared_expr(type_delta, staged.value, init.ty, init.span, environment, program, ^check.context), reason: None}
 }
 
 // Whether a checked initializer of type `ty`, whose calls are the call
@@ -168,9 +178,9 @@ sema_comptime_local_value: fn(tables: ASTTables,
 // changes no diagnostic. A check of every Core body (graph.every_core_body),
 // the Core library's, computes them, and the library's Core bodies carry
 // them to every compile.
-sema_comptime_local_value_candidate: fn(tables: ASTTables, 
+sema_comptime_local_value_candidate: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
     expression: ExprNode,
-    ty: Type,
+    ty: TypeID,
     fact_start: Int,
     reference_start: Int,
     node_start: Int,
@@ -185,17 +195,17 @@ sema_comptime_local_value_candidate: fn(tables: ASTTables,
     // Snapshot: purity is judged on registered callees, and a lone program registers none.
     if graph.mode == .Snapshot { return false }
     if graph.check_tests && !graph.every_core_body { return false }
-    if check.context.call_facts.len() <= fact_start && !sema_comptime_local_value_expr_calls(tables, check.tables_own, expression) {
+    if check.context.call_facts.len() <= fact_start && !sema_comptime_local_value_expr_calls(program.registration_graph.interner, ^type_delta, tables, check.tables_own, expression) {
         return false
     }
-    if sema_scope_inside_impure(check.scopes) || sema_comptime_local_value_unstorable(ty) {
+    if sema_scope_inside_impure(check.scopes) || sema_comptime_local_value_unstorable(program.registration_graph.interner, type_delta, ty) {
         return false
     }
-    if sema_comptime_local_value_holds_callback_bound(program, environment, check, node_start) { return false }
+    if sema_comptime_local_value_holds_callback_bound(type_delta, program, environment, check, node_start) { return false }
     loop index in reference_start..<check.context.name_references.len() {
         reference: check.context.name_references[index]
         if reference.kind == Val(SymbolKind.Constant) {
-            if sema_comptime_local_value_reads_mutable_global(environment, program, reference.symbol) {
+            if sema_comptime_local_value_reads_mutable_global(^type_delta, environment, program, reference.symbol) {
                 return false
             }
             skip
@@ -212,7 +222,7 @@ sema_comptime_local_value_candidate: fn(tables: ASTTables,
 // Whether a referenced module constant names a mutable module storage binding
 // (`^name: ...`) or a changeable holder (`Shared`/`Cell`), which must stay
 // run-time code rather than be auto-folded from its initial value.
-sema_comptime_local_value_reads_mutable_global: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, referent: SemaNameReferent) -> Bool {
+sema_comptime_local_value_reads_mutable_global: fn(type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, program: SemaProgramTables, referent: SemaNameReferent) -> Bool {
     if referent.module_identity == environment.module_identity {
         loop declaration_index in 0..<environment.declarations.len() {
             if environment.declarations[declaration_index].symbol_id != referent.id { skip }
@@ -228,7 +238,7 @@ sema_comptime_local_value_reads_mutable_global: fn(environment: SemaScopeEnviron
         constant: graph.modules[module_index].constants[constant_index]
         if constant.symbol.id != referent.id { skip }
         if constant.declaration.mutable && !constant.declaration.is_comptime { return true }
-        if constant.symbol.ty == .Val(ref_ty) && sema_scope_type_is_changeable_holder(ref_ty) { return true }
+        if constant.symbol.ty == .Val(ref_ty) && sema_scope_type_is_changeable_holder(program.registration_graph.interner, type_delta, types_intern_syntax(program.registration_graph.interner, ^type_delta, ref_ty)) { return true }
         return false
     }
     false
@@ -238,7 +248,7 @@ sema_comptime_local_value_reads_mutable_global: fn(environment: SemaScopeEnviron
 // builtins (such as `String.repeat`) skip pushing an empty effect call fact
 // (Calls/Collections.jet, Calls/ValueMethods.jet), so local-value candidacy
 // checks the written expression when `call_facts` is empty.
-sema_comptime_local_value_expr_calls: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> Bool {
+sema_comptime_local_value_expr_calls: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, expr: ExprNode) -> Bool {
     if ast_over_expr_kind(tables, own, expr) == {
         .Call | .MethodCall | .OptMethodCall | .CallValue | .Pipe -> true
         .TypedLit -> {
@@ -247,25 +257,25 @@ sema_comptime_local_value_expr_calls: fn(tables: ASTTables, own: ASTTables, expr
             if body == {
                 .Fields(fields) -> {
                     loop field in fields {
-                        if sema_comptime_local_value_expr_calls(tables, own, field.value) { return true }
+                        if sema_comptime_local_value_expr_calls(type_table, ^type_delta, tables, own, field.value) { return true }
                     }
                     false
                 }
                 .Elements(elements) -> {
                     loop element in elements {
-                        if sema_comptime_local_value_expr_calls(tables, own, element) { return true }
+                        if sema_comptime_local_value_expr_calls(type_table, ^type_delta, tables, own, element) { return true }
                     }
                     false
                 }
                 .Entries(entries) -> {
                     loop entry in entries {
-                        if sema_comptime_local_value_expr_calls(tables, own, entry.key) || sema_comptime_local_value_expr_calls(tables, own, entry.value) {
+                        if sema_comptime_local_value_expr_calls(type_table, ^type_delta, tables, own, entry.key) || sema_comptime_local_value_expr_calls(type_table, ^type_delta, tables, own, entry.value) {
                             return true
                         }
                     }
                     false
                 }
-                .Value(value) -> sema_comptime_local_value_expr_calls(tables, own, value)
+                .Value(value) -> sema_comptime_local_value_expr_calls(type_table, ^type_delta, tables, own, value)
                 .ByteText(_) | .Empty -> false
             }
         }
@@ -273,7 +283,7 @@ sema_comptime_local_value_expr_calls: fn(tables: ASTTables, own: ASTTables, expr
             str_view: ast_over_expr_str(tables, own, expr)
             parts: str_view.parts
             loop part in parts {
-                if part == .Interp(inner, _) && sema_comptime_local_value_expr_calls(tables, own, inner) {
+                if part == .Interp(inner, _) && sema_comptime_local_value_expr_calls(type_table, ^type_delta, tables, own, inner) {
                     return true
                 }
             }
@@ -283,7 +293,7 @@ sema_comptime_local_value_expr_calls: fn(tables: ASTTables, own: ASTTables, expr
             list_lit_view: ast_over_expr_list_lit(tables, own, expr)
             items: list_lit_view.elements
             loop item in items {
-                if sema_comptime_local_value_expr_calls(tables, own, item) { return true }
+                if sema_comptime_local_value_expr_calls(type_table, ^type_delta, tables, own, item) { return true }
             }
             false
         }
@@ -291,118 +301,118 @@ sema_comptime_local_value_expr_calls: fn(tables: ASTTables, own: ASTTables, expr
             compare_chain_view: ast_over_expr_compare_chain(tables, own, expr)
             items: compare_chain_view.operands
             loop item in items {
-                if sema_comptime_local_value_expr_calls(tables, own, item) { return true }
+                if sema_comptime_local_value_expr_calls(type_table, ^type_delta, tables, own, item) { return true }
             }
             false
         }
         .Unary -> {
             unary_view: ast_over_expr_unary(tables, own, expr)
             inner: unary_view.operand
-            sema_comptime_local_value_expr_calls(tables, own, inner)
+            sema_comptime_local_value_expr_calls(type_table, ^type_delta, tables, own, inner)
         }
         .Field -> {
             field_view: ast_over_expr_field(tables, own, expr)
             inner: field_view.base
-            sema_comptime_local_value_expr_calls(tables, own, inner)
+            sema_comptime_local_value_expr_calls(type_table, ^type_delta, tables, own, inner)
         }
         .OptField -> {
             opt_field_view: ast_over_expr_opt_field(tables, own, expr)
             inner: opt_field_view.base
-            sema_comptime_local_value_expr_calls(tables, own, inner)
+            sema_comptime_local_value_expr_calls(type_table, ^type_delta, tables, own, inner)
         }
         .Copy -> {
             copy_view: ast_over_expr_copy(tables, own, expr)
             inner: copy_view.value
-            sema_comptime_local_value_expr_calls(tables, own, inner)
+            sema_comptime_local_value_expr_calls(type_table, ^type_delta, tables, own, inner)
         }
         .Present -> {
             present_view: ast_over_expr_present(tables, own, expr)
             inner: present_view.value
-            sema_comptime_local_value_expr_calls(tables, own, inner)
+            sema_comptime_local_value_expr_calls(type_table, ^type_delta, tables, own, inner)
         }
         .Ok -> {
             ok_view: ast_over_expr_ok(tables, own, expr)
             inner: ok_view.value
-            sema_comptime_local_value_expr_calls(tables, own, inner)
+            sema_comptime_local_value_expr_calls(type_table, ^type_delta, tables, own, inner)
         }
         .Err -> {
             err_view: ast_over_expr_err(tables, own, expr)
             inner: err_view.value
-            sema_comptime_local_value_expr_calls(tables, own, inner)
+            sema_comptime_local_value_expr_calls(type_table, ^type_delta, tables, own, inner)
         }
         .Paren -> {
             paren_view: ast_over_expr_paren(tables, own, expr)
             inner: paren_view.value
-            sema_comptime_local_value_expr_calls(tables, own, inner)
+            sema_comptime_local_value_expr_calls(type_table, ^type_delta, tables, own, inner)
         }
         .Deref -> {
             deref_view: ast_over_expr_deref(tables, own, expr)
             inner: deref_view.value
-            sema_comptime_local_value_expr_calls(tables, own, inner)
+            sema_comptime_local_value_expr_calls(type_table, ^type_delta, tables, own, inner)
         }
         .RawOf -> {
             raw_of_view: ast_over_expr_raw_of(tables, own, expr)
             inner: raw_of_view.value
-            sema_comptime_local_value_expr_calls(tables, own, inner)
+            sema_comptime_local_value_expr_calls(type_table, ^type_delta, tables, own, inner)
         }
         .Place -> {
             place_view: ast_over_expr_place(tables, own, expr)
             inner: place_view.value
-            sema_comptime_local_value_expr_calls(tables, own, inner)
+            sema_comptime_local_value_expr_calls(type_table, ^type_delta, tables, own, inner)
         }
         .Tainted -> {
             tainted_view: ast_over_expr_tainted(tables, own, expr)
             inner: tainted_view.value
-            sema_comptime_local_value_expr_calls(tables, own, inner)
+            sema_comptime_local_value_expr_calls(type_table, ^type_delta, tables, own, inner)
         }
         .Spread -> {
             spread_view: ast_over_expr_spread(tables, own, expr)
             inner: spread_view.value
-            sema_comptime_local_value_expr_calls(tables, own, inner)
+            sema_comptime_local_value_expr_calls(type_table, ^type_delta, tables, own, inner)
         }
         .MemberSpread -> {
             member_spread_view: ast_over_expr_member_spread(tables, own, expr)
             inner: member_spread_view.base
-            sema_comptime_local_value_expr_calls(tables, own, inner)
+            sema_comptime_local_value_expr_calls(type_table, ^type_delta, tables, own, inner)
         }
         .PatternTest -> {
             pattern_test_view: ast_over_expr_pattern_test(tables, own, expr)
             inner: pattern_test_view.subject
-            sema_comptime_local_value_expr_calls(tables, own, inner)
+            sema_comptime_local_value_expr_calls(type_table, ^type_delta, tables, own, inner)
         }
         .PtrFromAddr -> {
             ptr_from_addr_view: ast_over_expr_ptr_from_addr(tables, own, expr)
             inner: ptr_from_addr_view.addr
-            sema_comptime_local_value_expr_calls(tables, own, inner)
+            sema_comptime_local_value_expr_calls(type_table, ^type_delta, tables, own, inner)
         }
         .OrFallback -> {
             or_fallback_view: ast_over_expr_or_fallback(tables, own, expr)
             inner: or_fallback_view.value
-            sema_comptime_local_value_expr_calls(tables, own, inner)
+            sema_comptime_local_value_expr_calls(type_table, ^type_delta, tables, own, inner)
         }
         .Try -> {
             try_view: ast_over_expr_try(tables, own, expr)
             inner: try_view.value
             context: try_view.context
-            sema_comptime_local_value_expr_calls(tables, own, inner) || (if context == .Val(ctx) { sema_comptime_local_value_expr_calls(tables, own, ctx) } else { false })
+            sema_comptime_local_value_expr_calls(type_table, ^type_delta, tables, own, inner) || (if context == .Val(ctx) { sema_comptime_local_value_expr_calls(type_table, ^type_delta, tables, own, ctx) } else { false })
         }
         .Range -> {
             range_view: ast_over_expr_range(tables, own, expr)
             left: range_view.start
             right: range_view.end
-            sema_comptime_local_value_expr_calls(tables, own, left) || sema_comptime_local_value_expr_calls(tables, own, right)
+            sema_comptime_local_value_expr_calls(type_table, ^type_delta, tables, own, left) || sema_comptime_local_value_expr_calls(type_table, ^type_delta, tables, own, right)
         }
         .Binary -> {
             binary_view: ast_over_expr_binary(tables, own, expr)
             left: binary_view.left
             right: binary_view.right
-            sema_comptime_local_value_expr_calls(tables, own, left) || sema_comptime_local_value_expr_calls(tables, own, right)
+            sema_comptime_local_value_expr_calls(type_table, ^type_delta, tables, own, left) || sema_comptime_local_value_expr_calls(type_table, ^type_delta, tables, own, right)
         }
         .Index -> {
             index_view: ast_over_expr_index(tables, own, expr)
             left: index_view.base
             right: index_view.index
-            sema_comptime_local_value_expr_calls(tables, own, left) || sema_comptime_local_value_expr_calls(tables, own, right)
+            sema_comptime_local_value_expr_calls(type_table, ^type_delta, tables, own, left) || sema_comptime_local_value_expr_calls(type_table, ^type_delta, tables, own, right)
         }
         .Slice -> {
             slice_view: ast_over_expr_slice(tables, own, expr)
@@ -410,13 +420,13 @@ sema_comptime_local_value_expr_calls: fn(tables: ASTTables, own: ASTTables, expr
             start: slice_view.start
             end: slice_view.end
             range: slice_view.range
-            sema_comptime_local_value_expr_calls(tables, own, base) || sema_comptime_local_value_expr_calls(tables, own, start) || sema_comptime_local_value_expr_calls(tables, own, end) || (if range == .Val(r) { sema_comptime_local_value_expr_calls(tables, own, r) } else { false })
+            sema_comptime_local_value_expr_calls(type_table, ^type_delta, tables, own, base) || sema_comptime_local_value_expr_calls(type_table, ^type_delta, tables, own, start) || sema_comptime_local_value_expr_calls(type_table, ^type_delta, tables, own, end) || (if range == .Val(r) { sema_comptime_local_value_expr_calls(type_table, ^type_delta, tables, own, r) } else { false })
         }
         .MapLit -> {
             map_lit_view: ast_over_expr_map_lit(tables, own, expr)
             entries: map_lit_view.entries
             loop entry in entries {
-                if sema_comptime_local_value_expr_calls(tables, own, entry.key) || sema_comptime_local_value_expr_calls(tables, own, entry.value) {
+                if sema_comptime_local_value_expr_calls(type_table, ^type_delta, tables, own, entry.key) || sema_comptime_local_value_expr_calls(type_table, ^type_delta, tables, own, entry.value) {
                     return true
                 }
             }
@@ -426,7 +436,7 @@ sema_comptime_local_value_expr_calls: fn(tables: ASTTables, own: ASTTables, expr
             struct_lit_view: ast_over_expr_struct_lit(tables, own, expr)
             fields: struct_lit_view.fields
             loop field in fields {
-                if sema_comptime_local_value_expr_calls(tables, own, field.value) { return true }
+                if sema_comptime_local_value_expr_calls(type_table, ^type_delta, tables, own, field.value) { return true }
             }
             false
         }
@@ -434,7 +444,7 @@ sema_comptime_local_value_expr_calls: fn(tables: ASTTables, own: ASTTables, expr
             tuple_lit_view: ast_over_expr_tuple_lit(tables, own, expr)
             fields: tuple_lit_view.fields
             loop field in fields {
-                if sema_comptime_local_value_expr_calls(tables, own, field.value) { return true }
+                if sema_comptime_local_value_expr_calls(type_table, ^type_delta, tables, own, field.value) { return true }
             }
             false
         }
@@ -444,10 +454,10 @@ sema_comptime_local_value_expr_calls: fn(tables: ASTTables, own: ASTTables, expr
             loop argument in args {
                 if argument == {
                     .Positional(value) -> {
-                        if sema_comptime_local_value_expr_calls(tables, own, value) { return true }
+                        if sema_comptime_local_value_expr_calls(type_table, ^type_delta, tables, own, value) { return true }
                     }
                     .Named(_, value) -> {
-                        if sema_comptime_local_value_expr_calls(tables, own, value) { return true }
+                        if sema_comptime_local_value_expr_calls(type_table, ^type_delta, tables, own, value) { return true }
                     }
                 }
             }
@@ -458,7 +468,7 @@ sema_comptime_local_value_expr_calls: fn(tables: ASTTables, own: ASTTables, expr
             cond: if_view.cond
             then_value: if_view.then_value
             else_value: if_view.else_value
-            sema_comptime_local_value_expr_calls(tables, own, cond) || sema_comptime_local_value_expr_calls(tables, own, then_value) || sema_comptime_local_value_expr_calls(tables, own, else_value)
+            sema_comptime_local_value_expr_calls(type_table, ^type_delta, tables, own, cond) || sema_comptime_local_value_expr_calls(type_table, ^type_delta, tables, own, then_value) || sema_comptime_local_value_expr_calls(type_table, ^type_delta, tables, own, else_value)
         }
         .Ident | .Int | .Float | .Bool | .Unit | .Char | .UnitLit | .Absent | .StrMatchLit | .BinMatchLit | .Todo | .NoElse | .Lambda | .ComptimeName | .TypeValue -> false
     }
@@ -471,13 +481,13 @@ sema_comptime_local_value_expr_calls: fn(tables: ASTTables, own: ASTTables, expr
 // sema_effect_record_callback_bound), and a landed value replaces the
 // initializer's nodes, so the check would never run: `c: apply(4, noisy)`
 // into `fn(Int) -[!Panic]> Int` would compute `c` and drop the denial.
-sema_comptime_local_value_holds_callback_bound: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, node_start: Int) -> Bool {
+sema_comptime_local_value_holds_callback_bound: fn(type_delta: [InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, node_start: Int) -> Bool {
     end: if check.context.arena.tree.nodes.len() < check.context.arena.tree.expr_types.len() { check.context.arena.tree.nodes.len() } else { check.context.arena.tree.expr_types.len() }
     loop index in node_start..<end {
         if check.context.arena.tree.nodes[index].kind == .ConstRef(_) {
             tid: check.context.arena.tree.expr_types[index].ty
-            ty: if tid.id != 0 { sema_type_syntax_in(program, check.context, tid) } else { check.context.arena.arena_syntax[index] }
-            if sema_effect_callback_row(ty) != None { return true }
+            ty: if tid.id != 0 { tid } else { check.context.arena.arena_syntax[index] }
+            if sema_effect_callback_row(program.registration_graph.interner, type_delta, ty) != None { return true }
         }
     }
     false
@@ -488,18 +498,18 @@ sema_comptime_local_value_holds_callback_bound: fn(program: SemaProgramTables, e
 // state lives only in the run that made it: computing `worker: task f()`
 // would start `f` inside the compiler's comptime child, where it runs on
 // and stops it mid-build), or a collection, option or tuple of one.
-sema_comptime_local_value_unstorable: fn(ty: Type) -> Bool {
-    if ty == {
+sema_comptime_local_value_unstorable: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    if types_view(type_table, type_delta, ty) == {
         .Fn(_, _, _, _, _, _) | .Shared(_) | .TraitObject(_) -> true
-        .List(element) -> sema_comptime_local_value_unstorable(element)
-        .Option(inner) -> sema_comptime_local_value_unstorable(inner)
-        .Map(_, _, value) -> sema_comptime_local_value_unstorable(value)
+        .List(element) -> sema_comptime_local_value_unstorable(type_table, type_delta, element)
+        .Option(inner) -> sema_comptime_local_value_unstorable(type_table, type_delta, inner)
+        .Map(_, _, value) -> sema_comptime_local_value_unstorable(type_table, type_delta, value)
         .Never -> false
         .Named(name) -> name == "Unit"
         .Apply(name, _) -> sema_registration_core_builtin_is_name(name)
         .Tuple(fields) -> {
             loop field in fields {
-                if sema_comptime_local_value_unstorable(field.ty) { return true }
+                if sema_comptime_local_value_unstorable(type_table, type_delta, field.ty) { return true }
             }
             false
         }
@@ -512,28 +522,28 @@ sema_comptime_local_value_unstorable: fn(ty: Type) -> Bool {
 // lives only in the run that made it, alone or in a list, option, map,
 // result or tuple. A `Path` is its text, which is data, and a program type
 // that shadows a handle's name is its own declaration.
-sema_comptime_value_runtime_handle: fn(ty: Type, environment: SemaScopeEnvironment, program: SemaProgramTables) -> String? {
-    if ty == {
-        .List(element) -> return sema_comptime_value_runtime_handle(element, environment, program)
-        .Option(inner) -> return sema_comptime_value_runtime_handle(inner, environment, program)
-        .Map(_, _, value) -> return sema_comptime_value_runtime_handle(value, environment, program)
+sema_comptime_value_runtime_handle: fn(type_delta: ^[InternerDelta], ty: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> String? {
+    if types_view(program.registration_graph.interner, type_delta, ty) == {
+        .List(element) -> return sema_comptime_value_runtime_handle(^type_delta, element, environment, program)
+        .Option(inner) -> return sema_comptime_value_runtime_handle(^type_delta, inner, environment, program)
+        .Map(_, _, value) -> return sema_comptime_value_runtime_handle(^type_delta, value, environment, program)
         .Result(ok, err) -> {
-            if sema_comptime_value_runtime_handle(ok, environment, program) == .Val(handle) {
+            if sema_comptime_value_runtime_handle(^type_delta, ok, environment, program) == .Val(handle) {
                 return Val(handle)
             }
-            return sema_comptime_value_runtime_handle(err, environment, program)
+            return sema_comptime_value_runtime_handle(^type_delta, err, environment, program)
         }
         .Tuple(fields) -> {
             loop field in fields {
-                if sema_comptime_value_runtime_handle(field.ty, environment, program) == .Val(handle) {
+                if sema_comptime_value_runtime_handle(^type_delta, field.ty, environment, program) == .Val(handle) {
                     return Val(handle)
                 }
             }
             return None
         }
         .Named(_) | .Never | .Apply(_, _) -> {
-            owner: sema_builtin_handle_owner(ty) ?? return None
-            if owner == "Path" || !sema_builtin_handle_is_canonical(ty, owner, environment, program) {
+            owner: sema_builtin_handle_owner(program.registration_graph.interner, type_delta, ty) ?? return None
+            if owner == "Path" || !sema_builtin_handle_is_canonical(^type_delta, ty, owner, environment, program) {
                 return None
             }
             return Val(owner)
@@ -580,7 +590,7 @@ SEMA_COMPTIME_LOCAL_VALUE_AHEAD: ".local-value-ahead."
 // function's own blocks, loop bodies, switch arms and `if` branches are
 // read; a local that a policy, `#Impure` or `#Unsafe` block, or a lambda
 // holds is not staged.
-sema_comptime_local_value_ahead_sources: fn(graph: SemaRegistrationGraph, source_module: SemaRegistrationModule) -> [SemaComptimeItemSource] {
+sema_comptime_local_value_ahead_sources: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, source_module: SemaRegistrationModule) -> [SemaComptimeItemSource] {
     ^sources: [SemaComptimeItemSource]{}
     if graph.check_tests && !graph.every_core_body { return sources }
     if module_is_core(source_module.module_identity) || sema_core_prelude_module(source_module.package_identity, source_module.module_identity, source_module.module_name) {
@@ -592,7 +602,7 @@ sema_comptime_local_value_ahead_sources: fn(graph: SemaRegistrationGraph, source
         }
         function_key: symbol_table_key(graph.symbols, function.symbol.id)
         function_body: sema_registration_function_body(source_module, function)
-        sema_comptime_local_value_ahead_stmts(source_module.program.tables, ^sources, source_module, function_key, function.declaration, function_body, function_body)
+        sema_comptime_local_value_ahead_stmts(graph.interner, ^type_delta, source_module.program.tables, ^sources, source_module, function_key, function.declaration, function_body, function_body)
     }
     sources
 }
@@ -673,7 +683,7 @@ sema_comptime_local_value_ahead_declares: fn(tables: ASTTables, body: [StmtNode]
 
 // Stages each local of `body` (and the blocks it reads, as
 // sema_comptime_local_value_ahead_declares does) to be computed ahead.
-sema_comptime_local_value_ahead_stmts: fn(tables: ASTTables, sources: ^[SemaComptimeItemSource], source_module: SemaRegistrationModule, function_key: String, function: Func, function_body: [StmtNode], body: [StmtNode]) {
+sema_comptime_local_value_ahead_stmts: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, sources: ^[SemaComptimeItemSource], source_module: SemaRegistrationModule, function_key: String, function: Func, function_body: [StmtNode], body: [StmtNode]) {
     loop statement in body {
         if ast_stmt_kind(tables, statement) == {
             .Val -> {
@@ -683,7 +693,7 @@ sema_comptime_local_value_ahead_stmts: fn(tables: ASTTables, sources: ^[SemaComp
                     skip
                 }
                 ^scan: SemaComptimeLocalValueAheadScan{calls: false, readable: true}
-                sema_comptime_local_value_ahead_expr(tables, binding.init, function, function_body, ^scan)
+                sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, binding.init, function, function_body, ^scan)
                 if !scan.calls || !scan.readable { skip }
                 source_span: ast_expr_span(tables, binding.init)
                 sources.push(
@@ -695,7 +705,7 @@ sema_comptime_local_value_ahead_stmts: fn(tables: ASTTables, sources: ^[SemaComp
                         source_file: sema_source_file_at(source_module.source_segments, source_module.source_file, source_module.source_origin, source_span),
                         kind: SemaComptimeItemKind.BodyExpression,
                         expression: binding.init,
-                        expected_type: None,
+                        expected_type: type_none(),
                         span: source_span,
                         dependencies: [String]{},
                         dsl: None,
@@ -708,25 +718,25 @@ sema_comptime_local_value_ahead_stmts: fn(tables: ASTTables, sources: ^[SemaComp
                 while_view: ast_stmt_while(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 inner: while_view.body.copy()
-                sema_comptime_local_value_ahead_stmts(tables, ^sources, source_module, function_key, function, function_body, inner)
+                sema_comptime_local_value_ahead_stmts(type_table, ^type_delta, tables, ^sources, source_module, function_key, function, function_body, inner)
             }
             .Loop -> {
                 loop_view: ast_stmt_loop(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 inner: loop_view.body.copy()
-                sema_comptime_local_value_ahead_stmts(tables, ^sources, source_module, function_key, function, function_body, inner)
+                sema_comptime_local_value_ahead_stmts(type_table, ^type_delta, tables, ^sources, source_module, function_key, function, function_body, inner)
             }
             .For -> {
                 for_view: ast_stmt_for(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 inner: for_view.body.copy()
-                sema_comptime_local_value_ahead_stmts(tables, ^sources, source_module, function_key, function, function_body, inner)
+                sema_comptime_local_value_ahead_stmts(type_table, ^type_delta, tables, ^sources, source_module, function_key, function, function_body, inner)
             }
             .CountedLoop -> {
                 counted_loop_view: ast_stmt_counted_loop(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 inner: counted_loop_view.body.copy()
-                sema_comptime_local_value_ahead_stmts(tables, ^sources, source_module, function_key, function, function_body, inner)
+                sema_comptime_local_value_ahead_stmts(type_table, ^type_delta, tables, ^sources, source_module, function_key, function, function_body, inner)
             }
             .Switch -> {
                 switch_view: ast_stmt_switch(tables, statement)
@@ -734,10 +744,10 @@ sema_comptime_local_value_ahead_stmts: fn(tables: ASTTables, sources: ^[SemaComp
                 arms: switch_view.arms.copy()
                 else_body: switch_view.else_body.move()
                 loop arm in arms {
-                    sema_comptime_local_value_ahead_stmts(tables, ^sources, source_module, function_key, function, function_body, arm.body)
+                    sema_comptime_local_value_ahead_stmts(type_table, ^type_delta, tables, ^sources, source_module, function_key, function, function_body, arm.body)
                 }
                 if else_body == .Val(inner) {
-                    sema_comptime_local_value_ahead_stmts(tables, ^sources, source_module, function_key, function, function_body, inner)
+                    sema_comptime_local_value_ahead_stmts(type_table, ^type_delta, tables, ^sources, source_module, function_key, function, function_body, inner)
                 }
             }
             .Expr -> {
@@ -749,8 +759,8 @@ sema_comptime_local_value_ahead_stmts: fn(tables: ASTTables, sources: ^[SemaComp
                     then_body: if_view.then_body.copy()
                     // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                     else_body: if_view.else_body.copy()
-                    sema_comptime_local_value_ahead_stmts(tables, ^sources, source_module, function_key, function, function_body, then_body)
-                    sema_comptime_local_value_ahead_stmts(tables, ^sources, source_module, function_key, function, function_body, else_body)
+                    sema_comptime_local_value_ahead_stmts(type_table, ^type_delta, tables, ^sources, source_module, function_key, function, function_body, then_body)
+                    sema_comptime_local_value_ahead_stmts(type_table, ^type_delta, tables, ^sources, source_module, function_key, function, function_body, else_body)
                 }
             }
             .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Unsafe | .Impure | .Reactive | .Shield | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose | .Defer -> {}
@@ -766,7 +776,7 @@ SemaComptimeLocalValueAheadScan: struct {
     readable: Bool,
 }
 
-sema_comptime_local_value_ahead_expr: fn(tables: ASTTables, expr: ExprNode, function: Func, function_body: [StmtNode], scan: ^SemaComptimeLocalValueAheadScan) {
+sema_comptime_local_value_ahead_expr: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, expr: ExprNode, function: Func, function_body: [StmtNode], scan: ^SemaComptimeLocalValueAheadScan) {
     if !scan.readable {
         return
     }
@@ -786,7 +796,7 @@ sema_comptime_local_value_ahead_expr: fn(tables: ASTTables, expr: ExprNode, func
                 scan.readable = false
             }
             loop argument in call.args {
-                sema_comptime_local_value_ahead_expr(tables, argument.expr, function, function_body, ^scan)
+                sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, argument.expr, function, function_body, ^scan)
             }
         }
         .MethodCall -> {
@@ -794,9 +804,9 @@ sema_comptime_local_value_ahead_expr: fn(tables: ASTTables, expr: ExprNode, func
             receiver: method_call_view.receiver
             args: method_call_view.args
             scan.calls = true
-            sema_comptime_local_value_ahead_expr(tables, receiver, function, function_body, ^scan)
+            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, receiver, function, function_body, ^scan)
             loop argument in args {
-                sema_comptime_local_value_ahead_expr(tables, argument.expr, function, function_body, ^scan)
+                sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, argument.expr, function, function_body, ^scan)
             }
         }
         .OptMethodCall -> {
@@ -804,9 +814,9 @@ sema_comptime_local_value_ahead_expr: fn(tables: ASTTables, expr: ExprNode, func
             receiver: opt_method_call_view.receiver
             args: opt_method_call_view.args
             scan.calls = true
-            sema_comptime_local_value_ahead_expr(tables, receiver, function, function_body, ^scan)
+            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, receiver, function, function_body, ^scan)
             loop argument in args {
-                sema_comptime_local_value_ahead_expr(tables, argument.expr, function, function_body, ^scan)
+                sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, argument.expr, function, function_body, ^scan)
             }
         }
         .CallValue -> {
@@ -814,9 +824,9 @@ sema_comptime_local_value_ahead_expr: fn(tables: ASTTables, expr: ExprNode, func
             receiver: call_value_view.callee
             args: call_value_view.args
             scan.calls = true
-            sema_comptime_local_value_ahead_expr(tables, receiver, function, function_body, ^scan)
+            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, receiver, function, function_body, ^scan)
             loop argument in args {
-                sema_comptime_local_value_ahead_expr(tables, argument.expr, function, function_body, ^scan)
+                sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, argument.expr, function, function_body, ^scan)
             }
         }
         .TypedLit -> {
@@ -826,22 +836,22 @@ sema_comptime_local_value_ahead_expr: fn(tables: ASTTables, expr: ExprNode, func
             if body == {
                 .Fields(fields) -> {
                     loop field in fields {
-                        sema_comptime_local_value_ahead_expr(tables, field.value, function, function_body, ^scan)
+                        sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, field.value, function, function_body, ^scan)
                     }
                 }
                 .Elements(elements) -> {
                     loop element in elements {
-                        sema_comptime_local_value_ahead_expr(tables, element, function, function_body, ^scan)
+                        sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, element, function, function_body, ^scan)
                     }
                 }
                 .Entries(entries) -> {
                     loop entry in entries {
-                        sema_comptime_local_value_ahead_expr(tables, entry.key, function, function_body, ^scan)
-                        sema_comptime_local_value_ahead_expr(tables, entry.value, function, function_body, ^scan)
+                        sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, entry.key, function, function_body, ^scan)
+                        sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, entry.value, function, function_body, ^scan)
                     }
                 }
                 .Value(value) -> {
-                    sema_comptime_local_value_ahead_expr(tables, value, function, function_body, ^scan)
+                    sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, value, function, function_body, ^scan)
                 }
                 .ByteText(_) | .Empty -> {}
             }
@@ -851,7 +861,7 @@ sema_comptime_local_value_ahead_expr: fn(tables: ASTTables, expr: ExprNode, func
             parts: str_view.parts
             loop part in parts {
                 if part == .Interp(inner, _) {
-                    sema_comptime_local_value_ahead_expr(tables, inner, function, function_body, ^scan)
+                    sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, inner, function, function_body, ^scan)
                 }
             }
         }
@@ -859,97 +869,97 @@ sema_comptime_local_value_ahead_expr: fn(tables: ASTTables, expr: ExprNode, func
             list_lit_view: ast_expr_list_lit(tables, expr)
             items: list_lit_view.elements
             loop item in items {
-                sema_comptime_local_value_ahead_expr(tables, item, function, function_body, ^scan)
+                sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, item, function, function_body, ^scan)
             }
         }
         .CompareChain -> {
             compare_chain_view: ast_expr_compare_chain(tables, expr)
             items: compare_chain_view.operands
             loop item in items {
-                sema_comptime_local_value_ahead_expr(tables, item, function, function_body, ^scan)
+                sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, item, function, function_body, ^scan)
             }
         }
         .Unary -> {
             unary_view: ast_expr_unary(tables, expr)
             inner: unary_view.operand
-            sema_comptime_local_value_ahead_expr(tables, inner, function, function_body, ^scan)
+            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, inner, function, function_body, ^scan)
         }
         .Field -> {
             field_view: ast_expr_field(tables, expr)
             inner: field_view.base
-            sema_comptime_local_value_ahead_expr(tables, inner, function, function_body, ^scan)
+            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, inner, function, function_body, ^scan)
         }
         .OptField -> {
             opt_field_view: ast_expr_opt_field(tables, expr)
             inner: opt_field_view.base
-            sema_comptime_local_value_ahead_expr(tables, inner, function, function_body, ^scan)
+            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, inner, function, function_body, ^scan)
         }
         .Copy -> {
             copy_view: ast_expr_copy(tables, expr)
             inner: copy_view.value
-            sema_comptime_local_value_ahead_expr(tables, inner, function, function_body, ^scan)
+            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, inner, function, function_body, ^scan)
         }
         .Present -> {
             present_view: ast_expr_present(tables, expr)
             inner: present_view.value
-            sema_comptime_local_value_ahead_expr(tables, inner, function, function_body, ^scan)
+            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, inner, function, function_body, ^scan)
         }
         .Ok -> {
             ok_view: ast_expr_ok(tables, expr)
             inner: ok_view.value
-            sema_comptime_local_value_ahead_expr(tables, inner, function, function_body, ^scan)
+            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, inner, function, function_body, ^scan)
         }
         .Err -> {
             err_view: ast_expr_err(tables, expr)
             inner: err_view.value
-            sema_comptime_local_value_ahead_expr(tables, inner, function, function_body, ^scan)
+            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, inner, function, function_body, ^scan)
         }
         .Paren -> {
             paren_view: ast_expr_paren(tables, expr)
             inner: paren_view.value
-            sema_comptime_local_value_ahead_expr(tables, inner, function, function_body, ^scan)
+            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, inner, function, function_body, ^scan)
         }
         .Range -> {
             range_view: ast_expr_range(tables, expr)
             left: range_view.start
             right: range_view.end
-            sema_comptime_local_value_ahead_expr(tables, left, function, function_body, ^scan)
-            sema_comptime_local_value_ahead_expr(tables, right, function, function_body, ^scan)
+            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, left, function, function_body, ^scan)
+            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, right, function, function_body, ^scan)
         }
         .Binary -> {
             binary_view: ast_expr_binary(tables, expr)
             left: binary_view.left
             right: binary_view.right
-            sema_comptime_local_value_ahead_expr(tables, left, function, function_body, ^scan)
-            sema_comptime_local_value_ahead_expr(tables, right, function, function_body, ^scan)
+            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, left, function, function_body, ^scan)
+            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, right, function, function_body, ^scan)
         }
         .Index -> {
             index_view: ast_expr_index(tables, expr)
             left: index_view.base
             right: index_view.index
-            sema_comptime_local_value_ahead_expr(tables, left, function, function_body, ^scan)
-            sema_comptime_local_value_ahead_expr(tables, right, function, function_body, ^scan)
+            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, left, function, function_body, ^scan)
+            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, right, function, function_body, ^scan)
         }
         .MapLit -> {
             map_lit_view: ast_expr_map_lit(tables, expr)
             entries: map_lit_view.entries
             loop entry in entries {
-                sema_comptime_local_value_ahead_expr(tables, entry.key, function, function_body, ^scan)
-                sema_comptime_local_value_ahead_expr(tables, entry.value, function, function_body, ^scan)
+                sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, entry.key, function, function_body, ^scan)
+                sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, entry.value, function, function_body, ^scan)
             }
         }
         .StructLit -> {
             struct_lit_view: ast_expr_struct_lit(tables, expr)
             fields: struct_lit_view.fields
             loop field in fields {
-                sema_comptime_local_value_ahead_expr(tables, field.value, function, function_body, ^scan)
+                sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, field.value, function, function_body, ^scan)
             }
         }
         .TupleLit -> {
             tuple_lit_view: ast_expr_tuple_lit(tables, expr)
             fields: tuple_lit_view.fields
             loop field in fields {
-                sema_comptime_local_value_ahead_expr(tables, field.value, function, function_body, ^scan)
+                sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, field.value, function, function_body, ^scan)
             }
         }
         .EnumLit -> {
@@ -958,10 +968,10 @@ sema_comptime_local_value_ahead_expr: fn(tables: ASTTables, expr: ExprNode, func
             loop argument in args {
                 if argument == {
                     .Positional(value) -> {
-                        sema_comptime_local_value_ahead_expr(tables, value, function, function_body, ^scan)
+                        sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, value, function, function_body, ^scan)
                     }
                     .Named(_, value) -> {
-                        sema_comptime_local_value_ahead_expr(tables, value, function, function_body, ^scan)
+                        sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, value, function, function_body, ^scan)
                     }
                 }
             }
@@ -982,7 +992,7 @@ SemaComptimeLocalValuesAhead: struct {
     covered: [Bool],
 }
 
-sema_comptime_local_values_ahead: fn(values: [SemaComptimeItemValue], pending: [SemaComptimeBodySource]) -> SemaComptimeLocalValuesAhead {
+sema_comptime_local_values_ahead: fn(type_table: Interner, type_delta: [InternerDelta], values: [SemaComptimeItemValue], pending: [SemaComptimeBodySource]) -> SemaComptimeLocalValuesAhead {
     ^ahead: SemaComptimeLocalValuesAhead{values: [SemaComptimeItemValue]{}, covered: [Bool]{}}
     computed: [loop index in 0..<values.len() if values[index].kind == SemaComptimeItemKind.BodyExpression && values[index].destination_key.contains(SEMA_COMPTIME_LOCAL_VALUE_AHEAD) { index }]
     loop source in pending {
@@ -998,7 +1008,7 @@ sema_comptime_local_values_ahead: fn(values: [SemaComptimeItemValue], pending: [
         }
         if row < 0 { skip }
         runs: sema_comptime_local_value_reason(values[row].value) != None
-        if !runs && !type_identity_equal(values[row].ty, source.expected_type) { skip }
+        if !runs && (type_is_none(values[row].ty) || type_is_none(source.expected_type) || !type_identity_equal(types_syntax(type_table, type_delta, values[row].ty), types_syntax(type_table, type_delta, source.expected_type))) { skip }
         ahead.covered[ahead.covered.len() - 1] = true
         ahead.values.push(
             SemaComptimeItemValue{

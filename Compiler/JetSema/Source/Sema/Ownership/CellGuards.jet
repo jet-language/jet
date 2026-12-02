@@ -12,28 +12,33 @@ use jet_foundation.[
     ExprNode,
     ast_over_expr_kind,
     ast_over_expr_span,
+    TypeID,
+    Interner,
+    InternerDelta,
+    types_syntax,
+    types_view,
 ]
 
-sema_cell_guard_contained: fn(ty: Type) -> Bool {
-    sema_checked_type_contains_name(ty, [String]{"CellReadGuard", "CellEditGuard"})
+sema_cell_guard_contained: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    sema_checked_type_contains_name(type_table, type_delta, ty, [String]{"CellReadGuard", "CellEditGuard"})
 }
 
 // The guard itself and a tuple of guards are local values; any other type
 // holding one stores it.
-sema_cell_guard_storage_unsupported: fn(ty: Type) -> Bool {
-    if ty == {
+sema_cell_guard_storage_unsupported: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    if types_view(type_table, type_delta, ty) == {
         .Apply(name, _) -> {
             if name == "CellReadGuard" || name == "CellEditGuard" { return false }
         }
         .Tuple(fields) -> {
             loop field in fields {
-                if sema_cell_guard_storage_unsupported(field.ty) { return true }
+                if sema_cell_guard_storage_unsupported(type_table, type_delta, field.ty) { return true }
             }
             return false
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
-    sema_cell_guard_contained(ty)
+    sema_cell_guard_contained(type_table, type_delta, ty)
 }
 
 // One report per span and message.
@@ -58,16 +63,16 @@ sema_cell_guard_constructs_value: fn(tables: ASTTables, own: ASTTables, expr: Ex
 }
 
 // An expression that builds a value whose type stores a guard.
-sema_cell_guard_check_construct: fn(tables: ASTTables, own: ASTTables, expr: ExprNode, ty: Type, diagnostics: ^[Diagnostic]) {
-    if !sema_cell_guard_constructs_value(tables, own, expr) || !sema_cell_guard_storage_unsupported(ty) {
+sema_cell_guard_check_construct: fn(type_table: Interner, type_delta: [InternerDelta], tables: ASTTables, own: ASTTables, expr: ExprNode, ty: TypeID, diagnostics: ^[Diagnostic]) {
+    if !sema_cell_guard_constructs_value(tables, own, expr) || !sema_cell_guard_storage_unsupported(type_table, type_delta, ty) {
         return
     }
-    sema_cell_guard_report("a Cell guard cannot be stored inside `{type_name(ty)}`", ast_over_expr_span(tables, own, expr), ^diagnostics)
+    sema_cell_guard_report("a Cell guard cannot be stored inside `{type_name(types_syntax(type_table, type_delta, ty))}`", ast_over_expr_span(tables, own, expr), ^diagnostics)
 }
 
 // A lambda would carry the loan with it.
-sema_cell_guard_check_capture: fn(name: String, ty: Type, span: Span, diagnostics: ^[Diagnostic]) {
-    if sema_cell_guard_contained(ty) {
+sema_cell_guard_check_capture: fn(type_table: Interner, type_delta: [InternerDelta], name: String, ty: TypeID, span: Span, diagnostics: ^[Diagnostic]) {
+    if sema_cell_guard_contained(type_table, type_delta, ty) {
         sema_cell_guard_report("Cell guard `{name}` cannot be captured by a lambda", span, ^diagnostics)
     }
 }

@@ -2,23 +2,23 @@
 // their Float magnitude. A conversion between units of one family applies
 // the checked rational scale and offset to that magnitude, and a shown value
 // is the magnitude followed by its unit label.
-use jet_foundation.[BodyUnitRounding, Dimension, Span, TTypeDef, Type, measure_signed_value, unit_family_type_name]
+use jet_foundation.[BodyUnitRounding, Dimension, Span, TTypeDef, Type, measure_signed_value, unit_family_type_name, TYPE_ID_INT, TYPE_ID_STRING, TypeID, interner]
 
 // `UnitConvert`: the magnitude times `scale`, plus `offset` (each a checked
 // "numerator/denominator" ratio). The identity conversion is the value
 // itself. A fallible conversion is checked exactly (ir_unit_convert_checked).
-ir_unit_convert: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, argument: Int, scale: String, offset: String, rounding: BodyUnitRounding?, fallible: Bool, span: Span) -> Int {
+ir_unit_convert: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, argument: Int, scale: String, offset: String, rounding: BodyUnitRounding?, fallible: Bool, span: Span) -> Int {
     if fallible {
         return ir_unit_convert_checked(^m, p, ^b, ty, argument, scale, offset, rounding, span)
     }
     if rounding != None {
-        return ir_fail_slot(^b, span, "infallible rounded unit conversion to {ir_type_name(ty)}")
+        return ir_fail_slot(^b, span, "infallible rounded unit conversion to {ir_type_name(m, p, ty)}")
     }
     value: ir_expr(^m, p, ^b, argument)
     if ir_failed(b) { return -1 }
     if scale == "1/1" && offset == "0/1" { return value }
     if ir_kind_of(m, b, value) != .Float {
-        return ir_fail_slot(^b, span, "unit conversion to {ir_type_name(ty)}")
+        return ir_fail_slot(^b, span, "unit conversion to {ir_type_name(m, p, ty)}")
     }
     parts: scale.split("/").to_list()
     if parts.len() != 2 { return ir_fail_slot(^b, span, "unit scale {scale}") }
@@ -40,33 +40,33 @@ ir_unit_convert: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, argumen
 // the Core function filling its jet_builtins role proves the converted value
 // exact with rational arithmetic, failing with the conversion's String
 // reason. Its `Float String!` result is this node's Result of the unit.
-ir_unit_convert_checked: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, argument: Int, scale: String, offset: String, rounding: BodyUnitRounding?, span: Span) -> Int {
-    row: ir_core_role_row(p, ir_unit_conversion_role(rounding != None)) ?? return ir_fail_slot(^b, span, "unit conversion to {ir_type_name(ty)} without core.math")
+ir_unit_convert_checked: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, argument: Int, scale: String, offset: String, rounding: BodyUnitRounding?, span: Span) -> Int {
+    row: ir_core_role_row(p, ir_unit_conversion_role(rounding != None)) ?? return ir_fail_slot(^b, span, "unit conversion to {ir_type_name(m, p, ty)} without core.math")
     value: ir_expr(^m, p, ^b, argument)
     if ir_failed(b) { return -1 }
     ^values: [Int]{value}
-    values.push(ir_unit_const_text(^m, ^b, scale))
-    values.push(ir_unit_const_text(^m, ^b, offset))
+    values.push(ir_unit_const_text(p, ^m, ^b, scale))
+    values.push(ir_unit_const_text(p, ^m, ^b, offset))
     ^failure: "unit conversion is not exactly representable"
     if rounding == .Val(rounded) {
-        int_row: ir_value_type(^m, p, Type.Int) ?? return ir_type_fail(^b, span, Type.Int)
+        int_row: ir_value_type(^m, p, TYPE_ID_INT) ?? return ir_type_fail(m, p, ^b, span, TYPE_ID_INT)
         mode: if rounded.mode == {
             .TowardZero -> 0
             .Floor -> 1
             .Ceiling -> 2
             .NearestEven -> 3
         }
-        values.push(ir_int_constant(^m, ^b, int_row, mode))
+        values.push(ir_int_constant(p, ^m, ^b, int_row, mode))
         digits: ir_expr(^m, p, ^b, rounded.digits)
         if ir_failed(b) { return -1 }
         values.push(digits)
-        values.push(ir_unit_const_text(^m, ^b, "rounded unit conversion needs nonnegative digits"))
+        values.push(ir_unit_const_text(p, ^m, ^b, "rounded unit conversion needs nonnegative digits"))
         failure = "unit conversion overflows its runtime representation"
     }
-    values.push(ir_unit_const_text(^m, ^b, failure))
-    result: ir_call_row_typed_values(^m, p, ^b, row, [Type]{Type.String}, values, span)
+    values.push(ir_unit_const_text(p, ^m, ^b, failure))
+    result: ir_call_row_typed_values(^m, p, ^b, row, [TypeID]{TYPE_ID_STRING}, values, span)
     if ir_failed(b) || result < 0 { return result }
-    want: ir_value_type(^m, p, ty) ?? return ir_type_fail(^b, span, ty)
+    want: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
     ir_adapt(^m, p, ^b, result, want, span)
 }
 
@@ -76,7 +76,7 @@ ir_unit_conversion_role: fn(rounded: Bool) -> String {
 }
 
 // A String constant of static `text`.
-ir_unit_const_text: fn(m: ^IRModule, b: ^IRBuilder, text: String) -> Int {
+ir_unit_const_text: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, text: String) -> Int {
     string_row: ir_string_row(^m)
     slot: ir_temp(m, ^b, string_row)
     ir_emit(^b.f, IROp.ConstText, slot, ir_intern_text(^m, text), -1, -1, b.line)
@@ -110,25 +110,25 @@ ir_unit_ratio_part: fn(text: String) -> Float {
 // The text a unit value shows: its magnitude (jet_fmt_quantity_into, which drops
 // only an incidental `.0`) and its unit label, or -1 when `ty` carries no
 // unit.
-ir_unit_text: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, slot: Int) -> Int {
-    label: ir_unit_label(p, ty) ?? return -1
+ir_unit_text: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, slot: Int) -> Int {
+    label: ir_unit_label(m, p, ty) ?? return -1
     string_row: ir_string_row(^m)
     magnitude: ir_runtime(^m, ^b, "jet_fmt_quantity_into", [Int]{slot}, string_row)
-    builder: ir_text_builder(^m, ^b)
+    builder: ir_text_builder(p, ^m, ^b)
     _: ir_runtime(^m, ^b, "jet_rt_string_builder_push", [Int]{builder, magnitude}, -1)
     ir_release(m, ^b, magnitude)
-    ir_push_static(^m, ^b, builder, " {label}")
+    ir_push_static(p, ^m, ^b, builder, " {label}")
     ir_runtime(^m, ^b, "jet_rt_string_builder_finish_into", [Int]{builder}, string_row)
 }
 
 // A unit type's label is the member that minted it; a dimensioned quantity
 // spells each axis in its family's base unit.
-ir_unit_label: fn(p: IRProgram, ty: Type) -> String? {
-    if ty == {
+ir_unit_label: fn(m: IRModule, p: IRProgram, ty: TypeID) -> String? {
+    if ir_type_view(m, p, ty) == {
         .Quantity(_, dimension) -> Val(ir_quantity_label(p, dimension))
         .Never -> ir_unit_member_label(p, "Never")
         .Named(name) -> ir_unit_member_label(p, name)
-        .Tagged(_, inner) -> ir_unit_label(p, inner)
+        .Tagged(_, inner) -> ir_unit_label(m, p, inner)
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Measure(_) -> None
     }
 }

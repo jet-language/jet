@@ -17,7 +17,7 @@
 // heap first (ir_move_heap). So no part is served by a younger allocator
 // than the part holding it, and a part that need not move holds none that
 // does.
-use jet_foundation.[Span, Type]
+use jet_foundation.[Span, Type, TYPE_ID_BOOL]
 
 // The runtime's move into the carrier word in a slot (0: the heap), and into
 // the allocator owning the storage an address slot names.
@@ -38,7 +38,7 @@ ir_move_needs: fn(m: ^IRModule, p: IRProgram, row: Int) -> Bool {
 }
 
 ir_move_list: fn(m: IRModule, p: IRProgram, row: Int) -> Bool {
-    m.types[row].kind == .Aggregate && ir_untag(ir_row_ty(m, p, row)) == .List(_)
+    m.types[row].kind == .Aggregate && ir_type_view(m, p, ir_untag(m, p, ir_row_ty(m, p, row))) == .List(_)
 }
 
 ir_move_text: fn(m: IRModule, row: Int) -> Bool { ir_text_row(m, row) }
@@ -60,11 +60,11 @@ ir_move_value: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, value: Int, enter: 
     if helper < 0 {
         return
     }
-    saved: ir_move_open(^m, ^b, enter, target)
+    saved: ir_move_open(p, ^m, ^b, enter, target)
     start: ir_args(^b.f, [Int]{value})
     dst: if m.types[row].kind == .Aggregate { -1 } else { value }
     ir_emit(^b.f, IROp.Call, dst, helper, start, 1, b.line)
-    ir_move_close(^m, ^b, saved)
+    ir_move_close(p, ^m, ^b, saved)
 }
 
 // Moves the value of type row `row` just stored at byte `offset` of `base`
@@ -79,9 +79,9 @@ ir_move_stored_into: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, bas
     if !m.user_values || ir_failed(b) || !ir_move_needs(^m, p, row) {
         return
     }
-    saved: ir_move_open(^m, ^b, enter, target)
+    saved: ir_move_open(p, ^m, ^b, enter, target)
     ir_move_at(^m, p, ^b, row, base, offset)
-    ir_move_close(^m, ^b, saved)
+    ir_move_close(p, ^m, ^b, saved)
 }
 
 // Moves member `member` just written into the aggregate at `base` into the
@@ -92,12 +92,12 @@ ir_move_member_stored: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, 
     if !m.user_values || ir_failed(b) || !ir_move_needs(^m, p, member.ty) {
         return
     }
-    saved: ir_move_open(^m, ^b, IR_MOVE_ENTER_AT, base)
+    saved: ir_move_open(p, ^m, ^b, IR_MOVE_ENTER_AT, base)
     pointer_row: ir_pointer_row(^m)
     wrapper: ir_temp(m, ^b, pointer_row)
     ir_emit(^b.f, IROp.Load, wrapper, base, member.offset, -1, b.line)
     ir_move_at(^m, p, ^b, member.ty, wrapper, 0)
-    ir_move_close(^m, ^b, saved)
+    ir_move_close(p, ^m, ^b, saved)
 }
 
 // Moves `value`, a value the caller holds, to the heap: a store into a heap
@@ -130,7 +130,7 @@ ir_move_binding: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int) {
     if save < 0 {
         return
     }
-    target: ir_load_word(^m, ^b, save, 0)
+    target: ir_load_word(p, ^m, ^b, save, 0)
     ir_move_value(^m, p, ^b, slot, IR_MOVE_ENTER, target)
 }
 
@@ -148,23 +148,23 @@ ir_move_leaving: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, value: Int, loops
     if save < 0 {
         return
     }
-    target: ir_load_word(^m, ^b, save, 0)
+    target: ir_load_word(p, ^m, ^b, save, 0)
     ir_move_value(^m, p, ^b, value, IR_MOVE_ENTER, target)
 }
 
 // Opens a move into the allocator `enter` names for `target`, inside an If
 // on whether one began: answers the slot holding the carrier it replaced,
 // which ir_move_close takes.
-ir_move_open: fn(m: ^IRModule, b: ^IRBuilder, enter: String, target: Int) -> Int {
+ir_move_open: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, enter: String, target: Int) -> Int {
     word_row: ir_word_row(^m)
     saved: ir_runtime(^m, ^b, enter, [Int]{target}, word_row)
     none: ir_word_const(^m, ^b, -1)
-    began: ir_bool_op(^m, ^b, IROp.Ne, saved, none)
+    began: ir_bool_op(p, ^m, ^b, IROp.Ne, saved, none)
     ir_open_if(^b.f, began, b.line)
     saved
 }
 
-ir_move_close: fn(m: ^IRModule, b: ^IRBuilder, saved: Int) {
+ir_move_close: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, saved: Int) {
     _: ir_runtime(^m, ^b, "jet_rt_move_leave", [Int]{saved}, -1)
     ir_end(^b.f, b.line)
 }
@@ -230,11 +230,11 @@ ir_move_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int) -> Int {
 // loses one, and the copy's members move in turn. A null box, or one served
 // no younger than the destination, stays: its parts are no younger than it.
 ir_move_box_body: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, row: Int, boxed: Int) {
-    shapes: ir_box_shapes(^m, p, row) ?? return ir_fail(^a, Span{start: 0, end: 0}, "move of {ir_type_name(ir_row_ty(m, p, row))}")
+    shapes: ir_box_shapes(^m, p, row) ?? return ir_fail(^a, Span{start: 0, end: 0}, "move of {ir_type_name(m, p, ir_row_ty(m, p, row))}")
     null: ir_null_like(m, ^a, boxed)
-    present: ir_bool_op(^m, ^a, IROp.Ne, boxed, null)
+    present: ir_bool_op(p, ^m, ^a, IROp.Ne, boxed, null)
     ir_open_if(^a.f, present, a.line)
-    bool_row: ir_type_row(^m, Type.Bool) ?? 0
+    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
     needed: ir_runtime(^m, ^a, "jet_rt_move_needed", [Int]{boxed}, bool_row)
     ir_open_if(^a.f, needed, a.line)
     sizes: ir_box_variant_sizes(^m, p, row)
@@ -246,9 +246,9 @@ ir_move_box_body: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, row: Int, boxed:
     } else { _: ir_runtime(^m, ^a, "jet_rt_mem_move", [Int]{replica, boxed, bytes}, -1) }
     loop shape in shapes {
         if !ir_move_shape_copies(^m, p, shape) { skip }
-        opened: ir_box_shape_open(^m, ^a, replica, shape)
+        opened: ir_box_shape_open(p, ^m, ^a, replica, shape)
         loop member in shape.members {
-            if member.boxed { ir_wrapper_copy(^m, ^a, replica, member) } else if ir_copy_needs(^m, p, member.ty) {
+            if member.boxed { ir_wrapper_copy(p, ^m, ^a, replica, member) } else if ir_copy_needs(^m, p, member.ty) {
                 ir_copy_fixup_at(^m, p, ^a, member.ty, replica, member.offset)
             }
         }
@@ -262,7 +262,7 @@ ir_move_box_body: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, row: Int, boxed:
             if member.boxed || ir_move_needs(^m, p, member.ty) { moves = true }
         }
         if !moves { skip }
-        opened: ir_box_shape_open(^m, ^a, boxed, shape)
+        opened: ir_box_shape_open(p, ^m, ^a, boxed, shape)
         loop member in shape.members { ir_move_part(^m, p, ^a, boxed, member) }
         if opened { ir_end(^a.f, a.line) }
     }
@@ -294,9 +294,9 @@ ir_move_wrapper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, member
     pointer_row: ir_pointer_row(^m)
     wrapper: ir_temp(m, ^b, pointer_row)
     ir_emit(^b.f, IROp.Load, wrapper, base, member.offset, -1, b.line)
-    present: ir_option_is_some(^m, ^b, wrapper)
+    present: ir_option_is_some(p, ^m, ^b, wrapper)
     ir_open_if(^b.f, present, b.line)
-    bool_row: ir_type_row(^m, Type.Bool) ?? 0
+    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
     needed: ir_runtime(^m, ^b, "jet_rt_move_needed", [Int]{wrapper}, bool_row)
     ir_open_if(^b.f, needed, b.line)
     width: ir_align8(m.types[member.ty].size)
@@ -306,7 +306,7 @@ ir_move_wrapper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, member
     replica: ir_runtime(^m, ^b, "jet_rt_alloc_value", [Int]{bytes, align}, wrapper_row)
     ir_emit(^b.f, IROp.CopyBytes, -1, replica, wrapper, width, b.line)
     ir_copy_fixup_at(^m, p, ^b, member.ty, replica, 0)
-    ir_wrapper_drop(^m, ^b, base, member)
+    ir_wrapper_drop(p, ^m, ^b, base, member)
     ir_emit(^b.f, IROp.Store, -1, base, member.offset, replica, b.line)
     if ir_move_needs(^m, p, member.ty) { ir_move_at(^m, p, ^b, member.ty, replica, 0) }
     ir_end(^b.f, b.line)
@@ -319,38 +319,38 @@ ir_move_wrapper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, member
 // nothing to give up), and the copy's elements move in turn. An empty List
 // holds no buffer after.
 ir_move_list_body: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, row: Int, list: Int) {
-    entry: ir_counted_entry(^m, p, row) ?? return ir_fail(^a, Span{start: 0, end: 0}, "move of {ir_type_name(ir_row_ty(m, p, row))}")
+    entry: ir_counted_entry(^m, p, row) ?? return ir_fail(^a, Span{start: 0, end: 0}, "move of {ir_type_name(m, p, ir_row_ty(m, p, row))}")
     stride: ir_list_stride(m, entry)
     word_row: ir_word_row(^m)
-    length: ir_load_word(^m, ^a, list, 0)
-    capacity: ir_load_word(^m, ^a, list, 8)
-    data: ir_load_word(^m, ^a, list, 16)
+    length: ir_load_word(p, ^m, ^a, list, 0)
+    capacity: ir_load_word(p, ^m, ^a, list, 8)
+    data: ir_load_word(p, ^m, ^a, list, 16)
     zero: ir_word_const(^m, ^a, 0)
-    present: ir_bool_op(^m, ^a, IROp.Ne, data, zero)
+    present: ir_bool_op(p, ^m, ^a, IROp.Ne, data, zero)
     ir_open_if(^a.f, present, a.line)
-    bool_row: ir_type_row(^m, Type.Bool) ?? 0
+    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
     needed: ir_runtime(^m, ^a, "jet_rt_move_needed", [Int]{data}, bool_row)
     ir_open_if(^a.f, needed, a.line)
     replica: ir_temp(m, ^a, word_row)
     ir_emit(^a.f, IROp.Const, replica, 0, -1, -1, a.line)
-    filled: ir_bool_op(^m, ^a, IROp.Gt, length, zero)
-    counted: ir_bool_op(^m, ^a, IROp.Gt, capacity, zero)
+    filled: ir_bool_op(p, ^m, ^a, IROp.Gt, length, zero)
+    counted: ir_bool_op(p, ^m, ^a, IROp.Gt, capacity, zero)
     ir_open_if(^a.f, filled, a.line)
     width: ir_word_const(^m, ^a, stride)
-    bytes: ir_word_op(^m, ^a, IROp.Mul, length, width)
+    bytes: ir_word_op(p, ^m, ^a, IROp.Mul, length, width)
     align: ir_word_const(^m, ^a, 8)
     buffer_row: ir_alloc_row_of(^m, p, word_row, row)
     fresh: ir_runtime(^m, ^a, "jet_rt_alloc_value", [Int]{bytes, align}, buffer_row)
     ir_emit(^a.f, IROp.Copy, replica, fresh, -1, -1, a.line)
     _: ir_runtime(^m, ^a, "jet_rt_mem_move", [Int]{replica, data, bytes}, -1)
     if ir_copy_needs(^m, p, entry) {
-        index: ir_count_open(^m, ^a, length)
-        address: ir_element_address(^m, ^a, replica, index, stride)
+        index: ir_count_open(p, ^m, ^a, length)
+        address: ir_element_address(p, ^m, ^a, replica, index, stride)
         ir_copy_fixup_at(^m, p, ^a, entry, address, 0)
-        ir_count_close(^m, ^a, index)
+        ir_count_close(p, ^m, ^a, index)
     }
     ir_open_if(^a.f, counted, a.line)
-    ir_inherit_zero_mark(^m, ^a, data, replica, stride)
+    ir_inherit_zero_mark(p, ^m, ^a, data, replica, stride)
     ir_end(^a.f, a.line)
     ir_end(^a.f, a.line)
     ir_open_if(^a.f, counted, a.line)
@@ -359,10 +359,10 @@ ir_move_list_body: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, row: Int, list:
     ir_emit(^a.f, IROp.Store, -1, list, 16, replica, a.line)
     ir_emit(^a.f, IROp.Store, -1, list, 8, length, a.line)
     if ir_move_needs(^m, p, entry) {
-        index: ir_count_open(^m, ^a, length)
-        address: ir_element_address(^m, ^a, replica, index, stride)
+        index: ir_count_open(p, ^m, ^a, length)
+        address: ir_element_address(p, ^m, ^a, replica, index, stride)
         ir_move_at(^m, p, ^a, entry, address, 0)
-        ir_count_close(^m, ^a, index)
+        ir_count_close(p, ^m, ^a, index)
     }
     ir_end(^a.f, a.line)
     ir_end(^a.f, a.line)

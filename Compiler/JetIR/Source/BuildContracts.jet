@@ -3,7 +3,7 @@
 // a function with contracts has its body in a ContractScope whose `pre`
 // clauses run on entry and whose `post` clauses run at every return, with the
 // returned carrier (or its success payload) bound to `result`.
-use jet_foundation.[Span, Type, BodyContract, TContractResult, TPanicLoc, TPanicLocal, symbol_none]
+use jet_foundation.[Span, Type, BodyContract, TContractResult, TPanicLoc, TPanicLocal, symbol_none, TYPE_ID_BOOL]
 
 // An open contract scope: the result binding and the `post` clauses each
 // return checks.
@@ -37,13 +37,13 @@ ir_contract: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, contract: BodyContrac
         b.line = site
         return
     }
-    bool_row: ir_type_row(^m, Type.Bool) ?? 0
+    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
     if p.contract_records && !contract.site.core {
         // A test image reports the clause's outcome at its declared site,
         // `{marker}\t{line}\t{column}\t{file}` (JetRuntime TestContracts.jet).
         // Core's own clauses are its implementation, not the program's claims.
         marker: if contract.kind == .Pre { "Pre" } else { "Post" }
-        ^args: ir_static_text(^m, ^b, "{marker}\t{contract.site.line}\t{contract.site.column}\t{contract.site.file}")
+        ^args: ir_static_text(p, ^m, ^b, "{marker}\t{contract.site.line}\t{contract.site.column}\t{contract.site.file}")
         args.push(condition)
         _: ir_runtime(^m, ^b, "jet_rt_test_contract", args, -1)
     }
@@ -57,7 +57,7 @@ ir_contract: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, contract: BodyContrac
     if ir_failed(b) {
         return
     }
-    message_ty: ir_ty(m, p, b, contract.message)
+    message_ty: ir_ty(^m, p, b, contract.message)
     text: ir_render(^m, p, ^b, message_ty, slot, IRRender.Display, contract.span)
     if ir_failed(b) {
         return
@@ -65,7 +65,7 @@ ir_contract: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, contract: BodyContrac
     pointer_row: ir_pointer_row(^m)
     builder: ir_runtime(^m, ^b, "jet_rt_string_builder_new", [Int]{}, pointer_row)
     b.fresh[builder] = false
-    ir_push_static(^m, ^b, builder, if contract.kind == .Pre { "#Pre contract failed: " } else { "#Post contract failed: " })
+    ir_push_static(p, ^m, ^b, builder, if contract.kind == .Pre { "#Pre contract failed: " } else { "#Post contract failed: " })
     _: ir_runtime(^m, ^b, "jet_rt_string_builder_push", [Int]{builder, text}, -1)
     string_row: ir_string_row(^m)
     message: ir_runtime(^m, ^b, "jet_rt_string_builder_finish_into", [Int]{builder}, string_row)
@@ -115,12 +115,12 @@ ir_contract_return: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, spa
         .ResultPayload | .OptionPayload -> {
             if slot < 0 { ir_fail(^b, span, "contract return of a payload carrier without a value") } else {
                 result_mode: frame.result.mode == .ResultPayload
-                present: if result_mode { ir_result_is_ok(^m, ^b, slot) } else { ir_option_is_some(^m, ^b, slot) }
+                present: if result_mode { ir_result_is_ok(p, ^m, ^b, slot) } else { ir_option_is_some(p, ^m, ^b, slot) }
                 // The clauses run where the carrier holds a payload: a
                 // variable one moves still owns its value on the other path.
                 before: ir_own_states(b, b.bindings.len())
                 ir_open_if(^b.f, present, b.line)
-                binding_ty: ir_fact(p, ^b, frame.result.binding_ty, span)
+                binding_ty: ir_fact(^m, p, ^b, frame.result.binding_ty, span)
                 binding_row: ir_value_type(^m, p, binding_ty) ?? -1
                 ^payload: -1
                 if binding_row >= 0 {
@@ -132,7 +132,7 @@ ir_contract_return: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, spa
                 then_states: ir_own_states(b, before.len())
                 ir_set_own_states(^b, before)
                 ir_end(^b.f, b.line)
-                ir_meet_paths(^m, ^b, present, then_states, false, false)
+                ir_meet_paths(p, ^m, ^b, present, then_states, false, false)
             }
         }
     }

@@ -33,6 +33,23 @@ use jet_foundation.[
     ast_over_expr_span,
     ast_over_stmt_expr,
     ast_over_stmt_kind,
+    TYPE_ID_BOOL,
+    TYPE_ID_INT,
+    TYPE_ID_UNIT,
+    TypeID,
+    Interner,
+    InternerDelta,
+    interner,
+    type_none,
+    type_or,
+    type_syntax,
+    type_view,
+    TypeIDTupleField,
+    TypeView,
+    types_make,
+    types_intern_syntax,
+    types_syntax,
+    types_view,
 ]
 
 SEMA_SHARED_SNAPSHOT_TYPE: "SharedSnapshot"
@@ -45,25 +62,25 @@ SEMA_SHARED_REVISION_ERROR_TYPE: "SharedRevisionError"
 // long enough to warn (L0206).
 SEMA_SHARED_GUARD_LONG_SCOPE: 8
 
-sema_call_shared_owner_snapshot_type: fn(inner: Type, projection: Type) -> Type {
-    Type.Apply{name: SEMA_SHARED_SNAPSHOT_TYPE, args: [Type]{inner, projection}}
+sema_call_shared_owner_snapshot_type: fn(type_table: Interner, type_delta: ^[InternerDelta], inner: TypeID, projection: TypeID) -> TypeID {
+    types_make(type_table, ^type_delta, TypeView.Apply{name: SEMA_SHARED_SNAPSHOT_TYPE, args: [TypeID]{inner, projection}})
 }
 
-sema_call_shared_owner_host_value: fn(receiver_value: TExpr, method: String, args: [TExpr], result: Type, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    owner: if receiver_value.ty == {
+sema_call_shared_owner_host_value: fn(type_delta: ^[InternerDelta], receiver_value: TExpr, method: String, args: [TExpr], result: TypeID, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+    owner: if types_view(program.registration_graph.interner, type_delta, receiver_value.ty) == {
         .Shared(_) -> "Shared"
         .Apply(name, _) -> name
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> type_name(receiver_value.ty)
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> type_name(types_syntax(program.registration_graph.interner, type_delta, receiver_value.ty))
     }
-    if !sema_effect_record_intrinsic_effects(program, environment, ^check, "{owner}.{method}", span, sema_shared_access_effect_row(receiver_value.ty, method, span)) {
+    if !sema_effect_record_intrinsic_effects(program, environment, ^check, "{owner}.{method}", span, sema_shared_access_effect_row(program.registration_graph.interner, type_delta, receiver_value.ty, method, span)) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    value: sema_tree_node(result, TExprKind.HostCall{call: THostCall.Method{receiver: receiver_value, method: method, args: args}}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, environment, program, ^check.diagnostics)}
+    value: sema_tree_node(program.registration_graph.interner, type_delta, result, TExprKind.HostCall{call: THostCall.Method{receiver: receiver_value, method: method, args: args}}, span)
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)}
 }
 
-sema_call_shared_owner_cloneable: fn(ty: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
-    facts: sema_copy_classify(ty, SemaCopyIntent.Clone, environment, program, check.context.generic_params, false)
+sema_call_shared_owner_cloneable: fn(type_delta: ^[InternerDelta], ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+    facts: sema_copy_classify(^type_delta, ty, SemaCopyIntent.Clone, environment, program, check.context.generic_params, false)
     !facts.complete || facts.copyable || facts.cloneable
 }
 
@@ -78,27 +95,28 @@ sema_call_shared_owner_lexical_tail_len: fn(check: SemaBodyCheck) -> Int {
     total
 }
 
-sema_call_shared_owner_param: fn(name: String, convention: AccessConvention, ty: Type) -> SemaCallParam {
-    SemaCallParam{label: name, name: name, zone: ParamZone.Either, default: None, default_ref: None, convention: convention, ty: Val(ty), variadic: false}
+sema_call_shared_owner_param: fn(name: String, convention: AccessConvention, ty: TypeID) -> SemaCallParam {
+    SemaCallParam{label: name, name: name, zone: ParamZone.Either, default: None, default_ref: None, convention: convention, ty: ty, variadic: false}
 }
 
 // Capture either the whole cloneable payload or one
 // pure, cloneable projection. The callback runs under the Shared read lock,
 // so its returned value is paired with one committed revision.
-sema_call_shared_owner_capture: fn(tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, inner: Type, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_shared_owner_capture: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, inner: TypeID, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     if args.len() > 1 {
         check.diagnostics.push(sema_error("E0104", span, "`capture` expects 0 or 1 argument, got {args.len()}", "`capture` takes no argument or one pure projection closure", "call `.capture(fn(value) {{ … }})`"))
-        sema_call_memory_discard_args(tables, args, program, environment, ^check)
+        sema_call_memory_discard_args(^type_delta, tables, args, program, environment, ^check)
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    if !sema_ownership_check_call_receiver(tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
+    if !sema_ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     if args.len() == 0 {
-        if !sema_call_shared_owner_cloneable(inner, program, environment, check) {
-            check.diagnostics.push(sema_error("E0112", span, "`Shared<{type_name(inner)}>.capture()` cannot copy its value", "`capture` owns an independent snapshot, so the stored type must support copying", "capture a cloneable projection instead, or add the required copy implementation"))
+        if !sema_call_shared_owner_cloneable(^type_delta, inner, program, environment, check) {
+            check.diagnostics.push(sema_error("E0112", span, "`Shared<{type_name(types_syntax(program.registration_graph.interner, type_delta, inner))}>.capture()` cannot copy its value", "`capture` owns an independent snapshot, so the stored type must support copying", "capture a cloneable projection instead, or add the required copy implementation"))
         }
-        return sema_call_shared_owner_host_value(receiver_value, "capture", [TExpr]{}, sema_call_shared_owner_snapshot_type(inner, inner), span, expected, program, environment, ^check)
+        snapshot_type: sema_call_shared_owner_snapshot_type(program.registration_graph.interner, ^type_delta, inner, inner)
+        return sema_call_shared_owner_host_value(^type_delta, receiver_value, "capture", [TExpr]{}, snapshot_type, span, expected, program, environment, ^check)
     }
     callback_is_lambda: if ast_over_expr_kind(tables, check.tables_own, args[0].expr) == {
         .Lambda -> true
@@ -106,94 +124,96 @@ sema_call_shared_owner_capture: fn(tables: ASTTables, receiver: ExprNode, receiv
     }
     if !callback_is_lambda {
         check.diagnostics.push(sema_error("E0112", ast_over_expr_span(tables, check.tables_own, args[0].expr), "`capture` needs a lambda, not a value", "`.capture` runs a short function against the locked value", "write `.capture(fn(value) {{ … }})`"))
-        sema_call_memory_discard_args(tables, args, program, environment, ^check)
+        sema_call_memory_discard_args(^type_delta, tables, args, program, environment, ^check)
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    callback_expected: Type.Fn{params: [Type]{inner}, ret: None, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}
-    ^callback: sema_expression_lambda_host_callback(tables, args[0].expr, Val(callback_expected), false, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    projected: sema_call_resolved_type(sema_call_signature_return(callback.ty) ?? Type.Named{name: "Unit"}, environment, program)
-    if !sema_call_shared_owner_cloneable(projected, program, environment, check) {
-        check.diagnostics.push(sema_error("E0112", span, "`Shared<{type_name(inner)}>.capture(projection)` returns non-copyable `{type_name(projected)}`", "a captured projection is an owned value retained by the snapshot", "return a cloneable value from the projection"))
+    callback_expected: types_make(program.registration_graph.interner, ^type_delta, TypeView.Fn{params: [TypeID]{inner}, ret: type_none(), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
+    ^callback: sema_expression_lambda_host_callback(^type_delta, tables, args[0].expr, callback_expected, false, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    projected: sema_call_resolved_type(^type_delta, type_or(sema_call_signature_return(program.registration_graph.interner, type_delta, callback.ty), TYPE_ID_UNIT), environment, program)
+    if !sema_call_shared_owner_cloneable(^type_delta, projected, program, environment, check) {
+        check.diagnostics.push(sema_error("E0112", span, "`Shared<{type_name(types_syntax(program.registration_graph.interner, type_delta, inner))}>.capture(projection)` returns non-copyable `{type_name(types_syntax(program.registration_graph.interner, type_delta, projected))}`", "a captured projection is an owned value retained by the snapshot", "return a cloneable value from the projection"))
     }
     if callback.kind == .Lambda(lambda) && (lambda.effects.maximal || lambda.effects.solved.len() > 0) {
         check.diagnostics.push(sema_error("E3401", ast_over_expr_span(tables, check.tables_own, args[0].expr), "`Shared.capture` calls the impure function `capture projection`", "`capture projection` is impure, but `Shared.capture` declares `-[]>`", "remove the call from `Shared.capture`, or drop the `-[]>` bound from `Shared.capture` so its effects are inferred"))
     }
-    tree_expr_retype(^callback, Type.Fn{params: [Type]{inner}, ret: Val(projected), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
-    sema_call_shared_owner_host_value(receiver_value, "capture", [TExpr]{callback}, sema_call_shared_owner_snapshot_type(inner, projected), span, expected, program, environment, ^check)
+    tree_expr_retype(program.registration_graph.interner, type_delta, ^callback, types_make(program.registration_graph.interner, ^type_delta, TypeView.Fn{params: [TypeID]{inner}, ret: projected, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}))
+    snapshot_type2: sema_call_shared_owner_snapshot_type(program.registration_graph.interner, ^type_delta, inner, projected)
+    sema_call_shared_owner_host_value(^type_delta, receiver_value, "capture", [TExpr]{callback}, snapshot_type2, span, expected, program, environment, ^check)
 }
 
 // Consume one owner-bound snapshot ticket plus a
 // replacement payload. The runtime performs the atomic owner/revision
 // comparison; sema only fixes the generic source type.
-sema_call_shared_owner_try_replace: fn(tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, inner: Type, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_shared_owner_try_replace: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, inner: TypeID, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     if args.len() != 2 {
         check.diagnostics.push(sema_error("E0104", span, "`try_replace` expects 2 arguments, got {args.len()}", "`try_replace` takes one snapshot ticket and one replacement value", "call `.try_replace(snapshot, value)`"))
-        sema_call_memory_discard_args(tables, args, program, environment, ^check)
+        sema_call_memory_discard_args(^type_delta, tables, args, program, environment, ^check)
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     ^updated_args: args
-    snapshot: sema_check_expression(tables, updated_args[0].expr, None, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    valid_source: if snapshot.ty == {
-        .Apply(name, type_args) -> name == SEMA_SHARED_SNAPSHOT_TYPE && type_args.len() == 2 && type_identity_equal(type_args[0], inner)
+    snapshot: sema_check_expression(^type_delta, tables, updated_args[0].expr, type_none(), program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    valid_source: if types_view(program.registration_graph.interner, type_delta, snapshot.ty) == {
+        .Apply(name, type_args) -> name == SEMA_SHARED_SNAPSHOT_TYPE && type_args.len() == 2 && type_identity_equal(types_syntax(program.registration_graph.interner, type_delta, type_args[0]), types_syntax(program.registration_graph.interner, type_delta, inner))
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
     if !valid_source {
-        check.diagnostics.push(sema_error("E0112", ast_over_expr_span(tables, check.tables_own, updated_args[0].expr), "`try_replace` needs a `SharedSnapshot<{type_name(inner)}, U>`, got `{type_name(snapshot.ty)}`", "a snapshot ticket is bound to the exact Shared payload type", "capture the snapshot from this Shared value before publishing"))
+        check.diagnostics.push(sema_error("E0112", ast_over_expr_span(tables, check.tables_own, updated_args[0].expr), "`try_replace` needs a `SharedSnapshot<{type_name(types_syntax(program.registration_graph.interner, type_delta, inner))}, U>`, got `{type_name(types_syntax(program.registration_graph.interner, type_delta, snapshot.ty))}`", "a snapshot ticket is bound to the exact Shared payload type", "capture the snapshot from this Shared value before publishing"))
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    replacement_checked: sema_check_expression(tables, updated_args[1].expr, Val(inner), program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    sema_shared_cycle_check_replace(tables, inner, updated_args[1].expr, ast_over_expr_span(tables, check.tables_own, updated_args[1].expr), program, environment, ^check)
-    replacement: sema_expr_expected(replacement_checked, Val(inner), environment, program, ^check.diagnostics) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    replacement_checked: sema_check_expression(^type_delta, tables, updated_args[1].expr, inner, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    sema_shared_cycle_check_replace(^type_delta, tables, inner, updated_args[1].expr, ast_over_expr_span(tables, check.tables_own, updated_args[1].expr), program, environment, ^check)
+    replacement: sema_expr_expected(^type_delta, replacement_checked, inner, environment, program, ^check.diagnostics) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     params: [SemaCallParam]{sema_call_shared_owner_param("snapshot", AccessConvention.Move, snapshot.ty), sema_call_shared_owner_param("value", AccessConvention.Move, inner)}
-    ownership: sema_ownership_check_method_call(tables, program, environment, ^check, "Shared.try_replace", receiver, AccessConvention.Read, params, ^updated_args, span)
+    ownership: sema_ownership_check_method_call(^type_delta, tables, program, environment, ^check, "Shared.try_replace", receiver, AccessConvention.Read, params, ^updated_args, span)
     if !ownership.accepted || !ownership.complete {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     values: [TExpr]{snapshot, replacement}
-    result: Type.Result{ok: Type.Bool, err: Type.Named{name: SEMA_SHARED_REVISION_ERROR_TYPE}}
-    sema_scope_record_module_write(tables, receiver, span, program, environment, ^check)
-    sema_call_shared_owner_host_value(receiver_value, "try_replace", values, result, span, expected, program, environment, ^check)
+    named_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: SEMA_SHARED_REVISION_ERROR_TYPE})
+    result: types_make(program.registration_graph.interner, ^type_delta, TypeView.Result{ok: TYPE_ID_BOOL, err: named_id})
+    sema_scope_record_module_write(^type_delta, tables, receiver, span, program, environment, ^check)
+    sema_call_shared_owner_host_value(^type_delta, receiver_value, "try_replace", values, result, span, expected, program, environment, ^check)
 }
 
 // `a.same(b)` asks whether two Shared cell handles name one cell. Identity
 // only, like `Rc::ptr_eq`; `==` on a Shared cell stays an error. The argument
 // is only read, so neither handle is moved.
-sema_call_shared_owner_same: fn(tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, inner: Type, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_shared_owner_same: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, inner: TypeID, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     if args.len() != 1 {
         check.diagnostics.push(sema_error("E0104", span, "`same` expects 1 argument, got {args.len()}", "`same` compares this Shared handle with one other handle", "call `.same(other)`"))
-        sema_call_memory_discard_args(tables, args, program, environment, ^check)
+        sema_call_memory_discard_args(^type_delta, tables, args, program, environment, ^check)
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    shared_type: Type.Shared{inner: inner}
+    shared_type: types_make(program.registration_graph.interner, ^type_delta, TypeView.Shared{inner: inner})
     ^updated_args: args
-    other_checked: sema_check_expression(tables, updated_args[0].expr, Val(shared_type), program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    other: sema_expr_expected(other_checked, Val(shared_type), environment, program, ^check.diagnostics) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    other_checked: sema_check_expression(^type_delta, tables, updated_args[0].expr, shared_type, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    other: sema_expr_expected(^type_delta, other_checked, shared_type, environment, program, ^check.diagnostics) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     params: [SemaCallParam]{sema_call_shared_owner_param("other", AccessConvention.Read, shared_type)}
-    ownership: sema_ownership_check_method_call(tables, program, environment, ^check, "Shared.same", receiver, AccessConvention.Read, params, ^updated_args, span)
+    ownership: sema_ownership_check_method_call(^type_delta, tables, program, environment, ^check, "Shared.same", receiver, AccessConvention.Read, params, ^updated_args, span)
     if !ownership.accepted || !ownership.complete {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    sema_call_shared_owner_host_value(receiver_value, "same", [TExpr]{other}, Type.Bool, span, expected, program, environment, ^check)
+    sema_call_shared_owner_host_value(^type_delta, receiver_value, "same", [TExpr]{other}, TYPE_ID_BOOL, span, expected, program, environment, ^check)
 }
 
-sema_call_shared_owner_nullary: fn(tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, result: Type, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    if !sema_ownership_check_call_receiver(tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
+sema_call_shared_owner_nullary: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, result: TypeID, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+    if !sema_ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    sema_call_shared_owner_host_value(receiver_value, method, [TExpr]{}, result, span, expected, program, environment, ^check)
+    sema_call_shared_owner_host_value(^type_delta, receiver_value, method, [TExpr]{}, result, span, expected, program, environment, ^check)
 }
 
 // `guard_read()`/`guard_edit()` wait for the permit. `try_guard_read()`/
 // `try_guard_edit()` take it only when it is free now, and
 // `guard_read_within(limit)`/`guard_edit_within(limit)` wait at most the
 // Duration `limit`; both answer None when the permit stayed taken.
-sema_call_shared_owner_guard: fn(tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, inner: Type, method: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_shared_owner_guard: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, inner: TypeID, method: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     failed: SemaMethodSpecialCheck{handled: true, value: None}
     timed: method == "guard_read_within" || method == "guard_edit_within"
     wanted: if timed { 1 } else { 0 }
     if args.len() != wanted {
         check.diagnostics.push(sema_wrong_core_arity(method, wanted, args.len(), span))
-        sema_call_memory_discard_args(tables, args, program, environment, ^check)
+        sema_call_memory_discard_args(^type_delta, tables, args, program, environment, ^check)
         return failed
     }
     if sema_call_shared_owner_lexical_tail_len(check) >= SEMA_SHARED_GUARD_LONG_SCOPE {
@@ -201,24 +221,25 @@ sema_call_shared_owner_guard: fn(tables: ASTTables, receiver: ExprNode, receiver
     }
     editable: method == "guard_edit" || method == "try_guard_edit" || method == "guard_edit_within"
     marker: TagMarker.Internal{internal_tag: if editable { InternalTag.SharedGuardEdit } else { InternalTag.SharedGuardRead }}
-    guard: Type.Tagged{marker: marker, inner: Type.Apply{name: "SharedGuard", args: [Type]{inner}}}
-    result: if method == "guard_read" || method == "guard_edit" { guard } else { Type.Option{inner: guard} }
+    apply_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: "SharedGuard", args: [TypeID]{inner}})
+    guard: types_make(program.registration_graph.interner, ^type_delta, TypeView.Tagged{marker: marker, inner: apply_id})
+    result: if method == "guard_read" || method == "guard_edit" { guard } else { types_make(program.registration_graph.interner, ^type_delta, TypeView.Option{inner: guard}) }
     ^values: [TExpr]{}
     if timed {
-        duration: Type.Named{name: SEMA_CORE_DURATION}
+        duration: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: SEMA_CORE_DURATION})
         ^updated_args: args
-        checked: sema_check_expression(tables, updated_args[0].expr, Val(duration), program, environment, ^check) ?? return failed
-        limit: sema_expr_expected(checked, Val(duration), environment, program, ^check.diagnostics) ?? return failed
+        checked: sema_check_expression(^type_delta, tables, updated_args[0].expr, duration, program, environment, ^check) ?? return failed
+        limit: sema_expr_expected(^type_delta, checked, duration, environment, program, ^check.diagnostics) ?? return failed
         params: [SemaCallParam]{sema_call_shared_owner_param("limit", AccessConvention.Read, duration)}
-        ownership: sema_ownership_check_method_call(tables, program, environment, ^check, "Shared.{method}", receiver, AccessConvention.Read, params, ^updated_args, span)
+        ownership: sema_ownership_check_method_call(^type_delta, tables, program, environment, ^check, "Shared.{method}", receiver, AccessConvention.Read, params, ^updated_args, span)
         if !ownership.accepted || !ownership.complete { return failed }
         values.push(limit)
-    } else if !sema_ownership_check_call_receiver(tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
+    } else if !sema_ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
         return failed
     }
     // An edit lease is the write: every edit through the guard reaches the cell.
-    if editable { sema_scope_record_module_write(tables, receiver, span, program, environment, ^check) }
-    sema_call_shared_owner_host_value(receiver_value, method, values, result, span, expected, program, environment, ^check)
+    if editable { sema_scope_record_module_write(^type_delta, tables, receiver, span, program, environment, ^check) }
+    sema_call_shared_owner_host_value(^type_delta, receiver_value, method, values, result, span, expected, program, environment, ^check)
 }
 
 // (`Cell` receivers), `finish_cell_*` and `cell_method_return` /
@@ -226,55 +247,55 @@ sema_call_shared_owner_guard: fn(tables: ASTTables, receiver: ExprNode, receiver
 // receiver. `get` hands out an independent owned value, so the stored type must
 // copy. Guard `map`/`split` consume the source guard so only the projected
 // guards keep the original dynamic loan.
-sema_call_cell_guard_type: fn(editable: Bool, inner: Type) -> Type {
-    Type.Apply{name: if editable { "CellEditGuard" } else { "CellReadGuard" }, args: [Type]{inner}}
+sema_call_cell_guard_type: fn(type_table: Interner, type_delta: ^[InternerDelta], editable: Bool, inner: TypeID) -> TypeID {
+    types_make(type_table, ^type_delta, TypeView.Apply{name: if editable { "CellEditGuard" } else { "CellReadGuard" }, args: [TypeID]{inner}})
 }
 
-sema_call_cell_get: fn(tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, inner: Type, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_cell_get: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, inner: TypeID, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     if args.len() != 0 {
         check.diagnostics.push(sema_wrong_core_arity("get", 0, args.len(), span))
-        sema_call_memory_discard_args(tables, args, program, environment, ^check)
+        sema_call_memory_discard_args(^type_delta, tables, args, program, environment, ^check)
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    if !sema_call_shared_owner_cloneable(inner, program, environment, check) {
-        check.diagnostics.push(sema_error("E0112", span, "`Cell<{sema_type_show(inner)}>.get()` cannot copy its value", "`get` returns an independent owned value, so the stored type must support copying", "use `.read(fn(value) {{ ... }})` to inspect it without making a copy"))
+    if !sema_call_shared_owner_cloneable(^type_delta, inner, program, environment, check) {
+        check.diagnostics.push(sema_error("E0112", span, "`Cell<{sema_type_show(program.registration_graph.interner, type_delta, inner)}>.get()` cannot copy its value", "`get` returns an independent owned value, so the stored type must support copying", "use `.read(fn(value) {{ ... }})` to inspect it without making a copy"))
     }
-    sema_call_shared_owner_nullary(tables, receiver, receiver_value, "get", inner, span, expected, program, environment, ^check)
+    sema_call_shared_owner_nullary(^type_delta, tables, receiver, receiver_value, "get", inner, span, expected, program, environment, ^check)
 }
 
 // `set` and `replace` consume the new value; `replace` returns the old one.
-sema_call_cell_write: fn(tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, owner: String, inner: Type, method: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_cell_write: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, owner: String, inner: TypeID, method: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     if args.len() != 1 {
         check.diagnostics.push(sema_wrong_core_arity(method, 1, args.len(), span))
-        sema_call_memory_discard_args(tables, args, program, environment, ^check)
+        sema_call_memory_discard_args(^type_delta, tables, args, program, environment, ^check)
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     ^updated_args: args
-    checked: sema_check_expression(tables, updated_args[0].expr, Val(inner), program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    value: sema_expr_expected(checked, Val(inner), environment, program, ^check.diagnostics) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    checked: sema_check_expression(^type_delta, tables, updated_args[0].expr, inner, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    value: sema_expr_expected(^type_delta, checked, inner, environment, program, ^check.diagnostics) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     params: [SemaCallParam]{sema_call_shared_owner_param("value", AccessConvention.Move, inner)}
-    ownership: sema_ownership_check_method_call(tables, program, environment, ^check, "{owner}.{method}", receiver, AccessConvention.Read, params, ^updated_args, span)
+    ownership: sema_ownership_check_method_call(^type_delta, tables, program, environment, ^check, "{owner}.{method}", receiver, AccessConvention.Read, params, ^updated_args, span)
     if !ownership.accepted || !ownership.complete {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    result: if method == "replace" { inner } else { Type.Named{name: "Unit"} }
-    sema_scope_record_module_write(tables, receiver, span, program, environment, ^check)
-    sema_call_shared_owner_host_value(receiver_value, method, [TExpr]{value}, result, span, expected, program, environment, ^check)
+    result: if method == "replace" { inner } else { TYPE_ID_UNIT }
+    sema_scope_record_module_write(^type_delta, tables, receiver, span, program, environment, ^check)
+    sema_call_shared_owner_host_value(^type_delta, receiver_value, method, [TExpr]{value}, result, span, expected, program, environment, ^check)
 }
 
 // `get_or_set` initializes an empty `Cell<T?>` from a zero-parameter lambda
 // and returns an owned copy of its `T`.
-sema_call_cell_get_or_set: fn(tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, inner: Type, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_cell_get_or_set: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, inner: TypeID, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     ^stored_type: Type?{None}
-    if inner == .Option(value) { stored_type = Val(value) }
+    if types_view(program.registration_graph.interner, type_delta, inner) == .Option(value) { stored_type = Val(types_syntax(program.registration_graph.interner, type_delta, value)) }
     stored: stored_type ?? {
-        check.diagnostics.push(sema_error("E0112", span, "`Cell<{sema_type_show(inner)}>` is not an optional cell", "`get_or_set` initializes an empty `Cell<T?>` and returns its `T` value", "use `Cell<T?>`, or use `.get()` for a cell that always has a value"))
-        sema_call_memory_discard_args(tables, args, program, environment, ^check)
+        check.diagnostics.push(sema_error("E0112", span, "`Cell<{sema_type_show(program.registration_graph.interner, type_delta, inner)}>` is not an optional cell", "`get_or_set` initializes an empty `Cell<T?>` and returns its `T` value", "use `Cell<T?>`, or use `.get()` for a cell that always has a value"))
+        sema_call_memory_discard_args(^type_delta, tables, args, program, environment, ^check)
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     if args.len() != 1 {
         check.diagnostics.push(sema_wrong_core_arity("get_or_set", 1, args.len(), span))
-        sema_call_memory_discard_args(tables, args, program, environment, ^check)
+        sema_call_memory_discard_args(^type_delta, tables, args, program, environment, ^check)
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     is_lambda: if ast_over_expr_kind(tables, check.tables_own, args[0].expr) == {
@@ -284,17 +305,20 @@ sema_call_cell_get_or_set: fn(tables: ASTTables, receiver: ExprNode, receiver_va
     if !is_lambda {
         check.diagnostics.push(sema_error("E0112", ast_over_expr_span(tables, check.tables_own, args[0].expr), "`get_or_set` needs a zero-parameter lambda", "the initializer runs only when the cell is empty", "write `.get_or_set(fn() {{ value }})`"))
     }
-    initializer_type: Type.Fn{params: [Type]{}, ret: Val(stored), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}
-    initializer: sema_check_expression_with_lambda_escapes(tables, args[0].expr, Val(initializer_type), program, environment, ^check, Val(false))
-    if !sema_call_shared_owner_cloneable(stored, program, environment, check) {
-        check.diagnostics.push(sema_error("E0112", span, "`Cell<{sema_type_show(stored)}?>.get_or_set()` cannot copy its value", "`get_or_set` returns an independent owned value, so `T` must support copying", "use `.edit(fn(value) {{ ... }})` when the cached value cannot be copied"))
+    stored_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, stored)
+    initializer_type: types_make(program.registration_graph.interner, ^type_delta, TypeView.Fn{params: [TypeID]{}, ret: stored_id, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
+    initializer: sema_check_expression_with_lambda_escapes(^type_delta, tables, args[0].expr, initializer_type, program, environment, ^check, Val(false))
+    stored_id2: types_intern_syntax(program.registration_graph.interner, ^type_delta, stored)
+    if !sema_call_shared_owner_cloneable(^type_delta, stored_id2, program, environment, check) {
+        check.diagnostics.push(sema_error("E0112", span, "`Cell<{sema_type_show(program.registration_graph.interner, type_delta, types_intern_syntax(program.registration_graph.interner, ^type_delta, stored))}?>.get_or_set()` cannot copy its value", "`get_or_set` returns an independent owned value, so `T` must support copying", "use `.edit(fn(value) {{ ... }})` when the cached value cannot be copied"))
     }
     if !is_lambda { return SemaMethodSpecialCheck{handled: true, value: None} }
     callback: initializer ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    if !sema_ownership_check_call_receiver(tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
+    if !sema_ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    sema_call_shared_owner_host_value(receiver_value, "get_or_set", [TExpr]{callback}, stored, span, expected, program, environment, ^check)
+    stored_id3: types_intern_syntax(program.registration_graph.interner, ^type_delta, stored)
+    sema_call_shared_owner_host_value(^type_delta, receiver_value, "get_or_set", [TExpr]{callback}, stored_id3, span, expected, program, environment, ^check)
 }
 
 // The lambda parameter itself or a chain of field reads from it.
@@ -353,21 +377,21 @@ sema_call_cell_guard_paths_overlap: fn(first: [String], second: [String]) -> Boo
 }
 
 // One lambda over the guarded value; an edit guard lends the value mutably.
-sema_call_cell_closure: fn(tables: ASTTables, method: String, inner: Type, argument: CallArg, editable: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_call_cell_closure: fn(type_delta: ^[InternerDelta], tables: ASTTables, method: String, inner: TypeID, argument: CallArg, editable: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     is_lambda: if ast_over_expr_kind(tables, check.tables_own, argument.expr) == {
         .Lambda -> true
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
     }
     if !is_lambda {
         check.diagnostics.push(sema_error("E0112", ast_over_expr_span(tables, check.tables_own, argument.expr), "`{method}` needs a lambda, not a value", "`.{method}` runs a short function against the locked value", "write `.{method}(fn(value) {{ … }})`"))
-        ^_: sema_check_expression(tables, argument.expr, None, program, environment, ^check)
+        ^_: sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check)
         return None
     }
-    expected: Type.Fn{params: [Type]{inner}, ret: None, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}
-    sema_expression_lambda_host_callback(tables, argument.expr, Val(expected), editable, program, environment, ^check)
+    expected: types_make(program.registration_graph.interner, ^type_delta, TypeView.Fn{params: [TypeID]{inner}, ret: type_none(), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
+    sema_expression_lambda_host_callback(^type_delta, tables, argument.expr, expected, editable, program, environment, ^check)
 }
 
-sema_call_cell_guard_map: fn(tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, editable: Bool, inner: Type, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_cell_guard_map: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, editable: Bool, inner: TypeID, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     ^projection: [String]?{None}
     if args.len() > 0 {
         projection = sema_call_cell_guard_projection(tables, check.tables_own, args[0].expr)
@@ -377,25 +401,25 @@ sema_call_cell_guard_map: fn(tables: ASTTables, receiver: ExprNode, receiver_val
     }
     if args.len() != 1 {
         check.diagnostics.push(sema_call_builtin_host_arity_diagnostic("map", args.len(), span))
-        sema_call_memory_discard_args(tables, args, program, environment, ^check)
+        sema_call_memory_discard_args(^type_delta, tables, args, program, environment, ^check)
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    callback: sema_call_cell_closure(tables, "map", inner, args[0], editable, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    callback: sema_call_cell_closure(^type_delta, tables, "map", inner, args[0], editable, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     path: projection ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    if !sema_ownership_check_method_receiver(tables, program, environment, ^check, receiver, AccessConvention.Move, "map", span) {
+    if !sema_ownership_check_method_receiver(^type_delta, tables, program, environment, ^check, receiver, AccessConvention.Move, "map", span) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    projected: sema_call_signature_return(callback.ty) ?? Type.Named{name: "Unit"}
-    result: sema_call_cell_guard_type(editable, projected)
-    value: sema_tree_node(result, TExprKind.HostCall{call: THostCall.CellGuardProject{receiver: receiver_value, paths: [[String]]{path}, result_type: result, editable: editable, edit_paths_disjoint: false}}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, environment, program, ^check.diagnostics)}
+    projected: type_or(sema_call_signature_return(program.registration_graph.interner, type_delta, callback.ty), TYPE_ID_UNIT)
+    result: sema_call_cell_guard_type(program.registration_graph.interner, ^type_delta, editable, projected)
+    value: sema_tree_node(program.registration_graph.interner, type_delta, result, TExprKind.HostCall{call: THostCall.CellGuardProject{receiver: receiver_value, paths: [[String]]{path}, result_type: result, editable: editable, edit_paths_disjoint: false}}, span)
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)}
 }
 
 // An edit guard splits only into disjoint fields; read guards may overlap.
-sema_call_cell_guard_split: fn(tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, editable: Bool, inner: Type, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_cell_guard_split: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, editable: Bool, inner: TypeID, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     if args.len() != 2 {
         check.diagnostics.push(sema_wrong_core_arity("split", 2, args.len(), span))
-        sema_call_memory_discard_args(tables, args, program, environment, ^check)
+        sema_call_memory_discard_args(^type_delta, tables, args, program, environment, ^check)
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     ^complete: true
@@ -411,43 +435,44 @@ sema_call_cell_guard_split: fn(tables: ASTTables, receiver: ExprNode, receiver_v
         check.diagnostics.push(sema_error("E0112", ast_over_expr_span(tables, check.tables_own, args[1].expr), "`guard.split` projections overlap", "each edit guard must cover a disjoint field of the original value", "project two different fields, or keep one guard and edit through it"))
         complete = false
     }
-    first: sema_call_cell_closure(tables, "split", inner, args[0], editable, program, environment, ^check)
-    second: sema_call_cell_closure(tables, "split", inner, args[1], editable, program, environment, ^check)
+    first: sema_call_cell_closure(^type_delta, tables, "split", inner, args[0], editable, program, environment, ^check)
+    second: sema_call_cell_closure(^type_delta, tables, "split", inner, args[1], editable, program, environment, ^check)
     first_callback: first ?? return SemaMethodSpecialCheck{handled: true, value: None}
     second_callback: second ?? return SemaMethodSpecialCheck{handled: true, value: None}
     if !complete { return SemaMethodSpecialCheck{handled: true, value: None} }
-    if !sema_ownership_check_method_receiver(tables, program, environment, ^check, receiver, AccessConvention.Move, "split", span) {
+    if !sema_ownership_check_method_receiver(^type_delta, tables, program, environment, ^check, receiver, AccessConvention.Move, "split", span) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    first_guard: sema_call_cell_guard_type(editable, sema_call_signature_return(first_callback.ty) ?? Type.Named{name: "Unit"})
-    second_guard: sema_call_cell_guard_type(editable, sema_call_signature_return(second_callback.ty) ?? Type.Named{name: "Unit"})
-    result: Type.Tuple{fields: [TypeTupleField]{TypeTupleField{name: "first", ty: first_guard}, TypeTupleField{name: "second", ty: second_guard}}}
-    value: sema_tree_node(result, TExprKind.HostCall{call: THostCall.CellGuardProject{receiver: receiver_value, paths: paths, result_type: result, editable: editable, edit_paths_disjoint: editable}}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, environment, program, ^check.diagnostics)}
+    first_guard: sema_call_cell_guard_type(program.registration_graph.interner, ^type_delta, editable, type_or(sema_call_signature_return(program.registration_graph.interner, type_delta, first_callback.ty), TYPE_ID_UNIT))
+    second_guard: sema_call_cell_guard_type(program.registration_graph.interner, ^type_delta, editable, type_or(sema_call_signature_return(program.registration_graph.interner, type_delta, second_callback.ty), TYPE_ID_UNIT))
+    result: types_make(program.registration_graph.interner, ^type_delta, TypeView.Tuple{fields: [TypeIDTupleField]{TypeIDTupleField{name: "first", ty: first_guard}, TypeIDTupleField{name: "second", ty: second_guard}}})
+    value: sema_tree_node(program.registration_graph.interner, type_delta, result, TExprKind.HostCall{call: THostCall.CellGuardProject{receiver: receiver_value, paths: paths, result_type: result, editable: editable, edit_paths_disjoint: editable}}, span)
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)}
 }
 
-sema_call_try_cell_method: fn(tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, name: String, type_args: [Type], method: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_try_cell_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, name: String, type_args: [TypeID], method: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     if type_args.len() != 1 { return SemaMethodSpecialCheck{handled: false, value: None} }
     inner: type_args[0]
     if name == "Cell" {
         if method == "get" {
-            return sema_call_cell_get(tables, receiver, receiver_value, inner, args, span, expected, program, environment, ^check)
+            return sema_call_cell_get(^type_delta, tables, receiver, receiver_value, inner, args, span, expected, program, environment, ^check)
         }
         if method == "set" || method == "replace" {
-            return sema_call_cell_write(tables, receiver, receiver_value, name, inner, method, args, span, expected, program, environment, ^check)
+            return sema_call_cell_write(^type_delta, tables, receiver, receiver_value, name, inner, method, args, span, expected, program, environment, ^check)
         }
         if method == "get_or_set" {
-            return sema_call_cell_get_or_set(tables, receiver, receiver_value, inner, args, span, expected, program, environment, ^check)
+            return sema_call_cell_get_or_set(^type_delta, tables, receiver, receiver_value, inner, args, span, expected, program, environment, ^check)
         }
         if method == "guard_read" || method == "guard_edit" {
             if args.len() != 0 {
                 check.diagnostics.push(sema_wrong_core_arity(method, 0, args.len(), span))
-                sema_call_memory_discard_args(tables, args, program, environment, ^check)
+                sema_call_memory_discard_args(^type_delta, tables, args, program, environment, ^check)
                 return SemaMethodSpecialCheck{handled: true, value: None}
             }
             // An edit lease is the write: every edit through the guard reaches the cell.
-            if method == "guard_edit" { sema_scope_record_module_write(tables, receiver, span, program, environment, ^check) }
-            return sema_call_shared_owner_nullary(tables, receiver, receiver_value, method, sema_call_cell_guard_type(method == "guard_edit", inner), span, expected, program, environment, ^check)
+            if method == "guard_edit" { sema_scope_record_module_write(^type_delta, tables, receiver, span, program, environment, ^check) }
+            guard_type: sema_call_cell_guard_type(program.registration_graph.interner, ^type_delta, method == "guard_edit", inner)
+            return sema_call_shared_owner_nullary(^type_delta, tables, receiver, receiver_value, method, guard_type, span, expected, program, environment, ^check)
         }
         return SemaMethodSpecialCheck{handled: false, value: None}
     }
@@ -456,16 +481,16 @@ sema_call_try_cell_method: fn(tables: ASTTables, receiver: ExprNode, receiver_va
     }
     editable: name == "CellEditGuard"
     if method == "get" {
-        return sema_call_cell_get(tables, receiver, receiver_value, inner, args, span, expected, program, environment, ^check)
+        return sema_call_cell_get(^type_delta, tables, receiver, receiver_value, inner, args, span, expected, program, environment, ^check)
     }
     if method == "set" && editable {
-        return sema_call_cell_write(tables, receiver, receiver_value, name, inner, method, args, span, expected, program, environment, ^check)
+        return sema_call_cell_write(^type_delta, tables, receiver, receiver_value, name, inner, method, args, span, expected, program, environment, ^check)
     }
     if method == "map" {
-        return sema_call_cell_guard_map(tables, receiver, receiver_value, editable, inner, args, span, expected, program, environment, ^check)
+        return sema_call_cell_guard_map(^type_delta, tables, receiver, receiver_value, editable, inner, args, span, expected, program, environment, ^check)
     }
     if method == "split" {
-        return sema_call_cell_guard_split(tables, receiver, receiver_value, editable, inner, args, span, expected, program, environment, ^check)
+        return sema_call_cell_guard_split(^type_delta, tables, receiver, receiver_value, editable, inner, args, span, expected, program, environment, ^check)
     }
     SemaMethodSpecialCheck{handled: false, value: None}
 }
@@ -482,10 +507,11 @@ sema_call_try_cell_method: fn(tables: ASTTables, receiver: ExprNode, receiver_va
 // the store, so like `slots[id] = v` they need a writable binding (a
 // changeable binding or a `^` parameter); the call site needs no `^` mark.
 // Each lowers to the plain `JetSlots<T>` method.
-sema_call_pool_method: fn(tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, store: SlotsParts, method: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_pool_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, store: SlotsParts, method: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     failed: SemaMethodSpecialCheck{handled: true, value: None}
     element: store.element
-    id_type: Type.Apply{name: "ID", args: [Type]{element}}
+    element_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, element)
+    id_type: types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: "ID", args: [TypeID]{element_id}})
     nullary: method == "ids" || method == "len" || method == "capacity"
     wanted: if nullary { 0 } else { 1 }
     if args.len() != wanted {
@@ -509,88 +535,95 @@ sema_call_pool_method: fn(tables: ASTTables, receiver: ExprNode, receiver_value:
                 check.diagnostics.push(sema_error("E0104", span, "`{method}` expects 1 argument, got {args.len()}", why, fix))
             }
         }
-        sema_call_memory_discard_args(tables, args, program, environment, ^check)
+        sema_call_memory_discard_args(^type_delta, tables, args, program, environment, ^check)
         return failed
     }
     if nullary {
-        if !sema_ownership_check_call_receiver(tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
+        if !sema_ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
             return failed
         }
-        result: if method == "ids" { Type.List{element: id_type} } else { Type.Int }
-        return sema_call_shared_owner_host_value(receiver_value, method, [TExpr]{}, result, span, expected, program, environment, ^check)
+        result: if method == "ids" { types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: id_type}) } else { TYPE_ID_INT }
+        return sema_call_shared_owner_host_value(^type_delta, receiver_value, method, [TExpr]{}, result, span, expected, program, environment, ^check)
     }
     if method == "has" || method == "get" {
-        if !sema_ownership_check_call_receiver(tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
+        if !sema_ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
             return failed
         }
-        checked_id: sema_check_expression(tables, args[0].expr, Val(id_type), program, environment, ^check) ?? return failed
-        id_value: sema_expr_expected(checked_id, Val(id_type), environment, program, ^check.diagnostics) ?? return failed
-        result: if method == "has" { Type.Bool } else { Type.Option{inner: element} }
-        return sema_call_shared_owner_host_value(receiver_value, method, [TExpr]{id_value}, result, span, expected, program, environment, ^check)
+        checked_id: sema_check_expression(^type_delta, tables, args[0].expr, id_type, program, environment, ^check) ?? return failed
+        id_value: sema_expr_expected(^type_delta, checked_id, id_type, environment, program, ^check.diagnostics) ?? return failed
+        element_id2: types_intern_syntax(program.registration_graph.interner, ^type_delta, element)
+        result: if method == "has" { TYPE_ID_BOOL } else { types_make(program.registration_graph.interner, ^type_delta, TypeView.Option{inner: element_id2}) }
+        return sema_call_shared_owner_host_value(^type_delta, receiver_value, method, [TExpr]{id_value}, result, span, expected, program, environment, ^check)
     }
     ^updated_args: args
-    slot: if method == "add" { element } else { id_type }
-    checked: sema_check_expression(tables, updated_args[0].expr, Val(slot), program, environment, ^check) ?? return failed
-    value: sema_expr_expected(checked, Val(slot), environment, program, ^check.diagnostics) ?? return failed
+    element_id_slot: types_intern_syntax(program.registration_graph.interner, ^type_delta, element)
+    slot: if method == "add" { element_id_slot } else { id_type }
+    checked: sema_check_expression(^type_delta, tables, updated_args[0].expr, slot, program, environment, ^check) ?? return failed
+    value: sema_expr_expected(^type_delta, checked, slot, environment, program, ^check.diagnostics) ?? return failed
     convention: if method == "add" { AccessConvention.Move } else { AccessConvention.Read }
     params: [SemaCallParam]{sema_call_shared_owner_param(if method == "add" { "value" } else { "id" }, convention, slot)}
-    ownership: sema_ownership_check_method_call(tables, program, environment, ^check, "Slots.{method}", receiver, AccessConvention.Read, params, ^updated_args, span)
+    ownership: sema_ownership_check_method_call(^type_delta, tables, program, environment, ^check, "Slots.{method}", receiver, AccessConvention.Read, params, ^updated_args, span)
     if !ownership.accepted || !ownership.complete { return failed }
-    if !sema_ownership_check_receiver_write(tables, ^check, receiver, method, params, ast_over_expr_span(tables, check.tables_own, receiver)) {
+    if !sema_ownership_check_receiver_write(program.registration_graph.interner, ^type_delta, tables, ^check, receiver, method, params, ast_over_expr_span(tables, check.tables_own, receiver)) {
         return failed
     }
     if method == "add" && store.limit != None {
-        refused: Type.Apply{name: sema_core_source_type_name(program, "core.prelude", "Refused"), args: [Type]{element}}
-        result: Type.Result{ok: id_type, err: refused}
-        if !sema_handle_effect_fact(program, environment, ^check, "Slots.add", span, result, "") { return failed }
-        built: sema_tree_node(result, TExprKind.HostCall{call: THostCall.Method{receiver: receiver_value, method: method, args: [TExpr]{value}}}, span)
-        return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(built, expected, environment, program, ^check.diagnostics)}
+        element_id3: types_intern_syntax(program.registration_graph.interner, ^type_delta, element)
+        refused: types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: sema_core_source_type_name(program, "core.prelude", "Refused"), args: [TypeID]{element_id3}})
+        result: types_make(program.registration_graph.interner, ^type_delta, TypeView.Result{ok: id_type, err: refused})
+        if !sema_handle_effect_fact(^type_delta, program, environment, ^check, "Slots.add", span, result, "") { return failed }
+        built: sema_tree_node(program.registration_graph.interner, type_delta, result, TExprKind.HostCall{call: THostCall.Method{receiver: receiver_value, method: method, args: [TExpr]{value}}}, span)
+        return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, built, expected, environment, program, ^check.diagnostics)}
     }
-    result: if method == "add" { id_type } else { Type.Option{inner: element} }
-    sema_call_shared_owner_host_value(receiver_value, method, [TExpr]{value}, result, span, expected, program, environment, ^check)
+    element_id4: types_intern_syntax(program.registration_graph.interner, ^type_delta, element)
+    result: if method == "add" { id_type } else { types_make(program.registration_graph.interner, ^type_delta, TypeView.Option{inner: element_id4}) }
+    sema_call_shared_owner_host_value(^type_delta, receiver_value, method, [TExpr]{value}, result, span, expected, program, environment, ^check)
 }
 
-sema_call_try_shared_owner_method: fn(tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    if receiver_value.ty == {
+sema_call_try_shared_owner_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+    if types_view(program.registration_graph.interner, type_delta, receiver_value.ty) == {
         .Shared(inner) -> {
             if method == "capture" {
-                return sema_call_shared_owner_capture(tables, receiver, receiver_value, inner, args, span, expected, program, environment, ^check)
+                return sema_call_shared_owner_capture(^type_delta, tables, receiver, receiver_value, inner, args, span, expected, program, environment, ^check)
             }
             if method == "try_replace" {
-                return sema_call_shared_owner_try_replace(tables, receiver, receiver_value, inner, args, span, expected, program, environment, ^check)
+                return sema_call_shared_owner_try_replace(^type_delta, tables, receiver, receiver_value, inner, args, span, expected, program, environment, ^check)
             }
             if method == "same" {
-                return sema_call_shared_owner_same(tables, receiver, receiver_value, inner, args, span, expected, program, environment, ^check)
+                return sema_call_shared_owner_same(^type_delta, tables, receiver, receiver_value, inner, args, span, expected, program, environment, ^check)
             }
             if method == "try_guard_read" || method == "try_guard_edit" || method == "guard_read_within" || method == "guard_edit_within" {
-                return sema_call_shared_owner_guard(tables, receiver, receiver_value, inner, method, args, span, expected, program, environment, ^check)
+                return sema_call_shared_owner_guard(^type_delta, tables, receiver, receiver_value, inner, method, args, span, expected, program, environment, ^check)
             }
             if args.len() != 0 { return SemaMethodSpecialCheck{handled: false, value: None} }
             if method == "guard_read" || method == "guard_edit" {
-                return sema_call_shared_owner_guard(tables, receiver, receiver_value, inner, method, args, span, expected, program, environment, ^check)
+                return sema_call_shared_owner_guard(^type_delta, tables, receiver, receiver_value, inner, method, args, span, expected, program, environment, ^check)
             }
             // Expert weak edge for intentional cycles.
             if method == "downgrade" {
-                return sema_call_shared_owner_nullary(tables, receiver, receiver_value, method, Type.Apply{name: SEMA_SHARED_WEAK_TYPE, args: [Type]{inner}}, span, expected, program, environment, ^check)
+                apply_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: SEMA_SHARED_WEAK_TYPE, args: [TypeID]{inner}})
+                return sema_call_shared_owner_nullary(^type_delta, tables, receiver, receiver_value, method, apply_id, span, expected, program, environment, ^check)
             }
             if method == "strong_count" {
-                return sema_call_shared_owner_nullary(tables, receiver, receiver_value, method, Type.Int, span, expected, program, environment, ^check)
+                return sema_call_shared_owner_nullary(^type_delta, tables, receiver, receiver_value, method, TYPE_ID_INT, span, expected, program, environment, ^check)
             }
         }
         .Apply(name, type_args) -> {
-            if slots_parts(receiver_value.ty) == .Val(store) {
+            if slots_parts(types_syntax(program.registration_graph.interner, type_delta, receiver_value.ty)) == .Val(store) {
                 if method == "add" || method == "get" || method == "remove" || method == "has" || method == "ids" || method == "len" || (method == "capacity" && store.limit != None) {
-                    return sema_call_pool_method(tables, receiver, receiver_value, store, method, args, span, expected, program, environment, ^check)
+                    return sema_call_pool_method(^type_delta, tables, receiver, receiver_value, store, method, args, span, expected, program, environment, ^check)
                 }
             }
-            cell: sema_call_try_cell_method(tables, receiver, receiver_value, name, type_args, method, args, span, expected, program, environment, ^check)
+            cell: sema_call_try_cell_method(^type_delta, tables, receiver, receiver_value, name, type_args, method, args, span, expected, program, environment, ^check)
             if cell.handled { return cell }
             if args.len() != 0 { return SemaMethodSpecialCheck{handled: false, value: None} }
             if name == SEMA_SHARED_SNAPSHOT_TYPE && type_args.len() == 2 && method == "value" {
-                return sema_call_shared_owner_nullary(tables, receiver, receiver_value, method, type_args[1], span, expected, program, environment, ^check)
+                return sema_call_shared_owner_nullary(^type_delta, tables, receiver, receiver_value, method, type_args[1], span, expected, program, environment, ^check)
             }
             if name == SEMA_SHARED_WEAK_TYPE && type_args.len() == 1 && method == "upgrade" {
-                return sema_call_shared_owner_nullary(tables, receiver, receiver_value, method, Type.Option{inner: Type.Shared{inner: type_args[0]}}, span, expected, program, environment, ^check)
+                shared_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Shared{inner: type_args[0]})
+                option_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Option{inner: shared_id})
+                return sema_call_shared_owner_nullary(^type_delta, tables, receiver, receiver_value, method, option_id, span, expected, program, environment, ^check)
             }
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}

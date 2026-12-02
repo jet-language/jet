@@ -6,6 +6,7 @@ use jet_foundation.[
     effect_scope_argument_valid,
     effect_scope_name,
     Func,
+    InternerDelta,
     Span,
     SymbolID,
     SymbolKind,
@@ -15,6 +16,7 @@ use jet_foundation.[
     symbol_key_text,
     symbol_table_key,
     TextEdit,
+    TYPE_ID_FLOAT32,
 ]
 
 sema_expr_call_callee: fn(program: SemaProgramTables, value: TExpr) -> SymbolID? {
@@ -124,7 +126,7 @@ sema_expr_comptime_value: fn(value: TExpr, context: SemaCheckContext) -> TCompti
         // A scalar literal is a flat row (sema_node).
         .Flat(index) -> {
             if context.arena.tree.nodes[index - context.arena.tree.node_base].kind == {
-                .FloatLit(number) -> return Val(TComptimeValue.Float{value: number, bits: if value.ty == Type.Float32 { 32 } else { 64 }})
+                .FloatLit(number) -> return Val(TComptimeValue.Float{value: number, bits: if value.ty == TYPE_ID_FLOAT32 { 32 } else { 64 }})
                 .BoolLit(boolean) -> return Val(TComptimeValue.Bool{value: boolean})
                 .CharLit(character) -> return Val(TComptimeValue.Char{value: character})
                 .Unit -> return Val(TComptimeValue.Unit)
@@ -183,7 +185,7 @@ sema_expr_comptime_call_args: fn(value: TExpr, context: SemaCheckContext) -> [TC
     }
 }
 
-sema_expr_record_call_fact: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, span: Span, checked: SemaCallChecked) -> Bool {
+sema_expr_record_call_fact: fn(type_delta: [InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, span: Span, checked: SemaCallChecked) -> Bool {
     // The API spelling only names a wall violation, so a call outside every
     // `#Transact` block never builds it (the wall passes at depth 0).
     api: if check.scopes.transaction_wall_depth > 0 { sema_effect_call_api(program, checked.value) } else { "" }
@@ -220,7 +222,7 @@ sema_expr_record_call_fact: fn(program: SemaProgramTables, environment: SemaScop
     )
     // Demand: a codec call requires the generated codec it reaches, and a
     // call of a demand-checked derived method requires its body.
-    sema_codec_demand_call(program, callee, checked.value, checked.facts.return_type)
+    sema_codec_demand_call(type_delta, program, callee, checked.value, checked.facts.return_type)
     sema_derive_demand_call(program, callee)
     symbol: callee ?? return true
     // Every early return here is the same `true`, and the target lookup is

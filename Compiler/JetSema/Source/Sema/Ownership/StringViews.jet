@@ -31,6 +31,15 @@ use jet_foundation.[
     ast_over_expr_ident,
     ast_over_expr_kind,
     ast_over_expr_method_call,
+    TYPE_ID_STRING,
+    TypeID,
+    Interner,
+    InternerDelta,
+    interner,
+    type_none,
+    types_intern_syntax,
+    types_syntax,
+    types_view,
 ]
 
 sema_string_view_copies_declaration: fn(declaration: PolicyDeclaration) -> Bool {
@@ -90,7 +99,7 @@ sema_string_view_push_copies_policy: fn(table: ^SemaScopeTable, declarations: [P
 
 // The owner places of a `trim`/`after`/`before`/`slice` call on a plain local
 // or parameter `String` name; empty for any other initializer.
-sema_string_view_call_sources: fn(tables: ASTTables, own: ASTTables, init: ExprNode, scopes: SemaScopeTable, state: SemaOwnershipState) -> [SemaOwnershipPlace] {
+sema_string_view_call_sources: fn(type_table: Interner, type_delta: [InternerDelta], tables: ASTTables, own: ASTTables, init: ExprNode, scopes: SemaScopeTable, state: SemaOwnershipState) -> [SemaOwnershipPlace] {
     none: [SemaOwnershipPlace]{}
     if ast_over_expr_kind(tables, own, init) == {
         .MethodCall -> {
@@ -108,7 +117,7 @@ sema_string_view_call_sources: fn(tables: ASTTables, own: ASTTables, init: ExprN
                     if symbol.kind != SymbolKind.Local && symbol.kind != SymbolKind.Parameter {
                         return none
                     }
-                    if symbol.ty != (Val(Type.String)) { return none }
+                    if symbol.ty != (Val(types_syntax(type_table, type_delta, TYPE_ID_STRING))) { return none }
                     return sema_ownership_places_from_expr_in_state(tables, own, receiver, scopes, state)
                 }
                 .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> return none
@@ -127,7 +136,7 @@ sema_string_view_is_slice_call: fn(tables: ASTTables, own: ASTTables, init: Expr
 // string-view type (type_string_view, which no source spells) so the place
 // keeps its borrowed text shape. A `slice` keeps its operation: only its type
 // becomes the view.
-sema_string_view_lower_init: fn(init: TExpr) -> TExpr? {
+sema_string_view_lower_init: fn(type_table: Interner, type_delta: ^[InternerDelta], init: TExpr) -> TExpr? {
     view_type: type_string_view()
     if init.kind == {
         .BuiltinMethod(receiver, operation, args) -> {
@@ -142,12 +151,13 @@ sema_string_view_lower_init: fn(init: TExpr) -> TExpr? {
                     return None
                 }
             }
-            return Val(TExpr{ty: view_type, kind: TExprKind.BuiltinMethod{receiver: receiver, operation: view_operation, args: args}, span: init.span})
+            return Val(TExpr{ty: types_intern_syntax(type_table, ^type_delta, view_type), kind: TExprKind.BuiltinMethod{receiver: receiver, operation: view_operation, args: args}, span: init.span})
         }
         .Slice(base, _, _, _, _) -> {
-            if base.ty != Type.String { return None }
+            if base.ty != TYPE_ID_STRING { return None }
             ^viewed: init
-            tree_expr_retype(^viewed, view_type)
+            view_type_id: types_intern_syntax(type_table, ^type_delta, view_type)
+            tree_expr_retype(type_table, type_delta, ^viewed, view_type_id)
             return Val(viewed)
         }
         .IntLit(_, _) | .StrLit(_) | .Local(_) | .InlineBlock(_) | .CtLit(_) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .FnValue(_) | .Flat(_) -> return None
@@ -168,8 +178,8 @@ sema_string_view_binding: fn(scopes: SemaScopeTable, name: String) -> Bool {
 // `.trim()`/`.trim_start()`/`.trim_end()`/`.after()`/`.before()` take the view
 // as the borrowed text it is, and a scalar read (sema_string_view_read_method)
 // reads it in place.
-sema_string_view_exempt_receiver: fn(tables: ASTTables, own: ASTTables, receiver: ExprNode, method: String, argument_count: Int, scopes: SemaScopeTable) -> Bool {
-    if method != "trim" && method != "trim_start" && method != "trim_end" && method != "after" && method != "before" && !sema_string_view_read_method(method, argument_count) {
+sema_string_view_exempt_receiver: fn(type_table: Interner, type_delta: [InternerDelta], tables: ASTTables, own: ASTTables, receiver: ExprNode, method: String, argument_count: Int, scopes: SemaScopeTable) -> Bool {
+    if method != "trim" && method != "trim_start" && method != "trim_end" && method != "after" && method != "before" && !sema_string_view_read_method(type_table, type_delta, method, argument_count) {
         return false
     }
     if ast_over_expr_kind(tables, own, receiver) == {
@@ -187,19 +197,23 @@ sema_string_view_exempt_receiver: fn(tables: ASTTables, own: ASTTables, receiver
 // `partition`, `lower`, `upper`, `words`, `lines`, `parse`, …): its runtime
 // routine borrows the text and keeps none of it, so a view receiver is passed
 // as the view it is and never materialized.
-sema_string_view_read_method: fn(method: String, argument_count: Int) -> Bool {
+sema_string_view_read_method: fn(type_table: Interner, type_delta: [InternerDelta], method: String, argument_count: Int) -> Bool {
     if method == "copy" { return false }
-    row: builtin_method_row(Type.String, method, argument_count) ?? return false
+    row: builtin_method_row(type_table, type_delta, TYPE_ID_STRING, method, argument_count) ?? return false
     if row.access != AccessConvention.Read { return false }
-    if row.lowering == .Builtin(_) { return sema_string_view_borrowing_result(row.result) }
+    if row.lowering == .Builtin(_) {
+        ^local_delta: [InternerDelta]{}
+        res_id: types_intern_syntax(type_table, ^local_delta, row.result)
+        return sema_string_view_borrowing_result(type_table, local_delta, res_id)
+    }
     false
 }
 
 // A result type that a builtin String runtime call constructs freshly without
 // retaining a pointer into the borrowed receiver (excludes lazy Iter handles).
-sema_string_view_borrowing_result: fn(ty: Type) -> Bool {
-    if ty == .Option(inner) { return sema_string_view_borrowing_result(inner) }
-    if ty == {
+sema_string_view_borrowing_result: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    if types_view(type_table, type_delta, ty) == .Option(inner) { return sema_string_view_borrowing_result(type_table, type_delta, inner) }
+    if types_view(type_table, type_delta, ty) == {
         .Int | .Float | .Bool | .Char | .String | .Tuple(_) | .List(_) | .Result(_, _) -> true
         .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
@@ -231,28 +245,28 @@ sema_string_view_check_read: fn(name: String, span: Span, check: ^SemaBodyCheck)
 
 // A string view, or a read view local, read at an owning destination is
 // materialized into an owned copy.
-sema_string_view_materialize: fn(tables: ASTTables, name: String, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_string_view_materialize: fn(type_delta: ^[InternerDelta], tables: ASTTables, name: String, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     previous_borrow: check.context.borrow_ctx
     previous_read: check.context.allow_string_view_read
     check.context.borrow_ctx = true
     check.context.allow_string_view_read = true
-    checked_value: sema_expr_check_identifier(tables, name, span, None, program, environment, ^check)
+    checked_value: sema_expr_check_identifier(^type_delta, tables, name, span, type_none(), program, environment, ^check)
     check.context.borrow_ctx = previous_borrow
     check.context.allow_string_view_read = previous_read
     checked: checked_value ?? return None
-    facts: sema_copy_classify(checked.ty, SemaCopyIntent.Materialize, environment, program, check.context.generic_params, true)
+    facts: sema_copy_classify(^type_delta, checked.ty, SemaCopyIntent.Materialize, environment, program, check.context.generic_params, true)
     if !facts.accepted {
-        return sema_expr_expected(checked, expected, environment, program, ^check.diagnostics)
+        return sema_expr_expected(^type_delta, checked, expected, environment, program, ^check.diagnostics)
     }
-    if sema_copy_effect_name(facts) != None || sema_copy_memory_operation(facts) != None {
+    if sema_copy_effect_name(facts) != None || sema_copy_memory_operation(program.registration_graph.interner, type_delta, facts) != None {
         check.context.copy_events.push(SemaCopyEvent{span: span, facts: facts})
     }
-    sema_expr_expected_owned(sema_tree_node(facts.target, TExprKind.MaterializeView{value: checked}, span), expected, environment, program, ^check.diagnostics)
+    sema_expr_expected_owned(^type_delta, sema_tree_node(program.registration_graph.interner, type_delta, facts.target, TExprKind.MaterializeView{value: checked}, span), expected, environment, program, ^check.diagnostics)
 }
 
 // The owning `String` destinations that materialize a string view.
-sema_string_view_owning_read: fn(tables: ASTTables, own: ASTTables, value: ExprNode, destination: Type, scopes: SemaScopeTable) -> Bool {
-    if scopes.copies_explicit || sema_expr_unwrap_tag(destination) != Type.String { return false }
+sema_string_view_owning_read: fn(type_table: Interner, type_delta: [InternerDelta], tables: ASTTables, own: ASTTables, value: ExprNode, destination: TypeID, scopes: SemaScopeTable) -> Bool {
+    if scopes.copies_explicit || sema_expr_unwrap_tag(type_table, type_delta, destination) != TYPE_ID_STRING { return false }
     if ast_over_expr_kind(tables, own, value) == {
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, own, value)
@@ -266,10 +280,11 @@ sema_string_view_owning_read: fn(tables: ASTTables, own: ASTTables, value: ExprN
 // Outside a borrow position and under the default copy policy, a `View<T>`
 // local read where exactly its owned type (`owned_type_for_read_view`: `[T]`,
 // or `String` for a zero-copy string binding) is expected is an owning read.
-sema_read_view_owning_read: fn(name: String, destination: Type, check: SemaBodyCheck) -> Bool {
+sema_read_view_owning_read: fn(type_table: Interner, type_delta: ^[InternerDelta], name: String, destination: TypeID, check: SemaBodyCheck) -> Bool {
     if check.scopes.copies_explicit || check.context.borrow_ctx { return false }
     symbol: sema_scope_resolve(check.scopes, name) ?? return false
     source: symbol.ty ?? return false
-    owned: sema_copy_owned_view_type(source, false)
-    owned.materialized && type_identity_equal(owned.ty, destination)
+    source_id: types_intern_syntax(type_table, ^type_delta, source)
+    owned: sema_copy_owned_view_type(type_table, ^type_delta, source_id, false)
+    owned.materialized && type_identity_equal(types_syntax(type_table, type_delta, owned.ty), types_syntax(type_table, type_delta, destination))
 }

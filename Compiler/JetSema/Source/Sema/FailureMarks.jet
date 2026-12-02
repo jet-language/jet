@@ -33,6 +33,10 @@ use jet_foundation.[
     ast_over_expr_source_span,
     ast_over_expr_source_start,
     ast_over_expr_span,
+    TypeID, types_view,
+    InternerDelta,
+    interner,
+    type_view,
 ]
 
 // Prefix carried on a deferred L0537 stale-mark lint when the callee's failure
@@ -116,7 +120,7 @@ sema_failure_marks_defer_unused: fn(mark: Span, callee: SemaFailureCallee?, envi
 // (with the mark satisfied), and warns L0537 if the call did not actually
 // propagate a failure. A `!` (`bang`) on a call that hands back a plain
 // optional is E0403: the optional takes `?` and `??`.
-sema_failure_marks_check_written: fn(tables: ASTTables, value: ExprNode, span: Span, expected: Type?, bang: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_failure_marks_check_written: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, span: Span, expected: TypeID, bang: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     mark: Span{start: span.end - 1, end: span.end}
     previous_written: check.context.failure_mark_written
     previous_written_span: check.context.failure_mark_written_span
@@ -125,7 +129,7 @@ sema_failure_marks_check_written: fn(tables: ASTTables, value: ExprNode, span: S
     check.context.failure_mark_written = target_id
     check.context.failure_mark_written_span = Val(mark)
     check.context.failure_mark_consumed = -1
-    checked: sema_check_expression(tables, value, expected, program, environment, ^check)
+    checked: sema_check_expression(^type_delta, tables, value, expected, program, environment, ^check)
     consumed: check.context.failure_mark_consumed == target_id
     check.context.failure_mark_written = previous_written
     check.context.failure_mark_written_span = previous_written_span
@@ -134,8 +138,8 @@ sema_failure_marks_check_written: fn(tables: ASTTables, value: ExprNode, span: S
         sema_expression_question_on_fallible(tables, "?", "a call that can fail", span, value, program, environment, ^check)
     }
     if checked != None && !consumed && span.end > span.start {
-        if bang && sema_expr_unwrap_tag(checked.ty) == .Option(_) {
-            sema_expression_bang_on_optional(tables, "!", checked.ty, span, value, span.end, program, environment, ^check)
+        if bang && types_view(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, checked.ty)) == .Option(_) {
+            sema_expression_bang_on_optional(type_delta, tables, "!", checked.ty, span, value, span.end, program, environment, ^check)
             return None
         }
         sema_failure_marks_warn_unused(mark, environment, program, check.scopes, check.context, ^check.diagnostics)
@@ -187,7 +191,7 @@ sema_failure_marks_reads_err: fn(from: Int, to: Int, environment: SemaScopeEnvir
 // E0434 for a call that passes a failure up without `!`. The report is an
 // obligation of the bundle failure solve while the callee's failure set is
 // still inferred: a callee the solve finds infallible owes no mark.
-sema_failure_marks_require: fn(tables: ASTTables, own: ASTTables, expr: ExprNode, payload: Type, conversion: TTryConvert, callee: SemaFailureCallee?, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable, context: SemaCheckContext, diagnostics: ^[Diagnostic]) {
+sema_failure_marks_require: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, expr: ExprNode, payload: TypeID, conversion: TTryConvert, callee: SemaFailureCallee?, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable, context: SemaCheckContext, diagnostics: ^[Diagnostic]) {
     if conversion == .Never {
         return
     }
@@ -205,9 +209,10 @@ sema_failure_marks_require: fn(tables: ASTTables, own: ASTTables, expr: ExprNode
     if ast_over_expr_kind(tables, own, expr) == .Call { name = "`{ast_over_expr_call(tables, own, expr).call.name}`" }
     if ast_over_expr_kind(tables, own, expr) == .MethodCall { name = "`.{ast_over_expr_method_call(tables, own, expr).method}`" }
     if ast_over_expr_kind(tables, own, expr) == .OptMethodCall { name = "`.{ast_over_expr_opt_method_call(tables, own, expr).method}`" }
-    unwrapped: sema_expr_unwrap_tag(payload)
-    resolved: sema_expr_unwrap_tag(sema_expr_expected_type(payload, environment, program))
-    is_option: unwrapped == .Option(_) || resolved == .Option(_)
+    unwrapped: sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, payload)
+    expected_payload: sema_expr_expected_type(^type_delta, payload, environment, program)
+    resolved: sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, expected_payload)
+    is_option: types_view(program.registration_graph.interner, type_delta, unwrapped) == .Option(_) || types_view(program.registration_graph.interner, type_delta, resolved) == .Option(_)
     callee_wrap: id == context.failure_mark_callee
     opt_receiver_wrap: id == context.failure_mark_receiver && is_option
     needs_parens: callee_wrap || opt_receiver_wrap

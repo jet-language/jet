@@ -2,7 +2,7 @@
 // predicate)` and `condition.notify_one()` / `notify_all()` over the
 // runtime Condition handle; and projecting a guard onto stored fields:
 // `guard.map(...)` / `guard.split(...)`.
-use jet_foundation.[Type]
+use jet_foundation.[Type, TypeID, type_none, type_is_none]
 
 // `guard.wait(condition, value -> ready)`: jet_rt_native_shared_guard_wait
 // runs the predicate (through lazy.callback, over the cell's slot) under the
@@ -10,10 +10,10 @@ use jet_foundation.[Type]
 // the guard's token in place (unheld while parked), so the guard crosses by
 // address. Status 0 is Ok(); status 1 leaves the owned failure text in the
 // 24-byte out cell; a stop propagates before either is read.
-ir_shared_guard_wait: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, guard: Int, condition: Int, predicate: BodyLambda, span: Span) -> Int {
-    editable: ir_shared_guard_editable(ir_ty(m, p, b, guard)) ?? return ir_fail_slot(^b, span, "SharedGuard.wait without its checked read/edit provenance")
-    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(^b, span, ty)
-    predicate_ty: ir_lambda_function_type(predicate)
+ir_shared_guard_wait: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, guard: Int, condition: Int, predicate: BodyLambda, span: Span) -> Int {
+    editable: ir_shared_guard_editable(m, p, ir_ty(^m, p, b, guard)) ?? return ir_fail_slot(^b, span, "SharedGuard.wait without its checked read/edit provenance")
+    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
+    predicate_ty: ir_lambda_function_type(^m, p, predicate)
     ^backs: [IRWriteBack]{}
     token: ir_place_address(^m, p, ^b, guard, ^backs, span)
     if ir_failed(b) || token < 0 { return -1 }
@@ -24,7 +24,7 @@ ir_shared_guard_wait: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, gu
     id: ir_lazy_helper(^m, p, ^b, "callback", predicate_ty, span)
     if id < 0 { return -1 }
     invoke: ir_lazy_address(^m, ^b, id)
-    out: ir_out_slot(^m, ^b, 3)
+    out: ir_out_slot(p, ^m, ^b, 3)
     mode: ir_word_const(^m, ^b, if editable { 1 } else { 0 })
     word_row: ir_word_row(^m)
     // The call's stop check follows the write-back: a canceled wait leaves
@@ -40,13 +40,13 @@ ir_shared_guard_wait: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, gu
     ir_release(m, ^b, closure)
     result: ir_temp(m, ^b, row)
     zero: ir_word_const(^m, ^b, 0)
-    held: ir_bool_op(^m, ^b, IROp.Eq, status, zero)
+    held: ir_bool_op(p, ^m, ^b, IROp.Eq, status, zero)
     ir_open_if(^b.f, held, b.line)
     done: ir_result_box(^m, p, ^b, ty, true, -1)
     ir_emit(^b.f, IROp.Copy, result, done, -1, -1, b.line)
     b.fresh[done] = false
     ir_else(^b.f, b.line)
-    reason: ir_text_at(^m, ^b, out, 0)
+    reason: ir_text_at(p, ^m, ^b, out, 0)
     failed: ir_result_box(^m, p, ^b, ty, false, reason)
     ir_emit(^b.f, IROp.Copy, result, failed, -1, -1, b.line)
     b.fresh[failed] = false
@@ -66,17 +66,18 @@ ir_condition_notify: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, condition: In
 }
 
 // The `T` a `SharedGuard<T>` lends.
-ir_shared_guard_inner: fn(ty: Type) -> Type? {
-    if ir_untag(ty) == .Apply(name, args) {
-        if name == "SharedGuard" && args.len() == 1 { return Val(args[0].copy()) }
+ir_shared_guard_inner: fn(m: IRModule, p: IRProgram, ty: TypeID) -> TypeID {
+    if ir_type_view(m, p, ir_untag(m, p, ty)) == .Apply(name, args) {
+        if name == "SharedGuard" && args.len() == 1 { return args[0].copy() }
     }
-    None
+    type_none()
 }
 
 // The byte offset of the stored field `path` inside what `guard` lends, or
 // -1 when a step is no inline field.
 ir_shared_guard_path_offset: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, guard: Int, path: [TFieldRef]) -> Int {
-    inner: ir_shared_guard_inner(ir_ty(m, p, b, guard)) ?? return -1
+    inner: ir_shared_guard_inner(m, p, ir_ty(^m, p, b, guard))
+    if type_is_none(inner) { return -1 }
     ^row: ir_value_type(^m, p, inner) ?? return -1
     ^offset: 0
     loop field in path {
@@ -91,8 +92,8 @@ ir_shared_guard_path_offset: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, guard:
 // `guard.map(value -> value.field)`: the guard is taken over by a projected
 // guard lending the field (jet_rt_native_shared_guard_project); the permit
 // is released when the projected guard drops.
-ir_shared_guard_map: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, guard: Int, path: [TFieldRef], span: Span) -> Int {
-    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(^b, span, ty)
+ir_shared_guard_map: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, guard: Int, path: [TFieldRef], span: Span) -> Int {
+    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
     offset: ir_shared_guard_path_offset(^m, p, b, guard, path)
     if offset < 0 {
         return ir_fail_slot(^b, span, "SharedGuard.map onto a field that is not stored inline")
@@ -109,10 +110,10 @@ ir_shared_guard_map: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, gua
 // `guard.split(value -> value.a, value -> value.b)`: both halves project
 // one shared hold of the guard (jet_rt_native_shared_guard_share), which
 // releases the permit once both have dropped.
-ir_shared_guard_split: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, guard: Int, first: [TFieldRef], second: [TFieldRef], span: Span) -> Int {
-    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(^b, span, ty)
-    first_member: ir_member_of_row(^m, p, row, "first") ?? return ir_type_fail(^b, span, ty)
-    second_member: ir_member_of_row(^m, p, row, "second") ?? return ir_type_fail(^b, span, ty)
+ir_shared_guard_split: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, guard: Int, first: [TFieldRef], second: [TFieldRef], span: Span) -> Int {
+    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
+    first_member: ir_member_of_row(^m, p, row, "first") ?? return ir_type_fail(m, p, ^b, span, ty)
+    second_member: ir_member_of_row(^m, p, row, "second") ?? return ir_type_fail(m, p, ^b, span, ty)
     first_offset: ir_shared_guard_path_offset(^m, p, b, guard, first)
     second_offset: ir_shared_guard_path_offset(^m, p, b, guard, second)
     if first_offset < 0 || second_offset < 0 {

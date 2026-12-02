@@ -1,6 +1,6 @@
 // Complete checked top-level functions into backend-neutral IR.
 use {
-    jet_foundation.[AccessConvention, Interner, CallablePolicy, CallablePolicyChain, FunctionCallMetadata, FunctionDefaultRef, ModuleID, NameVisibility, Span, TEffectFacts, TEffectSpan, TFailureCarrier, FnBody, TFuncKind, TGenericParam, BodyLambda, BodyParameter, TWebParamReconstruction, Type, body_tree_new, type_identity_key, body_type]
+    jet_foundation.[AccessConvention, Interner, CallablePolicy, CallablePolicyChain, FunctionCallMetadata, FunctionDefaultRef, ModuleID, NameVisibility, Span, TEffectFacts, TEffectSpan, TFailureCarrier, FnBody, TFuncKind, TGenericParam, BodyLambda, BodyParameter, TWebParamReconstruction, Type, body_tree_new, type_identity_key, body_type, TypeID, TypeView, type_is_none, type_syntax]
     jet_sema.[
         SemaComptimeItemRequest,
     ]
@@ -37,7 +37,7 @@ ir_impl_method_leaf: fn(key: String) -> String {
 }
 
 
-ir_lambda_function_type: fn(lambda: BodyLambda) -> Type {
+ir_lambda_function_type: fn(m: ^IRModule, p: IRProgram, lambda: BodyLambda) -> TypeID {
     ^metadata: FunctionCallMetadata?{None}
     if lambda.host_param_conventions != None {
         conventions: lambda.host_param_conventions ?? [AccessConvention]{}
@@ -49,12 +49,12 @@ ir_lambda_function_type: fn(lambda: BodyLambda) -> Type {
             policies: CallablePolicyChain{policies: [CallablePolicy]{}},
         })
     }
-    Type.Fn{params: lambda.param_types, ret: lambda.ret, effect_bound: None, param_contract: None, call_metadata: metadata, return_view_provenance: None}
+    ir_type_make(^m, p, TypeView.Fn{params: lambda.param_types, ret: lambda.ret, effect_bound: None, param_contract: None, call_metadata: metadata, return_view_provenance: None})
 }
 
 // The synthetic function a comptime item lowers as, with an empty body the
 // caller fills with the item's expression.
-ir_comptime_item_shell: fn(module_identity: ModuleID, module_name: String, key: String, source_file: String, span: Span, result_type: Type) -> FnBody {
+ir_comptime_item_shell: fn(module_identity: ModuleID, module_name: String, key: String, source_file: String, span: Span, result_type: TypeID) -> FnBody {
     FnBody{
         name: "__comptime_item",
         module_name: module_name,
@@ -70,7 +70,7 @@ ir_comptime_item_shell: fn(module_identity: ModuleID, module_name: String, key: 
         foreign: None,
         params: [BodyParameter]{},
         web_param_reconstructions: [TWebParamReconstruction]{},
-        ret: Val(result_type),
+        ret: result_type,
         return_view_provenance: None,
         generic_params: [TGenericParam]{},
         is_main: false,
@@ -98,8 +98,9 @@ ir_comptime_item_shell: fn(module_identity: ModuleID, module_name: String, key: 
 // name and its key's prefix.
 ir_comptime_item_function: fn(interner: Interner, request: SemaComptimeItemRequest, module_name: String) -> FnBody {
     ^result_type: body_type(interner, request.expression.tree, request.expression.root)
-    if request.expected_type == .Val(expected) {
-        if type_identity_key(expected) != type_identity_key(result_type) {
+    if !type_is_none(request.expected_type) {
+        expected: request.expected_type
+        if type_identity_key(type_syntax(interner, expected)) != type_identity_key(type_syntax(interner, result_type)) {
             panic("checked comptime item result disagrees with its expected type")
         }
         result_type = expected

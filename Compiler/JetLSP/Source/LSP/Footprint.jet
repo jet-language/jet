@@ -10,7 +10,13 @@ use {
         Span,
         StmtKind,
         TextEdit,
+        Interner,
+        TYPE_ID_NEVER,
+        TYPE_ID_UNIT,
         Type,
+        TypeID,
+        type_is_none,
+        type_view,
         body_stmt,
         foundation_byte_text,
         foundation_json_quote,
@@ -31,12 +37,12 @@ use {
 }
 
 // Render one `SemBlockFootprint` as markdown for hover.
-lsp_footprint_format_markdown: fn(footprint: SemBlockFootprint) -> String {
+lsp_footprint_format_markdown: fn(interner: Interner, footprint: SemBlockFootprint) -> String {
     summary: semindex_block_footprint_summary(footprint)
     ^lines: [String]{"**Block footprint** (`fn {footprint.function_name}`): {summary}"}
     loop entry in footprint.entries {
         kind: semindex_footprint_access_name(entry.access)
-        ty: semindex_footprint_display_type(entry.ty)
+        ty: semindex_footprint_display_type(interner, entry.ty)
         lines.push("- `{kind}` `{entry.path}: {ty}`")
     }
     lines.join("\n")
@@ -145,9 +151,9 @@ lsp_footprint_hover_markdown: fn(at: LSPAt, params: Dyn?) -> String? {
         target_span = lsp_footprint_block_header_at(doc_module, at.offset)
     }
     span: target_span ?? return None
-    footprint: semindex_block_footprint(at.view.checked.modules, at.view.checked.index, module_path, span, name_ledger: at.view.checked.name_ledger) ?? return None
+    footprint: semindex_block_footprint(at.view.checked.interner, at.view.checked.modules, at.view.checked.index, module_path, span, name_ledger: at.view.checked.name_ledger) ?? return None
     if footprint.entries.len() == 0 { return None }
-    Val(lsp_footprint_format_markdown(footprint))
+    Val(lsp_footprint_format_markdown(at.view.checked.interner, footprint))
 }
 
 // Code lenses for compound blocks inside checked functions showing their exact
@@ -163,7 +169,7 @@ lsp_footprint_code_lenses: fn(view: LSPView, doc_module: JetDriverDocModule) -> 
         loop full in blocks {
             header_line: lsp_footprint_line_bounds(bytes, full.start)
             if seen_lines.get(header_line.start) == Val(true) { skip }
-            footprint: semindex_block_footprint(view.checked.modules, view.checked.index, doc_module.path, full, name_ledger: view.checked.name_ledger) ?? skip
+            footprint: semindex_block_footprint(view.checked.interner, view.checked.modules, view.checked.index, doc_module.path, full, name_ledger: view.checked.name_ledger) ?? skip
             if footprint.entries.len() == 0 { skip }
             seen_lines[header_line.start] = true
             title: "Footprint: {semindex_block_footprint_summary(footprint)}"
@@ -367,19 +373,19 @@ lsp_extract_reindent_body: fn(raw: String, strip_final_return: Bool{false}) -> S
 
 // Format a checked return type as a clean Jet function signature suffix
 // (omitting redundant `Never!` and using unit-fallible ` Err!` without `->`).
-lsp_extract_return_suffix: fn(ret_ty: Type) -> String {
-    if ret_ty == .Result(ok, err) {
-        is_unit: ok == (Type.Named{name: "Unit"})
-        is_never: err == (Type.Never)
+lsp_extract_return_suffix: fn(interner: Interner, ret_ty: TypeID) -> String {
+    if type_view(interner, ret_ty) == .Result(ok, err) {
+        is_unit: ok == TYPE_ID_UNIT
+        is_never: err == TYPE_ID_NEVER
         if is_never {
             if is_unit { return "" }
-            return " -> {semindex_footprint_display_type(ok)}"
+            return " -> {semindex_footprint_display_type(interner, ok)}"
         }
-        if is_unit { return " {semindex_footprint_display_type(err)}!" }
-        return " -> {semindex_footprint_display_type(ret_ty)}"
+        if is_unit { return " {semindex_footprint_display_type(interner, err)}!" }
+        return " -> {semindex_footprint_display_type(interner, ret_ty)}"
     }
-    if ret_ty == (Type.Named{name: "Unit"}) { return "" }
-    " -> {semindex_footprint_display_type(ret_ty)}"
+    if ret_ty == TYPE_ID_UNIT { return "" }
+    " -> {semindex_footprint_display_type(interner, ret_ty)}"
 }
 
 // `Extract function` code action (`refactor.extract`): turns the selected
@@ -405,13 +411,13 @@ lsp_extract_function_action: fn(view: LSPView, start: Int, end: Int) -> LSPCodeA
     if lsp_extract_contains_return(fn_body.tree, earlier) { return None }
     if {
         last_stmt == .Return(val_opt, _) -> {
-            if val_opt == None || fn_body.ret == None { return None }
+            if val_opt == None || type_is_none(fn_body.ret) { return None }
             returns_value = true
         }
         lsp_extract_contains_return(fn_body.tree, [Int]{selected[selected.len() - 1]}) -> return None
         else -> {}
     }
-    footprint: semindex_block_footprint(view.checked.modules, view.checked.index, module_path, range, name_ledger: view.checked.name_ledger) ?? return None
+    footprint: semindex_block_footprint(view.checked.interner, view.checked.modules, view.checked.index, module_path, range, name_ledger: view.checked.name_ledger) ?? return None
     if lsp_extract_has_escaping_local(fn_body, selected, footprint.span.end) { return None }
     params: semindex_block_footprint_params(footprint)
     // Skip extracting blocks that directly require `self` as a standalone param.
@@ -438,14 +444,14 @@ lsp_extract_function_action: fn(view: LSPView, start: Int, end: Int) -> LSPCodeA
     ^call_args: [String]{}
     loop param in params {
         sigil: semindex_footprint_access_sigil(param.access)
-        ty_text: semindex_footprint_display_type(param.ty)
+        ty_text: semindex_footprint_display_type(view.checked.interner, param.ty)
         param_decls.push("{param.name}: {sigil}{ty_text}")
         call_args.push("{sigil}{param.name}")
     }
     ^ret_suffix: ""
     if returns_value {
-        if fn_body.ret == .Val(ret_ty) {
-            ret_suffix = lsp_extract_return_suffix(ret_ty)
+        if !type_is_none(fn_body.ret) {
+            ret_suffix = lsp_extract_return_suffix(view.checked.interner, fn_body.ret)
         }
     }
     body_text: lsp_extract_reindent_body(raw_block, strip_final_return: returns_value)

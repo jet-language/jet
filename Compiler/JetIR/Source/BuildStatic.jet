@@ -20,7 +20,7 @@
 // read, and module storage on its start helper, built once on first use
 // (ir_storage_start).
 use {
-    jet_foundation.[Span, TComptimeEnumArg, TComptimeField, TComptimeKey, TComptimeKeyField, TComptimeMapEntry, TComptimeValue, TConstantDef, Type, name_column_set, name_column_value, name_count, sha256_hex_of_bytes]
+    jet_foundation.[Span, TComptimeEnumArg, TComptimeField, TComptimeKey, TComptimeKeyField, TComptimeMapEntry, TComptimeValue, TConstantDef, Type, name_column_set, name_column_value, name_count, sha256_hex_of_bytes, TYPE_ID_BOOL, TypeID, interner, TypeView, type_is_none]
     jet_sema.[sema_type_def_instance_type]
 }
 
@@ -78,7 +78,7 @@ IRStaticLayout: struct {
 IRStaticField: struct {
     name: String,
     member: Int,
-    ty: Type,
+    ty: TypeID,
     row: Int,
 }
 
@@ -141,7 +141,7 @@ ir_static_put: fn(s: ^IRStaticBuild, object: Int, offset: Int, value: IRStaticWo
 // row, or -1 when its value is built at each read. Built on first use and
 // kept in m.constant_rows by the constant and the type's content key, which
 // is how a merge (BuildMerge.jet) shares one object between build threads.
-ir_static_constant: fn(m: ^IRModule, p: IRProgram, ty: Type, key: String, value: TComptimeValue) -> Int {
+ir_static_constant: fn(m: ^IRModule, p: IRProgram, ty: TypeID, key: String, value: TComptimeValue) -> Int {
     row: ir_value_type(^m, p, ty) ?? return -1
     kind: m.types[row].kind
     if kind != .Aggregate && kind != .Pointer { return -1 }
@@ -186,7 +186,7 @@ ir_static_commit: fn(m: ^IRModule, s: ^^IRStaticBuild) -> Int {
 // A read of module constant `key` as type `ty` that borrows its static
 // object: an aggregate is the object's address, a box the address past its
 // count word. -1 when the constant has no static object.
-ir_static_read: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, key: String, value: TComptimeValue) -> Int {
+ir_static_read: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, key: String, value: TComptimeValue) -> Int {
     object: ir_static_constant(^m, p, ty, key, value)
     if object < 0 { return -1 }
     row: ir_value_type(^m, p, ty) ?? return -1
@@ -204,7 +204,7 @@ ir_static_read: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, key: Str
 // expression's): the program carries the value as data, never as code that
 // builds it part by part. Equal literals of one type share one object. -1
 // when the value has no static object.
-ir_static_literal_read: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, value: TComptimeValue) -> Int {
+ir_static_literal_read: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, value: TComptimeValue) -> Int {
     ir_static_read(^m, p, ^b, ty, ir_static_literal_key(value), value)
 }
 
@@ -388,8 +388,8 @@ ir_static_literal_text: fn(out: ^[U8], text: String) {
 // (ir_wrapper_drop) off it, as for a static struct's own wrappers.
 ir_static_edge: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, expression: Int, row: Int) -> Int {
     if m.types[row].kind != .Aggregate { return -1 }
-    ty: ir_ty(m, p, b, expression)
-    if (ir_value_type(^m, p, ty) ?? -1) != row || ir_host_value_held(p, ty) { return -1 }
+    ty: ir_ty(^m, p, b, expression)
+    if (ir_value_type(^m, p, ty) ?? -1) != row || ir_host_value_held(m, p, ty) { return -1 }
     node: ir_body_node(p, b, expression)
     if node.kind == .ConstRef(symbol) {
         key: ir_body_symbol_key(p, b, symbol)
@@ -409,7 +409,7 @@ ir_static_edge: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, expression: Int, r
 // `row`): built on first use and kept in m.constant_rows by the constant and
 // the type's content key, as ir_static_constant keeps the constant itself.
 // The address past its count word, -1 when the value does not freeze.
-ir_static_wrapper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, row: Int, key: String, value: TComptimeValue) -> Int {
+ir_static_wrapper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, row: Int, key: String, value: TComptimeValue) -> Int {
     memo: "wrapper:{key}|{ir_row_key(m, row)}"
     ^object: name_column_value(m.constant_rows_keys, m.constant_rows, memo) ?? -2
     if object == -2 {
@@ -439,10 +439,10 @@ ir_static_wrapper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, row: 
 // `Shared` cell), which can't exist while compiling, leaves the row zeroed,
 // and the first use builds it there (ir_storage_start). -1 on failure.
 ir_storage_address: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, definition: TConstantDef, span: Span) -> Int {
-    row: ir_value_type(^m, p, definition.ty) ?? return ir_type_fail(^b, span, definition.ty)
+    row: ir_value_type(^m, p, definition.ty) ?? return ir_type_fail(m, p, ^b, span, definition.ty)
     kind: m.types[row].kind
     if kind == .Unit {
-        return ir_fail_slot(^b, span, "storage: module {definition.name} of {ir_type_name(definition.ty)}")
+        return ir_fail_slot(^b, span, "storage: module {definition.name} of {ir_type_name(m, p, definition.ty)}")
     }
     memo: "storage:{definition.key}"
     deferred: "storage-start:{definition.key}"
@@ -455,7 +455,7 @@ ir_storage_address: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, definition: TC
         // holds, and a declared point binding's is made at its first use. An
         // exact Int node is static data a write's drop leaves alone
         // (IR_STATIC_INT_COUNT).
-        frozen: if ir_untag(definition.ty) == .Shared(_) || ir_point_type(p, definition.ty) { false } else { ir_static_into(^m, p, ^s, cell, 0, definition.ty, row, definition.value) }
+        frozen: if ir_type_view(m, p, ir_untag(m, p, definition.ty)) == .Shared(_) || ir_point_type(p, definition.ty) { false } else { ir_static_into(^m, p, ^s, cell, 0, definition.ty, row, definition.value) }
         ^template_local: -1
         if !frozen {
             s = IRStaticBuild{bytes: [[U8]]{}, relocs: [[IRStaticReloc]]{}}
@@ -496,7 +496,7 @@ ir_storage_start: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, definition: TCon
     site: ir_shared_site_word(^m, ^b, "storage:{definition.key}")
     state: ir_runtime(^m, ^b, "jet_rt_atomic_i64_load", [Int]{site}, word_row)
     published: ir_word_const(^m, ^b, 1)
-    ready: ir_bool_op(^m, ^b, IROp.Eq, state, published)
+    ready: ir_bool_op(p, ^m, ^b, IROp.Eq, state, published)
     ir_open_if(^b.f, ready, b.line)
     ir_else(^b.f, b.line)
     start: ir_args(^b.f, [Int]{})
@@ -517,7 +517,7 @@ ir_storage_start_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, definitio
     id: ir_reserve_slot(^m, helper_key)
     ^a: ir_builder_new(ir_hashed_function(^m, "storage.start", helper_key, "jet_ir_storage_start_", "", 0))
     word_row: ir_word_row(^m)
-    bool_row: ir_type_row(^m, Type.Bool) ?? 0
+    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
     site: ir_shared_site_word(^m, ^a, "storage:{definition.key}")
     unbuilt: ir_word_const(^m, ^a, 0)
     building_mark: ir_word_const(^m, ^a, 2)
@@ -527,7 +527,7 @@ ir_storage_start_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, definitio
     address: ir_temp(m, ^a, pointer_row)
     ir_emit(^a.f, IROp.DataAddress, address, object, -1, -1, a.line)
     ^value: -1
-    if ir_untag(definition.ty) == .Shared(inner) {
+    if ir_type_view(m, p, ir_untag(m, p, definition.ty)) == .Shared(inner) {
         // A `Shared{X}` binding's value is its folded payload, which goes
         // into a new cell (ir_shared_holder_read).
         static_payload: ir_static_read(^m, p, ^a, inner, "{definition.key}#payload", definition.value)
@@ -546,7 +546,7 @@ ir_storage_start_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, definitio
     _: ir_open(^a.f, IROp.Loop, a.line)
     state: ir_runtime(^m, ^a, "jet_rt_atomic_i64_load", [Int]{site}, word_row)
     awaited: ir_word_const(^m, ^a, 1)
-    building: ir_bool_op(^m, ^a, IROp.Ne, state, awaited)
+    building: ir_bool_op(p, ^m, ^a, IROp.Ne, state, awaited)
     ir_exit_unless(m, ^a, building, done)
     ir_emit(^a.f, IROp.Br, -1, 0, -1, -1, a.line)
     ir_end(^a.f, a.line)
@@ -568,7 +568,7 @@ ir_storage_start_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, definitio
 // Lays `value` of `ty` (type row `row`) at `offset` of local object
 // `object` the way memory holds a value of that row: an aggregate's bytes in
 // place, any other value's word. false when it cannot be frozen.
-ir_static_into: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBuild, object: Int, offset: Int, ty: Type, row: Int, value: TComptimeValue) -> Bool {
+ir_static_into: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBuild, object: Int, offset: Int, ty: TypeID, row: Int, value: TComptimeValue) -> Bool {
     if value == .Unit { return true }
     if m.types[row].kind == .Aggregate {
         return ir_static_fill(^m, p, ^s, object, offset, ty, row, value)
@@ -579,9 +579,9 @@ ir_static_into: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBuild, object: Int, o
 }
 
 // The word of a non-aggregate value (ir_comptime's scalars and boxes).
-ir_static_word: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBuild, ty: Type, row: Int, value: TComptimeValue) -> IRStaticWord? {
+ir_static_word: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBuild, ty: TypeID, row: Int, value: TComptimeValue) -> IRStaticWord? {
     kind: m.types[row].kind
-    if ir_untag(ty) == .Union(_) {
+    if ir_type_view(m, p, ir_untag(m, p, ty)) == .Union(_) {
         if value == .Enum(_, variant, args) { return ir_static_enum(^m, p, ^s, ty, row, variant, args) }
         return None
     }
@@ -616,7 +616,7 @@ ir_static_word: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBuild, ty: Type, row:
             return ir_static_big_int(^s, number)
         }
         .Present(inner) -> {
-            if ir_untag(ty) == .Option(inner_ty) {
+            if ir_type_view(m, p, ir_untag(m, p, ty)) == .Option(inner_ty) {
                 inner_row: ir_value_type(^m, p, inner_ty) ?? return None
                 // An inline Option is its payload's word.
                 if ir_option_inline(m, row) {
@@ -633,7 +633,7 @@ ir_static_word: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBuild, ty: Type, row:
         .Enum(_, variant, args) -> return ir_static_enum(^m, p, ^s, ty, row, variant, args)
         .Failed(report) -> {
             if report == .Told(told) {
-                if ir_untag(ty) == .Result(ok_ty, err_ty) {
+                if ir_type_view(m, p, ir_untag(m, p, ty)) == .Result(ok_ty, err_ty) {
                     ok_size: ir_type_size(^m, p, ok_ty)
                     err_size: ir_type_size(^m, p, err_ty)
                     widest: ir_align8(if ok_size > err_size { ok_size } else { err_size })
@@ -647,7 +647,7 @@ ir_static_word: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBuild, ty: Type, row:
                     }
                     return Val(ir_static_box_word(boxed))
                 }
-            } else if kind == .Pointer && ir_untag(ty) == .Option(_) {
+            } else if kind == .Pointer && ir_type_view(m, p, ir_untag(m, p, ty)) == .Option(_) {
                 return Val(IRStaticWord{word: 0})
             } else if ir_option_inline(m, row) {
                 return Val(IRStaticWord{word: ir_option_none_word(m, row)})
@@ -661,10 +661,10 @@ ir_static_word: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBuild, ty: Type, row:
 
 // An enum value (ir_comptime_enum): a payload-free enum's variant index, else
 // a box with the discriminant and each payload member.
-ir_static_enum: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBuild, ty: Type, slot_type: Int, variant: String, args: [TComptimeEnumArg]) -> IRStaticWord? {
-    written: ir_untag(ty)
-    union_key: if written == .Union(_) { Val(ir_union_key(written)) } else { String?{None} }
-    nominal: union_key ?? ir_nominal_name(written) ?? return None
+ir_static_enum: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBuild, ty: TypeID, slot_type: Int, variant: String, args: [TComptimeEnumArg]) -> IRStaticWord? {
+    written: ir_untag(m, p, ty)
+    union_key: if ir_type_view(m, p, written) == .Union(_) { Val(ir_union_key(m, p, written)) } else { String?{None} }
+    nominal: union_key ?? ir_nominal_name(m, p, written) ?? return None
     row: ir_type_def(p, nominal) ?? ir_enum_def(m, p, slot_type) ?? return None
     index: ir_variant_index(p, row, variant) ?? return None
     if m.types[slot_type].kind != .Pointer {
@@ -672,7 +672,7 @@ ir_static_enum: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBuild, ty: Type, slot
         return Val(IRStaticWord{word: index})
     }
     ^names: [String]{}
-    ^types: [Type]{}
+    ^types: [TypeID]{}
     if p.types[row].kind == .Enum(variants, _) {
         if variants[index].payload == {
             .Unit -> {}
@@ -704,7 +704,8 @@ ir_static_enum: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBuild, ty: Type, slot
             }
         }
         if target < 0 || target >= members.len() { return None }
-        member_ty: sema_type_def_instance_type(p.types[row], slot_args, types[target])
+        target_id: ir_intern_tid(^m, p, ir_tid_syntax(m, p, types[target]))
+        member_ty: sema_type_def_instance_type(p.interner, ^m.type_delta, p.types[row], slot_args, target_id)
         value_row: ir_value_type(^m, p, member_ty) ?? return None
         if !ir_static_member(^m, p, ^s, boxed, IR_STATIC_BOX_HEADER, members[target], member_ty, value_row, arg.value) {
             return None
@@ -716,7 +717,7 @@ ir_static_enum: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBuild, ty: Type, slot
 // Writes member `member` of the storage at `offset` of `object`
 // (ir_member_store / ir_member_write): a recursive edge gets a wrapper box
 // of its own holding the value.
-ir_static_member: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBuild, object: Int, offset: Int, member: IRMember, ty: Type, value_row: Int, value: TComptimeValue) -> Bool {
+ir_static_member: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBuild, object: Int, offset: Int, member: IRMember, ty: TypeID, value_row: Int, value: TComptimeValue) -> Bool {
     if (m.types[member.ty].kind == .Aggregate) != (m.types[value_row].kind == .Aggregate) {
         return false
     }
@@ -733,7 +734,7 @@ ir_static_member: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBuild, object: Int,
 // (ir_comptime_struct), an inline `[T#N]` element by element at its stride,
 // a List as its frozen header over a static element buffer (ir_list_from), a
 // byte List over its data row (ir_comptime_bytes).
-ir_static_fill: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBuild, object: Int, offset: Int, ty: Type, row: Int, value: TComptimeValue) -> Bool {
+ir_static_fill: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBuild, object: Int, offset: Int, ty: TypeID, row: Int, value: TComptimeValue) -> Bool {
     if value == {
         .Struct(_, fields) -> {
             if ir_rows_comptime_fields(^m, p, ty, fields) == .Val(col_fields) {
@@ -744,7 +745,8 @@ ir_static_fill: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBuild, object: Int, o
         .List(values) -> {
             if ir_fixed_shape(^m, p, row) == .Val(fixed) {
                 if values.len() != fixed.count { return false }
-                element: ir_sequence_element(ty) ?? return false
+                element: ir_sequence_element(m, p, ty)
+                if type_is_none(element) { return false }
                 loop (index, item) in values {
                     if !ir_static_into(^m, p, ^s, object, offset + index * fixed.stride, element, fixed.element, item) {
                         return false
@@ -752,7 +754,7 @@ ir_static_fill: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBuild, object: Int, o
                 }
                 return true
             }
-            if ir_untag(ty) == .List(element) {
+            if ir_type_view(m, p, ir_untag(m, p, ty)) == .List(element) {
                 element_row: ir_value_type(^m, p, element) ?? return false
                 if values.len() == 0 { return true }
                 stride: ir_list_stride(m, element_row)
@@ -809,7 +811,7 @@ ir_static_fill: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBuild, object: Int, o
                 return true
             }
             ^element_row: -1
-            if ir_untag(ty) == .List(element) { element_row = ir_value_type(^m, p, element) ?? -1 }
+            if ir_type_view(m, p, ir_untag(m, p, ty)) == .List(element) { element_row = ir_value_type(^m, p, element) ?? -1 }
             if element_row < 0 || m.types[element_row].kind != .Word || m.types[element_row].size != 1 {
                 return false
             }
@@ -853,8 +855,8 @@ ir_static_text_value: fn(m: ^IRModule, s: ^IRStaticBuild, object: Int, offset: I
 // of `object` (ir_static_struct_laid). A TypeInfo whose layout rests on
 // the program's stores is laid out as the build answers it
 // (BuildPools.jet ir_pool_reflect).
-ir_static_struct_at: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBuild, object: Int, offset: Int, ty: Type, row: Int, fields: [TComptimeField]) -> Bool {
-    if ir_untag(ty) == (Type.Named{name: "TypeInfo"}) {
+ir_static_struct_at: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBuild, object: Int, offset: Int, ty: TypeID, row: Int, fields: [TComptimeField]) -> Bool {
+    if ir_type_view(m, p, ir_untag(m, p, ty)) == TypeView.Named{name: "TypeInfo"} {
         if ir_pool_reflect(^m, p, fields) == .Val(answered) {
             return ir_static_struct_laid(^m, p, ^s, object, offset, ty, row, answered)
         }
@@ -867,7 +869,7 @@ ir_static_struct_at: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBuild, object: I
 // and field plan, found at the row's first value in the constant and kept
 // for every later one, so a constant of many values of a few types (a rule
 // batch's heard calls) finds each type's members and field types once.
-ir_static_struct_laid: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBuild, object: Int, offset: Int, ty: Type, row: Int, fields: [TComptimeField]) -> Bool {
+ir_static_struct_laid: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBuild, object: Int, offset: Int, ty: TypeID, row: Int, fields: [TComptimeField]) -> Bool {
     // A constant holds few struct types, so a layout is found by a scan.
     ^layout: 0
     loop layout < s.layouts.len() && s.layouts[layout].row != row { layout += 1 }
@@ -898,9 +900,9 @@ ir_static_struct_laid: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBuild, object:
 // A member the compiler answers from (ir_comptime_answered_member) is a host
 // word only in code the compiler runs, so there its struct is built in code;
 // in the running program it holds 0, the zero its object starts as.
-ir_static_struct: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBuild, object: Int, offset: Int, ty: Type, members: [IRMember], plan: ^[IRStaticField], fields: [TComptimeField]) -> Bool {
+ir_static_struct: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBuild, object: Int, offset: Int, ty: TypeID, members: [IRMember], plan: ^[IRStaticField], fields: [TComptimeField]) -> Bool {
     loop (position, field) in fields {
-        answered: ir_comptime_answered_member(ty, field.name)
+        answered: ir_comptime_answered_member(m, p, ty, field.name)
         if answered && (p.comptime_values || p.invocation) { return false }
         if position >= plan.len() || plan[position].name != field.name {
             ^found: -1
@@ -908,7 +910,8 @@ ir_static_struct: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBuild, object: Int,
                 if ir_name(m, member.name) == field.name { found = index }
             }
             if found < 0 { return false }
-            field_ty: ir_declared_field_type(m, p, ty, field.name) ?? return false
+            field_ty: ir_declared_field_type(^m, p, ty, field.name)
+            if type_is_none(field_ty) { return false }
             known: IRStaticField{name: field.name.copy(), member: found, ty: field_ty, row: -1}
             if position < plan.len() { plan[position] = known } else { plan.push(known) }
         }
@@ -999,15 +1002,15 @@ ir_static_compound_order: fn(m: ^IRModule, p: IRProgram, key_row: Int, entries: 
 // index whatever its impls (ir_order_into).
 ir_static_own_order: fn(m: ^IRModule, p: IRProgram, row: Int) -> Bool {
     if m.types[row].kind == .Word { return false }
-    ty: ir_untag(ir_row_ty(m, p, row))
-    if ty == .Tuple(declared) {
+    ty: ir_untag(m, p, ir_row_ty(m, p, row))
+    if ir_type_view(m, p, ty) == .Tuple(declared) {
         tuple_members: ir_tuple_members(^m, p, declared) ?? return false
         return ir_static_own_members(^m, p, tuple_members)
     }
-    nominal: ir_nominal_name(ty) ?? return false
+    nominal: ir_nominal_name(m, p, ty) ?? return false
     definition: ir_type_def(p, nominal) ?? return false
     if name_count(p.render_impls_keys) > 1 {
-        type_key: ir_render_type_key(p.type_rows_keys, p.type_rows, p.types, ir_row_ty(m, p, row))
+        type_key: ir_render_type_key(m, p, p.type_rows_keys, p.type_rows, p.types, ir_row_ty(m, p, row))
         if name_column_value(p.render_impls_keys, p.render_impls, "KeyBy|{type_key}") != None {
             return true
         }
@@ -1015,7 +1018,7 @@ ir_static_own_order: fn(m: ^IRModule, p: IRProgram, row: Int) -> Bool {
             return true
         }
     }
-    members: ir_struct_members(^m, p, definition, ir_type_args(ty)) ?? return false
+    members: ir_struct_members(^m, p, definition, ir_type_args(m, p, ty)) ?? return false
     ir_static_own_members(^m, p, members)
 }
 
@@ -1063,7 +1066,7 @@ ir_static_key_atoms: fn(m: ^IRModule, p: IRProgram, row: Int, key: TComptimeKey,
             true
         }
         .Tuple(fields) -> {
-            declared: if ir_untag(ir_row_ty(m, p, row)) == .Tuple(declared_fields) { declared_fields } else {
+            declared: if ir_type_view(m, p, ir_untag(m, p, ir_row_ty(m, p, row))) == .Tuple(declared_fields) { declared_fields } else {
                 return false
             }
             members: ir_tuple_members(^m, p, declared) ?? return false
@@ -1076,15 +1079,15 @@ ir_static_key_atoms: fn(m: ^IRModule, p: IRProgram, row: Int, key: TComptimeKey,
             true
         }
         .Struct(_, fields) -> {
-            ty: ir_untag(ir_row_ty(m, p, row))
-            nominal: ir_nominal_name(ty) ?? return false
+            ty: ir_untag(m, p, ir_row_ty(m, p, row))
+            nominal: ir_nominal_name(m, p, ty) ?? return false
             definition: ir_type_def(p, nominal) ?? return false
-            members: ir_struct_members(^m, p, definition, ir_type_args(ty)) ?? return false
+            members: ir_struct_members(^m, p, definition, ir_type_args(m, p, ty)) ?? return false
             // ir_order_into runs the type's Comparable impl when it has one
             // (ir_compare_impl): a derived impl compares the declared fields
             // in order; a written one runs code this does not. With none, the
             // order helper compares the members in turn (ir_order_nominal).
-            selected: if name_count(p.render_impls_keys) <= 1 { None } else { name_column_value(p.render_impls_keys, p.render_impls, "Comparable|{ir_render_type_key(p.type_rows_keys, p.type_rows, p.types, ir_row_ty(m, p, row))}") }
+            selected: if name_count(p.render_impls_keys) <= 1 { None } else { name_column_value(p.render_impls_keys, p.render_impls, "Comparable|{ir_render_type_key(m, p, p.type_rows_keys, p.type_rows, p.types, ir_row_ty(m, p, row))}") }
             if selected == .Val(index) {
                 if !p.functions[index].synthetic { return false }
                 if p.types[definition].kind == .Struct(declared, _) {
@@ -1127,16 +1130,16 @@ ir_static_member_atoms: fn(m: ^IRModule, p: IRProgram, members: [IRMember], name
 // index (ir_static_enum), which ir_order_into compares as a word.
 ir_static_variant_word: fn(m: IRModule, p: IRProgram, row: Int, variant: String) -> Int? {
     if m.types[row].kind != .Word { return None }
-    nominal: ir_nominal_name(ir_untag(ir_row_ty(m, p, row))) ?? return None
+    nominal: ir_nominal_name(m, p, ir_untag(m, p, ir_row_ty(m, p, row))) ?? return None
     definition: ir_type_def(p, nominal) ?? ir_enum_def(m, p, row) ?? return None
     ir_variant_index(p, definition, variant)
 }
 
 // The members of the tuple or struct type row `row` (ir_member_of).
 ir_static_members: fn(m: ^IRModule, p: IRProgram, row: Int) -> [IRMember]? {
-    ty: ir_untag(ir_row_ty(m, p, row))
-    if ty == .Tuple(fields) { return ir_tuple_members(^m, p, fields) }
-    nominal: ir_nominal_name(ty) ?? return None
+    ty: ir_untag(m, p, ir_row_ty(m, p, row))
+    if ir_type_view(m, p, ty) == .Tuple(fields) { return ir_tuple_members(^m, p, fields) }
+    nominal: ir_nominal_name(m, p, ty) ?? return None
     definition: ir_type_def(p, nominal) ?? return None
-    ir_struct_members(^m, p, definition, ir_type_args(ty))
+    ir_struct_members(^m, p, definition, ir_type_args(m, p, ty))
 }

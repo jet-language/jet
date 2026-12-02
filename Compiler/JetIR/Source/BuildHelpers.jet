@@ -6,6 +6,18 @@ use {
         TFailureCarrier,
         Type,
         type_name,
+        TYPE_ID_FLOAT,
+        TYPE_ID_I16,
+        TYPE_ID_I32,
+        TYPE_ID_I64,
+        TYPE_ID_I8,
+        TYPE_ID_INT,
+        TYPE_ID_U16,
+        TYPE_ID_U32,
+        TYPE_ID_U64,
+        TYPE_ID_U8,
+        TypeID,
+        TYPE_ID_FLOAT32,
     ]
 }
 
@@ -31,8 +43,8 @@ ir_precise_source_role: fn(owner: String, operation: String) -> String? {
     None
 }
 
-ir_failure_carrier_for_type: fn(ty: Type) -> TFailureCarrier {
-    if ty == {
+ir_failure_carrier_for_type: fn(m: IRModule, p: IRProgram, ty: TypeID) -> TFailureCarrier {
+    if ir_type_view(m, p, ty) == {
         // copy: `ok` and `err` are payloads of read parameter `ty`, which keeps the originals; the new TFailureCarrier.Result's fields own `ok` and `err`
         .Result(ok, err) -> TFailureCarrier.Result{success: ok.copy(), error: err.copy()}
         // copy: `value` is a payload of read parameter `ty`, which keeps the original; field `value` of the new TFailureCarrier.Optional owns this one
@@ -41,17 +53,17 @@ ir_failure_carrier_for_type: fn(ty: Type) -> TFailureCarrier {
     }
 }
 
-ir_math_scalar_type: fn(type_name_value: String) -> Type {
-    if type_name_value == "F32x4" || type_name_value == "F32x8" { return Type.Float32 }
-    if type_name_value.starts_with("I8x") { return Type.IntN{signed: true, bits: 8} }
-    if type_name_value.starts_with("I16x") { return Type.IntN{signed: true, bits: 16} }
-    if type_name_value.starts_with("I32x") { return Type.IntN{signed: true, bits: 32} }
-    if type_name_value.starts_with("I64x") { return Type.IntN{signed: true, bits: 64} }
-    if type_name_value.starts_with("U8x") { return Type.IntN{signed: false, bits: 8} }
-    if type_name_value.starts_with("U16x") { return Type.IntN{signed: false, bits: 16} }
-    if type_name_value.starts_with("U32x") { return Type.IntN{signed: false, bits: 32} }
-    if type_name_value.starts_with("U64x") { return Type.IntN{signed: false, bits: 64} }
-    Type.Float
+ir_math_scalar_type: fn(type_name_value: String) -> TypeID {
+    if type_name_value == "F32x4" || type_name_value == "F32x8" { return TYPE_ID_FLOAT32 }
+    if type_name_value.starts_with("I8x") { return TYPE_ID_I8 }
+    if type_name_value.starts_with("I16x") { return TYPE_ID_I16 }
+    if type_name_value.starts_with("I32x") { return TYPE_ID_I32 }
+    if type_name_value.starts_with("I64x") { return TYPE_ID_I64 }
+    if type_name_value.starts_with("U8x") { return TYPE_ID_U8 }
+    if type_name_value.starts_with("U16x") { return TYPE_ID_U16 }
+    if type_name_value.starts_with("U32x") { return TYPE_ID_U32 }
+    if type_name_value.starts_with("U64x") { return TYPE_ID_U64 }
+    TYPE_ID_FLOAT
 }
 
 // The positive quiet NaN 0x7FF8000000000000, from its bits. `0.0 / 0.0` is
@@ -79,8 +91,8 @@ ir_numeric_int: fn(value: Int) -> IRNumericBound? {
     Val(IRNumericBound{is_float: false, int_value: value})
 }
 
-ir_numeric_bound_constant: fn(ty: Type, member: String) -> IRNumericBound? {
-    if ty == Type.Float32 {
+ir_numeric_bound_constant: fn(m: IRModule, p: IRProgram, ty: TypeID, member: String) -> IRNumericBound? {
+    if ty == TYPE_ID_FLOAT32 {
         if member == "MAX" { return ir_numeric_float(3.4028234663852886e38, f32: true) }
         if member == "MIN" { return ir_numeric_float(-3.4028234663852886e38, f32: true) }
         if member == "NAN" { return ir_numeric_float(ir_canonical_nan(), f32: true) }
@@ -88,7 +100,7 @@ ir_numeric_bound_constant: fn(ty: Type, member: String) -> IRNumericBound? {
         if member == "NEG_INFINITY" { return ir_numeric_float(-(1.0 / 0.0), f32: true) }
         if member == "EPSILON" { return ir_numeric_float(1.1920928955078125e-7, f32: true) }
     }
-    if ty == Type.Float {
+    if ty == TYPE_ID_FLOAT {
         if member == "MAX" { return ir_numeric_float(1.7976931348623157e308, f32: false) }
         if member == "MIN" { return ir_numeric_float(-1.7976931348623157e308, f32: false) }
         if member == "NAN" { return ir_numeric_float(ir_canonical_nan(), f32: false) }
@@ -96,11 +108,11 @@ ir_numeric_bound_constant: fn(ty: Type, member: String) -> IRNumericBound? {
         if member == "NEG_INFINITY" { return ir_numeric_float(-(1.0 / 0.0), f32: false) }
         if member == "EPSILON" { return ir_numeric_float(2.220446049250313e-16, f32: false) }
     }
-    if ty == Type.Int {
+    if ty == TYPE_ID_INT {
         if member == "MAX" { return ir_numeric_int(9223372036854775807) }
         if member == "MIN" { return ir_numeric_int(-9223372036854775808) }
     }
-    if ty == {
+    if ir_type_view(m, p, ty) == {
         .IntN(signed, bits) -> {
             if bits < 1 || bits > 64 || (member != "MAX" && member != "MIN") { return None }
             ^value: 0

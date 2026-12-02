@@ -9,6 +9,17 @@ use jet_foundation.[
     ExprNode,
     ASTTables,
     ast_over_expr_span,
+    TypeID,
+    InternerDelta,
+    TypeView,
+    interner,
+    type_none,
+    type_syntax,
+    type_view,
+    types_make,
+    types_intern_syntax,
+    types_syntax,
+    types_view,
 ]
 
 // A raw pointer operation is a low-level memory operation: outside an
@@ -40,7 +51,7 @@ sema_expr_core_import_module: fn(program: SemaProgramTables, environment: SemaSc
     None
 }
 
-sema_expr_check_pointer_from_address: fn(tables: ASTTables, alias: String, alias_span: Span, element: Type, address: ExprNode, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_expr_check_pointer_from_address: fn(type_delta: ^[InternerDelta], tables: ASTTables, alias: String, alias_span: Span, element: TypeID, address: ExprNode, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     graph: program.registration_graph
     caller_package: if sema_scope_caller_index(environment, graph) == .Val(caller_index) { graph.modules[caller_index].package_identity } else { "" }
     ^is_runtime_package: false
@@ -51,26 +62,26 @@ sema_expr_check_pointer_from_address: fn(tables: ASTTables, alias: String, alias
     if !bare_runtime_ptr && sema_expr_core_import_module(program, environment, check, alias) != (Val("core.mem")) {
         fix_prefix: if alias == "" { "mem" } else { alias }
         check.diagnostics.push(sema_error("E3102", alias_span, "`Ptr` is part of the low-level tier", "naming `Ptr`, `volatile_read`, or an allocator needs the discovery gate", "add `use core.mem;` and call through `{fix_prefix}.…`"))
-        ^_: sema_check_expression(tables, address, None, program, environment, ^check)
+        ^_: sema_check_expression(^type_delta, tables, address, type_none(), program, environment, ^check)
         return None
     }
     forbidden: check.context.unsafe_depth == 0
     if forbidden {
         check.diagnostics.push(sema_error("E3101", span, "`from_addr` can only run inside an `#Unsafe` block", "this operation can violate memory safety, so it must sit in an audited region", "wrap it: #Unsafe(\"why this is safe\") {{ … }}"))
     }
-    checked: sema_check_expression(tables, address, None, program, environment, ^check) ?? return None
-    valid_address: if sema_expr_unwrap_tag(checked.ty) == {
+    checked: sema_check_expression(^type_delta, tables, address, type_none(), program, environment, ^check) ?? return None
+    valid_address: if types_view(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, checked.ty)) == {
         .Int | .InlineRange(_, _, _) -> true
         .IntN(_, bits) -> bits == 64
         .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
     if !valid_address {
-        check.diagnostics.push(sema_error("E0112", ast_over_expr_span(tables, check.tables_own, address), "`from_addr` needs an Int address, not {type_name(checked.ty)}", "a pointer is built from a numeric machine address", "pass an Int, e.g. from `mem.address_of(x)`"))
+        check.diagnostics.push(sema_error("E0112", ast_over_expr_span(tables, check.tables_own, address), "`from_addr` needs an Int address, not {type_name(types_syntax(program.registration_graph.interner, type_delta, checked.ty))}", "a pointer is built from a numeric machine address", "pass an Int, e.g. from `mem.address_of(x)`"))
         return None
     }
     if forbidden { return None }
-    pointer: Type.Apply{name: "Ptr", args: [Type]{element}}
-    sema_expr_expected_owned(sema_tree_node(pointer, TExprKind.PtrFromAddr{address: checked, element: element}, span), expected, environment, program, ^check.diagnostics)
+    pointer: types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: "Ptr", args: [TypeID]{element}})
+    sema_expr_expected_owned(^type_delta, sema_tree_node(program.registration_graph.interner, type_delta, pointer, TExprKind.PtrFromAddr{address: checked, element: element}, span), expected, environment, program, ^check.diagnostics)
 }
 
 // `err.as<T>()` on the default Err: the failure value whose conversion built
@@ -78,10 +89,10 @@ sema_expr_check_pointer_from_address: fn(tables: ASTTables, alias: String, alias
 // checked tree is the host method `as` of the Err with no arguments, typed
 // `T?`; the IR reads the payload the conversion left (BuildExpr.jet
 // ir_err_as).
-sema_expr_try_err_as: fn(tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, type_args: [Type], args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_expr_try_err_as: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, type_args: [TypeID], args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     unhandled: SemaMethodSpecialCheck{handled: false, value: None}
     rejected: SemaMethodSpecialCheck{handled: true, value: None}
-    if method != "as" || sema_expr_unwrap_tag(receiver_value.ty) != (Type.Named{name: "Err"}) {
+    if method != "as" || types_view(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, receiver_value.ty)) != TypeView.Named{name: "Err"} {
         return unhandled
     }
     if type_args.len() != 1 {
@@ -92,12 +103,12 @@ sema_expr_try_err_as: fn(tables: ASTTables, receiver: ExprNode, receiver_value: 
         check.diagnostics.push(sema_call_arity_diagnostic(method, 0, args.len(), false, span))
         return rejected
     }
-    if !sema_ownership_check_call_receiver(tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
+    if !sema_ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
         return rejected
     }
-    failure: sema_expr_expected_type(type_args[0], environment, program)
-    value: sema_tree_node(Type.Option{inner: failure}, TExprKind.HostCall{call: THostCall.Method{receiver: receiver_value, method: method, args: [TExpr]{}}}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected_owned(value, expected, environment, program, ^check.diagnostics)}
+    failure: sema_expr_expected_type(^type_delta, type_args[0], environment, program)
+    value: sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Option{inner: failure}), TExprKind.HostCall{call: THostCall.Method{receiver: receiver_value, method: method, args: [TExpr]{}}}, span)
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected_owned(^type_delta, value, expected, environment, program, ^check.diagnostics)}
 }
 
 // `p.cast<U>()` on a raw pointer `*T`: the same address as a `*U`, so reads
@@ -105,12 +116,12 @@ sema_expr_try_err_as: fn(tables: ASTTables, receiver: ExprNode, receiver_value: 
 // tree is the `Ptr<U>.from_addr` of the pointer's own word, which moves no
 // bytes; the sentry checks U's size and alignment where the new pointer is
 // read or written.
-sema_expr_try_pointer_cast: fn(tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, type_args: [Type], args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_expr_try_pointer_cast: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, type_args: [TypeID], args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     unhandled: SemaMethodSpecialCheck{handled: false, value: None}
     rejected: SemaMethodSpecialCheck{handled: true, value: None}
     if method != "cast" { return unhandled }
-    receiver_type: sema_expr_unwrap_tag(receiver_value.ty)
-    if receiver_type == .Apply(name, pointee) {
+    receiver_type: sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, receiver_value.ty)
+    if types_view(program.registration_graph.interner, type_delta, receiver_type) == .Apply(name, pointee) {
         if name != "Ptr" || pointee.len() != 1 { return unhandled }
     } else { return unhandled }
     if !sema_expr_require_unsafe(method, span, ^check) { return rejected }
@@ -122,26 +133,26 @@ sema_expr_try_pointer_cast: fn(tables: ASTTables, receiver: ExprNode, receiver_v
         check.diagnostics.push(sema_call_arity_diagnostic(method, 0, args.len(), false, span))
         return rejected
     }
-    if !sema_ownership_check_call_receiver(tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
+    if !sema_ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
         return rejected
     }
-    element: sema_expr_expected_type(type_args[0], environment, program)
-    pointer: Type.Apply{name: "Ptr", args: [Type]{element.copy()}}
-    value: sema_tree_node(pointer, TExprKind.PtrFromAddr{address: receiver_value, element: element}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected_owned(value, expected, environment, program, ^check.diagnostics)}
+    element: sema_expr_expected_type(^type_delta, type_args[0], environment, program)
+    pointer: types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: "Ptr", args: [TypeID]{element.copy()}})
+    value: sema_tree_node(program.registration_graph.interner, type_delta, pointer, TExprKind.PtrFromAddr{address: receiver_value, element: element}, span)
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected_owned(^type_delta, value, expected, environment, program, ^check.diagnostics)}
 }
 
 // `p.add(n)` on a raw pointer `*T`: the pointer `n` elements (at T's stride)
 // past `p`, of the same type `*T`. It is E3101 outside `#Unsafe`.
-sema_expr_try_pointer_add: fn(tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, type_args: [Type], args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_expr_try_pointer_add: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, type_args: [TypeID], args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     unhandled: SemaMethodSpecialCheck{handled: false, value: None}
     rejected: SemaMethodSpecialCheck{handled: true, value: None}
     if method != "add" { return unhandled }
-    receiver_type: sema_expr_unwrap_tag(receiver_value.ty)
+    receiver_type: sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, receiver_value.ty)
     ^pointee_args: [Type]{}
-    if receiver_type == .Apply(name, pointee) {
+    if types_view(program.registration_graph.interner, type_delta, receiver_type) == .Apply(name, pointee) {
         if name != "Ptr" || pointee.len() != 1 { return unhandled }
-        pointee_args = pointee
+        pointee_args = [loop each_type in pointee { types_syntax(program.registration_graph.interner, type_delta, each_type) }]
     } else { return unhandled }
     if !sema_expr_require_unsafe(method, span, ^check) { return rejected }
     if type_args.len() != 0 {
@@ -152,21 +163,22 @@ sema_expr_try_pointer_add: fn(tables: ASTTables, receiver: ExprNode, receiver_va
         check.diagnostics.push(sema_call_arity_diagnostic(method, 1, args.len(), false, span))
         return rejected
     }
-    if !sema_ownership_check_call_receiver(tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
+    if !sema_ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
         return rejected
     }
-    step_value: sema_check_expression(tables, args[0].expr, None, program, environment, ^check) ?? return rejected
-    step_ty: sema_expr_unwrap_tag(step_value.ty)
-    valid_step: if step_ty == {
+    step_value: sema_check_expression(^type_delta, tables, args[0].expr, type_none(), program, environment, ^check) ?? return rejected
+    step_ty: sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, step_value.ty)
+    valid_step: if types_view(program.registration_graph.interner, type_delta, step_ty) == {
         .Int | .InlineRange(_, _, _) -> true
         .IntN(_, bits) -> bits == 64
         .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
     if !valid_step {
-        check.diagnostics.push(sema_error("E0112", ast_over_expr_span(tables, check.tables_own, args[0].expr), "`add` on a raw pointer needs an `Int`, `I64`, or `U64` element offset, not {type_name(step_value.ty)}", "stepping a typed pointer scales by an integer element count", "pass an `Int` or `I64` count, e.g. `p.add(1)`"))
+        check.diagnostics.push(sema_error("E0112", ast_over_expr_span(tables, check.tables_own, args[0].expr), "`add` on a raw pointer needs an `Int`, `I64`, or `U64` element offset, not {type_name(types_syntax(program.registration_graph.interner, type_delta, step_value.ty))}", "stepping a typed pointer scales by an integer element count", "pass an `Int` or `I64` count, e.g. `p.add(1)`"))
         return rejected
     }
-    pointer: Type.Apply{name: "Ptr", args: pointee_args}
-    value: sema_tree_node(pointer, TExprKind.HostCall{call: THostCall.Method{receiver: receiver_value, method: method, args: [TExpr]{step_value}}}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected_owned(value, expected, environment, program, ^check.diagnostics)}
+    pointee_args_id: [loop each_type in pointee_args { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
+    pointer: types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: "Ptr", args: pointee_args_id})
+    value: sema_tree_node(program.registration_graph.interner, type_delta, pointer, TExprKind.HostCall{call: THostCall.Method{receiver: receiver_value, method: method, args: [TExpr]{step_value}}}, span)
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected_owned(^type_delta, value, expected, environment, program, ^check.diagnostics)}
 }

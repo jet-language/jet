@@ -1,13 +1,13 @@
 // 2: E0910 diff, independent of I/O. None is the status command's deliberately
 // empty advisory registry; builds supply the canonical populated scope
 // environment after type registration.
-use jet_foundation.[Diagnostic, Item, Span, StructDef, TTypeDef, Type, name_column, name_column_get, name_column_set, name_column_table, owned_trait_conversion, type_name]
+use jet_foundation.[Diagnostic, Item, Span, StructDef, TTypeDef, Type, name_column, name_column_get, name_column_set, name_column_table, owned_trait_conversion, type_name, TYPE_ID_STRING, TypeID, InternerDelta, interner, type_view, types_intern_syntax, types_view]
 
 sema_schema_published: fn(definition: StructDef) -> Bool { definition.is_published_schema }
 
-sema_schema_codec: fn(definition: StructDef, codec: String, environment: SemaScopeEnvironment?, program: SemaProgramTables) -> Bool {
+sema_schema_codec: fn(type_delta: ^[InternerDelta], definition: StructDef, codec: String, environment: SemaScopeEnvironment?, program: SemaProgramTables) -> Bool {
     if environment == .Val(scope) {
-        checked: sema_serde_type_definition(scope, program, definition.name) ?? return false
+        checked: sema_serde_type_definition(^type_delta, scope, program, definition.name) ?? return false
         direction: if codec == "Decode" { SemaSerdeDirection.Decode } else { SemaSerdeDirection.Encode }
         return sema_serde_implementation(scope, program, checked, direction)
     }
@@ -17,20 +17,20 @@ sema_schema_codec: fn(definition: StructDef, codec: String, environment: SemaSco
     false
 }
 
-sema_schema_decodable: fn(ty: Type, environment: SemaScopeEnvironment?, program: SemaProgramTables) -> Bool {
+sema_schema_decodable: fn(type_delta: ^[InternerDelta], ty: TypeID, environment: SemaScopeEnvironment?, program: SemaProgramTables) -> Bool {
     if environment == .Val(scope) {
-        return sema_serde_type_is_admissible(scope, program, ty, SemaSerdeDirection.Decode)
+        return sema_serde_type_is_admissible(^type_delta, scope, program, ty, SemaSerdeDirection.Decode)
     }
     // Empty TraitRegistry trusts named types, but still rejects structural
     // types for which no decoder exists (advisory contract).
-    if ty == {
+    if types_view(program.registration_graph.interner, type_delta, ty) == {
         .Named(_) | .Never -> true
         .Int | .Float | .Bool | .String | .Char | .Float32 | .IntN(_, _) -> true
-        .List(inner) | .Option(inner) | .Shared(inner) | .FixedList(inner, _) -> sema_schema_decodable(inner, None, program)
-        .Map(key, _, value) -> key == Type.String && sema_schema_decodable(value, None, program)
+        .List(inner) | .Option(inner) | .Shared(inner) | .FixedList(inner, _) -> sema_schema_decodable(^type_delta, inner, None, program)
+        .Map(key, _, value) -> key == TYPE_ID_STRING && sema_schema_decodable(^type_delta, value, None, program)
         .Union(members) -> {
             loop member in members {
-                if !sema_schema_decodable(member, None, program) { return false }
+                if !sema_schema_decodable(^type_delta, member, None, program) { return false }
             }
             true
         }
@@ -38,7 +38,7 @@ sema_schema_decodable: fn(ty: Type, environment: SemaScopeEnvironment?, program:
     }
 }
 
-check_schema_migrations: fn(items: [Item], snapshots: SchemaSnapshots, environment: SemaScopeEnvironment?, program: SemaProgramTables) -> [Diagnostic] {
+check_schema_migrations: fn(type_delta: ^[InternerDelta], items: [Item], snapshots: SchemaSnapshots, environment: SemaScopeEnvironment?, program: SemaProgramTables) -> [Diagnostic] {
     ^diagnostics: [Diagnostic]{}
     // The rows of each record's migration items: `migrated_rows` binds a
     // record name to its list in `migrated`.
@@ -133,9 +133,10 @@ check_schema_migrations: fn(items: [Item], snapshots: SchemaSnapshots, environme
                                             actual != declared -> {
                                                 diagnostics.push(sema_schema_add_mismatch(name, field, declared, actual, span))
                                             }
-                                            sema_schema_codec(definition, "Decode", environment, program) && !sema_schema_codec(definition, "Encode", environment, program) -> {
+                                            sema_schema_codec(^type_delta, definition, "Decode", environment, program) && !sema_schema_codec(^type_delta, definition, "Encode", environment, program) -> {
                                                 loop added in definition.fields {
-                                                    if added.name == field && !sema_schema_decodable(added.ty, environment, program) {
+                                                    ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, added.ty)
+                                                    if added.name == field && !sema_schema_decodable(^type_delta, ty_id, environment, program) {
                                                         diagnostics.push(sema_schema_add_decode(name, field, actual, span))
                                                     }
                                                 }
@@ -318,10 +319,10 @@ sema_schema_enter_registered_module: fn(environment: ^SemaScopeEnvironment?, pro
     }
 }
 
-sema_schema_check_registered_module: fn(environment: SemaScopeEnvironment?, program: SemaProgramTables, module_index: Int, snapshots: SchemaSnapshots, diagnostics: ^[Diagnostic]) {
+sema_schema_check_registered_module: fn(type_delta: ^[InternerDelta], environment: SemaScopeEnvironment?, program: SemaProgramTables, module_index: Int, snapshots: SchemaSnapshots, diagnostics: ^[Diagnostic]) {
     graph: program.registration_graph
     start: diagnostics.len()
-    loop diagnostic in check_schema_migrations(graph.modules[module_index].program.items, snapshots, environment, program) {
+    loop diagnostic in check_schema_migrations(^type_delta, graph.modules[module_index].program.items, snapshots, environment, program) {
         diagnostics.push(diagnostic)
     }
     sema_attach_diagnostic_source_locations(^diagnostics, start, graph.modules[module_index].source_segments)
@@ -329,7 +330,7 @@ sema_schema_check_registered_module: fn(environment: SemaScopeEnvironment?, prog
 
 // Module entry borrows the schema pass's one program graph; it only replaces
 // the selected scope facts and never takes fields from either borrowed owner.
-sema_check_schema_migration_graph: fn(registration: ^^SemaRegistrationGraph, checked: SemaGraphResult, snapshots: SchemaSnapshots) -> {registration: SemaRegistrationGraph, diagnostics: [Diagnostic]} {
+sema_check_schema_migration_graph: fn(type_delta: ^[InternerDelta], registration: ^^SemaRegistrationGraph, checked: SemaGraphResult, snapshots: SchemaSnapshots) -> {registration: SemaRegistrationGraph, diagnostics: [Diagnostic]} {
     if snapshots.snapshots.len() == 0 {
         return {diagnostics: [Diagnostic]{}, registration: registration.move()}
     }
@@ -338,13 +339,13 @@ sema_check_schema_migration_graph: fn(registration: ^^SemaRegistrationGraph, che
     loop module_row in checked.modules {
         loop definition in module_row.declarations.type_defs { types.push(definition.copy()) }
     }
-    fixed_length_write_params: sema_fixed_length_write_params_in_graph(registration)
-    ^program: sema_program_tables_init(registration.move(), types)
+    fixed_length_write_params: sema_fixed_length_write_params_in_graph(^type_delta, registration)
+    ^program: sema_program_tables_init(^type_delta, registration.move(), types)
     ^environment: Val(sema_check_pass_environment(^program, fixed_length_write_params, SemaComptimeBodyValues{}))
     ^diagnostics: [Diagnostic]{}
     loop module_index in 0..<module_count {
         sema_schema_enter_registered_module(^environment, program, module_index)
-        sema_schema_check_registered_module(environment, program, module_index, snapshots, ^diagnostics)
+        sema_schema_check_registered_module(^type_delta, environment, program, module_index, snapshots, ^diagnostics)
     }
     {diagnostics: diagnostics.move(), registration: program.registration_graph.move()}
 }

@@ -36,6 +36,25 @@ use jet_foundation.[
     ast_over_expr_typed_lit,
     ast_over_stmt_expr,
     ast_over_stmt_kind,
+    TYPE_ID_BOOL,
+    TYPE_ID_FLOAT,
+    TYPE_ID_INT,
+    TYPE_ID_STRING,
+    TYPE_ID_UNIT,
+    TypeID,
+    Interner,
+    InternerDelta,
+    interner,
+    type_is_none,
+    type_none,
+    type_or,
+    type_view,
+    TypeView,
+    types_make,
+    type_syntax,
+    types_intern_syntax,
+    types_syntax,
+    types_view,
 ]
 
 SemaExpressionLayoutAxis: enum {
@@ -45,7 +64,7 @@ SemaExpressionLayoutAxis: enum {
 }
 
 SemaExpressionLayoutBinaryResult: struct {
-    result_type: Type?,
+    result_type: TypeID,
     axis_mismatch: Bool,
 }
 
@@ -58,11 +77,11 @@ sema_expression_layout_is_axis_type: fn(name: String) -> Bool {
     name == "HVar" || name == "VVar" || name == "LengthVar"
 }
 
-sema_expression_layout_axis_of: fn(ty: Type) -> SemaExpressionLayoutAxis? {
-    if ty == (Type.Named{name: "HVar"}) { return Val(SemaExpressionLayoutAxis.Horizontal) }
-    if ty == (Type.Named{name: "VVar"}) { return Val(SemaExpressionLayoutAxis.Vertical) }
-    if ty == (Type.Named{name: "LengthVar"}) { return Val(SemaExpressionLayoutAxis.Neutral) }
-    if ty == Type.Int || ty == Type.Float || ty == .InlineRange(_, _, _) {
+sema_expression_layout_axis_of: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> SemaExpressionLayoutAxis? {
+    if types_view(type_table, type_delta, ty) == TypeView.Named{name: "HVar"} { return Val(SemaExpressionLayoutAxis.Horizontal) }
+    if types_view(type_table, type_delta, ty) == TypeView.Named{name: "VVar"} { return Val(SemaExpressionLayoutAxis.Vertical) }
+    if types_view(type_table, type_delta, ty) == TypeView.Named{name: "LengthVar"} { return Val(SemaExpressionLayoutAxis.Neutral) }
+    if ty == TYPE_ID_INT || ty == TYPE_ID_FLOAT || types_view(type_table, type_delta, ty) == .InlineRange(_, _, _) {
         return Val(SemaExpressionLayoutAxis.Neutral)
     }
     None
@@ -92,83 +111,84 @@ sema_expression_layout_axis_type_name: fn(axis: SemaExpressionLayoutAxis) -> Str
     }
 }
 
-sema_expression_layout_binop_result: fn(op: BinOp, left: Type, right: Type) -> SemaExpressionLayoutBinaryResult? {
-    left_layout: if left == {
+sema_expression_layout_binop_result: fn(type_table: Interner, type_delta: ^[InternerDelta], op: BinOp, left: TypeID, right: TypeID) -> SemaExpressionLayoutBinaryResult? {
+    left_layout: if types_view(type_table, type_delta, left) == {
         .Never -> sema_expression_layout_is_axis_type("Never")
         .Named(name) -> sema_expression_layout_is_axis_type(name)
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
-    right_layout: if right == {
+    right_layout: if types_view(type_table, type_delta, right) == {
         .Never -> sema_expression_layout_is_axis_type("Never")
         .Named(name) -> sema_expression_layout_is_axis_type(name)
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
     if !left_layout && !right_layout { return None }
-    left_axis: sema_expression_layout_axis_of(left) ?? return None
-    right_axis: sema_expression_layout_axis_of(right) ?? return None
+    left_axis: sema_expression_layout_axis_of(type_table, type_delta, left) ?? return None
+    right_axis: sema_expression_layout_axis_of(type_table, type_delta, right) ?? return None
     if op != BinOp.Add && op != BinOp.Sub && op != BinOp.Ge && op != BinOp.Le && op != BinOp.Eq {
         return None
     }
     combined: sema_expression_layout_axis_combine(left_axis, right_axis)
     if combined == None {
-        return Val(SemaExpressionLayoutBinaryResult{result_type: None, axis_mismatch: true})
+        return Val(SemaExpressionLayoutBinaryResult{result_type: type_none(), axis_mismatch: true})
     }
-    result_type: if op == BinOp.Ge || op == BinOp.Le || op == BinOp.Eq { Type.Named{name: "Constraint"} } else { Type.Named{name: sema_expression_layout_axis_type_name(combined)} }
-    Val(SemaExpressionLayoutBinaryResult{result_type: Val(result_type), axis_mismatch: false})
+    result_type: if op == BinOp.Ge || op == BinOp.Le || op == BinOp.Eq { types_make(type_table, ^type_delta, TypeView.Named{name: "Constraint"}) } else { types_make(type_table, ^type_delta, TypeView.Named{name: sema_expression_layout_axis_type_name(combined)}) }
+    Val(SemaExpressionLayoutBinaryResult{result_type: result_type, axis_mismatch: false})
 }
 
-sema_expression_layout_literal: fn(value: TExpr) -> TExpr {
-    if value.ty == Type.Int || value.ty == Type.Float || value.ty == .InlineRange(_, _, _) {
-        return sema_tree_node(Type.Named{name: "LengthVar"}, TExprKind.LayoutLiteral{value: value}, value.span)
+sema_expression_layout_literal: fn(type_table: Interner, type_delta: ^[InternerDelta], value: TExpr) -> TExpr {
+    if value.ty == TYPE_ID_INT || value.ty == TYPE_ID_FLOAT || types_view(type_table, type_delta, value.ty) == .InlineRange(_, _, _) {
+        return sema_tree_node(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.Named{name: "LengthVar"}), TExprKind.LayoutLiteral{value: value}, value.span)
     }
     value.copy()
 }
 
-sema_expression_layout_binary_axis_diagnostic: fn(left: Type, right: Type, span: Span, diagnostics: ^[Diagnostic]) {
+sema_expression_layout_binary_axis_diagnostic: fn(type_table: Interner, type_delta: [InternerDelta], left: TypeID, right: TypeID, span: Span, diagnostics: ^[Diagnostic]) {
     diagnostics.push(
         sema_error(
             "E2932",
             span,
-            "layout constraint mixes a horizontal and vertical value (`{type_name(left)}` and `{type_name(right)}`)",
+            "layout constraint mixes a horizontal and vertical value (`{type_name(types_syntax(type_table, type_delta, left))}` and `{type_name(types_syntax(type_table, type_delta, right))}`)",
             "`left`/`right`/`width` are horizontal (`HVar`); `top`/`bottom`/`height` are vertical (`VVar`) — combining or comparing across axes is caught at compile time instead of producing a nonsensical layout",
             "compare or combine values from the same axis (a `LengthVar`, or a plain number, fits either axis)",
         ),
     )
 }
 
-sema_expr_check_layout_binary: fn(op: BinOp, left: TExpr, right: TExpr, span: Span, line: Int, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaExpressionLayoutBinaryCheck {
-    contract: sema_expression_layout_binop_result(op, left.ty, right.ty)
+sema_expr_check_layout_binary: fn(type_delta: ^[InternerDelta], op: BinOp, left: TExpr, right: TExpr, span: Span, line: Int, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaExpressionLayoutBinaryCheck {
+    contract: sema_expression_layout_binop_result(program.registration_graph.interner, ^type_delta, op, left.ty, right.ty)
     if contract == None { return SemaExpressionLayoutBinaryCheck{handled: false, value: None} }
     result: contract
     if result.axis_mismatch {
-        sema_expression_layout_binary_axis_diagnostic(left.ty, right.ty, span, ^check.diagnostics)
+        sema_expression_layout_binary_axis_diagnostic(program.registration_graph.interner, type_delta, left.ty, right.ty, span, ^check.diagnostics)
         return SemaExpressionLayoutBinaryCheck{handled: true, value: None}
     }
-    result_type: result.result_type ?? return SemaExpressionLayoutBinaryCheck{handled: true, value: None}
-    lowered_left: sema_expression_layout_literal(left)
-    lowered_right: sema_expression_layout_literal(right)
-    value: if op == BinOp.Add || op == BinOp.Sub { sema_tree_node(result_type, TExprKind.Binary{op: op, overflow: false, line: line, lhs: lowered_left, rhs: lowered_right}, span) } else { sema_tree_node(result_type, TExprKind.LayoutCompare{op: op, lhs: lowered_left, rhs: lowered_right}, span) }
-    checked: sema_expr_expected(value, expected, environment, program, ^check.diagnostics)
+    result_type: result.result_type
+    if type_is_none(result_type) { return SemaExpressionLayoutBinaryCheck{handled: true, value: None} }
+    lowered_left: sema_expression_layout_literal(program.registration_graph.interner, ^type_delta, left)
+    lowered_right: sema_expression_layout_literal(program.registration_graph.interner, ^type_delta, right)
+    value: if op == BinOp.Add || op == BinOp.Sub { sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.Binary{op: op, overflow: false, line: line, lhs: lowered_left, rhs: lowered_right}, span) } else { sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.LayoutCompare{op: op, lhs: lowered_left, rhs: lowered_right}, span) }
+    checked: sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)
     SemaExpressionLayoutBinaryCheck{handled: true, value: checked}
 }
 
-sema_expression_layout_method_return: fn(owner: String, method: String, argument_count: Int) -> Type? {
+sema_expression_layout_method_return: fn(type_table: Interner, type_delta: ^[InternerDelta], owner: String, method: String, argument_count: Int) -> TypeID {
     if owner == "Layout" {
-        if method == "h" && argument_count == 2 { return Val(Type.Named{name: "HVar"}) }
-        if method == "v" && argument_count == 2 { return Val(Type.Named{name: "VVar"}) }
-        if method == "value" && argument_count == 1 { return Val(Type.Float) }
-        if method == "suggest" && argument_count == 2 { return Val(Type.Named{name: "Unit"}) }
-        if method == "is_feasible" && argument_count == 0 { return Val(Type.Bool) }
+        if method == "h" && argument_count == 2 { return types_make(type_table, ^type_delta, TypeView.Named{name: "HVar"}) }
+        if method == "v" && argument_count == 2 { return types_make(type_table, ^type_delta, TypeView.Named{name: "VVar"}) }
+        if method == "value" && argument_count == 1 { return TYPE_ID_FLOAT }
+        if method == "suggest" && argument_count == 2 { return TYPE_ID_UNIT }
+        if method == "is_feasible" && argument_count == 0 { return TYPE_ID_BOOL }
         if method == "conflict" && argument_count == 0 {
-            return Val(Type.List{element: Type.String})
+            return types_make(type_table, ^type_delta, TypeView.List{element: TYPE_ID_STRING})
         }
     }
     if owner == "Constraint" && argument_count == 0 {
         if method == "required" || method == "strong" || method == "medium" || method == "weak" {
-            return Val(Type.Named{name: "Constraint"})
+            return types_make(type_table, ^type_delta, TypeView.Named{name: "Constraint"})
         }
     }
-    None
+    type_none()
 }
 
 sema_expression_layout_method_arity: fn(owner: String, method: String) -> Int? {
@@ -183,44 +203,44 @@ sema_expression_layout_method_arity: fn(owner: String, method: String) -> Int? {
     None
 }
 
-sema_expression_layout_method_arg_type: fn(method: String, index: Int) -> Type? {
-    if (method == "h" || method == "v") && (index == 0 || index == 1) { return Val(Type.String) }
-    if method == "suggest" && index == 1 { return Val(Type.Float) }
-    None
+sema_expression_layout_method_arg_type: fn(method: String, index: Int) -> TypeID {
+    if (method == "h" || method == "v") && (index == 0 || index == 1) { return TYPE_ID_STRING }
+    if method == "suggest" && index == 1 { return TYPE_ID_FLOAT }
+    type_none()
 }
 
 sema_expression_layout_method_axis_arg: fn(method: String, index: Int) -> Bool {
     (method == "value" || method == "suggest") && index == 0
 }
 
-sema_expression_layout_call_facts: fn(result_type: Type) -> SemaCallFacts {
-    failure_carrier: if result_type == {
+sema_expression_layout_call_facts: fn(type_table: Interner, type_delta: [InternerDelta], result_type: TypeID) -> SemaCallFacts {
+    failure_carrier: if types_view(type_table, type_delta, result_type) == {
         .Result(ok, err) -> TFailureCarrier.Result{success: ok, error: err}
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> TFailureCarrier.Infallible
     }
-    SemaCallFacts{return_type: result_type, failure_carrier: failure_carrier, effect_bound: Val([EffectRowEntry]{}), type_args: [Type]{}, default_refs: [FunctionDefaultRef]{}}
+    SemaCallFacts{return_type: result_type, failure_carrier: failure_carrier, effect_bound: Val([EffectRowEntry]{}), type_args: [TypeID]{}, default_refs: [FunctionDefaultRef]{}}
 }
 
-sema_expression_layout_discard_arguments: fn(tables: ASTTables, args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
-    loop argument in args { ^_: sema_check_expression(tables, argument.expr, None, program, environment, ^check) }
+sema_expression_layout_discard_arguments: fn(type_delta: ^[InternerDelta], tables: ASTTables, args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+    loop argument in args { ^_: sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check) }
 }
 
-sema_expression_layout_argument_mismatch: fn(owner: String, method: String, expected: Type, actual: Type, span: Span, diagnostics: ^[Diagnostic]) {
-    diagnostics.push(sema_error("E0112", span, "`.{method}()` on `{owner}` expects a `{type_name(expected)}`, got `{type_name(actual)}`", "`{owner}.{method}(…)` operates on a `{type_name(expected)}`", "pass a `{type_name(expected)}` value"))
+sema_expression_layout_argument_mismatch: fn(type_table: Interner, type_delta: [InternerDelta], owner: String, method: String, expected: TypeID, actual: TypeID, span: Span, diagnostics: ^[Diagnostic]) {
+    diagnostics.push(sema_error("E0112", span, "`.{method}()` on `{owner}` expects a `{type_name(types_syntax(type_table, type_delta, expected))}`, got `{type_name(types_syntax(type_table, type_delta, actual))}`", "`{owner}.{method}(…)` operates on a `{type_name(types_syntax(type_table, type_delta, expected))}`", "pass a `{type_name(types_syntax(type_table, type_delta, expected))}` value"))
 }
 
-sema_expression_layout_axis_argument_mismatch: fn(owner: String, method: String, actual: Type, span: Span, diagnostics: ^[Diagnostic]) {
-    diagnostics.push(sema_error("E0112", span, "`.{method}()` on `{owner}` expects a layout value (`HVar`/`VVar`/`LengthVar`), got `{type_name(actual)}`", "layout variables come from `handle.h(box, anchor)` / `handle.v(box, anchor)`, or a `box.anchor` read inside a `layout {{ … }}` block", "pass a layout variable, not a plain value"))
+sema_expression_layout_axis_argument_mismatch: fn(type_table: Interner, type_delta: [InternerDelta], owner: String, method: String, actual: TypeID, span: Span, diagnostics: ^[Diagnostic]) {
+    diagnostics.push(sema_error("E0112", span, "`.{method}()` on `{owner}` expects a layout value (`HVar`/`VVar`/`LengthVar`), got `{type_name(types_syntax(type_table, type_delta, actual))}`", "layout variables come from `handle.h(box, anchor)` / `handle.v(box, anchor)`, or a `box.anchor` read inside a `layout {{ … }}` block", "pass a layout variable, not a plain value"))
 }
 
-sema_expression_layout_method_params: fn(types: [Type]) -> [SemaCallParam] {
-    params: [loop (index, ty) in types { SemaCallParam{label: "arg{index + 1}", name: "arg{index + 1}", zone: ParamZone.PositionalOnly, default: None, default_ref: None, convention: AccessConvention.Read, ty: Val(ty), variadic: false} }]
+sema_expression_layout_method_params: fn(types: [TypeID]) -> [SemaCallParam] {
+    params: [loop (index, ty) in types { SemaCallParam{label: "arg{index + 1}", name: "arg{index + 1}", zone: ParamZone.PositionalOnly, default: None, default_ref: None, convention: AccessConvention.Read, ty: ty, variadic: false} }]
     params
 }
 
-sema_call_try_layout_method: fn(tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_try_layout_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     ^updated_args: args
-    owner: if receiver_value.ty == {
+    owner: if types_view(program.registration_graph.interner, type_delta, receiver_value.ty) == {
         .Never -> ""
         .Named(name) -> if name == "Layout" || name == "Constraint" { name } else { "" }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ""
@@ -228,64 +248,69 @@ sema_call_try_layout_method: fn(tables: ASTTables, receiver: ExprNode, receiver_
     if owner == "" { return SemaMethodSpecialCheck{handled: false, value: None} }
     expected_count: sema_expression_layout_method_arity(owner, method) ?? return SemaMethodSpecialCheck{handled: false, value: None}
     if updated_args.len() != expected_count {
-        if !sema_ownership_check_call_receiver(tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
+        if !sema_ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
         check.diagnostics.push(sema_call_arity_diagnostic("{owner}.{method}", expected_count, updated_args.len(), false, span))
-        sema_expression_layout_discard_arguments(tables, updated_args, program, environment, ^check)
+        sema_expression_layout_discard_arguments(^type_delta, tables, updated_args, program, environment, ^check)
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    result_type: sema_expression_layout_method_return(owner, method, expected_count) ?? return SemaMethodSpecialCheck{handled: false, value: None}
+    result_type: sema_expression_layout_method_return(program.registration_graph.interner, ^type_delta, owner, method, expected_count)
+    if type_is_none(result_type) { return SemaMethodSpecialCheck{handled: false, value: None} }
     ^values: [TExpr]{}
-    ^required_types: [Type]{}
+    ^required_types: [TypeID]{}
     ^valid: true
     loop (index, argument) in updated_args {
         wanted: sema_expression_layout_method_arg_type(method, index)
-        checked: if wanted == .Val(required) { sema_check_expression(tables, argument.expr, Val(required), program, environment, ^check) } else { sema_check_expression(tables, argument.expr, None, program, environment, ^check) }
+        checked: if !type_is_none(wanted) { sema_check_expression(^type_delta, tables, argument.expr, wanted, program, environment, ^check) } else { sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check) }
         if checked == None {
             valid = false
-            required_types.push(wanted ?? Type.Named{name: "Unit"})
+            required_types.push(type_or(wanted, TYPE_ID_UNIT))
             skip
         }
         value: checked
-        axis_type: if value.ty == {
+        axis_type: if types_view(program.registration_graph.interner, type_delta, value.ty) == {
             .Never -> sema_expression_layout_is_axis_type("Never")
             .Named(name) -> sema_expression_layout_is_axis_type(name)
             .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
         }
         if sema_expression_layout_method_axis_arg(method, index) && !axis_type {
-            sema_expression_layout_axis_argument_mismatch(owner, method, value.ty, argument.span, ^check.diagnostics)
+            sema_expression_layout_axis_argument_mismatch(program.registration_graph.interner, type_delta, owner, method, value.ty, argument.span, ^check.diagnostics)
             valid = false
         }
-        if wanted == .Val(required) && !type_identity_equal(value.ty, required) {
-            sema_expression_layout_argument_mismatch(owner, method, required, value.ty, argument.span, ^check.diagnostics)
+        if !type_is_none(wanted) && !type_identity_equal(types_syntax(program.registration_graph.interner, type_delta, value.ty), types_syntax(program.registration_graph.interner, type_delta, wanted)) {
+            required: wanted
+            sema_expression_layout_argument_mismatch(program.registration_graph.interner, type_delta, owner, method, required, value.ty, argument.span, ^check.diagnostics)
             valid = false
         }
-        required_type: wanted ?? value.ty
+        required_type: type_or(wanted, value.ty)
         values.push(value)
         required_types.push(required_type)
     }
-    ownership: sema_ownership_check_method_call(tables, program, environment, ^check, "{owner}.{method}", receiver, AccessConvention.Read, sema_expression_layout_method_params(required_types), ^updated_args, span)
+    ownership: sema_ownership_check_method_call(^type_delta, tables, program, environment, ^check, "{owner}.{method}", receiver, AccessConvention.Read, sema_expression_layout_method_params([loop each_type in required_types { 
+        _tid_290: each_type
+        _tid_290
+    }]), ^updated_args, span)
     if !ownership.accepted || !ownership.complete { valid = false }
     if !valid { return SemaMethodSpecialCheck{handled: true, value: None} }
-    value: sema_tree_node(result_type, TExprKind.HandleMethod{receiver: receiver_value, operation: BodyHandleOp.LayoutMethod{method: method}, args: values}, span)
-    if !sema_effect_record_intrinsic_fact(environment, program, check.scopes, ^check.context, "{owner}.{method}", span, sema_expression_layout_call_facts(result_type), ^check.diagnostics) {
+    value: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.HandleMethod{receiver: receiver_value, operation: BodyHandleOp.LayoutMethod{method: method}, args: values}, span)
+    if !sema_effect_record_intrinsic_fact(environment, program, check.scopes, ^check.context, "{owner}.{method}", span, sema_expression_layout_call_facts(program.registration_graph.interner, type_delta, result_type), ^check.diagnostics) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, environment, program, ^check.diagnostics)}
+    return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)}
 }
 
 // `name: Layout{ … }`: `name` is a fresh layout handle in the enclosing scope,
 // and every element of the body (the parser rewrote its `box.anchor` reads to
 // `name.h` / `name.v` calls) is a Constraint, which registers with the handle
 // as it is built (E2933 otherwise).
-sema_stmt_check_layout: fn(tables: ASTTables, name: String, name_span: Span, body: [StmtNode], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, output: ^[TStmt]) -> Bool {
-    layout_ty: Type.Named{name: SEMA_CORE_LAYOUT}
+sema_stmt_check_layout: fn(type_delta: ^[InternerDelta], tables: ASTTables, name: String, name_span: Span, body: [StmtNode], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, output: ^[TStmt]) -> Bool {
+    layout_ty: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: SEMA_CORE_LAYOUT})
     owner: sema_scope_local_owner_key(check.scopes)
     local_module: sema_scope_environment_module_text(environment, program)
     key: symbol_key_text(SymbolKind.Local, local_module, owner, name)
     id: sema_symbol_id_of(program, ^check.context, key)
-    symbol: Symbol{id: id, kind: SymbolKind.Local, name: name, module_identity: environment.module_identity, owner: Val(owner), span: name_span, ty: Val(layout_ty), visibility: 0}
+    symbol: Symbol{id: id, kind: SymbolKind.Local, name: name, module_identity: environment.module_identity, owner: Val(owner), span: name_span, ty: Val(types_syntax(program.registration_graph.interner, type_delta, layout_ty)), visibility: 0}
     if !sema_scope_declare_local(^check.scopes, symbol, key, false, AccessConvention.Read, None, false) {
         check.diagnostics.push(sema_already_defined(name, name_span))
         return false
@@ -297,16 +322,16 @@ sema_stmt_check_layout: fn(tables: ASTTables, name: String, name_span: Span, bod
     loop statement in body {
         if ast_over_stmt_kind(tables, check.tables_own, statement) == .Expr {
             expr: ast_over_stmt_expr(tables, check.tables_own, statement).expr
-            value: sema_check_expression(tables, expr, None, program, environment, ^check) ?? {
+            value: sema_check_expression(^type_delta, tables, expr, type_none(), program, environment, ^check) ?? {
                 complete = false
                 skip
             }
-            if value.ty != (Type.Named{name: "Constraint"}) {
-                check.diagnostics.push(sema_error("E2933", ast_over_expr_span(tables, check.tables_own, expr), "This element inside `{name}: Layout.{{ … }}` doesn't produce a constraint (found `{type_name(value.ty)}`)", "Every element inside a `Layout.{{ … }}` body must be a `>=`/`<=`/`==` comparison of layout values (a `Constraint`), comma-separated", "Write a comparison, e.g. `label.width >= 80.0`"))
+            if types_view(program.registration_graph.interner, type_delta, value.ty) != TypeView.Named{name: "Constraint"} {
+                check.diagnostics.push(sema_error("E2933", ast_over_expr_span(tables, check.tables_own, expr), "This element inside `{name}: Layout.{{ … }}` doesn't produce a constraint (found `{type_name(types_syntax(program.registration_graph.interner, type_delta, value.ty))}`)", "Every element inside a `Layout.{{ … }}` body must be a `>=`/`<=`/`==` comparison of layout values (a `Constraint`), comma-separated", "Write a comparison, e.g. `label.width >= 80.0`"))
                 complete = false
                 skip
             }
-            if sema_layout_element_key(tables, check.tables_own, expr) == .Val(element_key) {
+            if sema_layout_element_key(program.registration_graph.interner, ^type_delta, tables, check.tables_own, expr) == .Val(element_key) {
                 if seen.contains(element_key) {
                     check.diagnostics.push(sema_lint("E2934", ast_over_expr_span(tables, check.tables_own, expr), "This constraint repeats one already written in this `Layout{{ … }}` body", "An exact duplicate constraint doesn't tighten the layout — it's almost always a copy-paste leftover", "Remove the duplicate line, or change it if a different constraint was meant"))
                 } else { seen.push(element_key) }
@@ -321,7 +346,7 @@ sema_stmt_check_layout: fn(tables: ASTTables, name: String, name_span: Span, bod
 
 // The spelling of a layout element with spans and node ids left out, for
 // the duplicate-constraint lint (E2934): equal keys are one constraint.
-sema_layout_element_key: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> String? {
+sema_layout_element_key: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, expr: ExprNode) -> String? {
     if ast_over_expr_kind(tables, own, expr) == {
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, own, expr)
@@ -341,15 +366,15 @@ sema_layout_element_key: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -
         .Paren -> {
             paren_view: ast_over_expr_paren(tables, own, expr)
             value: paren_view.value
-            sema_layout_element_key(tables, own, value)
+            sema_layout_element_key(type_table, ^type_delta, tables, own, value)
         }
         .Binary -> {
             binary_view: ast_over_expr_binary(tables, own, expr)
             op: binary_view.op
             left: binary_view.left
             right: binary_view.right
-            lhs: sema_layout_element_key(tables, own, left) ?? return None
-            rhs: sema_layout_element_key(tables, own, right) ?? return None
+            lhs: sema_layout_element_key(type_table, ^type_delta, tables, own, left) ?? return None
+            rhs: sema_layout_element_key(type_table, ^type_delta, tables, own, right) ?? return None
             Val("({lhs} {sema_expr_binary_name(op)} {rhs})")
         }
         .MethodCall -> {
@@ -357,10 +382,10 @@ sema_layout_element_key: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -
             receiver: method_call_view.receiver
             method: method_call_view.method
             args: method_call_view.args
-            base: sema_layout_element_key(tables, own, receiver) ?? return None
+            base: sema_layout_element_key(type_table, ^type_delta, tables, own, receiver) ?? return None
             ^key: "{base}.{method}("
             loop argument in args {
-                item: sema_layout_element_key(tables, own, argument.expr) ?? return None
+                item: sema_layout_element_key(type_table, ^type_delta, tables, own, argument.expr) ?? return None
                 key = "{key}{item},"
             }
             Val("{key})")
@@ -378,16 +403,17 @@ sema_layout_element_key: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -
             typed_lit_view: ast_over_expr_typed_lit(tables, own, expr)
             head: typed_lit_view.head
             body: typed_lit_view.body
-            ty: head ?? return None
+            ty: head
+            if type_is_none(if ty == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() }) { return None }
             if body == {
                 .Value(value) -> {
-                    item: sema_layout_element_key(tables, own, value) ?? return None
-                    return Val("{type_name(ty)}{{{item}}}")
+                    item: sema_layout_element_key(type_table, ^type_delta, tables, own, value) ?? return None
+                    return Val("{type_name(types_syntax(type_table, type_delta, if ty == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() }))}{{{item}}}")
                 }
                 .Elements(elements) -> {
                     if elements.len() != 1 { return None }
-                    item: sema_layout_element_key(tables, own, elements[0]) ?? return None
-                    return Val("{type_name(ty)}{{{item}}}")
+                    item: sema_layout_element_key(type_table, ^type_delta, tables, own, elements[0]) ?? return None
+                    return Val("{type_name(types_syntax(type_table, type_delta, if ty == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() }))}{{{item}}}")
                 }
                 .Fields(_) | .Entries(_) | .ByteText(_) | .Empty -> return None
             }
@@ -399,50 +425,51 @@ sema_layout_element_key: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -
 // `a.width == 200.0` inside a layout: the bare fractional literal compared
 // against a layout value is a Float length, not the default Decimal; arithmetic
 // (`+ 8.0`) keeps the Decimal default and its E0133.
-sema_expr_layout_compare_literal: fn(tables: ASTTables, own: ASTTables, op: BinOp, lhs: Type, right: ExprNode) -> Bool {
+sema_expr_layout_compare_literal: fn(type_table: Interner, type_delta: [InternerDelta], tables: ASTTables, own: ASTTables, op: BinOp, lhs: TypeID, right: ExprNode) -> Bool {
     if op != BinOp.Ge && op != BinOp.Le && op != BinOp.Eq { return false }
     if !sema_expr_decimal_literal_operand(tables, own, right, false) { return false }
-    if lhs == .Named(name) { return sema_expression_layout_is_axis_type(name) }
+    if types_view(type_table, type_delta, lhs) == .Named(name) { return sema_expression_layout_is_axis_type(name) }
     false
 }
 
-sema_expression_measurement_inner: fn(ty: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Type? {
+sema_expression_measurement_inner: fn(type_delta: ^[InternerDelta], ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TypeID {
     graph: program.registration_graph
     // Snapshot: a lone program loads no core.units, so no type is a Measurement.
-    if graph.mode == .Snapshot { return None }
-    resolved: sema_type_resolve_declared_with_generics(graph, ty, environment.module_identity, environment.generic_params)
-    name: if resolved == {
+    if graph.mode == .Snapshot { return type_none() }
+    resolved: sema_type_resolve_declared_with_generics(^type_delta, graph, ty, environment.module_identity, environment.generic_params)
+    name: if types_view(program.registration_graph.interner, type_delta, resolved) == {
         .Apply(name, args) -> if args.len() == 1 { name } else { "" }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ""
     }
     if name != "Measurement" && name != "core.units.Measurement" && !(core_source_owns_type(name) && core_identity_is(name, "core.units", "Measurement")) {
-        return None
+        return type_none()
     }
-    nominal_row: sema_type_resolve_nominal_row(graph, resolved, environment.module_identity)
+    nominal_row: sema_type_resolve_nominal_row(^type_delta, graph, resolved, environment.module_identity)
     if nominal_row == .Val(row) {
         if graph.modules[row.module_index].module_name != "core.units" || graph.modules[row.module_index].nominals[row.row].symbol.name != "Measurement" {
-            return None
+            return type_none()
         }
     }
-    if nominal_row == None && name != "Measurement" && !core_source_owns_type(name) { return None }
-    if resolved == {
+    if nominal_row == None && name != "Measurement" && !core_source_owns_type(name) { return type_none() }
+    if types_view(program.registration_graph.interner, type_delta, resolved) == {
         .Apply(_, args) -> {
-            if args.len() == 1 { return Val(args[0]) }
+            if args.len() == 1 { return args[0] }
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
-    None
+    type_none()
 }
 
-sema_expression_is_float_measurement: fn(ty: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
-    inner: sema_expression_measurement_inner(ty, program, environment, check) ?? return false
-    inner == Type.Float
+sema_expression_is_float_measurement: fn(type_delta: ^[InternerDelta], ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+    inner: sema_expression_measurement_inner(^type_delta, ty, program, environment, check)
+    if type_is_none(inner) { return false }
+    inner == TYPE_ID_FLOAT
 }
 
 // The call of the `core.units` helper that fills `role` (MeasurementNew,
 // MeasurementShow, …): the compiler finds it through its jet_builtins role,
 // never its name. E1015 when core.units is loaded and nothing fills `role`.
-sema_expression_measurement_source_call: fn(role: String, values: [TExpr], result_type: Type, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_expression_measurement_source_call: fn(type_delta: ^[InternerDelta], role: String, values: [TExpr], result_type: TypeID, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     ^_: sema_call_core_module_identity(environment, program, "core.units") ?? return None
     graph: program.registration_graph
     helper: sema_core_role_function(graph, role) ?? {
@@ -450,46 +477,46 @@ sema_expression_measurement_source_call: fn(role: String, values: [TExpr], resul
         return None
     }
     // copy: `error` is a payload of read parameter `result_type`, which keeps the original; the list literal owns this one
-    type_args: if role == "MeasurementResult" && result_type == .Result(_, error) { [Type]{error.copy()} } else { [Type]{} }
-    sema_expression_core_source_call("core.units", helper.name, values, result_type, type_args, span, program, environment, check)
+    type_args: if role == "MeasurementResult" && types_view(program.registration_graph.interner, type_delta, result_type) == .Result(_, error) { [Type]{types_syntax(program.registration_graph.interner, type_delta, error.copy())} } else { [Type]{} }
+    sema_expression_core_source_call(type_delta, "core.units", helper.name, values, result_type, [loop each_type in type_args { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }], span, program, environment, check)
 }
 
 // The call of Core source module `module_name`'s function `function`, which
 // the module where the call is checked has loaded.
-sema_expression_core_source_call: fn(module_name: String, function: String, values: [TExpr], result_type: Type, type_args: [Type], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TExpr? {
+sema_expression_core_source_call: fn(type_delta: [InternerDelta], module_name: String, function: String, values: [TExpr], result_type: TypeID, type_args: [TypeID], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TExpr? {
     source_identity: sema_call_core_module_identity(environment, program, module_name) ?? return None
     graph: program.registration_graph
     source_index: sema_registration_module_index(graph, source_identity) ?? return None
     callee: sema_registration_direct_symbol(graph.modules[source_index], function) ?? return None
     callee_id: sema_registration_callable_id(graph, callee.symbol.id) ?? return None
-    arguments: [loop value in values { TCallArg{value: value.copy(), template_items: [SymbolID]{}, borrow: !sema_call_is_scalar(value.ty), mut_borrow: false, fn_coerce: None, widen_to_vec: false, widen_to_union: None, box_as_trait: None, label: None, spread: false} }]
-    Val(sema_tree_node(result_type, TExprKind.Call{callee: callee_id, type_args: type_args, args: arguments}, span))
+    arguments: [loop value in values { TCallArg{value: value.copy(), template_items: [SymbolID]{}, borrow: !sema_call_is_scalar(program.registration_graph.interner, type_delta, value.ty), mut_borrow: false, fn_coerce: None, widen_to_vec: false, widen_to_union: type_none(), box_as_trait: type_none(), label: None, spread: false} }]
+    Val(sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.Call{callee: callee_id, type_args: type_args, args: arguments}, span))
 }
 
-sema_call_try_measurement_method: fn(tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_try_measurement_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     if method != "value" && method != "uncertainty" {
         return SemaMethodSpecialCheck{handled: false, value: None}
     }
-    ^_: sema_expression_measurement_inner(receiver_value.ty, program, environment, check) ?? return SemaMethodSpecialCheck{handled: false, value: None}
+    if type_is_none(sema_expression_measurement_inner(^type_delta, receiver_value.ty, program, environment, check)) { return SemaMethodSpecialCheck{handled: false, value: None} }
     if args.len() != 0 {
-        if !sema_ownership_check_call_receiver(tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
+        if !sema_ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
         check.diagnostics.push(sema_call_arity_diagnostic("Measurement.{method}", 0, args.len(), false, span))
-        sema_expression_layout_discard_arguments(tables, args, program, environment, ^check)
+        sema_expression_layout_discard_arguments(^type_delta, tables, args, program, environment, ^check)
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    if !sema_ownership_check_call_receiver(tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
+    if !sema_ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    result_type: Type.Float
+    result_type: TYPE_ID_FLOAT
     role: if method == "value" { "MeasurementValue" } else { "MeasurementUncertainty" }
-    value: sema_expression_measurement_source_call(role, [TExpr]{receiver_value}, result_type, span, program, environment, ^check) ?? {
+    value: sema_expression_measurement_source_call(^type_delta, role, [TExpr]{receiver_value}, result_type, span, program, environment, ^check) ?? {
         check.context.incomplete_reasons.push("checked Measurement accessor has no source declaration")
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    if !sema_effect_record_intrinsic_fact(environment, program, check.scopes, ^check.context, "Measurement.{method}", span, sema_expression_layout_call_facts(result_type), ^check.diagnostics) {
+    if !sema_effect_record_intrinsic_fact(environment, program, check.scopes, ^check.context, "Measurement.{method}", span, sema_expression_layout_call_facts(program.registration_graph.interner, type_delta, result_type), ^check.diagnostics) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, environment, program, ^check.diagnostics)}
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)}
 }

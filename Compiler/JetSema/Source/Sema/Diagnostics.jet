@@ -36,6 +36,21 @@ use jet_foundation.[
     ast_over_expr_field,
     ast_over_expr_ident,
     ast_over_expr_kind,
+    TYPE_ID_FLOAT,
+    TYPE_ID_INT,
+    TYPE_ID_NEVER,
+    TYPE_ID_STRING,
+    TypeID,
+    Interner,
+    InternerDelta,
+    interner,
+    type_syntax,
+    type_view,
+    TypeView,
+    types_make,
+    types_syntax,
+    types_view,
+    type_is_none,
 ]
 
 SemaSourceOrigin: enum {
@@ -577,40 +592,40 @@ sema_runtime_only_build_time_diagnostic: fn(subject: String, span: Span) -> Diag
 
 // E0113: a `#Once` function promises at most one call, so it cannot fill a
 // repeatable function type that may call it more than once.
-sema_once_fn_mismatch: fn(required: Type, offered: Type, span: Span) -> Diagnostic? {
-    if !sema_type_once_fn_gap(required, offered) { return None }
+sema_once_fn_mismatch: fn(type_table: Interner, type_delta: [InternerDelta], required: TypeID, offered: TypeID, span: Span) -> Diagnostic? {
+    if !sema_type_once_fn_gap(type_table, type_delta, required, offered) { return None }
     Val(sema_error(
         "E0113",
         span,
-        "this needs {sema_type_show(required)}, but the value is {sema_type_show(offered)}",
+        "this needs {sema_type_show(type_table, type_delta, required)}, but the value is {sema_type_show(type_table, type_delta, offered)}",
         "a `#Once` function promises at most one call, so it cannot fill a repeatable function type that may call it again",
         "mark the expected function type `#Once`, or pass a repeatable function that does not move its captures",
     ))
 }
 
-sema_type_mismatch: fn(required: Type, offered: Type, span: Span, program: SemaProgramTables) -> Diagnostic {
-    if sema_once_fn_mismatch(required, offered, span) == .Val(once_fn) {
+sema_type_mismatch: fn(type_delta: ^[InternerDelta], required: TypeID, offered: TypeID, span: Span, program: SemaProgramTables) -> Diagnostic {
+    if sema_once_fn_mismatch(program.registration_graph.interner, type_delta, required, offered, span) == .Val(once_fn) {
         return once_fn
     }
-    if sema_nested_fn_failure_mismatch(required, offered, span) == .Val(nested_fn) {
+    if sema_nested_fn_failure_mismatch(program.registration_graph.interner, ^type_delta, required, offered, span) == .Val(nested_fn) {
         return nested_fn
     }
-    if sema_typed_text_mismatch(required, offered, span, program) == .Val(typed_text) {
+    if sema_typed_text_mismatch(^type_delta, required, offered, span, program) == .Val(typed_text) {
         return typed_text
     }
     // A plain value offered to a `T?` slot is a payload mismatch.
-    if required == .Option(payload) {
-        offered_optional: offered == .Option(_)
+    if types_view(program.registration_graph.interner, type_delta, required) == .Option(payload) {
+        offered_optional: types_view(program.registration_graph.interner, type_delta, offered) == .Option(_)
         if !offered_optional {
-            fix: if type_identity_equal(payload, offered) { "this position does not lift a plain value; write `Val(...)`" } else { sema_type_fix_hint(payload, offered) }
-            return sema_error("E0108", span, "this needs {sema_type_show(required)}, but the value is {sema_type_show(offered)}", "`{type_name(required)}` means a `{type_name(payload)}` or `None`", fix)
+            fix: if type_identity_equal(types_syntax(program.registration_graph.interner, type_delta, payload), types_syntax(program.registration_graph.interner, type_delta, offered)) { "this position does not lift a plain value; write `Val(...)`" } else { sema_type_fix_hint(program.registration_graph.interner, type_delta, payload, offered) }
+            return sema_error("E0108", span, "this needs {sema_type_show(program.registration_graph.interner, type_delta, required)}, but the value is {sema_type_show(program.registration_graph.interner, type_delta, offered)}", "`{type_name(types_syntax(program.registration_graph.interner, type_delta, required))}` means a `{type_name(types_syntax(program.registration_graph.interner, type_delta, payload))}` or `None`", fix)
         }
     }
-    required_name: type_name(required)
-    offered_name: type_name(offered)
+    required_name: type_name(types_syntax(program.registration_graph.interner, type_delta, required))
+    offered_name: type_name(types_syntax(program.registration_graph.interner, type_delta, offered))
     // `/` of two whole numbers is an exact Fraction; storing it in an Int
     // most often wants floor division.
-    fix: if required == Type.Int && sema_type_nominal_leaf(offered) == "Fraction" { "use `/%` to divide and round down, or convert the Fraction explicitly" } else { sema_integer_narrowing_fix(required, offered) ?? "use a value of the required type or convert it explicitly" }
+    fix: if required == TYPE_ID_INT && sema_type_nominal_leaf(program.registration_graph.interner, type_delta, offered) == "Fraction" { "use `/%` to divide and round down, or convert the Fraction explicitly" } else { sema_integer_narrowing_fix(program.registration_graph.interner, type_delta, required, offered) ?? "use a value of the required type or convert it explicitly" }
     sema_error(
         "E0108",
         span,
@@ -623,15 +638,15 @@ sema_type_mismatch: fn(required: Type, offered: Type, span: Span, program: SemaP
 // A carrier offered where its plain payload is required: an unchecked fallible
 // result (E0401) or an optional value (E0310) must be tested before its value
 // is used.
-sema_plain_carrier_mismatch: fn(required: Type, offered: Type, span: Span) -> Diagnostic? {
-    if offered == .Result(ok, _) {
-        if !(required == .Result(_, _)) && type_identity_equal(ok, required) {
-            return Val(sema_error("E0401", span, "this needs {sema_type_show(required)}, but the value is {sema_type_show(offered)}", "a fallible result must be checked before its value is used", "use `!`, `!!`, or test with `== Ok(...)` / `== Err(...)`"))
+sema_plain_carrier_mismatch: fn(type_table: Interner, type_delta: [InternerDelta], required: TypeID, offered: TypeID, span: Span) -> Diagnostic? {
+    if types_view(type_table, type_delta, offered) == .Result(ok, _) {
+        if !(types_view(type_table, type_delta, required) == .Result(_, _)) && type_identity_equal(types_syntax(type_table, type_delta, ok), types_syntax(type_table, type_delta, required)) {
+            return Val(sema_error("E0401", span, "this needs {sema_type_show(type_table, type_delta, required)}, but the value is {sema_type_show(type_table, type_delta, offered)}", "a fallible result must be checked before its value is used", "use `!`, `!!`, or test with `== Ok(...)` / `== Err(...)`"))
         }
     }
-    if offered == .Option(inner) {
-        if !(required == .Option(_)) && type_identity_equal(inner, required) {
-            return Val(sema_error("E0310", span, "this needs {sema_type_show(required)}, but the value is {sema_type_show(offered)}", "a plain value is required here, not an optional one", "test with `== Val(...)` or `== None` first, e.g. `if x == Val(n) {{ ... }}`"))
+    if types_view(type_table, type_delta, offered) == .Option(inner) {
+        if !(types_view(type_table, type_delta, required) == .Option(_)) && type_identity_equal(types_syntax(type_table, type_delta, inner), types_syntax(type_table, type_delta, required)) {
+            return Val(sema_error("E0310", span, "this needs {sema_type_show(type_table, type_delta, required)}, but the value is {sema_type_show(type_table, type_delta, offered)}", "a plain value is required here, not an optional one", "test with `== Val(...)` or `== None` first, e.g. `if x == Val(n) {{ ... }}`"))
         }
     }
     None
@@ -641,15 +656,15 @@ sema_plain_carrier_mismatch: fn(required: Type, offered: Type, span: Span) -> Di
 // value names (an argument, a list item) is the missing implementation, not a
 // type mismatch. A closure gets the same report: no impl can name its type.
 // So does a value of another trait: it meets only the traits it carries.
-sema_trait_value_unimplemented: fn(required: Type, offered: Type, span: Span) -> Diagnostic? {
-    if required == .TraitObject(bounds) {
+sema_trait_value_unimplemented: fn(type_table: Interner, type_delta: [InternerDelta], required: TypeID, offered: TypeID, span: Span) -> Diagnostic? {
+    if types_view(type_table, type_delta, required) == .TraitObject(bounds) {
         if bounds.len() == 1 {
             bound: type_unqualified_name(bounds[0])
-            ^name: type_name(offered)
-            closure: offered == .Fn(_, _, _, _, _, _)
+            ^name: type_name(types_syntax(type_table, type_delta, offered))
+            closure: types_view(type_table, type_delta, offered) == .Fn(_, _, _, _, _, _)
             ^why: if closure { "a closure has no declared type, so no impl can make it `{bound}`" } else { "`{name}` would need to implement `{bound}` before it can be used here" }
             ^fix: if closure { "pass a value of a type that implements `{bound}`" } else { sema_trait_impl_fix(name, bound) }
-            if offered == .TraitObject(carried) {
+            if types_view(type_table, type_delta, offered) == .TraitObject(carried) {
                 leaves: [loop trait_name in carried { type_unqualified_name(trait_name) }]
                 if leaves.contains(bound) { return None }
                 name = leaves.join(" + ")
@@ -675,40 +690,40 @@ sema_trait_impl_fix: fn(name: String, bound: String) -> String {
 
 // E0108: a write whose value doesn't fit the binding or field it lands in;
 // `holder` is "binding" or "field".
-sema_slot_holds_mismatch: fn(slot: String, holder: String, required: Type, offered: Type, span: Span) -> Diagnostic {
-    if sema_once_fn_mismatch(required, offered, span) == .Val(once_fn) {
+sema_slot_holds_mismatch: fn(type_table: Interner, type_delta: ^[InternerDelta], slot: String, holder: String, required: TypeID, offered: TypeID, span: Span) -> Diagnostic {
+    if sema_once_fn_mismatch(type_table, type_delta, required, offered, span) == .Val(once_fn) {
         return once_fn
     }
-    if sema_nested_fn_failure_mismatch(required, offered, span) == .Val(nested_fn) {
+    if sema_nested_fn_failure_mismatch(type_table, ^type_delta, required, offered, span) == .Val(nested_fn) {
         return nested_fn
     }
-    fix: if required == Type.Int && sema_type_nominal_leaf(offered) == "Fraction" { "use `/%` to divide and round down (`/%=` in place), or make the {holder} a Float" } else { sema_type_fix_hint(required, offered) }
-    sema_error("E0108", span, "{slot} holds {sema_type_show(required)}, but this value is {sema_type_show(offered)}", "a {holder} keeps one type for its whole life", fix)
+    fix: if required == TYPE_ID_INT && sema_type_nominal_leaf(type_table, type_delta, offered) == "Fraction" { "use `/%` to divide and round down (`/%=` in place), or make the {holder} a Float" } else { sema_type_fix_hint(type_table, type_delta, required, offered) }
+    sema_error("E0108", span, "{slot} holds {sema_type_show(type_table, type_delta, required)}, but this value is {sema_type_show(type_table, type_delta, offered)}", "a {holder} keeps one type for its whole life", fix)
 }
 
 // The repair for a whole number where a narrower fixed width is required
 // (`Int` or `I64` into `U8`): narrowing is never implicit, and `checked(T{x})`
 // is the fallible conversion.
-sema_integer_narrowing_fix: fn(want: Type, got: Type) -> String? {
-    fixed: if want == {
+sema_integer_narrowing_fix: fn(type_table: Interner, type_delta: [InternerDelta], want: TypeID, got: TypeID) -> String? {
+    fixed: if types_view(type_table, type_delta, want) == {
         .IntN(_, _) -> true
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
     if !fixed { return None }
-    target: type_name(want)
+    target: type_name(types_syntax(type_table, type_delta, want))
     fix: "convert it with `checked({target}{{value}}) ?? fallback`; the conversion is `None` when the value doesn't fit in {target}"
-    if got == .IntN(_, _) { return Val(fix) }
-    if got == Type.Int { return Val(fix) }
+    if types_view(type_table, type_delta, got) == .IntN(_, _) { return Val(fix) }
+    if got == TYPE_ID_INT { return Val(fix) }
     None
 }
 
 // A runtime `String` never becomes a type whose declared `DSL` impl makes it
 // a compile-checked DSL sink (`SQL`, `HTML`, `Sh`, `Regex`, `Path`, `URL`, `DateTime`, ...).
-sema_typed_text_mismatch: fn(required: Type, offered: Type, span: Span, program: SemaProgramTables) -> Diagnostic? {
-    if required == .Named(name) && offered == Type.String {
+sema_typed_text_mismatch: fn(type_delta: ^[InternerDelta], required: TypeID, offered: TypeID, span: Span, program: SemaProgramTables) -> Diagnostic? {
+    if types_view(program.registration_graph.interner, type_delta, required) == .Named(name) && offered == TYPE_ID_STRING {
         head: sema_call_reflection_leaf_name(name)
         graph: program.registration_graph
-        raw: sema_type_graph_dsl_raw(graph, head) ?? return None
+        raw: sema_type_graph_dsl_raw(^type_delta, graph, head) ?? return None
         why: "`{head}` is a `DSL` type, built only from checked `{head}{{...}}` literals whose holes its `DSL` impl encodes, so untrusted text can't change its meaning"
         fix: if raw { "write `{head}{{...}}` with `{{value}}` holes, or use `{head}.raw(\"…\")` inside `#Unsafe` if you have audited the text" } else { "write `{head}{{...}}` directly, or construct `{head}` through one of its checked constructors" }
         return Val(sema_error("E0149", span, "a runtime `String` can't be used as `{head}`", why, fix))
@@ -719,13 +734,13 @@ sema_typed_text_mismatch: fn(required: Type, offered: Type, span: Span, program:
 // E0638 (#6281 c123): the value fits the slot but for the functions it holds
 // inside a collection or a function type, which differ from the slot's in
 // whether they can fail (sema_type_nested_fn_failure_gap).
-sema_nested_fn_failure_mismatch: fn(required: Type, offered: Type, span: Span) -> Diagnostic? {
-    if !sema_type_carrier_compatible(sema_type_fn_failure_blind(required), sema_type_fn_failure_blind(offered)) { return None }
-    required_fails: sema_type_nested_fn_failure_gap(required, offered, false) ?? return None
+sema_nested_fn_failure_mismatch: fn(type_table: Interner, type_delta: ^[InternerDelta], required: TypeID, offered: TypeID, span: Span) -> Diagnostic? {
+    if !sema_type_carrier_compatible(type_table, type_delta, sema_type_fn_failure_blind(type_table, ^type_delta, required), sema_type_fn_failure_blind(type_table, ^type_delta, offered)) { return None }
+    required_fails: sema_type_nested_fn_failure_gap(type_table, type_delta, required, offered, false) ?? return None
     required_form: if required_fails { "can fail" } else { "cannot fail" }
     offered_form: if required_fails { "cannot fail" } else { "can fail" }
     row: sema_diagnostic_row("E0638")
-    what: row.what.replace("{{required}}", type_name(required)).replace("{{required_form}}", required_form).replace("{{offered_form}}", offered_form)
+    what: row.what.replace("{{required}}", type_name(types_syntax(type_table, type_delta, required))).replace("{{required_form}}", required_form).replace("{{offered_form}}", offered_form)
     Val(sema_error("E0638", span, what, row.why, row.fix))
 }
 
@@ -733,19 +748,19 @@ sema_nested_fn_failure_mismatch: fn(required: Type, offered: Type, span: Span) -
 // clause it does not keep: it prints like the required type, so the message
 // shows both with their `from` clauses, the offered one naming the arguments
 // its returned view borrows from.
-sema_view_from_fn_mismatch: fn(callee: String, index: Int, required: Type, offered: Type, span: Span) -> Diagnostic? {
-    shown: type_name(required)
-    if shown != type_name(offered) { return None }
-    required_from: sema_type_view_from_text(required)
+sema_view_from_fn_mismatch: fn(type_table: Interner, type_delta: [InternerDelta], callee: String, index: Int, required: TypeID, offered: TypeID, span: Span) -> Diagnostic? {
+    shown: type_name(types_syntax(type_table, type_delta, required))
+    if shown != type_name(types_syntax(type_table, type_delta, offered)) { return None }
+    required_from: sema_type_view_from_text(type_table, type_delta, required)
     if required_from == "" { return None }
-    Val(sema_error("E0112", span, "`{callee}` wants {shown}{required_from} for argument {index + 1}, but this is {shown}{sema_type_view_from_text(offered)}", "a function value's returned view may borrow only from the arguments its parameter type names after `from`", "return a view of an argument named after `from`, or widen the `from` clause of the parameter's function type"))
+    Val(sema_error("E0112", span, "`{callee}` wants {shown}{required_from} for argument {index + 1}, but this is {shown}{sema_type_view_from_text(type_table, type_delta, offered)}", "a function value's returned view may borrow only from the arguments its parameter type names after `from`", "return a view of an argument named after `from`, or widen the `from` clause of the parameter's function type"))
 }
 
 // The return-view `from` clause written after function type `ty`
 // (` from _0`, ` from (head: _0 | _1)`), its parameters by their `_N` index
 // since function types keep no parameter names; "" when it names no owner.
-sema_type_view_from_text: fn(ty: Type) -> String {
-    if ty == .Fn(_, _, _, _, _, views) {
+sema_type_view_from_text: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> String {
+    if types_view(type_table, type_delta, ty) == .Fn(_, _, _, _, _, views) {
         map: views ?? return ""
         if map.entries.len() == 1 && map.entries[0].slot.len() == 0 {
             owners: sema_view_owners_text(map.entries[0].value.sources)
@@ -795,8 +810,8 @@ sema_wrong_core_arity: fn(name: String, expected: Int, actual: Int, span: Span) 
 
 // The plain-words type name diagnostics print: scalars carry a gloss and
 // nominal names are quoted.
-sema_type_show: fn(ty: Type) -> String {
-    if ty == {
+sema_type_show: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> String {
+    if types_view(type_table, type_delta, ty) == {
         .Int -> "Int (a whole number)"
         .Float -> "Float (an approximate binary number)"
         .Bool -> "Bool (true or false)"
@@ -806,8 +821,8 @@ sema_type_show: fn(ty: Type) -> String {
         .Named(name) -> if name == "Decimal" { "Decimal (an exact base-10 number)" } else { "`{name}`" }
         .Measure(measure) -> "{measure_expression(measure)} (a compile-time measure)"
         .Apply(name, args) -> {
-            if name == "Ptr" && args.len() == 1 { return "`*{type_name(args[0])}`" }
-            names: [loop arg in args { type_name(arg) }]
+            if name == "Ptr" && args.len() == 1 { return "`*{type_name(types_syntax(type_table, type_delta, args[0]))}`" }
+            names: [loop arg in args { type_name(types_syntax(type_table, type_delta, arg)) }]
             "`{name}<{names.join(", ")}>`"
         }
         .Quantity(_, dimension) -> "{dimension_display_name(dimension)} (a physical quantity)"
@@ -817,21 +832,21 @@ sema_type_show: fn(ty: Type) -> String {
             article: if bits == 8 { "an" } else { "a" }
             "{spelling} ({article} {bits}-bit whole number, {sema_type_int_range_text(signed, bits)})"
         }
-        .InlineRange(base, lo, hi) -> "{type_name(base)} (a whole number from {lo} to {hi})"
+        .InlineRange(base, lo, hi) -> "{type_name(types_syntax(type_table, type_delta, base))} (a whole number from {lo} to {hi})"
         .Float32 -> "F32 (a 32-bit approximate binary number)"
         .Tagged(marker, inner) -> if marker == {
-            .User(name) -> "#{name} {sema_type_show(inner)}"
-            .Internal(_) -> sema_type_show(inner)
+            .User(name) -> "#{name} {sema_type_show(type_table, type_delta, inner)}"
+            .Internal(_) -> sema_type_show(type_table, type_delta, inner)
         }
-        .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Tuple(_) | .FixedList(_, _) | .Union(_) | .Case(_, _) -> type_name(ty)
+        .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Tuple(_) | .FixedList(_, _) | .Union(_) | .Case(_, _) -> type_name(types_syntax(type_table, type_delta, ty))
     }
 }
 
 // sema_type_show after its indefinite article: "an Int (a whole number)",
 // "a `Port`", "an `Order`". The article follows the first letter, past an
 // opening backtick; "a U8" and "a `User`" read with a consonant sound.
-sema_type_show_with_article: fn(ty: Type) -> String {
-    shown: sema_type_show(ty)
+sema_type_show_with_article: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> String {
+    shown: sema_type_show(type_table, type_delta, ty)
     loop vowel in ["A", "E", "I", "O"] {
         if shown.starts_with(vowel) || shown.starts_with("`{vowel}") { return "an {shown}" }
     }
@@ -841,17 +856,17 @@ sema_type_show_with_article: fn(ty: Type) -> String {
 // sema_type_show inside one pair of backticks: a nominal type is its name
 // with its arguments (`Wrap<Plain>`) and a trait value its bounds, never
 // quoted twice.
-sema_type_show_quoted: fn(ty: Type) -> String {
-    if ty == {
+sema_type_show_quoted: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> String {
+    if types_view(type_table, type_delta, ty) == {
         .Named(_) | .Never -> {
-            name: type_written_head(ty)
+            name: type_written_head(types_syntax(type_table, type_delta, ty))
             if name != "Decimal" { return "`{name}`" }
         }
-        .Apply(_, _) -> return "`{type_name(ty)}`"
+        .Apply(_, _) -> return "`{type_name(types_syntax(type_table, type_delta, ty))}`"
         .TraitObject(bounds) -> return "`{bounds.join(" + ")}`"
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
-    "`{sema_type_show(ty)}`"
+    "`{sema_type_show(type_table, type_delta, ty)}`"
 }
 
 sema_type_int_range_text: fn(signed: Bool, bits: Int) -> String {
@@ -867,10 +882,10 @@ sema_type_int_range_text: fn(signed: Bool, bits: Int) -> String {
 }
 
 // The last path segment of a nominal type, or "" for any other type.
-sema_type_nominal_leaf: fn(ty: Type) -> String {
-    if ty == {
+sema_type_nominal_leaf: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> String {
+    if types_view(type_table, type_delta, ty) == {
         .Named(_) | .Never -> {
-            name: type_written_head(ty)
+            name: type_written_head(types_syntax(type_table, type_delta, ty))
             ^parts: name.split(".").to_list()
             if parts.len() < 2 { parts = name.split(".").to_list() }
             parts[parts.len() - 1]
@@ -881,33 +896,33 @@ sema_type_nominal_leaf: fn(ty: Type) -> String {
 
 // The repair for a value of type `got` where `want` is required. A fix never
 // prescribes what was written.
-sema_type_fix_hint: fn(want: Type, got: Type) -> String {
-    want_show: sema_type_show(want)
-    if want_show == sema_type_show(got) {
+sema_type_fix_hint: fn(type_table: Interner, type_delta: [InternerDelta], want: TypeID, got: TypeID) -> String {
+    want_show: sema_type_show(type_table, type_delta, want)
+    if want_show == sema_type_show(type_table, type_delta, got) {
         return "these are two different declarations that both print as {want_show}; make both sides name the same one (import it once and use that name)"
     }
     // Every spelling of one declaration is one type (type_identity_equal), so
     // a shared leaf here is two declarations (`json.Codec`, `csv.Codec`).
-    want_leaf: sema_type_nominal_leaf(want)
-    if want_leaf != "" && want_leaf == sema_type_nominal_leaf(got) {
+    want_leaf: sema_type_nominal_leaf(type_table, type_delta, want)
+    if want_leaf != "" && want_leaf == sema_type_nominal_leaf(type_table, type_delta, got) {
         return "these are two different declarations named `{want_leaf}`; use a value of the declaration required here"
     }
-    if sema_integer_narrowing_fix(want, got) == .Val(narrowing) { return narrowing }
-    if want == {
+    if sema_integer_narrowing_fix(type_table, type_delta, want, got) == .Val(narrowing) { return narrowing }
+    if types_view(type_table, type_delta, want) == {
         .Float -> {
-            if got == Type.Int { return "write the number with a decimal part, like `2.0`" }
-            if sema_type_nominal_leaf(got) == "Decimal" {
+            if got == TYPE_ID_INT { return "write the number with a decimal part, like `2.0`" }
+            if sema_type_nominal_leaf(type_table, type_delta, got) == "Decimal" {
                 return "convert it with `.to_float()`, or keep Decimal on both sides"
             }
         }
         .Int -> {
-            if got == Type.Float { return "drop the decimal part, like `2`" }
-            if got == .IntN(_, _) { return "widen it explicitly with `Int{{value}}`" }
-            if sema_type_nominal_leaf(got) == "Fraction" { return "use `/%` to divide and round down, or convert the Fraction explicitly" }
+            if got == TYPE_ID_FLOAT { return "drop the decimal part, like `2`" }
+            if types_view(type_table, type_delta, got) == .IntN(_, _) { return "widen it explicitly with `Int{{value}}`" }
+            if sema_type_nominal_leaf(type_table, type_delta, got) == "Fraction" { return "use `/%` to divide and round down, or convert the Fraction explicitly" }
         }
         .String -> return "put the value in text with interpolation: \"{{x}}\""
         .Named(_) | .Never -> {
-            name: type_written_head(want)
+            name: type_written_head(types_syntax(type_table, type_delta, want))
             if name.ends_with(".RNG") { return "use RNG here" }
         }
         .Bool | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
@@ -918,34 +933,34 @@ sema_type_fix_hint: fn(want: Type, got: Type) -> String {
 // (owner ruling): with a written return type, a mismatched value
 // is taught as a fault in the value itself (its conversion or wrap), never as
 // a prompt to change the declared return type.
-sema_return_value_fix: fn(want: Type, got: Type) -> String {
+sema_return_value_fix: fn(type_table: Interner, type_delta: [InternerDelta], want: TypeID, got: TypeID) -> String {
     // The written result may still carry an open error rail here; a whole
     // number narrowed into its fixed-width success is taught as the
     // fallible conversion.
-    success: if sema_expr_unwrap_tag(want) == .Result(ok, _) { sema_expr_unwrap_tag(ok) } else { sema_expr_unwrap_tag(want) }
-    offered: sema_expr_unwrap_tag(got)
-    if sema_integer_narrowing_fix(success, offered) == .Val(narrowing) { return narrowing }
+    success: if types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, want)) == .Result(ok, _) { sema_expr_unwrap_tag(type_table, type_delta, ok) } else { sema_expr_unwrap_tag(type_table, type_delta, want) }
+    offered: sema_expr_unwrap_tag(type_table, type_delta, got)
+    if sema_integer_narrowing_fix(type_table, type_delta, success, offered) == .Val(narrowing) { return narrowing }
     // The checker hands over the types as written and as inferred: a written
     // `Int` may still be the name `Int` and a Core `Fraction` its qualified
     // name, so the shapes below compare by name, not by representation.
-    if type_name(success) == "Int" && sema_type_nominal_leaf(offered) == "Fraction" {
+    if type_name(types_syntax(type_table, type_delta, success)) == "Int" && sema_type_nominal_leaf(type_table, type_delta, offered) == "Fraction" {
         return "`/` on whole numbers makes an exact Fraction; divide with `/%` to get a whole number rounded down"
     }
-    if success == .List(item) && type_name(item) == type_name(offered) {
+    if types_view(type_table, type_delta, success) == .List(item) && type_name(types_syntax(type_table, type_delta, item)) == type_name(types_syntax(type_table, type_delta, offered)) {
         return "wrap the value in a list: `[value]`"
     }
-    if offered == .List(item) && type_name(item) == type_name(success) {
+    if types_view(type_table, type_delta, offered) == .List(item) && type_name(types_syntax(type_table, type_delta, item)) == type_name(types_syntax(type_table, type_delta, success)) {
         return "this is a whole list; hand back one element, or combine the elements into one value"
     }
-    if offered == .Option(item) && type_name(item) == type_name(success) {
+    if types_view(type_table, type_delta, offered) == .Option(item) && type_name(types_syntax(type_table, type_delta, item)) == type_name(types_syntax(type_table, type_delta, success)) {
         return "the value may be missing; supply a fallback with `?? default`, or leave early when it is `None`"
     }
-    if type_name(success) == "String" {
+    if type_name(types_syntax(type_table, type_delta, success)) == "String" {
         return "put the value in text with interpolation: \"{{value}}\""
     }
-    hint: sema_type_fix_hint(want, got)
+    hint: sema_type_fix_hint(type_table, type_delta, want, got)
     if hint.starts_with("use ") && hint.ends_with(" here") {
-        return "hand back a {type_name(want)} value: convert this value to {type_name(want)}, or return the value you meant"
+        return "hand back a {type_name(types_syntax(type_table, type_delta, want))} value: convert this value to {type_name(types_syntax(type_table, type_delta, want))}, or return the value you meant"
     }
     hint
 }
@@ -954,18 +969,18 @@ sema_return_value_fix: fn(want: Type, got: Type) -> String {
 // in its body leaves) does not match its return type `want`. A named
 // function's return type written as a generic alias is named as written
 // (`want_alias`, the check context's return_alias), with its expansion.
-sema_return_value_mismatch: fn(function: String?, want: Type, want_alias: String?, got: Type, span: Span) -> Diagnostic {
+sema_return_value_mismatch: fn(type_table: Interner, type_delta: ^[InternerDelta], function: String?, want: TypeID, want_alias: String?, got: TypeID, span: Span) -> Diagnostic {
     // The failure solver wraps even a written infallible result in
     // `T Never!`. That erased error rail is not part of the value contract,
     // and must not hide the concrete conversion/wrapping advice for T.
-    required: if want == .Result(success, error) && sema_expr_unwrap_tag(error) == (Type.Never) { success } else { want }
-    if sema_once_fn_mismatch(required, got, span) == .Val(once_fn) { return once_fn }
-    if sema_nested_fn_failure_mismatch(required, got, span) == .Val(nested_fn) { return nested_fn }
-    want_name: type_name(required)
-    name: function ?? return sema_error("E0113", span, "this value is {sema_type_show(got)}, but this lambda returns {want_name}", "this lambda's result is {want_name}, so the value it hands back must be {want_name}", sema_return_value_fix(required, got))
+    required: if types_view(type_table, type_delta, want) == .Result(success, error) && sema_expr_unwrap_tag(type_table, type_delta, error) == (TYPE_ID_NEVER) { success } else { want }
+    if sema_once_fn_mismatch(type_table, type_delta, required, got, span) == .Val(once_fn) { return once_fn }
+    if sema_nested_fn_failure_mismatch(type_table, ^type_delta, required, got, span) == .Val(nested_fn) { return nested_fn }
+    want_name: type_name(types_syntax(type_table, type_delta, required))
+    name: function ?? return sema_error("E0113", span, "this value is {sema_type_show(type_table, type_delta, got)}, but this lambda returns {want_name}", "this lambda's result is {want_name}, so the value it hands back must be {want_name}", sema_return_value_fix(type_table, type_delta, required, got))
     // The alias names the written success, so it stands for a result whose
     // surface shows only that success (the default `Err` rail).
-    sema_error("E0113", span, "this value is {sema_type_show(got)}, but `{name}` returns {if required == .Result(ok, _) && type_name(ok) != want_name { want_name } else { want_alias ?? want_name }}", "`{name}` declares {want_name} as its result, so the value it hands back must be {want_name}", sema_return_value_fix(required, got))
+    sema_error("E0113", span, "this value is {sema_type_show(type_table, type_delta, got)}, but `{name}` returns {if types_view(type_table, type_delta, required) == .Result(ok, _) && type_name(types_syntax(type_table, type_delta, ok)) != want_name { want_name } else { want_alias ?? want_name }}", "`{name}` declares {want_name} as its result, so the value it hands back must be {want_name}", sema_return_value_fix(type_table, type_delta, required, got))
 }
 
 // The leaf of a canonical Core nominal declared by `module_name`
@@ -996,19 +1011,19 @@ sema_is_expiring_secret_name: fn(name: String) -> Bool {
 
 // The read loan `ExpiringSecret.with` lends its callback: `T` under the
 // compiler-only loan tag, which source can neither name nor store.
-sema_expiring_secret_loan_type: fn(ty: Type) -> Type {
-    Type.Tagged{marker: TagMarker.Internal{internal_tag: InternalTag.ExpiringSecretLoan}, inner: ty}
+sema_expiring_secret_loan_type: fn(type_table: Interner, type_delta: ^[InternerDelta], ty: TypeID) -> TypeID {
+    types_make(type_table, ^type_delta, TypeView.Tagged{marker: TagMarker.Internal{internal_tag: InternalTag.ExpiringSecretLoan}, inner: ty})
 }
 
 // The closed family `ExpiringSecret<T>` may own: Secret, SigningKey and
 // X25519SecretKey, as a crypto nominal or a canonical `core.crypto` name.
-sema_is_expiring_secret_member_type: fn(ty: Type) -> Bool {
-    if ty == {
+sema_is_expiring_secret_member_type: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    if types_view(type_table, type_delta, ty) == {
         .Tagged(marker, inner) -> {
             if marker != (TagMarker.Internal{internal_tag: InternalTag.CoreCryptoNominal}) {
                 return false
             }
-            if inner == .Named(name) { return sema_expiring_secret_leaf(name) }
+            if types_view(type_table, type_delta, inner) == .Named(name) { return sema_expiring_secret_leaf(name) }
             false
         }
         .Never -> sema_expiring_secret_leaf(sema_core_crypto_leaf("Never") ?? "")
@@ -1023,28 +1038,28 @@ sema_expiring_secret_leaf: fn(leaf: String) -> Bool {
 
 // Whether a value of `ty` carries an ExpiringSecret loan anywhere a store,
 // return or escape could keep it.
-sema_contains_expiring_secret_loan: fn(ty: Type) -> Bool {
-    if ty == {
-        .Tagged(marker, inner) -> marker == (TagMarker.Internal{internal_tag: InternalTag.ExpiringSecretLoan}) || sema_contains_expiring_secret_loan(inner)
-        .Option(inner) | .List(inner) | .Shared(inner) | .FixedList(inner, _) -> sema_contains_expiring_secret_loan(inner)
-        .Result(ok, err) -> sema_contains_expiring_secret_loan(ok) || sema_contains_expiring_secret_loan(err)
-        .Map(key, _, value) -> sema_contains_expiring_secret_loan(key) || sema_contains_expiring_secret_loan(value)
+sema_contains_expiring_secret_loan: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    if types_view(type_table, type_delta, ty) == {
+        .Tagged(marker, inner) -> marker == (TagMarker.Internal{internal_tag: InternalTag.ExpiringSecretLoan}) || sema_contains_expiring_secret_loan(type_table, type_delta, inner)
+        .Option(inner) | .List(inner) | .Shared(inner) | .FixedList(inner, _) -> sema_contains_expiring_secret_loan(type_table, type_delta, inner)
+        .Result(ok, err) -> sema_contains_expiring_secret_loan(type_table, type_delta, ok) || sema_contains_expiring_secret_loan(type_table, type_delta, err)
+        .Map(key, _, value) -> sema_contains_expiring_secret_loan(type_table, type_delta, key) || sema_contains_expiring_secret_loan(type_table, type_delta, value)
         .Fn(params, ret, _, _, _, _) -> {
             loop param in params {
-                if sema_contains_expiring_secret_loan(param) { return true }
+                if sema_contains_expiring_secret_loan(type_table, type_delta, param) { return true }
             }
-            if ret == .Val(returned) { return sema_contains_expiring_secret_loan(returned) }
+            if !type_is_none(ret) { return sema_contains_expiring_secret_loan(type_table, type_delta, ret) }
             false
         }
         .Tuple(fields) -> {
             loop field in fields {
-                if sema_contains_expiring_secret_loan(field.ty) { return true }
+                if sema_contains_expiring_secret_loan(type_table, type_delta, field.ty) { return true }
             }
             false
         }
         .Apply(_, args) -> {
             loop arg in args {
-                if sema_contains_expiring_secret_loan(arg) { return true }
+                if sema_contains_expiring_secret_loan(type_table, type_delta, arg) { return true }
             }
             false
         }

@@ -10,7 +10,7 @@ use {
     publish_process: core.process
     publish_sys: core.sys
     jet_driver.[JetDriverCompileMode, JetDriverDocModule, JetDriverVerbOutput, JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USER_ERROR, jet_driver_present_diagnostics]
-    jet_foundation.[Diagnostic, PublicAPIItem, diagnostic_from_registry, diagnostic_render_all]
+    jet_foundation.[Interner, InternerDelta, interner, Diagnostic, PublicAPIItem, diagnostic_from_registry, diagnostic_render_all]
     jet_pkg_model.[
         pkg_api_snapshot_render,
         pkg_diagnostic_from_row,
@@ -586,7 +586,7 @@ jet_cli_publish_public_api: fn(root: String, entry: String, package: String, col
             if errors.len() > 0 {
                 return JetCLIPublishAPI{rows: [PublicAPIItem]{}, refusal: diagnostic_render_all("", "", errors, color)}
             }
-            JetCLIPublishAPI{rows: jet_cli_public_api_rows(result.doc_modules, root, entry, package), refusal: ""}
+            JetCLIPublishAPI{rows: jet_cli_public_api_rows(result.doc_interner ?? interner(), result.doc_modules, root, entry, package), refusal: ""}
         }
     }
 }
@@ -594,7 +594,7 @@ jet_cli_publish_public_api: fn(root: String, entry: String, package: String, col
 // The one public API projection `jet registry publish` gates and `jet inspect
 // exports` prints: the rows of every checked module that lives in the package
 // at `root` (not under `.jet/`, not a dependency), canonically ordered.
-jet_cli_public_api_rows: fn(modules: [JetDriverDocModule], root: String, entry: String, package: String) -> [PublicAPIItem] {
+jet_cli_public_api_rows: fn(type_table: Interner, modules: [JetDriverDocModule], root: String, entry: String, package: String) -> [PublicAPIItem] {
     package_root: publish_files.realpath(root) !! root
     managed: publish_files.join(package_root, ".jet")
     entry_path: publish_files.realpath(entry) !! entry
@@ -605,7 +605,8 @@ jet_cli_public_api_rows: fn(modules: [JetDriverDocModule], root: String, entry: 
         module_name: if doc.module_name == "" { doc.alias } else { doc.module_name }
         is_entry: path == entry_path
         prefix: if is_entry { "" } else { "{module_name}." }
-        sema_public_api_items(doc.tables, doc.items, doc.functions, prefix, ^rows)
+        ^td: [InternerDelta]{}
+        sema_public_api_items(type_table, ^td, doc.tables, doc.items, doc.functions, prefix, ^rows)
         sema_public_api_reexport_rows(doc.reexports, prefix, ^rows)
         sema_public_api_cap(doc.file_cap, if is_entry { package } else { module_name }, ^rows)
     }

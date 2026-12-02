@@ -19,6 +19,10 @@ use jet_foundation.[
     ast_over_expr_method_call,
     ast_over_expr_source_start,
     ast_over_expr_span,
+    TypeID,
+    InternerDelta,
+    interner,
+    type_syntax, types_syntax,
 ]
 
 sema_expr_core_module_alias_visible: fn(alias: String, scopes: SemaScopeTable) -> Bool {
@@ -30,8 +34,8 @@ sema_expr_core_module_alias_visible: fn(alias: String, scopes: SemaScopeTable) -
 // A receiver that names a declared type (`Recipe.copy()`, `Tally<Int>.copy()`,
 // `alias.Type.copy()`) keeps associated-function lookup; every other receiver
 // is a value.
-sema_expr_copy_receiver_names_type: fn(tables: ASTTables, own: ASTTables, receiver: ExprNode, owner_type_args: [Type], scopes: SemaScopeTable) -> Bool {
-    if owner_type_args.len() > 0 { return true }
+sema_expr_copy_receiver_names_type: fn(tables: ASTTables, own: ASTTables, receiver: ExprNode, has_owner_type_args: Bool, scopes: SemaScopeTable) -> Bool {
+    if has_owner_type_args { return true }
     if ast_over_expr_kind(tables, own, receiver) == .Ident {
         ident_view: ast_over_expr_ident(tables, own, receiver)
         name: ident_view.name
@@ -48,8 +52,8 @@ sema_expr_copy_receiver_names_type: fn(tables: ASTTables, own: ASTTables, receiv
 
 // A `.move()` receiver that is a value: not a type (as for `.copy()`), and not
 // a module or import whose own `move` member the call names.
-sema_expr_move_receiver_names_value: fn(tables: ASTTables, own: ASTTables, receiver: ExprNode, owner_type_args: [Type], scopes: SemaScopeTable) -> Bool {
-    if sema_expr_copy_receiver_names_type(tables, own, receiver, owner_type_args, scopes) { return false }
+sema_expr_move_receiver_names_value: fn(tables: ASTTables, own: ASTTables, receiver: ExprNode, has_owner_type_args: Bool, scopes: SemaScopeTable) -> Bool {
+    if sema_expr_copy_receiver_names_type(tables, own, receiver, has_owner_type_args, scopes) { return false }
     if ast_over_expr_kind(tables, own, receiver) == .Ident { return !sema_expr_core_module_alias_visible(ast_over_expr_ident(tables, own, receiver).name, scopes) }
     true
 }
@@ -68,7 +72,7 @@ sema_expr_argument_move_place: fn(tables: ASTTables, own: ASTTables, arg: CallAr
         type_args: method_call_view.type_args
         args: method_call_view.args
         if method != "move" || args.len() > 0 || type_args.len() > 0 { return None }
-        if !sema_expr_move_receiver_names_value(tables, own, receiver, owner_type_args, scopes) { return None }
+        if !sema_expr_move_receiver_names_value(tables, own, receiver, owner_type_args.len() > 0, scopes) { return None }
         if ast_over_expr_kind(tables, own, receiver) == {
             .Ident | .Field -> return Val(receiver)
             .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> return None
@@ -90,7 +94,7 @@ sema_expr_take_place_form: fn(tables: ASTTables, expr: ExprNode, check: ^SemaBod
         type_args: method_call_view.type_args
         args: method_call_view.args
         if method != "move" || args.len() > 0 || type_args.len() > 0 { return None }
-        if !sema_expr_move_receiver_names_value(tables, check.tables_own, receiver, owner_type_args, check.scopes) { return None }
+        if !sema_expr_move_receiver_names_value(tables, check.tables_own, receiver, owner_type_args.len() > 0, check.scopes) { return None }
         if ast_over_expr_kind(tables, check.tables_own, receiver) == {
             .Ident | .Field -> {
                 place_span: Span{start: ast_over_expr_source_start(tables, check.tables_own, receiver), end: method_span.end}
@@ -139,10 +143,10 @@ sema_expr_core_module_receiver_path: fn(tables: ASTTables, own: ASTTables, recei
     }
 }
 
-sema_expr_try_core_module_method: fn(tables: ASTTables, receiver: ExprNode, method: String, method_span: Span, type_args: [Type], args: [CallArg], expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_expr_try_core_module_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, method: String, method_span: Span, type_args: [TypeID], args: [CallArg], expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     before: check.diagnostics.len()
     ^unbuilt: SemaCoreUnbuiltCall?{None}
-    checked: sema_expr_core_module_method_checked(tables, receiver, method, method_span, type_args, args, expected, program, environment, ^check, ^unbuilt)
+    checked: sema_expr_core_module_method_checked(^type_delta, tables, receiver, method, method_span, type_args, args, expected, program, environment, ^check, ^unbuilt)
     if checked.handled { sema_call_core_unbuilt_settle(unbuilt, before, ^check.diagnostics) }
     checked
 }
@@ -153,7 +157,7 @@ sema_expr_try_core_module_method: fn(tables: ASTTables, receiver: ExprNode, meth
 // so the call reports once. A directly imported `copy(…)` stays E3103.
 SEMA_CORE_MEM_AUDITED: #run { [String]{"volatile_read", "volatile_write", "copy", "fill", "list_append", "list_copy", "alloc_raw", "free_raw", "mapped", "unmapping", "window"} }
 
-sema_expr_core_module_method_checked: fn(tables: ASTTables, receiver: ExprNode, method: String, method_span: Span, type_args: [Type], args: [CallArg], expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, unbuilt: ^SemaCoreUnbuiltCall?) -> SemaMethodSpecialCheck {
+sema_expr_core_module_method_checked: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, method: String, method_span: Span, type_args: [TypeID], args: [CallArg], expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, unbuilt: ^SemaCoreUnbuiltCall?) -> SemaMethodSpecialCheck {
     path: sema_expr_core_module_receiver_path(tables, check.tables_own, receiver) ?? return SemaMethodSpecialCheck{handled: false, value: None}
     alias: path.alias
     alias_span: path.alias_span
@@ -170,35 +174,35 @@ sema_expr_core_module_method_checked: fn(tables: ASTTables, receiver: ExprNode, 
         }
     }
     nested: path.leaves.len() > 0
-    if sema_call_core_math_exact_crossing(tables, module_name, method, args, program, environment, ^check) == .Val(crossed) {
-        return sema_expr_try_core_module_method(tables, receiver, method, method_span, type_args, crossed, expected, program, environment, ^check)
+    if sema_call_core_math_exact_crossing(^type_delta, tables, module_name, method, args, program, environment, ^check) == .Val(crossed) {
+        return sema_expr_try_core_module_method(^type_delta, tables, receiver, method, method_span, type_args, crossed, expected, program, environment, ^check)
     }
     sema_call_core_unbuilt_note(module_name, method, method_span, program, environment, check, ^unbuilt)
-    guard: sema_call_try_scope_guard(tables, module_name, method, alias, alias_span, args, method_span, expected, program, environment, ^check)
+    guard: sema_call_try_scope_guard(^type_delta, tables, module_name, method, alias, alias_span, args, method_span, expected, program, environment, ^check)
     if guard.handled { return SemaMethodSpecialCheck{handled: true, value: guard.value} }
-    ui: sema_call_try_ui_core_call(tables, module_name, method, alias, alias_span, args, type_args, method_span, expected, program, environment, ^check)
+    ui: sema_call_try_ui_core_call(^type_delta, tables, module_name, method, alias, alias_span, args, type_args, method_span, expected, program, environment, ^check)
     if ui.handled { return SemaMethodSpecialCheck{handled: true, value: ui.value} }
-    form: sema_call_try_web_form(tables, module_name, method, alias, alias_span, args, type_args, method_span, expected, program, environment, ^check)
+    form: sema_call_try_web_form(^type_delta, tables, module_name, method, alias, alias_span, args, type_args, method_span, expected, program, environment, ^check)
     if form.handled { return SemaMethodSpecialCheck{handled: true, value: form.value} }
-    transform: sema_call_try_compute_transform(tables, module_name, method, alias, alias_span, args, type_args, method_span, expected, program, environment, ^check)
+    transform: sema_call_try_compute_transform(^type_delta, tables, module_name, method, alias, alias_span, args, type_args, method_span, expected, program, environment, ^check)
     if transform.handled { return SemaMethodSpecialCheck{handled: true, value: transform.value} }
-    fetched: sema_call_try_comptime_fetch(tables, module_name, method, args, method_span, expected, program, environment, ^check)
+    fetched: sema_call_try_comptime_fetch(^type_delta, tables, module_name, method, args, method_span, expected, program, environment, ^check)
     if fetched.handled { return SemaMethodSpecialCheck{handled: true, value: fetched.value} }
     if !nested {
-        if sema_app_field_error_refused(tables, module_name, method, args, program, environment, ^check) {
+        if sema_app_field_error_refused(^type_delta, tables, module_name, method, args, program, environment, ^check) {
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
         sema_call_app_device(tables, check.tables_own, module_name, method, alias, method_span, args, environment, program, check.context.function_name, ^check.diagnostics)
         sema_call_perf_name(tables, check.tables_own, module_name, method, args, ^check.diagnostics)
-        live: sema_call_try_live(tables, module_name, method, alias, alias_span, args, type_args, method_span, expected, program, environment, ^check)
+        live: sema_call_try_live(^type_delta, tables, module_name, method, alias, alias_span, args, type_args, method_span, expected, program, environment, ^check)
         if live.handled { return SemaMethodSpecialCheck{handled: true, value: live.value} }
     }
-    data_query: sema_call_try_data_query(tables, module_name, method, alias, alias_span, args, type_args, method_span, expected, program, environment, ^check)
+    data_query: sema_call_try_data_query(^type_delta, tables, module_name, method, alias, alias_span, args, type_args, method_span, expected, program, environment, ^check)
     if data_query.handled { return SemaMethodSpecialCheck{handled: true, value: data_query.value} }
     // `reactive.signal/derived/computed/autorun` have no Core call record:
     // they check here, not by route.
     if module_name == "core.reactive" && (method == "signal" || method == "derived" || method == "computed" || method == "autorun") {
-        reactive: sema_call_try_reactive_core_call(tables, module_name, method, args, type_args, method_span, expected, program, environment, ^check)
+        reactive: sema_call_try_reactive_core_call(^type_delta, tables, module_name, method, args, type_args, method_span, expected, program, environment, ^check)
         return SemaMethodSpecialCheck{handled: reactive.handled, value: reactive.value}
     }
     if sema_call_core_crypto_expert_gate(module_name, method, method_span, ^check) {
@@ -210,14 +214,15 @@ sema_expr_core_module_method_checked: fn(tables: ASTTables, receiver: ExprNode, 
     variadic: if nested { None } else { sema_call_core_variadic_term(program, environment, ^check, alias, method, args.len(), alias_span) }
     if variadic == .Val(variadic_member) {
         if variadic_member == "progress" {
-            described: sema_call_check_term_progress_iter(tables, args, method_span, expected, program, environment, ^check)
+            described: sema_call_check_term_progress_iter(^type_delta, tables, args, method_span, expected, program, environment, ^check)
             return SemaMethodSpecialCheck{handled: true, value: described.value}
         }
-        printed: sema_call_check_ambient_print(tables, Call{name: "{alias}.{method}", name_span: method_span, type_args: type_args, args: args}, program, environment, ^check)
+        printed_type_args: [loop each_type in type_args { types_syntax(program.registration_graph.interner, type_delta, each_type) }]
+        printed: sema_call_check_ambient_print(^type_delta, tables, Call{name: "{alias}.{method}", name_span: method_span, type_args: printed_type_args, args: args}, program, environment, ^check)
         return SemaMethodSpecialCheck{handled: true, value: printed.value}
     }
     diagnostics_before: check.diagnostics.len()
-    route: if nested { sema_call_core_resolve_import_path_route(program, environment, ^check, alias, module_name, method, type_args, args.len(), method_span, alias_span) } else { sema_call_core_resolve_import_route(program, environment, ^check, alias, method, type_args, args.len(), method_span, alias_span) }
+    route: if nested { sema_call_core_resolve_import_path_route(^type_delta, program, environment, ^check, alias, module_name, method, type_args, args.len(), method_span, alias_span) } else { sema_call_core_resolve_import_route(^type_delta, program, environment, ^check, alias, method, type_args, args.len(), method_span, alias_span) }
     route_value: route ?? {
         if check.diagnostics.len() != diagnostics_before {
             return SemaMethodSpecialCheck{handled: true, value: None}
@@ -225,35 +230,35 @@ sema_expr_core_module_method_checked: fn(tables: ASTTables, receiver: ExprNode, 
         return SemaMethodSpecialCheck{handled: false, value: None}
     }
     if route_value == {
-        .SharedSite(lifetime) -> return SemaMethodSpecialCheck{handled: true, value: sema_call_core_global_shared(tables, lifetime, method, type_args, args, method_span, expected, program, environment, ^check)}
+        .SharedSite(lifetime) -> return SemaMethodSpecialCheck{handled: true, value: sema_call_core_global_shared(^type_delta, tables, lifetime, method, type_args, args, method_span, expected, program, environment, ^check)}
         .Source(target) -> {
-            place: sema_call_try_memory_place(tables, target, args, method_span, expected, program, environment, ^check)
+            place: sema_call_try_memory_place(^type_delta, tables, target, args, method_span, expected, program, environment, ^check)
             if place.handled { return place }
             // An audited `core.mem` operation (SEMA_CORE_MEM_AUDITED) outside
             // `#Unsafe` is E3101 at the call, before its arguments are checked.
             audited_operation: module_name == "core.mem" && SEMA_CORE_MEM_AUDITED.contains(method)
             if audited_operation { _: sema_expr_require_unsafe(method, method_span, ^check) }
-            math_abs: sema_call_try_core_math_abs(tables, module_name, method, type_args, args, method_span, expected, program, environment, ^check)
+            math_abs: sema_call_try_core_math_abs(^type_delta, tables, module_name, method, type_args, args, method_span, expected, program, environment, ^check)
             if math_abs.handled {
                 return SemaMethodSpecialCheck{handled: true, value: math_abs.value}
             }
-            float_class: sema_call_try_core_math_float_class(tables, module_name, method, type_args, args, program, environment, ^check)
+            float_class: sema_call_try_core_math_float_class(^type_delta, tables, module_name, method, type_args, args, program, environment, ^check)
             if float_class.handled {
                 return SemaMethodSpecialCheck{handled: true, value: float_class.value}
             }
-            root: sema_call_try_core_math_sqrt(tables, module_name, method, type_args, args, method_span, expected, program, environment, ^check)
+            root: sema_call_try_core_math_sqrt(^type_delta, tables, module_name, method, type_args, args, method_span, expected, program, environment, ^check)
             if root.handled { return SemaMethodSpecialCheck{handled: true, value: root.value} }
-            f32_math: sema_call_try_core_math_f32(tables, module_name, method, type_args, args, method_span, expected, program, environment, ^check)
+            f32_math: sema_call_try_core_math_f32(^type_delta, tables, module_name, method, type_args, args, method_span, expected, program, environment, ^check)
             if f32_math.handled {
                 return SemaMethodSpecialCheck{handled: true, value: f32_math.value}
             }
             // The CSV `query<Row>(path, SQL{…})` checks its literal SQL columns against `Row` (E2420).
             if module_name == "core.db.query" && method == "query" && type_args.len() == 1 && args.len() == 2 {
-                sema_data_check_analytics_sql_schema(tables, type_args[0], args[1].expr, ast_over_expr_span(tables, check.tables_own, args[1].expr), program, environment, ^check)
+                sema_data_check_analytics_sql_schema(^type_delta, tables, type_args[0], args[1].expr, ast_over_expr_span(tables, check.tables_own, args[1].expr), program, environment, ^check)
             }
             check.scopes.ownership_call_depth += 1
             first_fact: check.context.call_facts.len()
-            value: sema_call_core_check_source_owned(tables, target, "{module_name}.{method}", type_args, args, method_span, expected, program, environment, ^check)
+            value: sema_call_core_check_source_owned(^type_delta, tables, target, "{module_name}.{method}", type_args, args, method_span, expected, program, environment, ^check)
             check.scopes.ownership_call_depth -= 1
             if audited_operation {
                 loop index in first_fact..<check.context.call_facts.len() {

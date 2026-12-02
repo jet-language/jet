@@ -16,6 +16,11 @@ use jet_foundation.[
     compiler_transfer_rows,
     ImportDecl,
     import_walk_bindings,
+    Interner,
+    InternerDelta,
+    TypeView,
+    types_make,
+    types_syntax,
 ]
 
 // One entry of a program in module row `row`: a file's top-level
@@ -133,7 +138,7 @@ sema_program_entry_sites: fn(row: Int, imports: [ImportDecl], items: [Item], sta
 // constant, a `#Persist` or comptime binding and the Output defaults record
 // stay module declarations. A file that also declares `run: fn` or imports a
 // name as `run` keeps its statements for E0621 (sema_check_script_entries).
-sema_script_entry: fn(program: ^Program) {
+sema_script_entry: fn(type_table: Interner, type_delta: ^[InternerDelta], program: ^Program) {
     count: program.script_body.len()
     if count == 0 {
         return
@@ -158,7 +163,7 @@ sema_script_entry: fn(program: ^Program) {
     ^locals: [Stmt]{}
     loop {
         item: reversed.pop() ?? break
-        is_local_const: if item == .Const(definition) { sema_script_entry_local(definition) } else { false }
+        is_local_const: if item == .Const(definition) { sema_script_entry_local(type_table, ^type_delta, definition) } else { false }
         if is_local_const {
             if item.move() == .Const(source_definition) {
                 definition: source_definition.move()
@@ -192,10 +197,10 @@ sema_script_entry: fn(program: ^Program) {
 // Whether the file-scope binding `definition` of an entry file of
 // top-level statements is a local of its entry (sema_script_entry). A
 // `#ContextKey` stays the module's: its identity is the constant's.
-sema_script_entry_local: fn(definition: ConstDef) -> Bool {
+sema_script_entry_local: fn(type_table: Interner, type_delta: ^[InternerDelta], definition: ConstDef) -> Bool {
     if definition.is_persist || definition.is_comptime || sema_context_key_declared(definition) {
         return false
     }
-    if definition.ty == (Val(Type.Named{name: "__OutputDefaults"})) { return false }
+    if definition.ty == (Val(types_syntax(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.Named{name: "__OutputDefaults"})))) { return false }
     definition.mutable || sema_casing_has_case(definition.name, SemaNameCase.Snake)
 }

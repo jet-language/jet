@@ -16,7 +16,7 @@
 // a project root. Missing inputs follow ordinary diagnostics.
 use {
     jet_sema.[sema_output_legacy_run_contract, sema_output_resolve]
-    jet_foundation.[
+    jet_foundation.[InternerDelta, interner_empty, 
         Diagnostic,
         NameTable,
         SourceFile,
@@ -345,6 +345,7 @@ jet_driver_compiler_check: fn(input: JetDriverCompilerCheckInput) -> JetDriverCo
     plugin_facts: jet_driver_plugin_facts(input.request, registration_inputs, load.package_identity)
     loaded_names: load.compilation_names.move()
     load.compilation_names = jet_driver_empty_compilation_names()
+    ^td: [InternerDelta]{}
     ^registration: sema_registration_prepare_graph(
         registration_inputs,
         load.imports,
@@ -364,16 +365,16 @@ jet_driver_compiler_check: fn(input: JetDriverCompilerCheckInput) -> JetDriverCo
     registration.entry_run_module = load.entry_run_module
     if input.request.mode == JetDriverCompileMode.Test {
         registration.test_mode = true
-        sema_trait_laws_add(^registration)
+        sema_trait_laws_add(^td, ^registration)
     }
     if input.request.mode == JetDriverCompileMode.Check { registration.check_tests = true }
     if input.request.mode == JetDriverCompileMode.Program { registration.check_root_tests = true }
     output_intent: if input.request.mode == JetDriverCompileMode.Test { SemaOutputIntent.Test } else { input.request.output_intent }
-    output_diagnostics: sema_output_resolve(^registration, output_intent, input.request.output_address, jet_driver_entry_selection(load) != None)
+    output_diagnostics: sema_output_resolve(^td, ^registration, output_intent, input.request.output_address, jet_driver_entry_selection(load) != None)
     loop diagnostic in output_diagnostics { registration.diagnostics.push(diagnostic) }
     if jet_driver_has_errors(output_diagnostics) { registration.complete = false }
     // The legacy `run: fn` contract fails the check without stopping it.
-    loop diagnostic in sema_output_legacy_run_contract(registration, output_intent) {
+    loop diagnostic in sema_output_legacy_run_contract(^td, registration, output_intent) {
         load.diagnostics.push(diagnostic)
     }
     if registration.internal_problem == .Val(problem) {
@@ -384,7 +385,7 @@ jet_driver_compiler_check: fn(input: JetDriverCompilerCheckInput) -> JetDriverCo
     // other declaration error goes on, and the bodies are checked too (Pipeline.jet).
     registration_errors: jet_driver_has_errors(registration.diagnostics)
     ^core_cache: SemaCoreBodiesCache{}
-    ^stage: sema_collect_comptime_declarations(registration, jet_driver_compiler_check_package_policies(load), input.request.compiler_threads, input.request.trace_sink)!
+    ^stage: sema_collect_comptime_declarations(^td, registration, jet_driver_compiler_check_package_policies(load), input.request.compiler_threads, input.request.trace_sink)!
     declared_registration: stage.graph.move()
     stage.graph = None
     registration = declared_registration.move() ?? return jet_driver_compiler_check_failure(load, JetDriverStage.Check, Val("the declaration pass lost its registration graph"))
@@ -392,7 +393,7 @@ jet_driver_compiler_check: fn(input: JetDriverCompilerCheckInput) -> JetDriverCo
         jet_driver_comptime_diagnostics_add(^load.diagnostics, stage.diagnostics)
         if stage.modules.len() == registration_count {
             ^trail: sema_graph_trail_init()
-            provisional_run: sema_finalize_graph(registration, ^trail, stage, [SemaComptimeItemValue]{}, [SemaComptimeFunctionResult]{}, input.request.host_hooks, ^core_cache, input.request.compiler_threads, true, input.request.trace_sink)!
+            provisional_run: sema_finalize_graph(^td, registration, ^trail, stage, [SemaComptimeItemValue]{}, [SemaComptimeFunctionResult]{}, input.request.host_hooks, ^core_cache, input.request.compiler_threads, true, input.request.trace_sink)!
             registration = provisional_run.graph.move()
             provisional: provisional_run.result.move()
             sema_graph_trail_undo(^registration, ^trail)
@@ -445,7 +446,7 @@ jet_driver_compiler_check: fn(input: JetDriverCompilerCheckInput) -> JetDriverCo
     }
     if !run.complete {
         if run.internal_problem == None {
-            provisional_run: sema_finalize_graph(registration, ^run.trail, stage, run.values, run.functions, input.request.host_hooks, ^core_cache, input.request.compiler_threads, true, input.request.trace_sink)!
+            provisional_run: sema_finalize_graph(^td, registration, ^run.trail, stage, run.values, run.functions, input.request.host_hooks, ^core_cache, input.request.compiler_threads, true, input.request.trace_sink)!
             registration = provisional_run.graph.move()
             provisional: provisional_run.result.move()
             sema_graph_trail_undo(^registration, ^run.trail)
@@ -455,7 +456,7 @@ jet_driver_compiler_check: fn(input: JetDriverCompilerCheckInput) -> JetDriverCo
         }
         return jet_driver_compiler_check_failure(load, JetDriverStage.Comptime, run.internal_problem)
     }
-    finalized: sema_finalize_graph(registration, ^run.trail, stage, run.values, run.functions, input.request.host_hooks, ^core_cache, input.request.compiler_threads, true, input.request.trace_sink)!
+    finalized: sema_finalize_graph(^td, registration, ^run.trail, stage, run.values, run.functions, input.request.host_hooks, ^core_cache, input.request.compiler_threads, true, input.request.trace_sink)!
     registration = finalized.graph.move()
     ^graph: finalized.result.move()
     sema_graph_trail_undo(^registration, ^run.trail)

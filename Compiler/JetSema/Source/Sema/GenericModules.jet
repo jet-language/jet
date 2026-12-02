@@ -1,4 +1,4 @@
-use jet_foundation.[
+use jet_foundation.[types_syntax, interner, 
     AST_NODE_GENERATED,
     BinOp,
     CodeModule,
@@ -19,7 +19,9 @@ use jet_foundation.[
     StrPart,
     SymbolKind,
     TestDef,
+    InternerDelta,
     Type,
+    types_intern_syntax,
     type_identity_key,
     type_name,
     Func,
@@ -508,8 +510,10 @@ sema_genmod_arg_span: fn(arg: ModuleArg) -> Span {
 sema_genmod_implements: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, ty: Type, bound: String) -> Bool {
     resolved_bound: sema_registration_lookup_name(graph, module_identity, bound) ?? return true
     if sema_resolved_kind(graph, resolved_bound) != SymbolKind.Trait { return true }
-    if sema_type_resolve_nominal_row(graph, ty, module_identity) == None { return false }
-    sema_type_bound_satisfied(graph, ty, bound, module_identity) ?? true
+    ^type_delta: [InternerDelta]{}
+    ty_id: types_intern_syntax(graph.interner, ^type_delta, ty)
+    if sema_type_resolve_nominal_row(^type_delta, graph, ty_id, module_identity) == None { return false }
+    sema_type_bound_satisfied(^type_delta, graph, ty_id, bound, module_identity) ?? true
 }
 
 sema_genmod_resolve_args: fn(graph: SemaRegistrationGraph, tables: ASTTables, alias: ModuleAliasDef, template: SemaGenericModuleTemplate, values: SemaInlineTypes, enums: SemaGenericModuleEnums, check: ^SemaGenericModuleCheck) -> [SemaGenericModuleArg]? {
@@ -683,7 +687,12 @@ sema_genmod_substitute_alias: fn(alias: ModuleAliasDef, names: [String], actuals
     loop arg in alias.args {
         if arg == {
             .Type(ty, span) -> {
-                args.push(ModuleArg.Type{ty: sema_inference_substitute_type(ty, names, actuals), span: span})
+                tt: interner()
+                ^td: [InternerDelta]{}
+                ty_id: types_intern_syntax(tt, ^td, ty)
+                actual_ids: [loop actual in actuals { types_intern_syntax(tt, ^td, actual) }]
+                sub_id: sema_inference_substitute_type(tt, ^td, ty_id, names, actual_ids)
+                args.push(ModuleArg.Type{ty: types_syntax(tt, td, sub_id), span: span})
             }
             .Value(expression, span) -> args.push(ModuleArg.Value{expr: expression, span: span})
         }
@@ -701,7 +710,12 @@ sema_genmod_substitute_template: fn(definition: GenericModuleDef, names: [String
                 params.push(GenericModuleParam.Type{name: name, name_span: name_span, bound: bound})
             }
             .Value(name, name_span, ty) -> {
-                params.push(GenericModuleParam.Value{name: name, name_span: name_span, ty: sema_inference_substitute_type(ty, names, actuals)})
+                tt: interner()
+                ^td: [InternerDelta]{}
+                ty_id: types_intern_syntax(tt, ^td, ty)
+                actual_ids: [loop actual in actuals { types_intern_syntax(tt, ^td, actual) }]
+                sub_id: sema_inference_substitute_type(tt, ^td, ty_id, names, actual_ids)
+                params.push(GenericModuleParam.Value{name: name, name_span: name_span, ty: types_syntax(tt, td, sub_id)})
             }
         }
     }

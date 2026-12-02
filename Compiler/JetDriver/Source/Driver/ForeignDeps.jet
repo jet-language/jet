@@ -3,7 +3,7 @@
 use {
     core.collections.[Rows]
     jet_lexer.[lex_config, token_decoded, TOKEN_STRING, TOKEN_RAW_STRING]
-    jet_foundation.[AccessConvention, Diagnostic, NameTable, SourceFile, Type, name_column, name_column_get, name_column_set, name_column_table, name_find, name_intern, name_table_sized, stable_id]
+    jet_foundation.[AccessConvention, Diagnostic, NameTable, SourceFile, Interner, Type, type_is_none, type_syntax, name_column, name_column_get, name_column_set, name_column_table, name_find, name_intern, name_table_sized, stable_id]
     jet_sema.[SemaGraphModuleResult]
 }
 
@@ -236,7 +236,7 @@ JetDriverForeignEntry: struct {
     module: Int,
 }
 
-jet_driver_foreign_link_facts: fn(modules: [SemaGraphModuleResult], source_files: [SourceFile]) -> JetDriverForeignLinkFacts {
+jet_driver_foreign_link_facts: fn(modules: [SemaGraphModuleResult], source_files: [SourceFile], interner: Interner) -> JetDriverForeignLinkFacts {
     ^facts: jet_driver_foreign_link_empty()
     ^direct: [String]{}
     ^transitive: [String]{}
@@ -287,14 +287,14 @@ jet_driver_foreign_link_facts: fn(modules: [SemaGraphModuleResult], source_files
         if !row.path.starts_with("jet_ffi_") || row.symbol != "jet_inline_{row.path}" { skip }
         head: jet_driver_foreign_language_head(row.language)
         if head != "c" && head != "cpp" { skip }
-        params: [loop param in row.params { JetDriverInlineCParam{ty: param.ty, write: param.convention == AccessConvention.Write} }]
+        params: [loop param in row.params { JetDriverInlineCParam{ty: type_syntax(interner, param.ty), write: param.convention == AccessConvention.Write} }]
         facts.inline_c.push(
             JetDriverInlineC{
                 index: index,
                 name: row.name,
                 symbol: row.symbol,
                 params: params,
-                return_type: row.return_type,
+                return_type: if type_is_none(row.return_type) { None } else { Val(type_syntax(interner, row.return_type)) },
                 body: jet_driver_inline_c_body(source_files, row.source_file, row.span.start, row.span.end),
                 cpp: head == "cpp",
             },

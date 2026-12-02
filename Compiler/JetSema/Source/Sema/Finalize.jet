@@ -13,6 +13,7 @@ use jet_foundation.[
     InternerRemap,
     delta_has_rows,
     interner_merge_delta,
+    type_id_remap,
     module_index,
     module_is_core,
     module_text,
@@ -42,6 +43,11 @@ use jet_foundation.[
     InternerMarks,
     Name,
     body_tree_remap_types,
+    t_constant_def_remap_types,
+    t_impl_def_remap_types,
+    t_trait_def_remap_types,
+    t_type_def_remap_types,
+    fn_body_remap_types,
     comptime_value_remap_types,
     delta_merge_delta,
     interner_empty,
@@ -52,6 +58,8 @@ use jet_foundation.[
     ASTTables,
     ast_stmt_kind,
     ast_stmt_live,
+    type_is_none,
+    types_view,
 ]
 
 // One finalize body pass: its checked modules, and the pass graph moved back
@@ -79,7 +87,7 @@ SemaFinalizeChecked: struct {
 // pass, its one row, when none of the graph rows they read changed since (a
 // derive wave only selects demanded methods), else empty; the pass leaves
 // its facts there for the next one.
-sema_finalize_check_modules: fn(graph: ^^SemaRegistrationGraph, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], checked_types: [TTypeDef], selected: [Int], pending_obligations: Bool, host_hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache, threads: CompilerThreads, phase: String, trace_sink: CompilerTraceSink?, carried: ^[SemaPassFacts], modules: ^[SemaGraphModuleResult]) -> SemaRegistrationGraph Err! {
+sema_finalize_check_modules: fn(type_delta: ^[InternerDelta], graph: ^^SemaRegistrationGraph, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], checked_types: [TTypeDef], selected: [Int], pending_obligations: Bool, host_hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache, threads: CompilerThreads, phase: String, trace_sink: CompilerTraceSink?, carried: ^[SemaPassFacts], modules: ^[SemaGraphModuleResult]) -> SemaRegistrationGraph Err! {
     if trace_sink == .Val(sink) { sink.begin(phase, "", -1, -1) }
     // A codec wave (sema_codec_waves) checks only the generated codecs it
     // filled, a derive wave (sema_derive_waves) only the derived methods
@@ -92,12 +100,13 @@ sema_finalize_check_modules: fn(graph: ^^SemaRegistrationGraph, values: [SemaCom
         else -> SemaWaveKind.Modules
     }
     pass_graph: graph.move()
-    ^pass: sema_finalize_pass_open(pass_graph, values, checked_types, threads, trace_sink, ^carried)
+    ^pass: sema_finalize_pass_open(^type_delta, pass_graph, values, checked_types, threads, trace_sink, ^carried)
     comptime_rows: sema_comptime_checked_function_rows(comptime_functions)
-    checked_functions: sema_finalize_pass_modules(^pass, values, comptime_functions, comptime_rows, selected, kind, pending_obligations, host_hooks, ^core_cache, threads, phase, trace_sink, ^modules)!
+    checked_functions: sema_finalize_pass_modules(^type_delta, ^pass, values, comptime_functions, comptime_rows, selected, kind, pending_obligations, host_hooks, ^core_cache, threads, phase, trace_sink, ^modules)!
     if trace_sink == .Val(sink) { sink.end(phase, checked_functions) }
     ^out_graph: sema_finalize_pass_close(pass, phase, trace_sink, ^carried)
     sema_merge_module_type_deltas(^out_graph, ^modules)
+    if type_delta.len() > 0 { ^_: type_delta.pop() }
     out_graph.move()
 }
 
@@ -144,11 +153,14 @@ sema_remap_check_rows: fn(remap: InternerRemap, requests: ^[SemaComptimeRequest]
     loop i in requests_from..<requests.len() {
         loop arg in 0..<requests[i].args.len() { comptime_value_remap_types(^requests[i].args[arg], remap) }
         if requests[i].dsl.in_place() == .Val(eval) {
+            eval.ty = type_id_remap(eval.ty, remap)
             body_tree_remap_types(^eval.expression.tree, remap)
         }
     }
     loop i in 0..<sources.len() {
+        sources[i].expected_type = type_id_remap(sources[i].expected_type, remap)
         loop local in 0..<sources[i].prepared.len() {
+            sources[i].prepared[local].ty = type_id_remap(sources[i].prepared[local].ty, remap)
             comptime_value_remap_types(^sources[i].prepared[local].value, remap)
         }
         if sources[i].rule.in_place() == .Val(rule) {
@@ -169,6 +181,7 @@ sema_remap_check_rows: fn(remap: InternerRemap, requests: ^[SemaComptimeRequest]
 sema_remap_comptime_item_check: fn(check: ^SemaComptimeItemCheck, remap: InternerRemap) {
     if check.folded.in_place() == .Val(value) { comptime_value_remap_types(^value, remap) }
     if check.request.in_place() == .Val(request) {
+        request.expected_type = type_id_remap(request.expected_type, remap)
         body_tree_remap_types(^request.expression.tree, remap)
         ^sources: [SemaComptimeBodySource]{}
         ^recorded: [SemaRecordedCall]{}
@@ -204,7 +217,28 @@ sema_drain_scope_delta: fn(program: SemaProgramTables, target: ^[InternerDelta],
     delta: scopes.type_delta.pop() ?? return
     remap: sema_merge_delta_into(program, ^target, delta.move())
     if remap.types.len() > 0 {
-        if checked.value.in_place() == .Val(body) { body_tree_remap_types(^body.tree, remap) }
+        if checked.value.in_place() == .Val(body) { fn_body_remap_types(^body, remap) }
+        if checked.failure.in_place() == .Val(fail) {
+            loop fi in 0..<fail.union_members.len() { fail.union_members[fi] = type_id_remap(fail.union_members[fi], remap) }
+        }
+        if checked.prelude_demands.in_place() == .Val(demands) {
+            loop di in 0..<demands.len() { demands[di].source = type_id_remap(demands[di].source, remap) }
+        }
+        loop ci in 0..<checked.copy_events.len() {
+            checked.copy_events[ci].facts.source = type_id_remap(checked.copy_events[ci].facts.source, remap)
+            checked.copy_events[ci].facts.target = type_id_remap(checked.copy_events[ci].facts.target, remap)
+        }
+        loop ei in 0..<checked.eval_answers.len() {
+            checked.eval_answers[ei].value_type = type_id_remap(checked.eval_answers[ei].value_type, remap)
+            loop ci in 0..<checked.eval_answers[ei].captures.len() {
+                checked.eval_answers[ei].captures[ci].ty = type_id_remap(checked.eval_answers[ei].captures[ci].ty, remap)
+            }
+        }
+        loop gi in 0..<checked.compute_facts.generic_calls.len() {
+            loop ai in 0..<checked.compute_facts.generic_calls[gi].arguments.len() {
+                checked.compute_facts.generic_calls[gi].arguments[ai].ty = type_id_remap(checked.compute_facts.generic_calls[gi].arguments[ai].ty, remap)
+            }
+        }
         sema_remap_check_rows(remap, ^requests, req_from, ^checked.comptime_body_sources, ^checked.recorded_calls)
     }
 }
@@ -214,7 +248,52 @@ sema_remap_module_types: fn(module_result: ^SemaGraphModuleResult, remap: Intern
         return
     }
     loop i in 0..<module_result.functions.len() {
-        body_tree_remap_types(^module_result.functions[i].tree, remap)
+        fn_body_remap_types(^module_result.functions[i], remap)
+    }
+    loop i in 0..<module_result.declarations.type_defs.len() {
+        t_type_def_remap_types(^module_result.declarations.type_defs[i], remap)
+    }
+    loop i in 0..<module_result.declarations.traits.len() {
+        t_trait_def_remap_types(^module_result.declarations.traits[i], remap)
+    }
+    loop i in 0..<module_result.declarations.impls.len() {
+        t_impl_def_remap_types(^module_result.declarations.impls[i], remap)
+    }
+    loop i in 0..<module_result.declarations.constants.len() {
+        t_constant_def_remap_types(^module_result.declarations.constants[i], remap)
+    }
+    loop i in 0..<module_result.foreign_functions.len() {
+        module_result.foreign_functions[i].return_type = type_id_remap(module_result.foreign_functions[i].return_type, remap)
+        loop j in 0..<module_result.foreign_functions[i].params.len() {
+            module_result.foreign_functions[i].params[j].ty = type_id_remap(module_result.foreign_functions[i].params[j].ty, remap)
+        }
+    }
+    loop i in 0..<module_result.failure_facts.len() {
+        loop j in 0..<module_result.failure_facts[i].union_members.len() {
+            module_result.failure_facts[i].union_members[j] = type_id_remap(module_result.failure_facts[i].union_members[j], remap)
+        }
+    }
+    loop i in 0..<module_result.copy_events.len() {
+        module_result.copy_events[i].facts.source = type_id_remap(module_result.copy_events[i].facts.source, remap)
+        module_result.copy_events[i].facts.target = type_id_remap(module_result.copy_events[i].facts.target, remap)
+    }
+    loop i in 0..<module_result.core_bodies.len() {
+        loop j in 0..<module_result.core_bodies[i].types.len() {
+            module_result.core_bodies[i].types[j] = type_id_remap(module_result.core_bodies[i].types[j], remap)
+        }
+    }
+    loop i in 0..<module_result.eval_answers.len() {
+        module_result.eval_answers[i].value_type = type_id_remap(module_result.eval_answers[i].value_type, remap)
+        loop j in 0..<module_result.eval_answers[i].captures.len() {
+            module_result.eval_answers[i].captures[j].ty = type_id_remap(module_result.eval_answers[i].captures[j].ty, remap)
+        }
+    }
+    loop i in 0..<module_result.compute_facts.len() {
+        loop gi in 0..<module_result.compute_facts[i].generic_calls.len() {
+            loop ai in 0..<module_result.compute_facts[i].generic_calls[gi].arguments.len() {
+                module_result.compute_facts[i].generic_calls[gi].arguments[ai].ty = type_id_remap(module_result.compute_facts[i].generic_calls[gi].arguments[ai].ty, remap)
+            }
+        }
     }
     sema_remap_check_rows(remap, ^module_result.comptime_requests, 0, ^module_result.comptime_body_sources, ^module_result.recorded_calls)
 }
@@ -224,12 +303,12 @@ sema_remap_module_types: fn(module_result: ^SemaGraphModuleResult, remap: Intern
 // `carried` (its one row) when it holds the graph's pass facts, else
 // computed here. The opening is traced (`sema.pass_open`), the pass facts it
 // computes as its own span inside.
-sema_finalize_pass_open: fn(graph: ^^SemaRegistrationGraph, values: [SemaComptimeItemValue], checked_types: [TTypeDef], threads: CompilerThreads, trace_sink: CompilerTraceSink?, carried: ^[SemaPassFacts]) -> SemaCheckPass {
+sema_finalize_pass_open: fn(type_delta: ^[InternerDelta], graph: ^^SemaRegistrationGraph, values: [SemaComptimeItemValue], checked_types: [TTypeDef], threads: CompilerThreads, trace_sink: CompilerTraceSink?, carried: ^[SemaPassFacts]) -> SemaCheckPass {
     if trace_sink == .Val(sink) { sink.begin("sema.pass_open", "", -1, -1) }
     fresh: carried.len() == 0
     ^facts: carried.pop() ?? sema_pass_facts_new()
     if fresh && trace_sink == .Val(sink) { sink.begin("sema.pass_facts", "", -1, -1) }
-    owned: if fresh { sema_pass_facts(graph, threads, SEMA_PASS_FACT_JOBS, ^facts) } else { graph.move() }
+    owned: if fresh { sema_pass_facts(^type_delta, graph, threads, SEMA_PASS_FACT_JOBS, ^facts) } else { graph.move() }
     if fresh && trace_sink == .Val(sink) { sink.end("sema.pass_facts", 1) }
     memory_plan: facts.memory_plan.move()
     work: sema_comptime_body_work_new(trace_sink)
@@ -243,7 +322,7 @@ sema_finalize_pass_open: fn(graph: ^^SemaRegistrationGraph, values: [SemaComptim
 
 // Checks the registered modules `selected` in an open pass
 // (sema_finalize_pass_open); returns how many functions they checked.
-sema_finalize_pass_modules: fn(pass: ^SemaCheckPass, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, selected: [Int], kind: SemaWaveKind, pending_obligations: Bool, host_hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache, threads: CompilerThreads, phase: String, trace_sink: CompilerTraceSink?, modules: ^[SemaGraphModuleResult]) -> Int Err! {
+sema_finalize_pass_modules: fn(type_delta: ^[InternerDelta], pass: ^SemaCheckPass, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, selected: [Int], kind: SemaWaveKind, pending_obligations: Bool, host_hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache, threads: CompilerThreads, phase: String, trace_sink: CompilerTraceSink?, modules: ^[SemaGraphModuleResult]) -> Int Err! {
     // A per-function trace times each check where it runs, in item order.
     ^trace_functions: false
     if trace_sink == .Val(sink) { trace_functions = sink.functions() }
@@ -255,20 +334,20 @@ sema_finalize_pass_modules: fn(pass: ^SemaCheckPass, values: [SemaComptimeItemVa
     // last first; a module's foreign rows stay after its bodies.
     ^starts: [SemaDeclarationCheck]{}
     if kind == SemaWaveKind.Modules && !trace_functions {
-        starts = sema_check_declaration_modules(pass.environment, ^pass.program, selected, values, false, threads)!
+        starts = sema_check_declaration_modules(^type_delta, pass.environment, ^pass.program, selected, values, false, threads)!
     }
     starts.reverse()
     // Core demand, codec and derive waves stream their bodies too
     // (sema_check_body_stream with their `kind`); in single passes they
     // check module by module.
     if !trace_functions {
-        return sema_check_body_stream(^pass, host_hooks, ^core_cache, selected, values, comptime_functions, comptime_rows, pending_obligations, threads, phase, trace_sink, kind, ^starts, ^modules)!
+        return sema_check_body_stream(^type_delta, ^pass, host_hooks, ^core_cache, selected, values, comptime_functions, comptime_rows, pending_obligations, threads, phase, trace_sink, kind, ^starts, ^modules)!
     }
     ^start: 0
     loop start < selected.len() {
         module_index_value: selected[start]
         if kind != SemaWaveKind.Modules {
-            checked_functions += sema_check_demand_module_in_pass(^pass, host_hooks, ^core_cache, module_index_value, kind, comptime_functions, comptime_rows, pending_obligations, phase, trace_sink, ^modules[module_index_value])
+            checked_functions += sema_check_demand_module_in_pass(^type_delta, ^pass, host_hooks, ^core_cache, module_index_value, kind, comptime_functions, comptime_rows, pending_obligations, phase, trace_sink, ^modules[module_index_value])
             start += 1
             skip
         }
@@ -282,8 +361,8 @@ sema_finalize_pass_modules: fn(pass: ^SemaCheckPass, values: [SemaComptimeItemVa
         if !trace_functions {
             workers = compiler_threads_admit(threads, jobs.len(), body_work, SEMA_BODY_MIN_BYTES_PER_THREAD, scope_rows * SEMA_BODY_SCOPE_BYTES_PER_BINDING, 0)
         }
-        prepared: sema_check_prepare_module(^pass, sema_host_services(host_hooks), module_index_value, values, comptime_functions, comptime_rows, jobs, weights, workers, phase, trace_sink)!
-        checked: sema_check_module_in_pass(^pass, host_hooks, ^core_cache, module_index_value, values, comptime_functions, comptime_rows, pending_obligations, prepared, threads, phase, trace_sink)!
+        prepared: sema_check_prepare_module(^type_delta, ^pass, sema_host_services(host_hooks), module_index_value, values, comptime_functions, comptime_rows, jobs, weights, workers, phase, trace_sink)!
+        checked: sema_check_module_in_pass(^type_delta, ^pass, host_hooks, ^core_cache, module_index_value, values, comptime_functions, comptime_rows, pending_obligations, prepared, threads, phase, trace_sink)!
         if trace_sink == .Val(sink) { sink.end("sema.module", checked.functions.len()) }
         checked_functions += checked.functions.len()
         modules.push(checked)
@@ -320,12 +399,12 @@ sema_finalize_pass_close: fn(pass: ^^SemaCheckPass, phase: String, trace_sink: C
 // is `graph` with `values` already applied when the caller owns one (the
 // comptime run's graph, JetDriverComptimeRunResult.graph); None applies the
 // values to the consumed baseline graph without copying it.
-sema_finalize_registration_graph: fn(graph: ^^SemaRegistrationGraph, resolved: ^^SemaRegistrationGraph?, stage: SemaComptimeDeclarationStage, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], host_hooks: SemaRegistrationHostHooks, threads: CompilerThreads, trace_sink: CompilerTraceSink?) -> SemaGraphResult Err! {
+sema_finalize_registration_graph: fn(type_delta: ^[InternerDelta], graph: ^^SemaRegistrationGraph, resolved: ^^SemaRegistrationGraph?, stage: SemaComptimeDeclarationStage, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], host_hooks: SemaRegistrationHostHooks, threads: CompilerThreads, trace_sink: CompilerTraceSink?) -> SemaGraphResult Err! {
     owned: resolved.move()
     resolved_graph: owned.move() ?? sema_comptime_graph_with_values(graph, values)
     ^trail: sema_graph_trail_init()
     ^core_cache: SemaCoreBodiesCache{}
-    finalized: sema_finalize_graph(resolved_graph, ^trail, stage, values, comptime_functions, host_hooks, ^core_cache, threads, true, trace_sink)!
+    finalized: sema_finalize_graph(^type_delta, resolved_graph, ^trail, stage, values, comptime_functions, host_hooks, ^core_cache, threads, true, trace_sink)!
     finalized.result.move()
 }
 
@@ -335,17 +414,17 @@ sema_finalize_registration_graph: fn(graph: ^^SemaRegistrationGraph, resolved: ^
 // codecs, so waves repeat until no requirement is new; a program that reaches
 // no generated codec runs none. The counters compare the generated codec
 // impls registered (candidates) with those that got a body.
-sema_codec_waves: fn(owned: ^^SemaRegistrationGraph, trail: ^SemaGraphTrail, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], checked_types: [TTypeDef], host_hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache, threads: CompilerThreads, trace_sink: CompilerTraceSink?, carried: ^[SemaPassFacts], modules: ^[SemaGraphModuleResult]) -> SemaRegistrationGraph Err! {
+sema_codec_waves: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistrationGraph, trail: ^SemaGraphTrail, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], checked_types: [TTypeDef], host_hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache, threads: CompilerThreads, trace_sink: CompilerTraceSink?, carried: ^[SemaPassFacts], modules: ^[SemaGraphModuleResult]) -> SemaRegistrationGraph Err! {
     ^graph: owned.move()
     candidates: graph.codec_method_rows.len()
     ^generated: 0
     ^waves: 0
     loop {
-        affected: sema_codec_fill_demanded(^graph, ^trail)
+        affected: sema_codec_fill_demanded(^type_delta, ^graph, ^trail)
         if affected.len() == 0 { break }
         generated += graph.codec_wave_rows.len()
         waves += 1
-        checked: sema_finalize_check_modules(graph, values, comptime_functions, checked_types, affected, true, host_hooks, ^core_cache, threads, "sema.codecs", trace_sink, ^carried, ^modules)!
+        checked: sema_finalize_check_modules(^type_delta, graph, values, comptime_functions, checked_types, affected, true, host_hooks, ^core_cache, threads, "sema.codecs", trace_sink, ^carried, ^modules)!
         graph = checked.move()
         graph.codec_wave_rows = [Int:Bool]{}
     }
@@ -363,7 +442,7 @@ sema_codec_waves: fn(owned: ^^SemaRegistrationGraph, trail: ^SemaGraphTrail, val
 // bodies compare their fields, so they may demand more; waves repeat until
 // none is new. Derived `equal`/`compare` bodies call no codec, so no codec
 // wave follows. A program that compares no compiler-owned type runs none.
-sema_derive_waves: fn(owned: ^^SemaRegistrationGraph, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], checked_types: [TTypeDef], host_hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache, threads: CompilerThreads, trace_sink: CompilerTraceSink?, carried: ^[SemaPassFacts], modules: ^[SemaGraphModuleResult]) -> SemaRegistrationGraph Err! {
+sema_derive_waves: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistrationGraph, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], checked_types: [TTypeDef], host_hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache, threads: CompilerThreads, trace_sink: CompilerTraceSink?, carried: ^[SemaPassFacts], modules: ^[SemaGraphModuleResult]) -> SemaRegistrationGraph Err! {
     ^graph: owned.move()
     ^checked: 0
     ^waves: 0
@@ -383,7 +462,7 @@ sema_derive_waves: fn(owned: ^^SemaRegistrationGraph, values: [SemaComptimeItemV
         checked += wave.len()
         waves += 1
         graph.derive_wave_rows = wave.move()
-        result: sema_finalize_check_modules(graph, values, comptime_functions, checked_types, affected, true, host_hooks, ^core_cache, threads, "sema.derives", trace_sink, ^carried, ^modules)!
+        result: sema_finalize_check_modules(^type_delta, graph, values, comptime_functions, checked_types, affected, true, host_hooks, ^core_cache, threads, "sema.derives", trace_sink, ^carried, ^modules)!
         graph = result.move()
         graph.derive_wave_rows = [U32:Bool]{}
     }
@@ -404,12 +483,12 @@ sema_derive_waves: fn(owned: ^^SemaRegistrationGraph, values: [SemaComptimeItemV
 // builds the bundle's name facts; without it the result carries only their
 // structure facts, for a caller that builds the names itself once it has
 // changed the modules (the driver's checked-text merge).
-sema_finalize_graph: fn(resolved: ^^SemaRegistrationGraph, trail: ^SemaGraphTrail, stage: SemaComptimeDeclarationStage, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], host_hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache, threads: CompilerThreads, build_names: Bool, trace_sink: CompilerTraceSink?) -> SemaFinalized Err! {
+sema_finalize_graph: fn(type_delta: ^[InternerDelta], resolved: ^^SemaRegistrationGraph, trail: ^SemaGraphTrail, stage: SemaComptimeDeclarationStage, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], host_hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache, threads: CompilerThreads, build_names: Bool, trace_sink: CompilerTraceSink?) -> SemaFinalized Err! {
     ^bodies: sema_finalize_bodies_empty()
     bodies.build_names = build_names
-    body_graph: sema_finalize_bodies(resolved, ^trail, stage, values, comptime_functions, host_hooks, ^core_cache, threads, trace_sink, ^bodies)!
-    demand_graph: sema_finalize_demand(body_graph, ^trail, values, comptime_functions, host_hooks, ^core_cache, threads, trace_sink, ^bodies)!
-    sema_finalize_program(demand_graph, ^trail, stage, values, comptime_functions, host_hooks, ^core_cache, threads, trace_sink, bodies)!
+    body_graph: sema_finalize_bodies(^type_delta, resolved, ^trail, stage, values, comptime_functions, host_hooks, ^core_cache, threads, trace_sink, ^bodies)!
+    demand_graph: sema_finalize_demand(^type_delta, body_graph, ^trail, values, comptime_functions, host_hooks, ^core_cache, threads, trace_sink, ^bodies)!
+    sema_finalize_program(^type_delta, demand_graph, ^trail, stage, values, comptime_functions, host_hooks, ^core_cache, threads, trace_sink, bodies)!
 }
 
 // What the body half of a finalization (sema_finalize_bodies) hands its
@@ -437,7 +516,7 @@ sema_finalize_bodies_empty: fn() -> SemaFinalizeBodies {
 // The body half of sema_finalize_graph: the body pass over every module, and the
 // codec and derive waves it demands, into `bodies`. The graph moves in and
 // comes back with its edits on `trail`.
-sema_finalize_bodies: fn(resolved: ^^SemaRegistrationGraph, trail: ^SemaGraphTrail, stage: SemaComptimeDeclarationStage, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], host_hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache, threads: CompilerThreads, trace_sink: CompilerTraceSink?, bodies: ^SemaFinalizeBodies) -> SemaRegistrationGraph Err! {
+sema_finalize_bodies: fn(type_delta: ^[InternerDelta], resolved: ^^SemaRegistrationGraph, trail: ^SemaGraphTrail, stage: SemaComptimeDeclarationStage, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], host_hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache, threads: CompilerThreads, trace_sink: CompilerTraceSink?, bodies: ^SemaFinalizeBodies) -> SemaRegistrationGraph Err! {
     ^resolved_graph: resolved.move()
     // #4319 lookup counters are traced through `sema.check` only; counting
     // here would serialize the body-check threads on the shared counters.
@@ -468,13 +547,13 @@ sema_finalize_bodies: fn(resolved: ^^SemaRegistrationGraph, trail: ^SemaGraphTra
     if !timed { sema_core_bodies_ahead(resolved_graph, upfront.move(), host_hooks, ^core_cache, threads)! }
     // The body pass's facts serve the codec and derive waves after it while
     // the graph rows they read stay unchanged (sema_finalize_check_modules).
-    body_graph: sema_finalize_check_modules(resolved_graph, values, comptime_functions, bodies.checked_types, checked_modules, true, host_hooks, ^core_cache, threads, "sema.bodies", trace_sink, ^bodies.carried, ^bodies.modules)!
+    body_graph: sema_finalize_check_modules(^type_delta, resolved_graph, values, comptime_functions, bodies.checked_types, checked_modules, true, host_hooks, ^core_cache, threads, "sema.bodies", trace_sink, ^bodies.carried, ^bodies.modules)!
     sema_core_bodies_ahead_drop(^core_cache)
     // Demand: only the generated codecs a requirement reached
     // get bodies, checked into their modules' results before the failure solve,
     // and only the derived methods of compiler-owned modules a check reached.
-    after_codec_graph: sema_codec_waves(body_graph, ^trail, values, comptime_functions, bodies.checked_types, host_hooks, ^core_cache, threads, trace_sink, ^bodies.carried, ^bodies.modules)!
-    sema_derive_waves(after_codec_graph, values, comptime_functions, bodies.checked_types, host_hooks, ^core_cache, threads, trace_sink, ^bodies.carried, ^bodies.modules)!
+    after_codec_graph: sema_codec_waves(^type_delta, body_graph, ^trail, values, comptime_functions, bodies.checked_types, host_hooks, ^core_cache, threads, trace_sink, ^bodies.carried, ^bodies.modules)!
+    sema_derive_waves(^type_delta, after_codec_graph, values, comptime_functions, bodies.checked_types, host_hooks, ^core_cache, threads, trace_sink, ^bodies.carried, ^bodies.modules)!
 }
 
 // The rounds of the Core demand of a finalization over the `bodies` of
@@ -487,11 +566,11 @@ sema_finalize_bodies: fn(resolved: ^^SemaRegistrationGraph, trail: ^SemaGraphTra
 // jet_driver_land_local_values, sema_local_value_land), giving the comptime
 // functions it adds the next round, which the next call runs. The graph
 // moves in and comes back with its edits on `trail`.
-sema_finalize_demand: fn(owned: ^^SemaRegistrationGraph, trail: ^SemaGraphTrail, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], host_hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache, threads: CompilerThreads, trace_sink: CompilerTraceSink?, bodies: ^SemaFinalizeBodies) -> SemaRegistrationGraph Err! {
+sema_finalize_demand: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistrationGraph, trail: ^SemaGraphTrail, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], host_hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache, threads: CompilerThreads, trace_sink: CompilerTraceSink?, bodies: ^SemaFinalizeBodies) -> SemaRegistrationGraph Err! {
     ^graph: owned.move()
     last: sema_core_demand_last_round(comptime_functions)
     loop bodies.core_tally.rounds <= last {
-        graph = sema_core_demand_waves(graph, ^trail, values, comptime_functions, bodies.checked_types, host_hooks, ^core_cache, threads, trace_sink, ^bodies.core_tally, ^bodies.carried, ^bodies.modules)!
+        graph = sema_core_demand_waves(^type_delta, graph, ^trail, values, comptime_functions, bodies.checked_types, host_hooks, ^core_cache, threads, trace_sink, ^bodies.core_tally, ^bodies.carried, ^bodies.modules)!
     }
     graph.move()
 }
@@ -502,7 +581,7 @@ sema_finalize_demand: fn(owned: ^^SemaRegistrationGraph, trail: ^SemaGraphTrail,
 // whole-program pass after them. The graph moves in and comes back beside
 // the result (SemaFinalized.graph), with its edits on `trail`. `values` and
 // `comptime_functions` are the ones the bodies were checked against.
-sema_finalize_program: fn(owned: ^^SemaRegistrationGraph, trail: ^SemaGraphTrail, stage: SemaComptimeDeclarationStage, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], host_hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache, threads: CompilerThreads, trace_sink: CompilerTraceSink?, bodies: ^^SemaFinalizeBodies) -> SemaFinalized Err! {
+sema_finalize_program: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistrationGraph, trail: ^SemaGraphTrail, stage: SemaComptimeDeclarationStage, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], host_hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache, threads: CompilerThreads, trace_sink: CompilerTraceSink?, bodies: ^^SemaFinalizeBodies) -> SemaFinalized Err! {
     ^after_body_graph: owned.move()
     held: bodies.move()
     sema_core_demand_counters(after_body_graph, held.core_tally, trace_sink)
@@ -525,23 +604,23 @@ sema_finalize_program: fn(owned: ^^SemaRegistrationGraph, trail: ^SemaGraphTrail
     // the modules each.
     if trace_sink == .Val(sink) { sink.begin("sema.failure", "", -1, -1) }
     failure_bounds: sema_failure_module_bounds(modules, threads)
-    inferred_infallible: sema_failure_solve(after_body_graph, modules, failure_bounds)
+    inferred_infallible: sema_failure_solve(^type_delta, after_body_graph, modules, failure_bounds)
     // The Core library's check summarizes Core's failure rows before the
     // projections below change any declaration they read.
-    seal_failure: if after_body_graph.core_seal { sema_core_seal_failure(after_body_graph, modules) } else { sema_core_seal_failure_none() }
+    seal_failure: if after_body_graph.core_seal { sema_core_seal_failure(^type_delta, after_body_graph, modules) } else { sema_core_seal_failure_none() }
     // The same rows settle the
     // failure union of every function writing `Err!`. Each inferred contract,
     // and the `T Never!` plain return of each infallible one (#3708 T1), is
     // projected onto the graph, so every later check and lowering read that
     // one contract.
     union_start: diagnostics.len()
-    unions: sema_failure_union_infer(^after_body_graph, modules, failure_bounds, ^diagnostics, ^trail)
+    unions: sema_failure_union_infer(^type_delta, ^after_body_graph, modules, failure_bounds, ^diagnostics, ^trail)
     if diagnostics.len() > union_start {
         complete = false
         // A union report may name what a stand-in's union row summarizes.
         if stood_in > 0 && rerun == "" { rerun = "reports" }
     }
-    infallible: sema_failure_project_infallible(^after_body_graph, inferred_infallible, ^trail)
+    infallible: sema_failure_project_infallible(^type_delta, ^after_body_graph, inferred_infallible, ^trail)
     trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.FailureSolved, flag: after_body_graph.failure_solved})
     after_body_graph.failure_solved = true
     if trace_sink == .Val(sink) { sink.end("sema.failure", inferred_infallible.len()) }
@@ -559,7 +638,7 @@ sema_finalize_program: fn(owned: ^^SemaRegistrationGraph, trail: ^SemaGraphTrail
             // contract a union projection changed is checked again with its
             // callers, which read the projected one.
             recheck_functions: if unions.keys.len() == 0 { comptime_functions } else { sema_comptime_functions_without(comptime_functions, unions.keys) }
-            after_recheck_graph: sema_finalize_check_modules(after_body_graph, values, recheck_functions, checked_types, recheck, false, host_hooks, ^core_cache, threads, "sema.recheck", trace_sink, ^recheck_facts, ^rechecked)!
+            after_recheck_graph: sema_finalize_check_modules(^type_delta, after_body_graph, values, recheck_functions, checked_types, recheck, false, host_hooks, ^core_cache, threads, "sema.recheck", trace_sink, ^recheck_facts, ^rechecked)!
             // One rechecked result per `recheck` row, in order: each moves
             // into its module's slot, last row first.
             loop rechecked.len() > 0 {
@@ -571,7 +650,8 @@ sema_finalize_program: fn(owned: ^^SemaRegistrationGraph, trail: ^SemaGraphTrail
         }
         else -> after_body_graph.move()
     }
-    sema_failure_reconcile_infallible(^modules, infallible, final_graph.symbols)
+    sema_failure_reconcile_infallible(^final_graph.interner, ^modules, infallible, final_graph.symbols)
+    if type_delta.len() > 0 { ^_: type_delta.pop() }
     // The export and import rows read the projected declarations.
     if final_graph.retain_programs {
         loop module_index in 0..<modules.len() {
@@ -588,7 +668,7 @@ sema_finalize_program: fn(owned: ^^SemaRegistrationGraph, trail: ^SemaGraphTrail
     }
     // The C-safe export law reads the solved carriers: an `#Export(c)` that
     // declares no carrier is refused when its body infers one.
-    if sema_guest_check_export_failures(final_graph, modules, ^diagnostics) {
+    if sema_guest_check_export_failures(^type_delta, final_graph, modules, ^diagnostics) {
         complete = false
         if stood_in > 0 && rerun == "" { rerun = "reports" }
     }
@@ -631,7 +711,7 @@ sema_finalize_program: fn(owned: ^^SemaRegistrationGraph, trail: ^SemaGraphTrail
     ^typestate_found: [Diagnostic]{}
     ^core_modules: [SemaCoreModuleUsageResult]{}
     ^field_caps: [U32:SemaEffectTypeCap]{}
-    final_graph = sema_finalize_side_checks(final_graph, modules, threads, ^diagnostics, ^complete, ^effect_inputs, ^effect_prepared, ^liveness, ^taint_prepared, ^typestate_found, ^core_modules, ^field_caps)!
+    final_graph = sema_finalize_side_checks(^type_delta, final_graph, modules, threads, ^diagnostics, ^complete, ^effect_inputs, ^effect_prepared, ^liveness, ^taint_prepared, ^typestate_found, ^core_modules, ^field_caps)!
     if trace_sink == .Val(sink) { sink.end("sema.side", liveness.facts.len()) }
     if trace_sink == .Val(sink) { sink.begin("sema.effects", "", -1, -1) }
     root_denials: sema_finalize_root_denials(sema_comptime_policy_for_package(stage.package_policies, final_graph.package_identity))
@@ -666,11 +746,11 @@ sema_finalize_program: fn(owned: ^^SemaRegistrationGraph, trail: ^SemaGraphTrail
         }
         loop cap in graph_module.template_caps { sema_effect_cap_entry_names(cap, ^cap_diagnostics) }
         sema_effect_module_cap_names(graph_module.program.items, ^cap_diagnostics)
-        sema_effect_check_field_rows(graph_module, field_caps, ^cap_diagnostics)
+        sema_effect_check_field_rows(final_graph.interner, type_delta, graph_module, field_caps, ^cap_diagnostics)
         sema_effect_publish_diagnostics(^diagnostics, graph_module.source_segments, cap_diagnostics)
     }
     file_caps: sema_effect_file_module_caps(final_graph.modules, final_graph.edges)
-    trait_caps: sema_effect_trait_caps(final_graph)
+    trait_caps: sema_effect_trait_caps(^type_delta, final_graph)
     // The functions the build checked to run while compiling are prep code,
     // never a runtime entry (sema_effect_runtime_input_paths).
     ^prep_functions: name_table_sized(comptime_functions.len() + 1)
@@ -709,26 +789,24 @@ sema_finalize_program: fn(owned: ^^SemaRegistrationGraph, trail: ^SemaGraphTrail
     // The effect graph reads every checked body in place and stamps each
     // solved row onto `modules`. It borrows the run's symbol table and hands
     // it back; the walk's graph holds an empty one meanwhile.
-    ^effects: SemaEffectGraphResult{diagnostics: [Diagnostic]{}, complete: true, symbols: final_graph.symbols.move(), interner: final_graph.interner.move()}
+    ^effects: SemaEffectGraphResult{diagnostics: [Diagnostic]{}, complete: true, symbols: final_graph.symbols.move()}
     final_graph.symbols = SymbolTable{ranges: [SymbolKeys]{}}
-    final_graph.interner = interner_empty()
     if {
         walk_inputs.beside -> {
             task.group sema_finalize_effect_walks {
                 walking: task sema_finalize_walk_all(final_graph, walk_inputs)!
-                effects = sema_finalize_effect_pass(^modules, final_graph, effect_inputs, effect_prepared, effects.symbols, effects.interner, package_denials, denial_modules, file_caps, trait_caps, prep_functions, effect_threads, organization_denials, organization_source, stage.package_policies, expert_modules, heap_free, heap_entries, closed: closed, trace_sink: trace_sink)!
+                effects = sema_finalize_effect_pass(^type_delta, ^modules, final_graph, effect_inputs, effect_prepared, effects.symbols, final_graph.interner, package_denials, denial_modules, file_caps, trait_caps, prep_functions, effect_threads, organization_denials, organization_source, stage.package_policies, expert_modules, heap_free, heap_entries, closed: closed, trace_sink: trace_sink)!
                 if trace_sink == .Val(sink) { sink.end("sema.effects", effect_inputs.len()) }
                 walked = compiler_threads_joined(walking)
             }
         }
         else -> {
-            effects = sema_finalize_effect_pass(^modules, final_graph, effect_inputs, effect_prepared, effects.symbols, effects.interner, package_denials, denial_modules, file_caps, trait_caps, prep_functions, effect_threads, organization_denials, organization_source, stage.package_policies, expert_modules, heap_free, heap_entries, closed: closed, trace_sink: trace_sink)!
+            effects = sema_finalize_effect_pass(^type_delta, ^modules, final_graph, effect_inputs, effect_prepared, effects.symbols, final_graph.interner, package_denials, denial_modules, file_caps, trait_caps, prep_functions, effect_threads, organization_denials, organization_source, stage.package_policies, expert_modules, heap_free, heap_entries, closed: closed, trace_sink: trace_sink)!
             if trace_sink == .Val(sink) { sink.end("sema.effects", effect_inputs.len()) }
             walked = sema_finalize_walk_all(final_graph, walk_inputs)!
         }
     }
     final_graph.symbols = effects.symbols.move()
-    final_graph.interner = effects.interner.move()
     core_seal: if final_graph.core_seal { sema_core_seal_lines(final_graph, seal_failure, effects.core_seal) } else { [String]{} }
     loop diagnostic in effects.diagnostics { diagnostics.push(diagnostic) }
     if !effects.complete { complete = false }
@@ -737,14 +815,15 @@ sema_finalize_program: fn(owned: ^^SemaRegistrationGraph, trail: ^SemaGraphTrail
     // site's instance, as constant rows of the program, and the instance
     // copies of generic sites still to stage.
     reflection_reports: diagnostics.len()
-    instance_constants: sema_fact_instance_constants(^final_graph, modules, effects.type_reflections, values, ^diagnostics)
+    instance_constants: sema_fact_instance_constants(^type_delta, ^final_graph, modules, effects.type_reflections, values, ^diagnostics)
+    if type_delta.len() > 0 { ^_: type_delta.pop() }
     if diagnostics.len() > reflection_reports { complete = false }
     if stood_in > 0 && rerun == "" && effects.walks { rerun = "walks" }
     // `sema.late`: the partition, target and compute checks that read the
     // solved effects, and the publish of those effects.
     if trace_sink == .Val(sink) { sink.begin("sema.late", "", -1, -1) }
     // The web partition reads the solved effect rows and call edges.
-    sema_web_partition_check(^modules, final_graph, ^diagnostics, threads)!
+    sema_web_partition_check(^type_delta, ^modules, final_graph, ^diagnostics, threads)!
     // Code the entry reaches uses only the effects its target provides.
     sema_target_denial_check(modules, final_graph, ^diagnostics)
     // Nothing the entry reaches on a machine with no OS uses a module that
@@ -801,7 +880,7 @@ sema_finalize_program: fn(owned: ^^SemaRegistrationGraph, trail: ^SemaGraphTrail
     }
     // A generic call whose type argument can't cross threads where its
     // callee, or a generic it passes the argument on to, moves it.
-    loop report in sema_generic_crossings_validate(modules) {
+    loop report in sema_generic_crossings_validate(final_graph.interner, type_delta, modules) {
         ^located: [Diagnostic]{report.diagnostic}
         if sema_registration_module_index(final_graph, modules[report.module_index].module_identity) == .Val(found_index) {
             sema_attach_diagnostic_source_locations(^located, 0, final_graph.modules[found_index].source_segments)
@@ -922,7 +1001,7 @@ sema_finalize_program: fn(owned: ^^SemaRegistrationGraph, trail: ^SemaGraphTrail
             }
         }
     }
-    loop diagnostic in sema_http_unmounted_warnings(final_graph, modules) {
+    loop diagnostic in sema_http_unmounted_warnings(^type_delta, final_graph, modules) {
         diagnostics.push(diagnostic)
     }
     if trace_sink == .Val(sink) { sink.begin("sema.app_caller", "", -1, -1) }
@@ -933,7 +1012,7 @@ sema_finalize_program: fn(owned: ^^SemaRegistrationGraph, trail: ^SemaGraphTrail
         diagnostics.push(diagnostic)
     }
     if trace_sink == .Val(sink) { sink.begin("sema.app_routes", "", -1, -1) }
-    app_routes: sema_app_route_diagnostics(final_graph, modules, threads)
+    app_routes: sema_app_route_diagnostics(^type_delta, final_graph, modules, threads)
     if trace_sink == .Val(sink) { sink.end("sema.app_routes", app_routes.len()) }
     loop diagnostic in app_routes {
         complete = false
@@ -1083,8 +1162,8 @@ sema_finalize_walk_inputs: fn(prepared: ^^SemaTaintPrepared, existing_diagnostic
 // graph's rows: the root package's denials, its modules' caps and the
 // policies of `package_policies`. It borrows `symbols`, the run's symbol
 // table, and hands it back in its result.
-sema_finalize_effect_pass: fn(modules: ^[SemaGraphModuleResult], graph: SemaRegistrationGraph, inputs: [SemaEffectModuleInput], prepared: ^^SemaEffectPrepared, symbols: ^^SymbolTable, interner: ^^Interner, package_denials: [String], denial_modules: [Bool], file_caps: [[SemaEffectModuleCap]], trait_caps: [U32:SemaEffectTypeCap], prep_functions: NameTable, threads: CompilerThreads, organization_denials: [String], organization_source: String, package_policies: [SemaRegistrationPackagePolicy], expert_modules: [Int], heap_free: String, heap_entries: [String], closed: Bool, trace_sink: CompilerTraceSink?) -> SemaEffectGraphResult Err! {
-    sema_effects_check_modules(^modules, inputs, prepared.move(), package_denials, denial_modules, file_caps, trait_caps, graph.decls, symbols.move(), interner.move(), graph.module_table, prep_functions, threads, closed, organization_denials, organization_source, graph.core_seal, package_policies, expert_modules, graph.package_identity, graph.co_root_packages, heap_free: heap_free, entries: heap_entries, trace_sink: trace_sink, polymorph_depth: graph.build_facts.polymorph_depth)!
+sema_finalize_effect_pass: fn(type_delta: ^[InternerDelta], modules: ^[SemaGraphModuleResult], graph: SemaRegistrationGraph, inputs: [SemaEffectModuleInput], prepared: ^^SemaEffectPrepared, symbols: ^^SymbolTable, type_table: Interner, package_denials: [String], denial_modules: [Bool], file_caps: [[SemaEffectModuleCap]], trait_caps: [U32:SemaEffectTypeCap], prep_functions: NameTable, threads: CompilerThreads, organization_denials: [String], organization_source: String, package_policies: [SemaRegistrationPackagePolicy], expert_modules: [Int], heap_free: String, heap_entries: [String], closed: Bool, trace_sink: CompilerTraceSink?) -> SemaEffectGraphResult Err! {
+    sema_effects_check_modules(^type_delta, ^modules, inputs, prepared.move(), package_denials, denial_modules, file_caps, trait_caps, graph.decls, symbols.move(), type_table, graph.module_table, prep_functions, threads, closed, organization_denials, organization_source, graph.core_seal, package_policies, expert_modules, graph.package_identity, graph.co_root_packages, heap_free: heap_free, entries: heap_entries, trace_sink: trace_sink, polymorph_depth: graph.build_facts.polymorph_depth)!
 }
 
 // Walks every function, method, test and conversion body of each module
@@ -1096,6 +1175,7 @@ sema_finalize_effect_pass: fn(modules: ^[SemaGraphModuleResult], graph: SemaRegi
 // read exactly as one thread's walk of every module in order. Reads the
 // graph and the inputs in place and writes neither.
 sema_finalize_walk_all: fn(graph: SemaRegistrationGraph, inputs: SemaFinalizeWalkInputs) -> SemaFinalizeWalked Err! {
+    ^type_delta: [InternerDelta]{}
     ^found: [[Diagnostic]]{}
     ^masked: [[Span]]{}
     ^fixed: [[String]]{}
@@ -1105,7 +1185,7 @@ sema_finalize_walk_all: fn(graph: SemaRegistrationGraph, inputs: SemaFinalizeWal
         fixed.push([String]{})
     }
     queue: SemaFinalizeCoreQueue{next: 0}
-    sema_finalize_walkers(graph, inputs, queue, 0, inputs.workers, ^found, ^masked, ^fixed)!
+    sema_finalize_walkers(^type_delta, graph, inputs, queue, 0, inputs.workers, ^found, ^masked, ^fixed)!
     SemaFinalizeWalked{found: found.move(), masked: masked.move(), fixed: fixed.move()}
 }
 
@@ -1144,10 +1224,11 @@ sema_mark_masked_branches: fn(interner: Interner, functions: ^[FnBody], masked: 
 // its own value or on a list's elements.
 sema_fixed_types: fn(interner: Interner, function: FnBody, fixed_tags: [String]) -> Bool {
     loop param in function.params {
-        if sema_fixed_type(param.ty, fixed_tags) { return true }
+        if sema_fixed_type(interner, [InternerDelta]{}, param.ty, fixed_tags) { return true }
     }
-    if function.ret == .Val(ret) {
-        if sema_fixed_type(ret, fixed_tags) { return true }
+    if !type_is_none(function.ret) {
+        ret: function.ret
+        if sema_fixed_type(interner, [InternerDelta]{}, ret, fixed_tags) { return true }
     }
     ^seen: [U32:Bool]{}
     loop row in function.tree.expr_types {
@@ -1156,22 +1237,22 @@ sema_fixed_types: fn(interner: Interner, function: FnBody, fixed_tags: [String])
         seen[tid.id] = true
         k: type_kind(interner, tid)
         if k == TypeKind.Tagged || k == TypeKind.List || k == TypeKind.FixedList {
-            if sema_fixed_type(type_syntax(interner, tid), fixed_tags) { return true }
+            if sema_fixed_type(interner, [InternerDelta]{}, tid, fixed_tags) { return true }
         }
     }
     false
 }
 
-sema_fixed_type: fn(ty: Type, fixed_tags: [String]) -> Bool {
-    if ty == {
+sema_fixed_type: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, fixed_tags: [String]) -> Bool {
+    if types_view(type_table, type_delta, ty) == {
         .Tagged(marker, inner) -> {
             if marker == .User(name) {
                 if fixed_tags.contains(name) { return true }
             }
-            return sema_fixed_type(inner, fixed_tags)
+            return sema_fixed_type(type_table, type_delta, inner, fixed_tags)
         }
-        .List(element) -> return sema_fixed_type(element, fixed_tags)
-        .FixedList(element, _) -> return sema_fixed_type(element, fixed_tags)
+        .List(element) -> return sema_fixed_type(type_table, type_delta, element, fixed_tags)
+        .FixedList(element, _) -> return sema_fixed_type(type_table, type_delta, element, fixed_tags)
         .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return false
     }
 }
@@ -1244,7 +1325,7 @@ SemaFinalizeCoreCollected: struct {
 // of `walked`, `masked` and `fixed` (sema_finalize_walk_keep). Neither the
 // graph, the inputs nor the queue is written or moved before the group
 // joins.
-sema_finalize_walkers: fn(graph: SemaRegistrationGraph, inputs: SemaFinalizeWalkInputs, queue: SemaFinalizeCoreQueue, from: Int, workers: Int, walked: ^[[Diagnostic]], masked: ^[[Span]], fixed: ^[[String]]) Err! {
+sema_finalize_walkers: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, inputs: SemaFinalizeWalkInputs, queue: SemaFinalizeCoreQueue, from: Int, workers: Int, walked: ^[[Diagnostic]], masked: ^[[Span]], fixed: ^[[String]]) Err! {
     if from >= workers {
         return
     }
@@ -1254,7 +1335,7 @@ sema_finalize_walkers: fn(graph: SemaRegistrationGraph, inputs: SemaFinalizeWalk
     }
     task.group sema_finalize_walk_threads {
         head: task sema_finalize_walk_claimed(graph, inputs, queue)
-        sema_finalize_walkers(graph, inputs, queue, from + 1, workers, ^walked, ^masked, ^fixed)!
+        sema_finalize_walkers(^type_delta, graph, inputs, queue, from + 1, workers, ^walked, ^masked, ^fixed)!
         sema_finalize_walk_keep(compiler_threads_joined(head), ^walked, ^masked, ^fixed)
     }
 }
@@ -1276,6 +1357,7 @@ sema_finalize_walk_keep: fn(claimed: ^^[SemaTaintWalked], walked: ^[[Diagnostic]
 // reports, made once it has claimed a module: a thread that claims none
 // builds no state.
 sema_finalize_walk_claimed: fn(graph: SemaRegistrationGraph, inputs: SemaFinalizeWalkInputs, queue: SemaFinalizeCoreQueue) -> [SemaTaintWalked] {
+    ^type_delta: [InternerDelta]{}
     ^claimed: [SemaTaintWalked]{}
     ^rank: sema_finalize_core_claim(queue)
     if rank >= inputs.taint_order.len() { return claimed }
@@ -1283,7 +1365,7 @@ sema_finalize_walk_claimed: fn(graph: SemaRegistrationGraph, inputs: SemaFinaliz
     loop rank < inputs.taint_order.len() {
         module_index_value: inputs.taint_order[rank]
         ^found: [Diagnostic]{}
-        sema_taint_check_module(graph, ^state, module_index_value, ^found)
+        sema_taint_check_module(^type_delta, graph, ^state, module_index_value, ^found)
         claimed.push(SemaTaintWalked{module_index: module_index_value, found: found.move(), masked: state.frames[state.top].masked, fixed_tags: state.frames[state.top].fixed_tags})
         rank = sema_finalize_core_claim(queue)
     }
@@ -1414,11 +1496,26 @@ SemaFinalizeSideClaimed: struct {
 // (sema_core_collected_append) and assembles it. So the findings, the usage
 // sets, the first span of each usage and the callback keys read exactly as
 // one thread's walk of every module in order.
-sema_finalize_side_checks: fn(graph: ^^SemaRegistrationGraph, modules: [SemaGraphModuleResult], threads: CompilerThreads, diagnostics: ^[Diagnostic], complete: ^Bool, effect_inputs: ^[SemaEffectModuleInput], effect_prepared: ^SemaEffectPrepared, liveness: ^SemaLivenessResult, taint: ^[SemaTaintPrepared], typestate_found: ^[Diagnostic], cores: ^[SemaCoreModuleUsageResult], out_type_caps: ^[U32:SemaEffectTypeCap]) -> SemaRegistrationGraph Err! {
-    owned: graph.move()
+sema_finalize_side_checks: fn(type_delta: ^[InternerDelta], graph: ^^SemaRegistrationGraph, modules: [SemaGraphModuleResult], threads: CompilerThreads, diagnostics: ^[Diagnostic], complete: ^Bool, effect_inputs: ^[SemaEffectModuleInput], effect_prepared: ^SemaEffectPrepared, liveness: ^SemaLivenessResult, taint: ^[SemaTaintPrepared], typestate_found: ^[Diagnostic], cores: ^[SemaCoreModuleUsageResult], out_type_caps: ^[U32:SemaEffectTypeCap]) -> SemaRegistrationGraph Err! {
+    ^owned: graph.move()
     table: sema_state_table_of(owned)
     type_caps: sema_effect_type_caps(owned.modules)
-    library: sema_library_effects(owned)
+    ^lib_delta: [InternerDelta]{}
+    ^library: sema_library_effects(^lib_delta, owned)
+    if lib_delta.len() > 0 {
+        if lib_delta.pop() == .Val(d) {
+            ^mut_d: d
+            if delta_has_rows(mut_d) {
+                remap: interner_merge_delta(^owned.interner, ^mut_d)
+                loop li in 0..<library.len() {
+                    loop fi in 0..<library[li].fields.len() {
+                        library[li].fields[fi].ty = type_id_remap(library[li].fields[fi].ty, remap)
+                    }
+                }
+                if type_delta.len() > 0 { ^_: type_delta.pop() }
+            }
+        }
+    }
     // Each item's source bytes and its module, over every registered module.
     ^weights: [Int]{}
     ^owners: [Int]{}
@@ -1438,17 +1535,17 @@ sema_finalize_side_checks: fn(graph: ^^SemaRegistrationGraph, modules: [SemaGrap
     if workers <= 1 {
         // One effect part: every module.
         whole: [Int]{0, modules.len()}
-        sides: [loop job in 0..<sema_finalize_side_jobs(1) { sema_finalize_side_run(job, owned, modules, type_caps, library, threads, whole)! }]
+        sides: [loop job in 0..<sema_finalize_side_jobs(1) { sema_finalize_side_run(^type_delta, job, owned, modules, type_caps, library, threads, whole)! }]
         sema_finalize_side_join(sides, 1, ^diagnostics, ^complete, ^effect_inputs, ^effect_prepared, ^liveness, ^taint)
         loop module_row in modules {
             if module_row.functions.len() == 0 { skip }
-            typestate_found.extend(sema_typestate_check_module(owned, table, module_row))
+            typestate_found.extend(sema_typestate_check_module(^type_delta, owned, table, module_row))
         }
         loop module_index in 0..<owned.modules.len() {
             context: sema_core_module_context(owned, owned.modules[module_index], modules[module_index].call_facts)
             ^collected: sema_core_collected_empty()
-            sema_core_collect_item_range(owned.modules[module_index].program.tables, owned.modules[module_index].program.items, 0, owned.modules[module_index].program.items.len(), context, ^collected)
-            cores.push(sema_core_module_usage_assemble(owned.modules[module_index].program.tables, owned.modules[module_index], context, modules[module_index].exact_int_reachable, collected))
+            sema_core_collect_item_range(owned.interner, ^type_delta, owned.modules[module_index].program.tables, owned.modules[module_index].program.items, 0, owned.modules[module_index].program.items.len(), context, ^collected)
+            cores.push(sema_core_module_usage_assemble(owned.interner, ^type_delta, owned.modules[module_index].program.tables, owned.modules[module_index], context, modules[module_index].exact_int_reachable, collected))
         }
         out_type_caps = type_caps.move()
         return owned
@@ -1464,7 +1561,7 @@ sema_finalize_side_checks: fn(graph: ^^SemaRegistrationGraph, modules: [SemaGrap
     ^found: [loop _ in modules { [Diagnostic]{} }]
     ^core_rows: [loop job in 0..<inputs.jobs.len() { SemaFinalizeCoreCollected{job: job, collected: sema_core_collected_empty(), assembled: None, context: None} }]
     queue: SemaFinalizeCoreQueue{next: 0}
-    sema_finalize_side_claimers(owned, modules, inputs, queue, 0, workers, ^sides, ^found, ^core_rows)!
+    sema_finalize_side_claimers(^type_delta, owned, modules, inputs, queue, 0, workers, ^sides, ^found, ^core_rows)!
     out_type_caps = inputs.type_caps.move()
     sema_finalize_side_join(sides, parts, ^diagnostics, ^complete, ^effect_inputs, ^effect_prepared, ^liveness, ^taint)
     found.reverse()
@@ -1494,7 +1591,7 @@ sema_finalize_side_checks: fn(graph: ^^SemaRegistrationGraph, modules: [SemaGrap
         }
         if whole.move() == .Val(usage) { cores.push(usage) } else {
             module_context: context.move() ?? sema_core_module_context(owned, owned.modules[module_index_value], modules[module_index_value].call_facts)
-            cores.push(sema_core_module_usage_assemble(owned.modules[module_index_value].program.tables, owned.modules[module_index_value], module_context, modules[module_index_value].exact_int_reachable, collected))
+            cores.push(sema_core_module_usage_assemble(owned.interner, ^type_delta, owned.modules[module_index_value].program.tables, owned.modules[module_index_value], module_context, modules[module_index_value].exact_int_reachable, collected))
         }
     }
     owned
@@ -1502,35 +1599,35 @@ sema_finalize_side_checks: fn(graph: ^^SemaRegistrationGraph, modules: [SemaGrap
 
 // One side check over the graph and the checked modules; `effect_bounds`
 // holds the effect parts' module ranges (compiler_threads_partition).
-sema_finalize_side_run: fn(job: Int, graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], type_caps: [U32:SemaEffectTypeCap], library: [SemaLibraryEffect], threads: CompilerThreads, effect_bounds: [Int]) -> SemaFinalizeSide Err! {
+sema_finalize_side_run: fn(type_delta: ^[InternerDelta], job: Int, graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], type_caps: [U32:SemaEffectTypeCap], library: [SemaLibraryEffect], threads: CompilerThreads, effect_bounds: [Int]) -> SemaFinalizeSide Err! {
     ^side: sema_finalize_side_new(job)
     parts: effect_bounds.len() - 1
     if {
         job == SEMA_FINALIZE_SIDE_INLINE_ALWAYS -> {
-            side.found = sema_marker_rules_check_inline_always(graph, modules, ^side.diagnostics)
+            side.found = sema_marker_rules_check_inline_always(^type_delta, graph, modules, ^side.diagnostics)
         }
         job == SEMA_FINALIZE_SIDE_SCRIPT_ENTRIES -> {
             side.found = sema_check_script_entries(graph, ^side.diagnostics)
         }
         job == SEMA_FINALIZE_SIDE_DECLARED_LEAVES -> {
-            side.found = sema_effect_check_declared_leaves(graph, ^side.diagnostics)
+            side.found = sema_effect_check_declared_leaves(^type_delta, graph, ^side.diagnostics)
         }
         job == SEMA_FINALIZE_SIDE_AUTHORITY_HANDLES -> {
-            side.found = sema_effect_check_authority_handles(graph, ^side.diagnostics)
+            side.found = sema_effect_check_authority_handles(^type_delta, graph, ^side.diagnostics)
         }
         job == sema_finalize_side_liveness(parts) -> {
-            side.liveness = sema_liveness_structure(graph, modules, threads)!
+            side.liveness = sema_liveness_structure(^type_delta, graph, modules, threads)!
         }
-        job == sema_finalize_side_taint(parts) -> { side.taint.push(sema_taint_prepare(graph)) }
+        job == sema_finalize_side_taint(parts) -> { side.taint.push(sema_taint_prepare(^type_delta, graph)) }
         else -> {
             part: job - SEMA_FINALIZE_SIDE_EFFECT_FIRST
             first: effect_bounds[part]
             last: effect_bounds[part + 1]
             loop module_index in first..<last {
                 source_index: sema_registration_module_index(graph, modules[module_index].module_identity) ?? skip
-                input: sema_effect_module_input(graph, source_index, module_index, type_caps, library)
+                input: sema_effect_module_input(^type_delta, graph, source_index, module_index, type_caps, library)
                 // Input positions count from the part's first input; the join shifts them.
-                sema_effect_prepare_module(^side.effect_prepared, modules[module_index].functions, modules[module_index].call_facts, input, side.effect_inputs.len(), graph.decls, graph.symbols)
+                sema_effect_prepare_module(graph.interner, ^type_delta, ^side.effect_prepared, modules[module_index].functions, modules[module_index].call_facts, input, side.effect_inputs.len(), graph.decls, graph.symbols)
                 side.effect_inputs.push(input)
             }
         }
@@ -1541,13 +1638,13 @@ sema_finalize_side_run: fn(job: Int, graph: SemaRegistrationGraph, modules: [Sem
 // One Core usage job of `jobs`: its range's rows, or its module's assembled
 // usage when it walks the module's every item; a module's first job that
 // does not hands back its module's walk context.
-sema_finalize_core_job: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], jobs: [SemaFinalizeCoreJob], job: Int) -> SemaFinalizeCoreCollected {
+sema_finalize_core_job: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], jobs: [SemaFinalizeCoreJob], job: Int) -> SemaFinalizeCoreCollected {
     module_index_value: jobs[job].module_index
     context: sema_core_module_context(graph, graph.modules[module_index_value], modules[module_index_value].call_facts)
     ^collected: sema_core_collected_empty()
-    sema_core_collect_item_range(graph.modules[module_index_value].program.tables, graph.modules[module_index_value].program.items, jobs[job].first, jobs[job].last, context, ^collected)
+    sema_core_collect_item_range(graph.interner, ^type_delta, graph.modules[module_index_value].program.tables, graph.modules[module_index_value].program.items, jobs[job].first, jobs[job].last, context, ^collected)
     if jobs[job].first == 0 && jobs[job].last == graph.modules[module_index_value].program.items.len() {
-        return SemaFinalizeCoreCollected{job: job, collected: sema_core_collected_empty(), assembled: Val(sema_core_module_usage_assemble(graph.modules[module_index_value].program.tables, graph.modules[module_index_value], context, modules[module_index_value].exact_int_reachable, collected)), context: None}
+        return SemaFinalizeCoreCollected{job: job, collected: sema_core_collected_empty(), assembled: Val(sema_core_module_usage_assemble(graph.interner, ^type_delta, graph.modules[module_index_value].program.tables, graph.modules[module_index_value], context, modules[module_index_value].exact_int_reachable, collected)), context: None}
     }
     ^handed: SemaCoreModuleContext?{None}
     if jobs[job].first == 0 { handed = Val(context.move()) }
@@ -1575,13 +1672,13 @@ sema_finalize_side_join: fn(sides: ^^[SemaFinalizeSide], parts: Int, diagnostics
 // `found`, and every Core job row into its job's slot of `core_rows`. Every
 // thread reads the graph, the checked modules, the inputs and the queue in
 // place: none is written or moved before the group joins.
-sema_finalize_side_claimers: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], inputs: SemaFinalizeSideInputs, queue: SemaFinalizeCoreQueue, from: Int, workers: Int, sides: ^[SemaFinalizeSide], found: ^[[Diagnostic]], core_rows: ^[SemaFinalizeCoreCollected]) Err! {
+sema_finalize_side_claimers: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], inputs: SemaFinalizeSideInputs, queue: SemaFinalizeCoreQueue, from: Int, workers: Int, sides: ^[SemaFinalizeSide], found: ^[[Diagnostic]], core_rows: ^[SemaFinalizeCoreCollected]) Err! {
     if from >= workers {
         return
     }
     task.group sema_finalize_side_threads {
         head: task sema_finalize_side_claimed(graph, modules, inputs, queue)!
-        sema_finalize_side_claimers(graph, modules, inputs, queue, from + 1, workers, ^sides, ^found, ^core_rows)!
+        sema_finalize_side_claimers(^type_delta, graph, modules, inputs, queue, from + 1, workers, ^sides, ^found, ^core_rows)!
         ^claimed: compiler_threads_joined(head)
         loop claimed.sides.len() > 0 {
             done: claimed.sides.pop() ?? break
@@ -1603,25 +1700,26 @@ sema_finalize_side_claimers: fn(graph: SemaRegistrationGraph, modules: [SemaGrap
 // One thread: runs the side checks it claims, heaviest (last job) first,
 // then the typestate modules, then the Core jobs.
 sema_finalize_side_claimed: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], inputs: SemaFinalizeSideInputs, queue: SemaFinalizeCoreQueue) -> SemaFinalizeSideClaimed Err! {
+    ^type_delta: [InternerDelta]{}
     ^claimed: SemaFinalizeSideClaimed{sides: [SemaFinalizeSide]{}, typestate: [SemaFinalizeTypestate]{}, core: [SemaFinalizeCoreCollected]{}}
     typestate_count: inputs.typestate_order.len()
     side_jobs: sema_finalize_side_jobs(inputs.effect_bounds.len() - 1)
     loop {
         rank: sema_finalize_core_claim(queue)
         if rank < side_jobs {
-            claimed.sides.push(sema_finalize_side_run(side_jobs - 1 - rank, graph, modules, inputs.type_caps, inputs.library, inputs.threads, inputs.effect_bounds)!)
+            claimed.sides.push(sema_finalize_side_run(^type_delta, side_jobs - 1 - rank, graph, modules, inputs.type_caps, inputs.library, inputs.threads, inputs.effect_bounds)!)
             skip
         }
         position: rank - side_jobs
         if position < typestate_count {
             module_index: inputs.typestate_order[position]
             if modules[module_index].functions.len() == 0 { skip }
-            claimed.typestate.push(SemaFinalizeTypestate{module_index: module_index, found: sema_typestate_check_module(graph, inputs.table, modules[module_index])})
+            claimed.typestate.push(SemaFinalizeTypestate{module_index: module_index, found: sema_typestate_check_module(^type_delta, graph, inputs.table, modules[module_index])})
             skip
         }
         job: position - typestate_count
         if job >= inputs.jobs.len() { break }
-        claimed.core.push(sema_finalize_core_job(graph, modules, inputs.jobs, job))
+        claimed.core.push(sema_finalize_core_job(^type_delta, graph, modules, inputs.jobs, job))
     }
     claimed
 }

@@ -26,6 +26,8 @@ use {
         compiler_transfer_rows,
         TTryConvert,
         foundation_byte_text,
+        TYPE_ID_FLOAT,
+        TYPE_ID_FLOAT32,
     ]
     jet_foundation.[DeclTable, Interner, ModuleID, NameTable, Span, SymbolTable, Type, TypeID, decl_table_find, decl_table_key, interner_empty, module_is_core, name_column, name_column_set_first, name_column_table, name_count, name_find, name_index, name_intern, name_table_sized, symbol_key, type_syntax]
 }
@@ -61,9 +63,9 @@ ir_core_reach_generated_method: fn(function: FnBody) -> Bool {
 // A `#Context(print: …)` block roots the Core format trait implementations
 // print's styled Int and Float text calls (BuildTypes.jet
 // ir_print_style_impl_used): only a program that sets a style calls them.
-ir_print_style_keys: fn(functions: [FnBody], keys: ^[String]) {
+ir_print_style_keys: fn(table: Interner, functions: [FnBody], keys: ^[String]) {
     loop function in functions {
-        if ir_print_style_impl_used(function) { ir_core_reach_add(^keys, function.key) }
+        if ir_print_style_impl_used(table, function) { ir_core_reach_add(^keys, function.key) }
     }
 }
 
@@ -152,8 +154,8 @@ ir_core_reach_lambda_keys: fn(interner: Interner, tree: BodyTree, value: BodyLam
 // FileReader or StdinHandle, or for a child's ProcessStdoutStream /
 // ProcessStderrStream the Core function that fills its line reader's role
 // (ir_process_line_role); "" when the program holds none.
-ir_line_reader_key: fn(functions: [FnBody], handle: Type) -> String {
-    owner: ir_line_reader_owner(handle)
+ir_line_reader_key: fn(table: Interner, functions: [FnBody], handle: TypeID) -> String {
+    owner: ir_line_reader_owner(table, handle)
     if owner == "" { return "" }
     role: ir_process_line_role(owner)
     loop function in functions {
@@ -165,28 +167,28 @@ ir_line_reader_key: fn(functions: [FnBody], handle: Type) -> String {
         }
         if function.name != "read_line" || !module_is_core(function.module_identity) { skip }
         if function.kind == .Method(_, owner_type) {
-            if ir_line_reader_owner(owner_type) == owner { return function.key.copy() }
+            if ir_line_reader_owner(table, owner_type) == owner { return function.key.copy() }
         }
     }
     ""
 }
 
 // The unqualified nominal name of `ty`, or "".
-ir_line_reader_owner: fn(ty: Type) -> String {
-    name: ir_nominal_name(ir_untag(ty)) ?? return ""
+ir_line_reader_owner: fn(table: Interner, ty: TypeID) -> String {
+    name: ir_interner_nominal_name(table, ir_interner_untag(table, ty)) ?? return ""
     parts: name.split(".").to_list()
     parts[parts.len() - 1].copy()
 }
 
 // The key of encoding reader `reader`'s Core `next` method, which a loop over
 // it calls each step (TForInMethod.EncodingReader), or "".
-ir_encoding_reader_next_key: fn(functions: [FnBody], reader: Type) -> String {
-    owner: ir_line_reader_owner(reader)
+ir_encoding_reader_next_key: fn(table: Interner, functions: [FnBody], reader: TypeID) -> String {
+    owner: ir_line_reader_owner(table, reader)
     if owner == "" { return "" }
     loop function in functions {
         if function.name != "next" || !module_is_core(function.module_identity) { skip }
         if function.kind == .Method(_, owner_type) {
-            if ir_line_reader_owner(owner_type) == owner { return function.key.copy() }
+            if ir_line_reader_owner(table, owner_type) == owner { return function.key.copy() }
         }
     }
     ""
@@ -200,11 +202,11 @@ ir_core_reach_one_stmt_keys: fn(interner: Interner, tree: BodyTree, statement: I
     if tree.stmts[statement] == {
         .ForIn(_, _, _, source, collection, _, method, _, _, _, body, _) -> {
             if method == .Val(kind) && (kind == .LinesFile || kind == .LinesStdin || kind == .LinesProcessStream) {
-                ir_core_reach_add(^keys, ir_line_reader_key(functions, body_type(interner, tree, source)))
+                ir_core_reach_add(^keys, ir_line_reader_key(interner, functions, body_type(interner, tree, source)))
             }
             if method == .Val(kind) {
                 if kind == .EncodingReader(_) {
-                    ir_core_reach_add(^keys, ir_encoding_reader_next_key(functions, body_type(interner, tree, collection)))
+                    ir_core_reach_add(^keys, ir_encoding_reader_next_key(interner, functions, body_type(interner, tree, collection)))
                 }
             }
             ir_core_reach_stmt_keys(interner, tree, body, functions, ^keys)
@@ -217,7 +219,7 @@ ir_core_reach_one_stmt_keys: fn(interner: Interner, tree: BodyTree, statement: I
         }
         .ContextBlock(guards, body, _) -> {
             loop guard in guards {
-                if guard.field == "print" { ir_print_style_keys(functions, ^keys) }
+                if guard.field == "print" { ir_print_style_keys(interner, functions, ^keys) }
             }
             ir_core_reach_stmt_keys(interner, tree, body, functions, ^keys)
         }
@@ -339,7 +341,7 @@ ir_core_reach_expr_keys: fn(interner: Interner, tree: BodyTree, expression: Int,
                 }
             }
             if operation == .LinesIter {
-                ir_core_reach_add(^keys, ir_line_reader_key(functions, body_type(interner, tree, receiver)))
+                ir_core_reach_add(^keys, ir_line_reader_key(interner, functions, body_type(interner, tree, receiver)))
             }
         }
         .DecodeUnder(_, _) -> {
@@ -444,11 +446,11 @@ ir_core_expr_roles: fn(interner: Interner, tree: BodyTree, expression: Int, foun
         if op != .Pow {
             return
         }
-        bare: ir_untag(body_type(interner, tree, expression))
-        if bare == Type.Float {
+        bare: ir_interner_untag(interner, body_type(interner, tree, expression))
+        if bare == TYPE_ID_FLOAT {
             return ir_core_add_role(^found, ir_precise_source_role("Float", "pow"))
         }
-        if bare == Type.Float32 {
+        if bare == TYPE_ID_FLOAT32 {
             return ir_core_add_role(^found, ir_precise_source_role("F32", "pow"))
         }
     }
@@ -533,7 +535,7 @@ ir_named_conversion_key: fn(conversion: TTryConvert, keys: ^[String]) {
 // sema_comptime_bound_methods queues; an unbounded one (`reflect.of<T>`)
 // reaches none.
 IRComptimeCodecTarget: struct {
-    ty: Type,
+    ty: TypeID,
     encode: Bool,
     decode: Bool,
 }
@@ -556,7 +558,7 @@ ir_comptime_codec_tree: fn(interner: Interner, tree: BodyTree, expression: Int, 
             }
             if operation == .SerdeEncode(_) {
                 if checked_expr_type_id(tree.expr_types, receiver) == .Val(type_id) {
-                    targets.push(IRComptimeCodecTarget{ty: type_syntax(interner, type_id), encode: true, decode: false})
+                    targets.push(IRComptimeCodecTarget{ty: type_id, encode: true, decode: false})
                 }
             }
         }

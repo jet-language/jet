@@ -35,6 +35,25 @@ use {
         type_is_failure_inferred_mark,
         type_name,
         ModuleID,
+        TYPE_ID_INT,
+    TYPE_ID_FLOAT,
+    TYPE_ID_STRING,
+    TYPE_ID_UNIT,
+    interner_empty,
+    types_make,
+        TYPE_ID_NEVER,
+        TypeID,
+        Interner,
+        InternerDelta,
+        interner,
+        type_intern_syntax,
+        type_is_none,
+        type_none,
+        type_view,
+        types_intern_syntax,
+        types_syntax,
+        types_view,
+        TypeView,
     ]
     jet_parser.[parser_guest_import_symbol, parser_service_import]
 }
@@ -87,8 +106,8 @@ sema_guest_export_native_symbol: fn(name: String) -> String {
 
 // The closed scalar projection of native Library artifacts: the scalar a
 // .jetlib export row records.
-sema_guest_scalar: fn(ty: Type) -> JetLibScalar? {
-    if ty == {
+sema_guest_scalar: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> JetLibScalar? {
+    if types_view(type_table, type_delta, ty) == {
         .Int -> Val(JetLibScalar.Int)
         .Float -> Val(JetLibScalar.Float)
         .Bool -> Val(JetLibScalar.Bool)
@@ -98,64 +117,69 @@ sema_guest_scalar: fn(ty: Type) -> JetLibScalar? {
 }
 
 // One scalar kind shared by every parameter and the return.
-sema_guest_scalar_shape: fn(params: [Param], return_type: Type?) -> JetLibScalar? {
+sema_guest_scalar_shape: fn(type_table: Interner, type_delta: ^[InternerDelta], params: [Param], return_type: TypeID) -> JetLibScalar? {
     ^shape: JetLibScalar?{None}
     loop parameter in params {
-        next_shape: sema_guest_scalar(parameter.ty) ?? return None
+        next_shape: sema_guest_scalar(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, parameter.ty)) ?? return None
         if shape == .Val(existing) && existing != next_shape { return None }
         shape = Val(next_shape)
     }
-    returned: return_type ?? return None
-    next_shape: sema_guest_scalar(returned) ?? return None
+    returned: TypeID{id: return_type.id}
+    if type_is_none(returned) { return None }
+    next_shape: sema_guest_scalar(type_table, type_delta, returned) ?? return None
     if shape == .Val(existing) && existing != next_shape { return None }
     Val(next_shape)
 }
 
 // The success value an export publishes; Optional and `Never` carriers keep
 // their written type.
-sema_guest_export_return_type: fn(return_type: Type?) -> Type? {
-    written: return_type ?? return None
-    if written == .Result(ok, _) { return Val(ok) }
-    Val(written)
+sema_guest_export_return_type: fn(type_table: Interner, type_delta: [InternerDelta], return_type: TypeID) -> TypeID {
+    written: TypeID{id: return_type.id}
+    if type_is_none(written) { return type_none() }
+    if types_view(type_table, type_delta, written) == .Result(ok, _) { return ok }
+    written
 }
 
 // The C result a signature publishes: `T Never!` is the infallible spelling of
 // a plain `T`, and `Never!` alone publishes no result.
-sema_guest_c_return_type: fn(return_type: Type?) -> Type? {
-    written: return_type ?? return None
-    if written == .Result(ok, err) && err == (Type.Never) {
-        if ok == (Type.Named{name: "Unit"}) { return None }
-        return Val(ok)
+sema_guest_c_return_type: fn(type_table: Interner, type_delta: [InternerDelta], return_type: TypeID) -> TypeID {
+    written: TypeID{id: return_type.id}
+    if type_is_none(written) { return type_none() }
+    if types_view(type_table, type_delta, written) == .Result(ok, err) && err == (TYPE_ID_NEVER) {
+        if types_view(type_table, type_delta, ok) == TypeView.Named{name: "Unit"} { return type_none() }
+        return ok
     }
-    Val(written)
+    written
 }
 
 // E3203 for a parameter or return without a stable C ABI, E3202 for a by-value
 // pointer return. Registers nothing.
-sema_guest_check_c_signature: fn(graph: SemaRegistrationGraph, module_index: Int, function: Func, diagnostics: ^[Diagnostic]) -> Bool {
+sema_guest_check_c_signature: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_index: Int, function: Func, diagnostics: ^[Diagnostic]) -> Bool {
     module_identity: graph.modules[module_index].module_identity
     handles: [SemaCheckedForeignHandle]{}
     ^valid: true
     loop parameter_index in 0..<function.params.len() {
-        if !sema_checked_foreign_type(graph, function.params[parameter_index].ty, module_identity, true, false, handles, [SymbolID]{}) {
-            diagnostics.push(sema_checked_foreign_type_error(function.params[parameter_index].ty, function.params[parameter_index].ty_span, true))
+        ty_id: types_intern_syntax(graph.interner, ^type_delta, function.params[parameter_index].ty)
+        if !sema_checked_foreign_type(^type_delta, graph, ty_id, module_identity, true, false, handles, [SymbolID]{}) {
+            diagnostics.push(sema_checked_foreign_type_error(graph.interner, type_delta, types_intern_syntax(graph.interner, ^type_delta, function.params[parameter_index].ty), function.params[parameter_index].ty_span, true))
             valid = false
         }
     }
-    if sema_guest_c_return_type(function.return_type) == .Val(return_type) {
+    return_type: sema_guest_c_return_type(graph.interner, type_delta, if function.return_type == .Val(each_type) { types_intern_syntax(graph.interner, ^type_delta, each_type) } else { type_none() })
+    if !type_is_none(return_type) {
         return_span: function.return_type_span ?? function.name_span
-        pointer_return: if return_type == {
+        pointer_return: if types_view(graph.interner, type_delta, return_type) == {
             .Apply(name, _) -> name == "Ptr"
             .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
         }
         if {
             pointer_return -> {
                 row: sema_diagnostic_row("E3202")
-                diagnostics.push(sema_error("E3202", return_span, row.what.replace("{{ty}}", type_name(return_type)), row.why, row.fix))
+                diagnostics.push(sema_error("E3202", return_span, row.what.replace("{{ty}}", type_name(types_syntax(graph.interner, type_delta, return_type))), row.why, row.fix))
                 valid = false
             }
-            !sema_checked_foreign_type(graph, return_type, module_identity, true, false, handles, [SymbolID]{}) -> {
-                diagnostics.push(sema_checked_foreign_type_error(return_type, return_span, true))
+            !sema_checked_foreign_type(^type_delta, graph, return_type, module_identity, true, false, handles, [SymbolID]{}) -> {
+                diagnostics.push(sema_checked_foreign_type_error(graph.interner, type_delta, return_type, return_span, true))
                 valid = false
             }
             else -> {}
@@ -167,23 +191,23 @@ sema_guest_check_c_signature: fn(graph: SemaRegistrationGraph, module_index: Int
 // A per-callable import is never generated and has no opaque handles, so it
 // crosses the resident bridge only with Read/Write scalar or `String` values
 // and such a return.
-sema_guest_import_bridge_value: fn(ty: Type) -> Bool {
-    ty == Type.String || sema_checked_foreign_bridge_scalar_type(ty)
+sema_guest_import_bridge_value: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    ty == TYPE_ID_STRING || sema_checked_foreign_bridge_scalar_type(type_table, type_delta, ty)
 }
 
-sema_guest_import_bridge_compatible: fn(tables: ASTTables, function: Func) -> Bool {
+sema_guest_import_bridge_compatible: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, function: Func) -> Bool {
     if parser_guest_import_symbol(tables, function) == None { return false }
     loop parameter_index in 0..<function.params.len() {
         if function.params[parameter_index].convention == {
             .Read | .Write -> {
-                if !sema_guest_import_bridge_value(function.params[parameter_index].ty) {
+                if !sema_guest_import_bridge_value(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, function.params[parameter_index].ty)) {
                     return false
                 }
             }
             .Move -> return false
         }
     }
-    if function.return_type == .Val(returned) { sema_guest_import_bridge_value(returned) } else { true }
+    if function.return_type == .Val(returned) { sema_guest_import_bridge_value(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, returned)) } else { true }
 }
 
 // The type names a Library signature check is inside of: `rows` binds a
@@ -196,22 +220,22 @@ SemaGuestSeen: struct {
 // Native Library rich values use the canonical byte carrier; named records and
 // enums are admitted only when every nested payload has a closed, checked
 // shape.
-sema_guest_library_component_type: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, ty: Type, seen: ^SemaGuestSeen) -> Bool {
-    if ty == {
+sema_guest_library_component_type: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_identity: ModuleID, ty: TypeID, seen: ^SemaGuestSeen) -> Bool {
+    if types_view(graph.interner, type_delta, ty) == {
         .Int | .Float | .Bool | .String | .Char | .IntN(_, _) | .Float32 -> true
-        .List(inner) | .Option(inner) | .FixedList(inner, _) | .InlineRange(inner, _, _) | .Tagged(_, inner) -> sema_guest_library_component_type(graph, module_identity, inner, ^seen)
-        .Result(ok, err) -> sema_guest_library_component_type(graph, module_identity, ok, ^seen) && sema_guest_library_component_type(graph, module_identity, err, ^seen)
-        .Never -> sema_guest_library_component_named(graph, module_identity, ty, "Never", ^seen)
-        .Named(name) -> sema_guest_library_component_named(graph, module_identity, ty, name, ^seen)
+        .List(inner) | .Option(inner) | .FixedList(inner, _) | .InlineRange(inner, _, _) | .Tagged(_, inner) -> sema_guest_library_component_type(^type_delta, graph, module_identity, inner, ^seen)
+        .Result(ok, err) -> sema_guest_library_component_type(^type_delta, graph, module_identity, ok, ^seen) && sema_guest_library_component_type(^type_delta, graph, module_identity, err, ^seen)
+        .Never -> sema_guest_library_component_named(^type_delta, graph, module_identity, ty, "Never", ^seen)
+        .Named(name) -> sema_guest_library_component_named(^type_delta, graph, module_identity, ty, name, ^seen)
         .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
 }
 
 // The `Type.Named` arm: a registered struct, enum, distinct or alias whose
 // every nested payload is itself a closed shape; a recursive name is not.
-sema_guest_library_component_named: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, ty: Type, name: String, seen: ^SemaGuestSeen) -> Bool {
+sema_guest_library_component_named: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_identity: ModuleID, ty: TypeID, name: String, seen: ^SemaGuestSeen) -> Bool {
     if name_column_get(seen.names, seen.rows, name) != None { return false }
-    row: sema_type_resolve_nominal_row(graph, ty, module_identity) ?? return false
+    row: sema_type_resolve_nominal_row(^type_delta, graph, ty, module_identity) ?? return false
     owner: graph.modules[row.module_index].module_identity
     name_column_set(^seen.names, ^seen.rows, name, 0)
     ^safe: false
@@ -220,7 +244,8 @@ sema_guest_library_component_named: fn(graph: SemaRegistrationGraph, module_iden
             .Struct(definition) -> {
                 safe = true
                 loop field in definition.fields {
-                    if !sema_guest_library_component_type(graph, owner, field.ty, ^seen) {
+                    ty_id: types_intern_syntax(graph.interner, ^type_delta, field.ty)
+                    if !sema_guest_library_component_type(^type_delta, graph, owner, ty_id, ^seen) {
                         safe = false
                         break
                     }
@@ -231,9 +256,13 @@ sema_guest_library_component_named: fn(graph: SemaRegistrationGraph, module_iden
                 loop variant in definition.variants {
                     variant_safe: if variant.payload == {
                         .Unit -> true
-                        .Single(payload, _) -> sema_guest_library_component_type(graph, owner, payload, ^seen)
+                        .Single(payload, _) -> {
+                            _tid_255: types_intern_syntax(graph.interner, ^type_delta, payload)
+                            sema_guest_library_component_type(^type_delta, graph, owner, _tid_255, ^seen)
+                        }
                         .Named(fields) -> loop field in fields {
-                            if !sema_guest_library_component_type(graph, owner, field.ty, ^seen) {
+                            field_ty: types_intern_syntax(graph.interner, ^type_delta, field.ty)
+                            if !sema_guest_library_component_type(^type_delta, graph, owner, field_ty, ^seen) {
                                 break false
                             }
                         } ?? true
@@ -245,10 +274,12 @@ sema_guest_library_component_named: fn(graph: SemaRegistrationGraph, module_iden
                 }
             }
             .Distinct(definition) -> {
-                safe = sema_guest_library_component_type(graph, owner, definition.base, ^seen)
+                base_id: types_intern_syntax(graph.interner, ^type_delta, definition.base)
+                safe = sema_guest_library_component_type(^type_delta, graph, owner, base_id, ^seen)
             }
             .TypeAlias(definition) -> {
-                safe = sema_guest_library_component_type(graph, owner, definition.target, ^seen)
+                target_id: types_intern_syntax(graph.interner, ^type_delta, definition.target)
+                safe = sema_guest_library_component_type(^type_delta, graph, owner, target_id, ^seen)
             }
             .Func(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
@@ -257,12 +288,14 @@ sema_guest_library_component_named: fn(graph: SemaRegistrationGraph, module_iden
     safe
 }
 
-sema_guest_library_component_signature: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, function: Func) -> Bool {
+sema_guest_library_component_signature: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_identity: ModuleID, function: Func) -> Bool {
     return_type: function.return_type ?? return false
     ^seen: SemaGuestSeen{}
-    if !sema_guest_library_component_type(graph, module_identity, return_type, ^seen) { return false }
+    return_type_id: types_intern_syntax(graph.interner, ^type_delta, return_type)
+    if !sema_guest_library_component_type(^type_delta, graph, module_identity, return_type_id, ^seen) { return false }
     loop parameter_index in 0..<function.params.len() {
-        if !sema_guest_library_component_type(graph, module_identity, function.params[parameter_index].ty, ^seen) {
+        ty_id: types_intern_syntax(graph.interner, ^type_delta, function.params[parameter_index].ty)
+        if !sema_guest_library_component_type(^type_delta, graph, module_identity, ty_id, ^seen) {
             return false
         }
     }
@@ -338,8 +371,8 @@ sema_guest_runtime_only_read: fn(tables: ASTTables, package_identity: String, fu
 // A value a runtime route carries: Int and the machine integers as a Word,
 // Float, Bool as a Flag, String as Text, a Core type the runtime holds as a
 // handle (sema_guest_runtime_handle), and a List of those or of carried Lists.
-sema_guest_runtime_scalar: fn(ty: Type) -> Bool {
-    if ty == {
+sema_guest_runtime_scalar: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    if types_view(type_table, type_delta, ty) == {
         .Int | .Float | .Bool | .IntN(_, _) -> true
         .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
@@ -350,8 +383,8 @@ sema_guest_runtime_scalar: fn(ty: Type) -> Bool {
 // runtime's handle, a record the program lays out itself as a runtime record
 // made for the call, a word record (Instant) as its word (IR
 // ir_route_carrier_of).
-sema_guest_runtime_handle: fn(ty: Type) -> Bool {
-    if ty == .Named(name) {
+sema_guest_runtime_handle: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    if types_view(type_table, type_delta, ty) == .Named(name) {
         return ir_runtime_handle_row(name) != None || ir_native_provider_handle_row(name) != None || sema_guest_core_leaf_handle(name)
     }
     false
@@ -369,25 +402,25 @@ sema_guest_core_leaf_handle: fn(name: String) -> Bool {
     false
 }
 
-sema_guest_runtime_value: fn(ty: Type) -> Bool {
-    if ty == {
+sema_guest_runtime_value: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    if types_view(type_table, type_delta, ty) == {
         .String -> true
-        .Named(_) | .Never -> sema_guest_runtime_handle(ty)
-        .List(item) -> item == Type.String || sema_guest_runtime_scalar(item) || sema_guest_runtime_handle(item) || (item == .List(_) && sema_guest_runtime_value(item))
-        .Int | .Float | .Bool | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> sema_guest_runtime_scalar(ty)
+        .Named(_) | .Never -> sema_guest_runtime_handle(type_table, type_delta, ty)
+        .List(item) -> item == TYPE_ID_STRING || sema_guest_runtime_scalar(type_table, type_delta, item) || sema_guest_runtime_handle(type_table, type_delta, item) || (types_view(type_table, type_delta, item) == .List(_) && sema_guest_runtime_value(type_table, type_delta, item))
+        .Int | .Float | .Bool | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> sema_guest_runtime_scalar(type_table, type_delta, ty)
     }
 }
 
 // A tuple item a runtime route result carries: a carried value or an Option
 // of one.
-sema_guest_runtime_item: fn(ty: Type) -> Bool {
-    if ty == .Option(inner) { return sema_guest_runtime_value(inner) }
-    sema_guest_runtime_value(ty)
+sema_guest_runtime_item: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    if types_view(type_table, type_delta, ty) == .Option(inner) { return sema_guest_runtime_value(type_table, type_delta, inner) }
+    sema_guest_runtime_value(type_table, type_delta, ty)
 }
 
-sema_guest_runtime_tuple: fn(fields: [TypeTupleField]) -> Bool {
+sema_guest_runtime_tuple: fn(type_table: Interner, type_delta: [InternerDelta], fields: [TypeIDTupleField]) -> Bool {
     loop field in fields {
-        if !sema_guest_runtime_item(field.ty) { return false }
+        if !sema_guest_runtime_item(type_table, type_delta, field.ty) { return false }
     }
     true
 }
@@ -400,17 +433,17 @@ sema_guest_runtime_tuple: fn(fields: [TypeTupleField]) -> Bool {
 // is a carried value, an Option of one or Unit. Its error is the default
 // `Err`, which crosses as its message text, or a Core type the runtime holds
 // as a handle (`EncodingCause`, `IOError`), which crosses as that handle.
-sema_guest_runtime_result: fn(ty: Type) -> Bool {
-    if ty == {
+sema_guest_runtime_result: fn(type_table: Interner, type_delta: ^[InternerDelta], ty: TypeID) -> Bool {
+    if types_view(type_table, type_delta, ty) == {
         .Option(inner) -> {
-            if inner == .Tuple(fields) { return sema_guest_runtime_tuple(fields) }
-            sema_guest_runtime_value(inner)
+            if types_view(type_table, type_delta, inner) == .Tuple(fields) { return sema_guest_runtime_tuple(type_table, type_delta, fields) }
+            sema_guest_runtime_value(type_table, type_delta, inner)
         }
-        .Tuple(fields) -> sema_guest_runtime_tuple(fields)
-        .Result(ok, err) -> (ok == Type.Named{name: "Unit"} || sema_guest_runtime_item(ok)) && (err == Type.Named{name: "Err"} || sema_guest_runtime_handle(err))
+        .Tuple(fields) -> sema_guest_runtime_tuple(type_table, type_delta, fields)
+        .Result(ok, err) -> (ok == TYPE_ID_UNIT || sema_guest_runtime_item(type_table, type_delta, ok)) && (types_view(type_table, type_delta, err) == TypeView.Named{name: "Err"} || sema_guest_runtime_handle(type_table, type_delta, err))
         .Apply(name, args) -> RUNTIME_GENERIC_HANDLES.contains(name) && args.len() == 1
         .Never -> true
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .TraitObject(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> sema_guest_runtime_value(ty)
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .TraitObject(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> sema_guest_runtime_value(type_table, type_delta, ty)
     }
 }
 
@@ -421,29 +454,29 @@ sema_guest_runtime_result: fn(ty: Type) -> Bool {
 // or List of scalars, which the runtime changes in place, a taken (`^^`)
 // carried value, which the runtime export consumes, or a read or taken
 // callback (sema_guest_runtime_callback).
-sema_guest_runtime_param: fn(convention: AccessConvention, ty: Type) -> Bool {
+sema_guest_runtime_param: fn(type_table: Interner, type_delta: [InternerDelta], convention: AccessConvention, ty: TypeID) -> Bool {
     if convention == {
         .Read -> {
-            if ty == .Apply(name, args) {
-                return name == "View" && args.len() == 1 && sema_guest_runtime_scalar(args[0])
+            if types_view(type_table, type_delta, ty) == .Apply(name, args) {
+                return name == "View" && args.len() == 1 && sema_guest_runtime_scalar(type_table, type_delta, args[0])
             }
-            sema_guest_runtime_value(ty) || sema_guest_runtime_tag(ty) || sema_guest_runtime_option(ty) || sema_guest_runtime_callback(ty)
+            sema_guest_runtime_value(type_table, type_delta, ty) || sema_guest_runtime_tag(type_table, type_delta, ty) || sema_guest_runtime_option(type_table, type_delta, ty) || sema_guest_runtime_callback(type_table, type_delta, ty)
         }
         .Write -> {
-            if ty == .List(item) { return sema_guest_runtime_scalar(item) }
-            sema_guest_runtime_handle(ty)
+            if types_view(type_table, type_delta, ty) == .List(item) { return sema_guest_runtime_scalar(type_table, type_delta, item) }
+            sema_guest_runtime_handle(type_table, type_delta, ty)
         }
-        .Move -> sema_guest_runtime_value(ty) || sema_guest_runtime_callback(ty)
+        .Move -> sema_guest_runtime_value(type_table, type_delta, ty) || sema_guest_runtime_callback(type_table, type_delta, ty)
     }
 }
 
 // An Option the runtime reads as one borrowed word (IR ir_route_call_args):
 // an `Int?` as its inline word, IR_OPTION_INT_NONE when absent, and an
 // Option of a runtime handle as its box, null when absent.
-sema_guest_runtime_option: fn(ty: Type) -> Bool {
-    if ty == .Option(inner) {
-        if inner == .Named(name) { return ir_runtime_handle_row(name) != None }
-        return inner == Type.Int
+sema_guest_runtime_option: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    if types_view(type_table, type_delta, ty) == .Option(inner) {
+        if types_view(type_table, type_delta, inner) == .Named(name) { return ir_runtime_handle_row(name) != None }
+        return inner == TYPE_ID_INT
     }
     false
 }
@@ -452,9 +485,9 @@ sema_guest_runtime_option: fn(ty: Type) -> Bool {
 // as its closure box, which the export holds a reference to until it
 // releases it, with its lazy.callback invoke, which lends each argument
 // through one slot; so every parameter is read and it returns nothing.
-sema_guest_runtime_callback: fn(ty: Type) -> Bool {
-    if ty == .Fn(_, returned, _, _, metadata, _) {
-        if returned == .Val(result) && result != (Type.Named{name: "Unit"}) { return false }
+sema_guest_runtime_callback: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    if types_view(type_table, type_delta, ty) == .Fn(_, returned, _, _, metadata, _) {
+        if !type_is_none(returned) && returned != TYPE_ID_UNIT { return false }
         if metadata == .Val(call) {
             loop convention in call.conventions {
                 if convention != AccessConvention.Read { return false }
@@ -466,30 +499,37 @@ sema_guest_runtime_callback: fn(ty: Type) -> Bool {
 }
 
 #Test("a runtime binding takes a read or taken callback that returns nothing") {
-    body: Type.Fn{params: [Type]{Type.Int}, ret: None, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}
-    assert(sema_guest_runtime_param(AccessConvention.Read, body))
-    assert(sema_guest_runtime_param(AccessConvention.Move, body))
-    assert(!sema_guest_runtime_param(AccessConvention.Write, body))
-    answering: Type.Fn{params: [Type]{}, ret: Val(Type.Int), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}
-    assert(!sema_guest_runtime_param(AccessConvention.Read, answering))
+    type_table: interner()
+    ^type_delta: [InternerDelta]{}
+    body: types_make(type_table, ^type_delta, TypeView.Fn{params: [TypeID]{TYPE_ID_INT}, ret: type_none(), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
+    assert(sema_guest_runtime_param(type_table, type_delta, AccessConvention.Read, body))
+    assert(sema_guest_runtime_param(type_table, type_delta, AccessConvention.Move, body))
+    assert(!sema_guest_runtime_param(type_table, type_delta, AccessConvention.Write, body))
+    answering: types_make(type_table, ^type_delta, TypeView.Fn{params: [TypeID]{}, ret: TYPE_ID_INT, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
+    assert(!sema_guest_runtime_param(type_table, type_delta, AccessConvention.Read, answering))
 }
 
 #Test("a runtime binding reads an Option of an Int or of a runtime handle") {
-    frames: Type.Option{inner: Type.Int}
-    replay: Type.Option{inner: Type.Named{name: "GameReplay"}}
-    assert(sema_guest_runtime_param(AccessConvention.Read, frames))
-    assert(sema_guest_runtime_param(AccessConvention.Read, replay))
-    assert(!sema_guest_runtime_param(AccessConvention.Move, frames))
-    assert(!sema_guest_runtime_param(AccessConvention.Write, replay))
-    assert(!sema_guest_runtime_param(AccessConvention.Read, Type.Option{inner: Type.Float}))
-    assert(!sema_guest_runtime_param(AccessConvention.Read, Type.Option{inner: Type.String}))
+    type_table: interner()
+    ^type_delta: [InternerDelta]{}
+    frames: types_make(type_table, ^type_delta, TypeView.Option{inner: TYPE_ID_INT})
+    replay_inner: types_make(type_table, ^type_delta, TypeView.Named{name: "GameReplay"})
+    replay: types_make(type_table, ^type_delta, TypeView.Option{inner: replay_inner})
+    assert(sema_guest_runtime_param(type_table, type_delta, AccessConvention.Read, frames))
+    assert(sema_guest_runtime_param(type_table, type_delta, AccessConvention.Read, replay))
+    assert(!sema_guest_runtime_param(type_table, type_delta, AccessConvention.Move, frames))
+    assert(!sema_guest_runtime_param(type_table, type_delta, AccessConvention.Write, replay))
+    opt_float: types_make(type_table, ^type_delta, TypeView.Option{inner: TYPE_ID_FLOAT})
+    opt_string: types_make(type_table, ^type_delta, TypeView.Option{inner: TYPE_ID_STRING})
+    assert(!sema_guest_runtime_param(type_table, type_delta, AccessConvention.Read, opt_float))
+    assert(!sema_guest_runtime_param(type_table, type_delta, AccessConvention.Read, opt_string))
 }
 
 // A payload-free Core enum (ProcessSignal), by either spelling: it crosses
 // as its tag word (IR ir_route_enum_tag), whichever name the binding's unit
 // resolves it to.
-sema_guest_runtime_tag: fn(ty: Type) -> Bool {
-    if ty == .Named(name) {
+sema_guest_runtime_tag: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    if types_view(type_table, type_delta, ty) == .Named(name) {
         leaf: core_module_type_leaf(name)
         return core_enum_cases(leaf) != None && core_enum_payload_variants(leaf) == None
     }
@@ -498,19 +538,20 @@ sema_guest_runtime_tag: fn(ty: Type) -> Bool {
 
 // E3203 for a runtime binding's parameter or result no runtime route carries;
 // true when every one is carried.
-sema_guest_check_runtime_binding: fn(function: Func, diagnostics: ^[Diagnostic]) -> Bool {
+sema_guest_check_runtime_binding: fn(type_table: Interner, type_delta: ^[InternerDelta], function: Func, diagnostics: ^[Diagnostic]) -> Bool {
     ^valid: true
     why: "a jet.runtime function crosses the runtime's route carriers"
     fix: "use Int, a machine integer, Float, Bool, String, a Core type the runtime holds as a handle, or a List of those or of such Lists, a View of a scalar, a payload-free Core enum or an Option of Int or of a handle (read only), a written (`^`) handle or List of scalars, a taken (`^^`) carried value, or a read or taken function whose parameters are read and that returns nothing; a result may also be an Option of one or of a tuple, a tuple of those and Options of them, a `Receiver<T>` or `Event<T>`, `Never`, or `T E!` with a carried, Option or Unit success and the default Err or a handle error"
     loop param in function.params {
-        if !sema_guest_runtime_param(param.convention, param.ty) {
+        if !sema_guest_runtime_param(type_table, type_delta, param.convention, types_intern_syntax(type_table, ^type_delta, param.ty)) {
             diagnostics.push(sema_error("E3203", param.ty_span, "`{type_name(param.ty)}` is not a runtime carrier for the parameter `{param.name}` of `{function.name}`", why, fix))
             valid = false
         }
     }
-    if sema_guest_c_return_type(function.return_type) == .Val(returned) {
-        if !sema_guest_runtime_result(returned) {
-            diagnostics.push(sema_error("E3203", function.return_type_span ?? function.name_span, "`{type_name(returned)}` is not a runtime carrier for the result of `{function.name}`", why, fix))
+    returned: sema_guest_c_return_type(type_table, type_delta, if function.return_type == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() })
+    if !type_is_none(returned) {
+        if !sema_guest_runtime_result(type_table, ^type_delta, returned) {
+            diagnostics.push(sema_error("E3203", function.return_type_span ?? function.name_span, "`{type_name(types_syntax(type_table, type_delta, returned))}` is not a runtime carrier for the result of `{function.name}`", why, fix))
             valid = false
         }
     }
@@ -520,7 +561,7 @@ sema_guest_check_runtime_binding: fn(function: Func, diagnostics: ^[Diagnostic])
 // The guest import surface (every module), the guest export surface (the
 // entry module) and guest symbol collisions (the bundle), checked after
 // registration and before any body is checked.
-sema_guest_check_surfaces: fn(graph: ^SemaRegistrationGraph) {
+sema_guest_check_surfaces: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrationGraph) {
     entry_index: sema_registration_module_index(graph, graph.entry_module_identity) ?? -1
     ^failed: false
     loop module_index in 0..<graph.modules.len() {
@@ -528,7 +569,7 @@ sema_guest_check_surfaces: fn(graph: ^SemaRegistrationGraph) {
         loop item in graph.modules[module_index].program.items {
             if item == .Func(function) {
                 if sema_guest_runtime_binding(graph.modules[module_index].program.tables, graph.modules[module_index].package_identity, function) {
-                    if !sema_guest_check_runtime_binding(function, ^diagnostics) { failed = true }
+                    if !sema_guest_check_runtime_binding(graph.interner, ^type_delta, function, ^diagnostics) { failed = true }
                     skip
                 }
                 if parser_guest_import_symbol(graph.modules[module_index].program.tables, function) == .Val(symbol) {
@@ -536,9 +577,9 @@ sema_guest_check_surfaces: fn(graph: ^SemaRegistrationGraph) {
                         diagnostics.push(sema_guest_runtime_import_error(function, symbol))
                         failed = true
                     }
-                    if !sema_guest_check_c_signature(graph, module_index, function, ^diagnostics) {
+                    if !sema_guest_check_c_signature(^type_delta, graph, module_index, function, ^diagnostics) {
                         failed = true
-                    } else if !sema_guest_import_bridge_compatible(graph.modules[module_index].program.tables, function) {
+                    } else if !sema_guest_import_bridge_compatible(graph.interner, ^type_delta, graph.modules[module_index].program.tables, function) {
                         diagnostics.push(sema_error("E1341", function.name_span, "guest import `{function.name}` cannot use the resident hidden C bridge", "per-callable imports have no direct C-module wrapper fallback", "use a read-only scalar or String bridge signature"))
                         failed = true
                     }
@@ -548,11 +589,11 @@ sema_guest_check_surfaces: fn(graph: ^SemaRegistrationGraph) {
                     failed = true
                 }
                 if module_index == entry_index && sema_function_is_guest_export(graph.modules[module_index].program.tables, function) {
-                    if sema_guest_declared_carrier(function.return_type) == .Val(carrier) {
+                    if sema_guest_declared_carrier(graph.interner, type_delta, if function.return_type == .Val(each_type) { types_intern_syntax(graph.interner, ^type_delta, each_type) } else { type_none() }) == .Val(carrier) {
                         diagnostics.push(sema_guest_export_carrier_error(function, "declares the carrier `{carrier}`"))
                         failed = true
-                    } else if !sema_guest_library_component_signature(graph, graph.modules[module_index].module_identity, function) {
-                        if !sema_guest_check_c_signature(graph, module_index, function, ^diagnostics) {
+                    } else if !sema_guest_library_component_signature(^type_delta, graph, graph.modules[module_index].module_identity, function) {
+                        if !sema_guest_check_c_signature(^type_delta, graph, module_index, function, ^diagnostics) {
                             failed = true
                         }
                     }
@@ -577,7 +618,9 @@ sema_guest_check_surfaces: fn(graph: ^SemaRegistrationGraph) {
                         sema_guest_record_symbol(^symbols, symbol, owner, "guest imports", function.name, Val(function.name_span), ^diagnostics)
                     }
                     if module_index == entry_index && sema_function_is_guest_export(graph.modules[module_index].program.tables, function) {
-                        if sema_guest_scalar_shape(function.params, sema_guest_export_return_type(function.return_type)) == (Val(JetLibScalar.Text)) {
+                        ret_id: if function.return_type == .Val(each_type) { types_intern_syntax(graph.interner, ^type_delta, each_type) } else { type_none() }
+                        export_ret: sema_guest_export_return_type(graph.interner, type_delta, ret_id)
+                        if sema_guest_scalar_shape(graph.interner, ^type_delta, function.params, export_ret) == (Val(JetLibScalar.Text)) {
                             has_text_export = true
                         }
                         sema_guest_record_symbol(^symbols, sema_guest_export_native_symbol(function.name), owner, "Library exports", function.name, Val(function.name_span), ^diagnostics)
@@ -619,21 +662,22 @@ sema_service_import_outside_core: fn(function: Func, provider: String) -> Diagno
 // The failure carrier a written return declares (`T E!` with E not `Never`,
 // `T Err!`, or `T?`), spelled as written; None for a plain `T`, `T Never!`
 // or no return.
-sema_guest_declared_carrier: fn(return_type: Type?) -> String? {
-    written: return_type ?? return None
-    if written == {
-        .Result(ok, err) -> if err == (Type.Never) { None } else { if type_is_failure_inferred_mark(err) { Val("{type_name(ok)} Err!") } else { Val("{type_name(ok)} {type_name(err)}!") } }
-        .Option(value) -> Val("{type_name(value)}?")
+sema_guest_declared_carrier: fn(type_table: Interner, type_delta: [InternerDelta], return_type: TypeID) -> String? {
+    written: TypeID{id: return_type.id}
+    if type_is_none(written) { return None }
+    if types_view(type_table, type_delta, written) == {
+        .Result(ok, err) -> if err == (TYPE_ID_NEVER) { None } else { if type_is_failure_inferred_mark(types_syntax(type_table, type_delta, err)) { Val("{type_name(types_syntax(type_table, type_delta, ok))} Err!") } else { Val("{type_name(types_syntax(type_table, type_delta, ok))} {type_name(types_syntax(type_table, type_delta, err))}!") } }
+        .Option(value) -> Val("{type_name(types_syntax(type_table, type_delta, value))}?")
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
     }
 }
 
 // The carrier a C export inferred, spelled as its signature would write it.
-sema_guest_carrier_text: fn(carrier: TFailureCarrier) -> String {
+sema_guest_carrier_text: fn(type_table: Interner, type_delta: [InternerDelta], carrier: TFailureCarrier) -> String {
     if carrier == {
-        .Result(success, error) -> "{type_name(success)} {type_name(error)}!"
-        .Optional(value) -> "{type_name(value)}?"
-        .Diverges(value) -> type_name(value)
+        .Result(success, error) -> "{type_name(types_syntax(type_table, type_delta, success))} {type_name(types_syntax(type_table, type_delta, error))}!"
+        .Optional(value) -> "{type_name(types_syntax(type_table, type_delta, value))}?"
+        .Diverges(value) -> type_name(types_syntax(type_table, type_delta, value))
         .Infallible -> ""
     }
 }
@@ -653,19 +697,19 @@ sema_guest_export_carrier_error: fn(function: Func, reason: String) -> Diagnosti
 // (E3203 at its name). A declared carrier, on a C signature or a library
 // component signature alike, is already E3203 at the name
 // (sema_guest_check_surfaces). True when an export was refused.
-sema_guest_check_export_failures: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], diagnostics: ^[Diagnostic]) -> Bool {
+sema_guest_check_export_failures: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], diagnostics: ^[Diagnostic]) -> Bool {
     entry_index: sema_registration_module_index(graph, graph.entry_module_identity) ?? return false
     if entry_index >= modules.len() { return false }
     ^refused: false
     loop item in graph.modules[entry_index].program.items {
         if item == .Func(function) {
-            if !sema_function_is_guest_export(graph.modules[entry_index].program.tables, function) || sema_guest_declared_carrier(function.return_type) != None {
+            if !sema_function_is_guest_export(graph.modules[entry_index].program.tables, function) || sema_guest_declared_carrier(graph.interner, type_delta, if function.return_type == .Val(each_type) { types_intern_syntax(graph.interner, ^type_delta, each_type) } else { type_none() }) != None {
                 skip
             }
             loop body in modules[entry_index].functions {
                 if body.kind != TFuncKind.TopLevel || body.name != function.name { skip }
                 if body.failure_carrier != TFailureCarrier.Infallible {
-                    diagnostics.push(sema_diagnostic_with_source_location(sema_guest_export_carrier_error(function, "can fail: its body infers the carrier `{sema_guest_carrier_text(body.failure_carrier)}`"), graph.modules[entry_index].source_segments))
+                    diagnostics.push(sema_diagnostic_with_source_location(sema_guest_export_carrier_error(function, "can fail: its body infers the carrier `{sema_guest_carrier_text(graph.interner, type_delta, body.failure_carrier)}`"), graph.modules[entry_index].source_segments))
                     refused = true
                 }
                 break

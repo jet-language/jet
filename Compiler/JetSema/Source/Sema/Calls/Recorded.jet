@@ -58,7 +58,18 @@ use {
         ast_over_stmt_val,
         ast_over_stmt_while,
         ast_over_lvalue,
-    ]
+        TYPE_ID_STRING,
+        TypeID,
+        Interner,
+        InternerDelta,
+        interner,
+        type_syntax,
+        TypeView,
+        types_make,
+        type_none,
+        types_intern_syntax,
+    types_syntax,
+]
 }
 
 // The calls one function's check recorded: `recorded` lists each, and
@@ -104,7 +115,7 @@ sema_recorded_here: fn(program: SemaProgramTables, environment: SemaScopeEnviron
 // and the checked explicit type arguments `type_args`, and for a method
 // call the checked receiver `receiver`: the CompilerCall a rule hears there
 // (sema_rule_call_value).
-sema_recorded_note: fn(tables: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, callee: SymbolID, name: String, name_span: Span, args: [CallArg], type_args: [Type], receiver: TExpr?) {
+sema_recorded_note: fn(type_delta: ^[InternerDelta], tables: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, callee: SymbolID, name: String, name_span: Span, args: [CallArg], type_args: [TypeID], receiver: TExpr?) {
     graph: program.registration_graph
     owner: sema_scope_function_owner_key(check.scopes)
     ^end: name_span.end
@@ -113,23 +124,24 @@ sema_recorded_note: fn(tables: ASTTables, program: SemaProgramTables, environmen
     ^receiver_known: TComptimeValue?{None}
     ^receiver_span: name_span
     if receiver == .Val(value) {
-        receiver_type = Val(value.ty)
-        receiver_known = sema_rule_known(tables, value, program, environment, check)
+        receiver_type = Val(types_syntax(program.registration_graph.interner, type_delta, value.ty))
+        receiver_known = sema_rule_known(^type_delta, tables, value, program, environment, check)
         receiver_span = value.span
     }
-    heard: sema_rule_call_value(tables, graph, Val(callee), name, name_span, Span{start: name_span.start, end: end}, args, [Type?]{}, type_args, receiver_type, receiver_known, receiver_span, None, [String]{}, owner, program, environment, ^check)
-    check.context.recorded_calls.push(SemaRecordedCall{function_key: owner, call: sema_recorded_call_value(heard), at: name_span.start, returned: false})
+    receiver_type_id: if receiver_type == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
+    heard: sema_rule_call_value(^type_delta, tables, graph, Val(callee), name, name_span, Span{start: name_span.start, end: end}, args, [TypeID]{}, type_args, receiver_type_id, receiver_known, receiver_span, None, [String]{}, owner, program, environment, ^check)
+    check.context.recorded_calls.push(SemaRecordedCall{function_key: owner, call: sema_recorded_call_value(program.registration_graph.interner, ^type_delta, heard), at: name_span.start, returned: false})
 }
 
 // The CompilerCall of the row `heard`, made as a rule's batch makes it
 // (sema_call_rule_call_text).
-sema_recorded_call_value: fn(heard: SemaCallRuleHeard) -> TComptimeValue {
+sema_recorded_call_value: fn(type_table: Interner, type_delta: ^[InternerDelta], heard: SemaCallRuleHeard) -> TComptimeValue {
     file: heard.texts[heard.words[4]]
     count: heard.words[SEMA_CALL_RULE_COUNT_WORD]
-    args: [loop arg in 0..<count { sema_recorded_arg_value(heard, SEMA_CALL_RULE_ARGS_WORD + SEMA_CALL_RULE_ARG_WORDS * arg, file) }]
-    receiver: if heard.words[SEMA_CALL_RULE_HAS_RECEIVER_WORD] == 0 { sema_comptime_reflection_none(Type.Named{name: "CompilerArg"}) } else { TComptimeValue.Present{value: sema_recorded_arg_value(heard, SEMA_CALL_RULE_RECEIVER_WORD, file)} }
+    args: [loop arg in 0..<count { sema_recorded_arg_value(type_table, ^type_delta, heard, SEMA_CALL_RULE_ARGS_WORD + SEMA_CALL_RULE_ARG_WORDS * arg, file) }]
+    receiver: if heard.words[SEMA_CALL_RULE_HAS_RECEIVER_WORD] == 0 { sema_comptime_reflection_none(types_make(type_table, ^type_delta, TypeView.Named{name: "CompilerArg"})) } else { TComptimeValue.Present{value: sema_recorded_arg_value(type_table, ^type_delta, heard, SEMA_CALL_RULE_RECEIVER_WORD, file)} }
     source_word: heard.words[SEMA_CALL_RULE_SOURCE_WORD]
-    source: if source_word == 0 { sema_comptime_reflection_none(Type.String) } else { TComptimeValue.Present{value: sema_compiler_index_string(heard.texts[source_word - 1])} }
+    source: if source_word == 0 { sema_comptime_reflection_none(TYPE_ID_STRING) } else { TComptimeValue.Present{value: sema_compiler_index_string(heard.texts[source_word - 1])} }
     keys: SEMA_CALL_RULE_ARGS_WORD + SEMA_CALL_RULE_ARG_WORDS * count
     types: keys + 1 + heard.words[keys]
     type_args: [loop at in types + 1..<types + 1 + heard.words[types] { heard.types[heard.words[at]] }]
@@ -158,20 +170,22 @@ sema_recorded_call_value: fn(heard: SemaCallRuleHeard) -> TComptimeValue {
 
 // The CompilerArg whose words start at `at` in the row `heard`, written in
 // `file`.
-sema_recorded_arg_value: fn(heard: SemaCallRuleHeard, at: Int, file: String) -> TComptimeValue {
+sema_recorded_arg_value: fn(type_table: Interner, type_delta: ^[InternerDelta], heard: SemaCallRuleHeard, at: Int, file: String) -> TComptimeValue {
     label: heard.words[at]
     value: heard.words[at + 2]
     function: heard.words[at + 3]
     written: heard.words[at + 6]
+    written_elem_ty: types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_CORE_COMPILER_WRITTEN_PART})
+    written_list_ty: types_make(type_table, ^type_delta, TypeView.List{element: written_elem_ty})
     TComptimeValue.Struct{
         type_name: "CompilerArg",
         fields: [TComptimeField]{
-            TComptimeField{name: "label", value: if label == 0 { sema_comptime_reflection_none(Type.String) } else { TComptimeValue.Present{value: sema_compiler_index_string(heard.texts[label - 1])} }},
+            TComptimeField{name: "label", value: if label == 0 { sema_comptime_reflection_none(TYPE_ID_STRING) } else { TComptimeValue.Present{value: sema_compiler_index_string(heard.texts[label - 1])} }},
             TComptimeField{name: "type", value: heard.types[heard.words[at + 1]]},
-            TComptimeField{name: "value", value: if value == 0 { sema_comptime_reflection_none(Type.Named{name: SEMA_CORE_DYN}) } else { TComptimeValue.Present{value: heard.values[value - 1]} }},
-            TComptimeField{name: "function", value: if function == 0 { sema_comptime_reflection_none(Type.Named{name: "FunctionInfo"}) } else { TComptimeValue.Present{value: heard.functions[function - 1]} }},
+            TComptimeField{name: "value", value: if value == 0 { sema_comptime_reflection_none(types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_CORE_DYN})) } else { TComptimeValue.Present{value: heard.values[value - 1]} }},
+            TComptimeField{name: "function", value: if function == 0 { sema_comptime_reflection_none(types_make(type_table, ^type_delta, TypeView.Named{name: "FunctionInfo"})) } else { TComptimeValue.Present{value: heard.functions[function - 1]} }},
             TComptimeField{name: "span", value: sema_compiler_index_span(Span{start: heard.words[at + 4], end: heard.words[at + 5]}, file)},
-            TComptimeField{name: "written", value: if written == 0 { sema_comptime_reflection_none(Type.List{element: Type.Named{name: SEMA_CORE_COMPILER_WRITTEN_PART}}) } else { TComptimeValue.Present{value: heard.written[written - 1]} }},
+            TComptimeField{name: "written", value: if written == 0 { sema_comptime_reflection_none(written_list_ty) } else { TComptimeValue.Present{value: heard.written[written - 1]} }},
         },
     }
 }

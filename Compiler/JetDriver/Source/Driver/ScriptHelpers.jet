@@ -7,7 +7,7 @@
 // writes is a `^` parameter, from a second probe that checks each function
 // with its changeable variables as `^` (sema_script_helper_writes).
 use {
-    jet_foundation.[AST_NODE_GENERATED, ASTTables, AccessConvention, Diagnostic, Item, NameTable, Param, ParamZone, Program, Span, TargetMachine, ast_add_expr_ident, name_column, name_column_get, name_column_set_first, name_column_table]
+    jet_foundation.[InternerDelta, interner, interner_empty, AST_NODE_GENERATED, ASTTables, AccessConvention, Diagnostic, Item, NameTable, Param, ParamZone, Program, Span, TargetMachine, ast_add_expr_ident, name_column, name_column_get, name_column_set_first, name_column_table]
     jet_sema.[
         SemaComptimeDeclarationStage,
         SemaForeignProviderInput,
@@ -43,13 +43,15 @@ jet_driver_script_helpers: fn(request: JetDriverCompileRequest, load: ^JetDriver
     }
     policies: jet_driver_registration_package_policies(request, load)
     typing: jet_driver_script_probe_stage(request, ^load, providers, target_machine, policies) ?? return
-    variables: sema_script_entry_local_types(typing, names.texts)
+    ^td_t: [InternerDelta]{}
+    variables: sema_script_entry_local_types(^td_t, typing, names.texts)
     candidates: jet_driver_script_add_parameters(^load, reach.variables, names, variables)
     if !candidates.any {
         return
     }
     writing: jet_driver_script_probe_stage(request, ^load, providers, target_machine, policies) ?? return
-    ^written: sema_script_helper_writes(writing, reach.functions, candidates.rows)
+    ^td_w: [InternerDelta]{}
+    ^written: sema_script_helper_writes(^td_w, writing, reach.functions, candidates.rows)
     jet_driver_script_chain_writes(^written, reach)
     jet_driver_script_settle_writes(^load, written)
 }
@@ -113,7 +115,8 @@ jet_driver_script_reach: fn(load: JetDriverLoadResult) -> JetDriverScriptReach {
         ^hidden: [[String]]{}
         loop item in load.modules[loaded_index].program.items {
             if item == .Func(function) && sema_script_function(function) {
-                uses: sema_script_function_uses(load.modules[loaded_index].program.tables, function, locals, reach.functions)
+                ^td: [InternerDelta]{}
+                uses: sema_script_function_uses(interner(), ^td, load.modules[loaded_index].program.tables, function, locals, reach.functions)
                 ^hides: [String]{}
                 loop local in locals {
                     // copy: the entry keeps its locals; the row owns its own
@@ -288,7 +291,8 @@ jet_driver_script_probe_stage: fn(
     canonical: jet_driver_canonical_effect_module(request.canonical_effects, ^load.module_table) ?? return None
     canonical_identity: canonical.module_identity
     inputs.push(canonical)
+    ^td: [InternerDelta]{}
     graph: sema_registration_prepare_graph(inputs, load.imports, load.package_identity, load.entry_module_identity, canonical_identity, load.module_table.copy(), providers, target_machine, jet_driver_build_facts(load, request, target_machine), false, request.compiler_threads) !! return None
-    stage: sema_collect_comptime_declarations(graph, package_policies, request.compiler_threads, None) !! return None
+    stage: sema_collect_comptime_declarations(^td, graph, package_policies, request.compiler_threads, None) !! return None
     Val(stage)
 }

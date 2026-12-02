@@ -29,6 +29,10 @@ use jet_foundation.[
     Type,
     type_name,
     ASTTables,
+    Interner,
+    InternerDelta,
+    interner,
+    types_syntax,
 ]
 
 // A checked function outside Core: its symbol and where its body is.
@@ -236,10 +240,10 @@ sema_app_caller_symbol: fn(graph: SemaRegistrationGraph, function: FnBody, symbo
 
 // The name a path shows for `function`: `Owner.name` for a method and
 // `test "name"` for a `#Test` block's function.
-sema_app_caller_name: fn(function: FnBody) -> String {
+sema_app_caller_name: fn(type_table: Interner, type_delta: [InternerDelta], function: FnBody) -> String {
     if function.kind == {
         .Method(_, owner) | .TraitMethod(_, _, owner, _, _) -> {
-            return "{type_name(owner)}.{function.name}"
+            return "{type_name(types_syntax(type_table, type_delta, owner))}.{function.name}"
         }
         .TopLevel -> {}
     }
@@ -344,7 +348,7 @@ sema_app_caller_scan_calls: fn(graph: SemaRegistrationGraph, function: FnBody, c
 // the tasks it spawns, any other as where a path starts.
 sema_app_caller_root: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], program: SemaAppCallerProgram, row: Int, account: SemaAppCallerAccount, walk: ^SemaAppCallerWalk) {
     entry: program.functions[row]
-    walk.root = "`{sema_app_caller_name(modules[entry.module_index].functions[entry.function_index])}`"
+    walk.root = "`{sema_app_caller_name(graph.interner, [InternerDelta]{}, modules[entry.module_index].functions[entry.function_index])}`"
     sema_app_caller_function(graph, modules, program, row, account, ^walk)
 }
 
@@ -367,7 +371,7 @@ sema_app_caller_function: fn(graph: SemaRegistrationGraph, modules: [SemaGraphMo
         }
     }
     function: modules[entry.module_index].functions[entry.function_index]
-    walk.path.push(sema_app_caller_name(function))
+    walk.path.push(sema_app_caller_name(graph.interner, [InternerDelta]{}, function))
     loop statement in function.body {
         sema_app_caller_statement(graph, modules, program, entry.module_index, function, statement, account, ^walk)
     }
@@ -417,7 +421,7 @@ sema_app_caller_spawns: fn(kind: NodeKind) -> Bool {
 // A `task` spawned where a caller is certain: its body starts a path.
 sema_app_caller_spawn: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], program: SemaAppCallerProgram, module_index: Int, function: FnBody, expression: Int, walk: ^SemaAppCallerWalk) {
     outer: "{walk.root}"
-    walk.root = "a `task` spawned in `{sema_app_caller_name(function)}`"
+    walk.root = "a `task` spawned in `{sema_app_caller_name(graph.interner, [InternerDelta]{}, function)}`"
     walk.path.push("task")
     body_each_expr_child(function.tree, body_node(function.tree, expression), fn(child: Int) { sema_app_caller_expr(graph, modules, program, module_index, function, child, SemaAppCallerAccount.Uncertain, ^walk) })
     _: walk.path.pop()

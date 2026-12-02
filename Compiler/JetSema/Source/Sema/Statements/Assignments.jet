@@ -117,6 +117,23 @@ use jet_foundation.[
     ast_over_stmt_unsafe,
     ast_over_stmt_while,
     ast_over_lvalue,
+    TYPE_ID_STRING,
+    TYPE_ID_UNIT,
+    TypeID,
+    Interner,
+    InternerDelta,
+    interner,
+    type_is_none,
+    type_none,
+    type_syntax,
+    type_view,
+    TypeView,
+    types_make,
+    types_intern_syntax,
+    types_syntax,
+    types_view,
+    type_or,
+    types_kind,
 ]
 
 // Whether a numeric value widens into a different target type, read through
@@ -124,10 +141,10 @@ use jet_foundation.[
 // width. The helper reports a contained fixed-width range as `Val(true)` and
 // an uncontained one as `Val(false)`, so ranged pairs widen only on
 // `Val(true)`.
-sema_stmt_compound_widens: fn(value: TExpr, target: Type) -> Bool {
-    if type_identity_equal(value.ty, target) { return false }
-    widening: sema_expr_numeric_value_widening(value, target)
-    if sema_expr_integer_range_for_type(value.ty) != None && sema_expr_integer_range_for_type(target) != None {
+sema_stmt_compound_widens: fn(type_table: Interner, type_delta: [InternerDelta], value: TExpr, target: TypeID) -> Bool {
+    if type_identity_equal(types_syntax(type_table, type_delta, value.ty), types_syntax(type_table, type_delta, target)) { return false }
+    widening: sema_expr_numeric_value_widening(type_table, type_delta, value, target)
+    if sema_expr_integer_range_for_type(type_table, type_delta, value.ty) != None && sema_expr_integer_range_for_type(type_table, type_delta, target) != None {
         return widening == (Val(true))
     }
     widening != None
@@ -142,24 +159,24 @@ sema_stmt_compound_widens: fn(value: TExpr, target: Type) -> Bool {
 // the slot. A number name, or a module constant bound to a number, whose own
 // type the slot refuses has the type of its use, so it reads with the slot
 // type (Expressions/NumberNames.jet).
-sema_stmt_numeric_slot_self_typed: fn(tables: ASTTables, expr: ExprNode, required: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
-    if !sema_expr_is_numeric(required) { return false }
+sema_stmt_numeric_slot_self_typed: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr: ExprNode, required: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+    if !sema_expr_is_numeric(program.registration_graph.interner, type_delta, required) { return false }
     if ast_over_expr_kind(tables, check.tables_own, expr) == {
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, check.tables_own, expr)
             name: ident_view.name
-            !sema_expr_number_name_refused(name, required, check.scopes) && !sema_expr_number_constant_refused(tables, name, required, program, environment, check)
+            !sema_expr_number_name_refused(program.registration_graph.interner, type_delta, name, required, check.scopes) && !sema_expr_number_constant_refused(^type_delta, tables, name, required, program, environment, check)
         }
         .Field | .Index -> true
         .Paren -> {
             paren_view: ast_over_expr_paren(tables, check.tables_own, expr)
             inner: paren_view.value
-            sema_stmt_numeric_slot_self_typed(tables, inner, required, program, environment, check)
+            sema_stmt_numeric_slot_self_typed(^type_delta, tables, inner, required, program, environment, check)
         }
         .TypedLit -> {
             typed_lit_view: ast_over_expr_typed_lit(tables, check.tables_own, expr)
             head: typed_lit_view.head
-            if head == .Val(written) { return sema_expr_is_numeric(written) }
+            if !type_is_none(if head == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }) { return sema_expr_is_numeric(program.registration_graph.interner, type_delta, if head == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }) }
             false
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
@@ -168,12 +185,12 @@ sema_stmt_numeric_slot_self_typed: fn(tables: ASTTables, expr: ExprNode, require
 
 // A self-typed value in a numeric slot: widened when its numeric type widens
 // into the slot, else the ordinary expected-type check.
-sema_stmt_numeric_slot_value: fn(value: TExpr, required: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    if sema_expr_is_numeric(value.ty) && sema_stmt_compound_widens(value, required) {
+sema_stmt_numeric_slot_value: fn(type_delta: ^[InternerDelta], value: TExpr, required: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    if sema_expr_is_numeric(program.registration_graph.interner, type_delta, value.ty) && sema_stmt_compound_widens(program.registration_graph.interner, type_delta, value, required) {
         line: sema_source_line_at(environment.source_segments, value.span) ?? 0
-        return sema_expr_numeric_literal_conversion(value, required, value.span, line, ^check.diagnostics)
+        return sema_expr_numeric_literal_conversion(program.registration_graph.interner, type_delta, value, required, value.span, line, ^check.diagnostics)
     }
-    sema_expr_expected(value, Val(required), environment, program, ^check.diagnostics)
+    sema_expr_expected(^type_delta, value, required, environment, program, ^check.diagnostics)
 }
 
 sema_stmt_transaction_expr_root: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> String? {
@@ -363,13 +380,13 @@ sema_stmt_transaction_rollback_trait_symbol: fn(graph: SemaRegistrationGraph, im
     None
 }
 
-sema_stmt_transaction_rollback_methods: fn(ty: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> SemaStatementRollbackMethods? {
-    if ty == {
+sema_stmt_transaction_rollback_methods: fn(type_delta: ^[InternerDelta], ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> SemaStatementRollbackMethods? {
+    if types_view(program.registration_graph.interner, type_delta, ty) == {
         .Named(_) | .Never -> {}
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return None
     }
     graph: program.registration_graph
-    nominal_row: sema_type_resolve_nominal_row_at(graph, ty, sema_scope_caller_row(environment, graph)) ?? return None
+    nominal_row: sema_type_resolve_nominal_row_at(^type_delta, graph, ty, sema_scope_caller_row(environment, graph)) ?? return None
     nominal: graph.modules[nominal_row.module_index].nominals[nominal_row.row]
     loop graph_module_index in 0..<graph.modules.len() {
         loop implementation_index in 0..<graph.modules[graph_module_index].impls.len() {
@@ -378,7 +395,7 @@ sema_stmt_transaction_rollback_methods: fn(ty: Type, program: SemaProgramTables,
                 trait_value: graph.modules[graph_module_index].impls[implementation_index].trait_symbol ?? return None
                 trait_matches = trait_value.name == "Rollback"
             }
-            if !trait_matches || !(sema_type_graph_impl_matches_nominal(graph, graph.modules[graph_module_index].impls[implementation_index], nominal) ?? false) {
+            if !trait_matches || !(sema_type_graph_impl_matches_nominal(^type_delta, graph, graph.modules[graph_module_index].impls[implementation_index], nominal) ?? false) {
                 skip
             }
             trait_owner: sema_stmt_transaction_rollback_trait_symbol(graph, graph.modules[graph_module_index].impls[implementation_index])
@@ -428,7 +445,7 @@ sema_stmt_transaction_rollback_methods: fn(ty: Type, program: SemaProgramTables,
     None
 }
 
-sema_stmt_transaction_snapshots: fn(roots: [String], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> [TTransactionSnapshot] {
+sema_stmt_transaction_snapshots: fn(type_delta: ^[InternerDelta], roots: [String], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> [TTransactionSnapshot] {
     ^snapshots: [TTransactionSnapshot]{}
     loop name in roots {
         index: sema_scope_resolve_index(check.scopes, name)
@@ -438,26 +455,27 @@ sema_stmt_transaction_snapshots: fn(roots: [String], program: SemaProgramTables,
             skip
         }
         local_ty: binding.symbol.ty ?? skip
-        ^local: checked_symbol_local(name, binding.symbol.span, binding.symbol.id, local_ty)
+        ^local: checked_symbol_local(name, binding.symbol.span, binding.symbol.id, types_intern_syntax(program.registration_graph.interner, ^type_delta, local_ty))
         local.mutable = binding.mutable
         local.integer_bounds = binding.integer_bounds
-        rollback: sema_stmt_transaction_rollback_methods(binding.symbol.ty ?? Type.Named{name: "Unit"}, program, environment, check)
+        ty_id: if binding.symbol.ty == .Val(written) { types_intern_syntax(program.registration_graph.interner, ^type_delta, written) } else { type_none() }
+        rollback: sema_stmt_transaction_rollback_methods(^type_delta, type_or(ty_id, TYPE_ID_UNIT), program, environment, check)
         ^rollback_type: Type?{None}
         ^snapshot_method: TMethodRef?{None}
         ^restore_method: TMethodRef?{None}
         if rollback != None {
             rollback_value: rollback
-            rollback_type = Val(binding.symbol.ty ?? Type.Named{name: "Unit"})
+            rollback_type = Val(binding.symbol.ty ?? Type.Tuple{fields: [TypeTupleField]{}})
             snapshot_method = Val(rollback_value.snapshot)
             restore_method = Val(rollback_value.restore)
         }
-        snapshots.push(TTransactionSnapshot{local: local, rollback_type: rollback_type, snapshot_method: snapshot_method, restore_method: restore_method})
+        snapshots.push(TTransactionSnapshot{local: local, rollback_type: if rollback_type == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }, snapshot_method: snapshot_method, restore_method: restore_method})
     }
     snapshots
 }
 
-sema_stmt_transaction_stm_local: fn(span: Span) -> TLocal {
-    ^local: checked_generated_local("stm", span, Type.Named{name: "Stm"})
+sema_stmt_transaction_stm_local: fn(type_table: Interner, type_delta: ^[InternerDelta], span: Span) -> TLocal {
+    ^local: checked_generated_local("stm", span, types_make(type_table, ^type_delta, TypeView.Named{name: "Stm"}))
     local.mutable = true
     local
 }
@@ -465,55 +483,55 @@ sema_stmt_transaction_stm_local: fn(span: Span) -> TLocal {
 // Whether any child expression of `value` touches shared state; the
 // children are read in place (tree_each_*_child), never copied. `arena`
 // holds the rows of the body's flat nodes (sema_node).
-sema_stmt_tree_children_touch_shared: fn(value: TExpr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+sema_stmt_tree_children_touch_shared: fn(type_delta: [InternerDelta], value: TExpr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     ^found: false
     tree_each_expr_child(value, fn(child: TExpr) {
-        if !found && sema_stmt_tree_expr_touches_shared(child, program, environment, check) { found = true }
+        if !found && sema_stmt_tree_expr_touches_shared(type_delta, child, program, environment, check) { found = true }
     })
     found
 }
 
-sema_stmt_tree_pattern_touches_shared: fn(pattern: TPattern, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+sema_stmt_tree_pattern_touches_shared: fn(type_delta: [InternerDelta], pattern: TPattern, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     ^found: false
     tree_each_pattern_child(pattern, fn(child: TExpr) {
-        if !found && sema_stmt_tree_expr_touches_shared(child, program, environment, check) { found = true }
+        if !found && sema_stmt_tree_expr_touches_shared(type_delta, child, program, environment, check) { found = true }
     })
     found
 }
 
-sema_stmt_tree_condition_touches_shared: fn(condition: TIfCond, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+sema_stmt_tree_condition_touches_shared: fn(type_delta: [InternerDelta], condition: TIfCond, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     ^found: false
     tree_each_if_cond_child(condition, fn(child: TExpr) {
-        if !found && sema_stmt_tree_expr_touches_shared(child, program, environment, check) { found = true }
+        if !found && sema_stmt_tree_expr_touches_shared(type_delta, child, program, environment, check) { found = true }
     })
     found
 }
 
-sema_stmt_tree_statement_children_touch_shared: fn(statement: TStmt, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+sema_stmt_tree_statement_children_touch_shared: fn(type_delta: [InternerDelta], statement: TStmt, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     ^found: false
     tree_each_stmt_child(statement, fn(child: TExpr) {
-        if !found && sema_stmt_tree_expr_touches_shared(child, program, environment, check) { found = true }
+        if !found && sema_stmt_tree_expr_touches_shared(type_delta, child, program, environment, check) { found = true }
     })
     found
 }
 
-sema_stmt_tree_expr_touches_shared: fn(value: TExpr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+sema_stmt_tree_expr_touches_shared: fn(type_delta: [InternerDelta], value: TExpr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     if value.kind == {
-        .Flat(index) -> return sema_stmt_row_touches_shared(program, environment, check, index)
+        .Flat(index) -> return sema_stmt_row_touches_shared(type_delta, program, environment, check, index)
         .Lambda(_) -> return false
-        .InlineBlock(body) -> return sema_stmt_tree_statements_touch_shared(body, program, environment, check)
+        .InlineBlock(body) -> return sema_stmt_tree_statements_touch_shared(type_delta, body, program, environment, check)
         .IfExpr(condition, then_body, then_value, else_body, else_value) -> {
-            if sema_stmt_tree_condition_touches_shared(condition, program, environment, check) { return true }
-            if sema_stmt_tree_statements_touch_shared(then_body, program, environment, check) { return true }
-            if sema_stmt_tree_expr_touches_shared(then_value, program, environment, check) { return true }
-            if sema_stmt_tree_statements_touch_shared(else_body, program, environment, check) { return true }
-            return sema_stmt_tree_expr_touches_shared(else_value, program, environment, check)
+            if sema_stmt_tree_condition_touches_shared(type_delta, condition, program, environment, check) { return true }
+            if sema_stmt_tree_statements_touch_shared(type_delta, then_body, program, environment, check) { return true }
+            if sema_stmt_tree_expr_touches_shared(type_delta, then_value, program, environment, check) { return true }
+            if sema_stmt_tree_statements_touch_shared(type_delta, else_body, program, environment, check) { return true }
+            return sema_stmt_tree_expr_touches_shared(type_delta, else_value, program, environment, check)
         }
         .SharedGuardWait(guard, condition, _) -> {
-            if sema_stmt_tree_expr_touches_shared(guard, program, environment, check) { return true }
-            return sema_stmt_tree_expr_touches_shared(condition, program, environment, check)
+            if sema_stmt_tree_expr_touches_shared(type_delta, guard, program, environment, check) { return true }
+            return sema_stmt_tree_expr_touches_shared(type_delta, condition, program, environment, check)
         }
-        .CoreClosureCall(kind) -> return sema_stmt_tree_core_closure_touches_shared(kind, program, environment, check)
+        .CoreClosureCall(kind) -> return sema_stmt_tree_core_closure_touches_shared(type_delta, kind, program, environment, check)
         .FnValue(kind) -> {
             if kind == {
                 .NamedFn(_, _) -> return false
@@ -527,27 +545,27 @@ sema_stmt_tree_expr_touches_shared: fn(value: TExpr, program: SemaProgramTables,
                         return true
                     }
                     // A capture inside a transaction snapshots through the STM.
-                    if method == "capture" && receiver.ty == .Shared(_) { return true }
+                    if method == "capture" && types_view(program.registration_graph.interner, type_delta, receiver.ty) == .Shared(_) { return true }
                 }
                 .CellGuardProject(_, _, _, _, _) | .OptionProbe(_, _) | .TupleIndex(_, _) | .SwitchSubjectValue | .YieldSend(_) | .NumericBounds(_, _) | .ComptimeInput(_, _, _) | .MemoStats(_, _) | .ContextRead(_) | .ContextGet(_, _, _) | .DebugTrace(_) | .EffectCall(_, _, _, _, _, _, _) -> {}
             }
         }
         .IntLit(_, _) | .StrLit(_) | .Local(_) | .CtLit(_) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .RawOf(_) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) -> {}
     }
-    sema_stmt_tree_children_touch_shared(value, program, environment, check)
+    sema_stmt_tree_children_touch_shared(type_delta, value, program, environment, check)
 }
 
-sema_stmt_tree_contract_touches_shared: fn(contract: TContract, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
-    if sema_stmt_tree_expr_touches_shared(contract.condition, program, environment, check) { return true }
-    sema_stmt_tree_expr_touches_shared(contract.message, program, environment, check)
+sema_stmt_tree_contract_touches_shared: fn(type_delta: [InternerDelta], contract: TContract, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+    if sema_stmt_tree_expr_touches_shared(type_delta, contract.condition, program, environment, check) { return true }
+    sema_stmt_tree_expr_touches_shared(type_delta, contract.message, program, environment, check)
 }
 
-sema_stmt_tree_core_closure_touches_shared: fn(kind: TCoreClosureKind, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+sema_stmt_tree_core_closure_touches_shared: fn(type_delta: [InternerDelta], kind: TCoreClosureKind, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     if kind == {
         .Spawn(group, _, _, _) -> {
             if group != None {
                 value: group
-                if sema_stmt_tree_expr_touches_shared(value, program, environment, check) { return true }
+                if sema_stmt_tree_expr_touches_shared(type_delta, value, program, environment, check) { return true }
             }
             false
         }
@@ -555,154 +573,154 @@ sema_stmt_tree_core_closure_touches_shared: fn(kind: TCoreClosureKind, program: 
     }
 }
 
-sema_stmt_tree_statement_touches_shared: fn(statement: TStmt, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+sema_stmt_tree_statement_touches_shared: fn(type_delta: [InternerDelta], statement: TStmt, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     if statement == {
         .Transact(_, _, _, _, _) -> false
         .ContractScope(pre, body, post, _, _) -> {
             loop contract in pre {
-                if sema_stmt_tree_contract_touches_shared(contract, program, environment, check) { return true }
+                if sema_stmt_tree_contract_touches_shared(type_delta, contract, program, environment, check) { return true }
             }
-            if sema_stmt_tree_statements_touch_shared(body, program, environment, check) { return true }
+            if sema_stmt_tree_statements_touch_shared(type_delta, body, program, environment, check) { return true }
             loop contract in post {
-                if sema_stmt_tree_contract_touches_shared(contract, program, environment, check) { return true }
+                if sema_stmt_tree_contract_touches_shared(type_delta, contract, program, environment, check) { return true }
             }
             false
         }
         .RefutableBind(pattern, init, fallback, _) -> {
-            if sema_stmt_tree_pattern_touches_shared(pattern, program, environment, check) { return true }
-            if sema_stmt_tree_expr_touches_shared(init, program, environment, check) { return true }
-            sema_stmt_tree_statements_touch_shared(fallback, program, environment, check)
+            if sema_stmt_tree_pattern_touches_shared(type_delta, pattern, program, environment, check) { return true }
+            if sema_stmt_tree_expr_touches_shared(type_delta, init, program, environment, check) { return true }
+            sema_stmt_tree_statements_touch_shared(type_delta, fallback, program, environment, check)
         }
         .CountedLoop(_, init, condition, step, _, body, _) -> {
-            if sema_stmt_tree_statement_touches_shared(init, program, environment, check) { return true }
-            if sema_stmt_tree_expr_touches_shared(condition, program, environment, check) { return true }
+            if sema_stmt_tree_statement_touches_shared(type_delta, init, program, environment, check) { return true }
+            if sema_stmt_tree_expr_touches_shared(type_delta, condition, program, environment, check) { return true }
             if step != None {
                 nested: step
-                if sema_stmt_tree_statement_touches_shared(nested, program, environment, check) { return true }
+                if sema_stmt_tree_statement_touches_shared(type_delta, nested, program, environment, check) { return true }
             }
-            sema_stmt_tree_statements_touch_shared(body, program, environment, check)
+            sema_stmt_tree_statements_touch_shared(type_delta, body, program, environment, check)
         }
         .ForRange(_, _, start, end, step, _, body, _, _) -> {
-            if sema_stmt_tree_expr_touches_shared(start, program, environment, check) || sema_stmt_tree_expr_touches_shared(end, program, environment, check) {
+            if sema_stmt_tree_expr_touches_shared(type_delta, start, program, environment, check) || sema_stmt_tree_expr_touches_shared(type_delta, end, program, environment, check) {
                 return true
             }
             if step != None {
                 nested: step
-                if sema_stmt_tree_expr_touches_shared(nested, program, environment, check) { return true }
+                if sema_stmt_tree_expr_touches_shared(type_delta, nested, program, environment, check) { return true }
             }
-            sema_stmt_tree_statements_touch_shared(body, program, environment, check)
+            sema_stmt_tree_statements_touch_shared(type_delta, body, program, environment, check)
         }
         .Range(_, _, source, start, end, step, _, _, body, _) -> {
-            if source == .Val(nested) && sema_stmt_tree_expr_touches_shared(nested, program, environment, check) {
+            if source == .Val(nested) && sema_stmt_tree_expr_touches_shared(type_delta, nested, program, environment, check) {
                 return true
             }
-            if sema_stmt_tree_expr_touches_shared(start, program, environment, check) || sema_stmt_tree_expr_touches_shared(end, program, environment, check) {
+            if sema_stmt_tree_expr_touches_shared(type_delta, start, program, environment, check) || sema_stmt_tree_expr_touches_shared(type_delta, end, program, environment, check) {
                 return true
             }
-            if step == .Val(nested) && sema_stmt_tree_expr_touches_shared(nested, program, environment, check) {
+            if step == .Val(nested) && sema_stmt_tree_expr_touches_shared(type_delta, nested, program, environment, check) {
                 return true
             }
-            sema_stmt_tree_statements_touch_shared(body, program, environment, check)
+            sema_stmt_tree_statements_touch_shared(type_delta, body, program, environment, check)
         }
         .If(condition, then_body, else_body, _, _) -> {
-            if sema_stmt_tree_condition_touches_shared(condition, program, environment, check) { return true }
-            if sema_stmt_tree_statements_touch_shared(then_body, program, environment, check) { return true }
-            if else_body == .Val(else_statements) { sema_stmt_tree_statements_touch_shared(else_statements, program, environment, check) } else { false }
+            if sema_stmt_tree_condition_touches_shared(type_delta, condition, program, environment, check) { return true }
+            if sema_stmt_tree_statements_touch_shared(type_delta, then_body, program, environment, check) { return true }
+            if else_body == .Val(else_statements) { sema_stmt_tree_statements_touch_shared(type_delta, else_statements, program, environment, check) } else { false }
         }
-        .Loop(_, body, _) -> sema_stmt_tree_statements_touch_shared(body, program, environment, check)
+        .Loop(_, body, _) -> sema_stmt_tree_statements_touch_shared(type_delta, body, program, environment, check)
         .While(_, condition, body, _) -> {
-            if sema_stmt_tree_expr_touches_shared(condition, program, environment, check) { return true }
-            sema_stmt_tree_statements_touch_shared(body, program, environment, check)
+            if sema_stmt_tree_expr_touches_shared(type_delta, condition, program, environment, check) { return true }
+            sema_stmt_tree_statements_touch_shared(type_delta, body, program, environment, check)
         }
         .Match(subject, arms, _, _) -> {
-            if sema_stmt_tree_expr_touches_shared(subject, program, environment, check) { return true }
+            if sema_stmt_tree_expr_touches_shared(type_delta, subject, program, environment, check) { return true }
             loop arm in arms {
-                if sema_stmt_tree_pattern_touches_shared(arm.pattern, program, environment, check) { return true }
-                if sema_stmt_tree_statements_touch_shared(arm.body, program, environment, check) { return true }
+                if sema_stmt_tree_pattern_touches_shared(type_delta, arm.pattern, program, environment, check) { return true }
+                if sema_stmt_tree_statements_touch_shared(type_delta, arm.body, program, environment, check) { return true }
             }
             false
         }
         .EnumMatch(scrutinee, arms, else_body, _, _) -> {
-            if sema_stmt_tree_expr_touches_shared(scrutinee, program, environment, check) { return true }
+            if sema_stmt_tree_expr_touches_shared(type_delta, scrutinee, program, environment, check) { return true }
             loop arm in arms {
-                if sema_stmt_tree_pattern_touches_shared(arm.pattern, program, environment, check) { return true }
-                if sema_stmt_tree_statements_touch_shared(arm.body, program, environment, check) { return true }
+                if sema_stmt_tree_pattern_touches_shared(type_delta, arm.pattern, program, environment, check) { return true }
+                if sema_stmt_tree_statements_touch_shared(type_delta, arm.body, program, environment, check) { return true }
             }
-            if else_body == .Val(else_statements) { sema_stmt_tree_statements_touch_shared(else_statements, program, environment, check) } else { false }
+            if else_body == .Val(else_statements) { sema_stmt_tree_statements_touch_shared(type_delta, else_statements, program, environment, check) } else { false }
         }
         .RangeSwitch(subject, arms, else_body, _) -> {
-            if sema_stmt_tree_expr_touches_shared(subject, program, environment, check) { return true }
+            if sema_stmt_tree_expr_touches_shared(type_delta, subject, program, environment, check) { return true }
             loop arm in arms {
-                if sema_stmt_tree_statements_touch_shared(arm.body, program, environment, check) { return true }
+                if sema_stmt_tree_statements_touch_shared(type_delta, arm.body, program, environment, check) { return true }
             }
-            sema_stmt_tree_statements_touch_shared(else_body, program, environment, check)
+            sema_stmt_tree_statements_touch_shared(type_delta, else_body, program, environment, check)
         }
         .ForIn(_, _, _, source, collection, step, _, _, _, _, body, _) -> {
-            if sema_stmt_tree_expr_touches_shared(source, program, environment, check) || sema_stmt_tree_expr_touches_shared(collection, program, environment, check) {
+            if sema_stmt_tree_expr_touches_shared(type_delta, source, program, environment, check) || sema_stmt_tree_expr_touches_shared(type_delta, collection, program, environment, check) {
                 return true
             }
             if step != None {
                 nested: step
-                if sema_stmt_tree_expr_touches_shared(nested, program, environment, check) { return true }
+                if sema_stmt_tree_expr_touches_shared(type_delta, nested, program, environment, check) { return true }
             }
-            sema_stmt_tree_statements_touch_shared(body, program, environment, check)
+            sema_stmt_tree_statements_touch_shared(type_delta, body, program, environment, check)
         }
-        .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) | .Impure(body, _) | .Region(body, _) | .Live(body, _) | .Shield(body, _) | .Defer(body, _) -> sema_stmt_tree_statements_touch_shared(body, program, environment, check)
+        .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) | .Impure(body, _) | .Region(body, _) | .Live(body, _) | .Shield(body, _) | .Defer(body, _) -> sema_stmt_tree_statements_touch_shared(type_delta, body, program, environment, check)
         .MixedSwitch(subject, _, arms, else_body, _) -> {
-            if sema_stmt_tree_expr_touches_shared(subject, program, environment, check) { return true }
+            if sema_stmt_tree_expr_touches_shared(type_delta, subject, program, environment, check) { return true }
             loop arm in arms {
-                if sema_stmt_tree_expr_touches_shared(arm.condition, program, environment, check) { return true }
-                if sema_stmt_tree_statements_touch_shared(arm.body, program, environment, check) { return true }
+                if sema_stmt_tree_expr_touches_shared(type_delta, arm.condition, program, environment, check) { return true }
+                if sema_stmt_tree_statements_touch_shared(type_delta, arm.body, program, environment, check) { return true }
             }
-            if else_body == .Val(else_statements) { sema_stmt_tree_statements_touch_shared(else_statements, program, environment, check) } else { false }
+            if else_body == .Val(else_statements) { sema_stmt_tree_statements_touch_shared(type_delta, else_statements, program, environment, check) } else { false }
         }
-        .Unsafe(_, body) | .UnsafeBlock(_, body, _) | .SentryPolicy(_, body, _) | .Layout(_, _, body, _) -> sema_stmt_tree_statements_touch_shared(body, program, environment, check)
+        .Unsafe(_, body) | .UnsafeBlock(_, body, _) | .SentryPolicy(_, body, _) | .Layout(_, _, body, _) -> sema_stmt_tree_statements_touch_shared(type_delta, body, program, environment, check)
         .ContextBlock(guards, body, _) -> {
             loop guard in guards {
-                if sema_stmt_tree_expr_touches_shared(guard.value, program, environment, check) { return true }
+                if sema_stmt_tree_expr_touches_shared(type_delta, guard.value, program, environment, check) { return true }
             }
-            sema_stmt_tree_statements_touch_shared(body, program, environment, check)
+            sema_stmt_tree_statements_touch_shared(type_delta, body, program, environment, check)
         }
         .ScopeMember(kind, body, _) -> {
             if kind == {
                 .Timeout(duration) -> {
-                    if sema_stmt_tree_expr_touches_shared(duration, program, environment, check) { return true }
+                    if sema_stmt_tree_expr_touches_shared(type_delta, duration, program, environment, check) { return true }
                 }
                 .Setup | .ExpectFail(_, _) | .Measure | .Skip -> {}
             }
-            sema_stmt_tree_statements_touch_shared(body, program, environment, check)
+            sema_stmt_tree_statements_touch_shared(type_delta, body, program, environment, check)
         }
         .Reactive(_, _) -> false
-        .Contract(_) | .Let(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Assign(_, _, _, _, _) | .ExprStmt(_, _) | .Return(_, _) | .TaskGroup(_, _, _, _) | .DeferClose(_, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) -> sema_stmt_tree_statement_children_touch_shared(statement, program, environment, check)
+        .Contract(_) | .Let(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Assign(_, _, _, _, _) | .ExprStmt(_, _) | .Return(_, _) | .TaskGroup(_, _, _, _) | .DeferClose(_, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) -> sema_stmt_tree_statement_children_touch_shared(type_delta, statement, program, environment, check)
     }
 }
 
-sema_stmt_tree_statements_touch_shared: fn(statements: [TStmt], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+sema_stmt_tree_statements_touch_shared: fn(type_delta: [InternerDelta], statements: [TStmt], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     loop statement in statements {
-        if sema_stmt_tree_statement_touches_shared(statement, program, environment, check) { return true }
+        if sema_stmt_tree_statement_touches_shared(type_delta, statement, program, environment, check) { return true }
     }
     false
 }
 
 // sema_stmt_tree_expr_touches_shared of node row `index` of `tree`.
-sema_stmt_row_touches_shared: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, index: Int) -> Bool {
+sema_stmt_row_touches_shared: fn(type_delta: [InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, index: Int) -> Bool {
     tree: check.context.arena.tree
     if tree.nodes[index - tree.node_base].kind == {
         .Lambda(_) -> return false
-        .InlineBlock(body) -> return sema_stmt_rows_touch_shared(program, environment, check, body)
+        .InlineBlock(body) -> return sema_stmt_rows_touch_shared(type_delta, program, environment, check, body)
         .IfExpr(condition, then_body, then_value, else_body, else_value) -> {
-            if sema_stmt_row_condition_touches_shared(program, environment, check, condition) { return true }
-            if sema_stmt_rows_touch_shared(program, environment, check, then_body) { return true }
-            if sema_stmt_row_touches_shared(program, environment, check, then_value) { return true }
-            if sema_stmt_rows_touch_shared(program, environment, check, else_body) { return true }
-            return sema_stmt_row_touches_shared(program, environment, check, else_value)
+            if sema_stmt_row_condition_touches_shared(type_delta, program, environment, check, condition) { return true }
+            if sema_stmt_rows_touch_shared(type_delta, program, environment, check, then_body) { return true }
+            if sema_stmt_row_touches_shared(type_delta, program, environment, check, then_value) { return true }
+            if sema_stmt_rows_touch_shared(type_delta, program, environment, check, else_body) { return true }
+            return sema_stmt_row_touches_shared(type_delta, program, environment, check, else_value)
         }
         .SharedGuardWait(guard, condition, _) -> {
-            if sema_stmt_row_touches_shared(program, environment, check, guard) { return true }
-            return sema_stmt_row_touches_shared(program, environment, check, condition)
+            if sema_stmt_row_touches_shared(type_delta, program, environment, check, guard) { return true }
+            return sema_stmt_row_touches_shared(type_delta, program, environment, check, condition)
         }
         .CoreClosureCall(kind) -> return if kind == {
-            .Spawn(group, _, _, _) -> if group == .Val(value) { sema_stmt_row_touches_shared(program, environment, check, value) } else { false }
+            .Spawn(group, _, _, _) -> if group == .Val(value) { sema_stmt_row_touches_shared(type_delta, program, environment, check, value) } else { false }
             .Guard(_) | .OnCommit(_, _) | .OnRollback(_, _) | .ReactiveDerived(_) | .ReactiveEffect(_) | .UIReactiveRender(_) | .UIClickSlot(_) | .UIDropSlot(_) -> false
         }
         .FnValue(kind) -> {
@@ -720,7 +738,7 @@ sema_stmt_row_touches_shared: fn(program: SemaProgramTables, environment: SemaSc
                     // A capture inside a transaction snapshots through the STM.
                     row_index: receiver - tree.node_base
                     row_tid: tree.expr_types[row_index].ty
-                    is_shared: if row_tid.id != 0 { sema_type_kind_in(program, check.context, row_tid) == TypeKind.Shared } else { check.context.arena.arena_syntax[row_index] == .Shared(_) }
+                    is_shared: if row_tid.id != 0 { types_kind(program.registration_graph.interner, type_delta, row_tid) == TypeKind.Shared } else { types_view(program.registration_graph.interner, type_delta, check.context.arena.arena_syntax[row_index]) == .Shared(_) }
                     if method == "capture" && is_shared { return true }
                 }
                 .CellGuardProject(_, _, _, _, _) | .OptionProbe(_, _) | .TupleIndex(_, _) | .SwitchSubjectValue | .YieldSend(_) | .NumericBounds(_, _) | .ComptimeInput(_, _, _) | .MemoStats(_, _) | .ContextRead(_) | .ContextGet(_, _, _) | .DebugTrace(_) | .EffectCall(_, _, _, _, _, _, _) -> {}
@@ -730,154 +748,154 @@ sema_stmt_row_touches_shared: fn(program: SemaProgramTables, environment: SemaSc
     }
     ^found: false
     body_each_node_kind_child(tree, tree.nodes[index - tree.node_base].kind, fn(child: Int) {
-        if !found && sema_stmt_row_touches_shared(program, environment, check, child) { found = true }
+        if !found && sema_stmt_row_touches_shared(type_delta, program, environment, check, child) { found = true }
     })
     found
 }
 
-sema_stmt_row_pattern_touches_shared: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, pattern: BodyPattern) -> Bool {
+sema_stmt_row_pattern_touches_shared: fn(type_delta: [InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, pattern: BodyPattern) -> Bool {
     ^found: false
     body_each_pattern_child(check.context.arena.tree, pattern, fn(child: Int) {
-        if !found && sema_stmt_row_touches_shared(program, environment, check, child) { found = true }
+        if !found && sema_stmt_row_touches_shared(type_delta, program, environment, check, child) { found = true }
     })
     found
 }
 
-sema_stmt_row_condition_touches_shared: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, condition: BodyIfCond) -> Bool {
+sema_stmt_row_condition_touches_shared: fn(type_delta: [InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, condition: BodyIfCond) -> Bool {
     ^found: false
     body_each_if_cond_child(check.context.arena.tree, condition, fn(child: Int) {
-        if !found && sema_stmt_row_touches_shared(program, environment, check, child) { found = true }
+        if !found && sema_stmt_row_touches_shared(type_delta, program, environment, check, child) { found = true }
     })
     found
 }
 
 // sema_stmt_tree_statement_touches_shared of statement row `item` of `tree`.
-sema_stmt_row_statement_touches_shared: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, item: Int) -> Bool {
+sema_stmt_row_statement_touches_shared: fn(type_delta: [InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, item: Int) -> Bool {
     tree: check.context.arena.tree
     if tree.stmts[item - tree.stmt_base] == {
         .Transact(_, _, _, _, _) | .Reactive(_, _) -> return false
         .ContractScope(pre, body, post, _, _) -> {
             loop contract in pre {
-                if sema_stmt_row_touches_shared(program, environment, check, contract.condition) || sema_stmt_row_touches_shared(program, environment, check, contract.message) {
+                if sema_stmt_row_touches_shared(type_delta, program, environment, check, contract.condition) || sema_stmt_row_touches_shared(type_delta, program, environment, check, contract.message) {
                     return true
                 }
             }
-            if sema_stmt_rows_touch_shared(program, environment, check, body) { return true }
+            if sema_stmt_rows_touch_shared(type_delta, program, environment, check, body) { return true }
             loop contract in post {
-                if sema_stmt_row_touches_shared(program, environment, check, contract.condition) || sema_stmt_row_touches_shared(program, environment, check, contract.message) {
+                if sema_stmt_row_touches_shared(type_delta, program, environment, check, contract.condition) || sema_stmt_row_touches_shared(type_delta, program, environment, check, contract.message) {
                     return true
                 }
             }
             return false
         }
         .RefutableBind(pattern, init, fallback, _) -> {
-            if sema_stmt_row_pattern_touches_shared(program, environment, check, pattern) { return true }
-            if sema_stmt_row_touches_shared(program, environment, check, init) { return true }
-            return sema_stmt_rows_touch_shared(program, environment, check, fallback)
+            if sema_stmt_row_pattern_touches_shared(type_delta, program, environment, check, pattern) { return true }
+            if sema_stmt_row_touches_shared(type_delta, program, environment, check, init) { return true }
+            return sema_stmt_rows_touch_shared(type_delta, program, environment, check, fallback)
         }
         .CountedLoop(_, init, condition, step, _, body, _) -> {
-            if sema_stmt_row_statement_touches_shared(program, environment, check, init) { return true }
-            if sema_stmt_row_touches_shared(program, environment, check, condition) { return true }
-            if step == .Val(nested) && sema_stmt_row_statement_touches_shared(program, environment, check, nested) {
+            if sema_stmt_row_statement_touches_shared(type_delta, program, environment, check, init) { return true }
+            if sema_stmt_row_touches_shared(type_delta, program, environment, check, condition) { return true }
+            if step == .Val(nested) && sema_stmt_row_statement_touches_shared(type_delta, program, environment, check, nested) {
                 return true
             }
-            return sema_stmt_rows_touch_shared(program, environment, check, body)
+            return sema_stmt_rows_touch_shared(type_delta, program, environment, check, body)
         }
         .ForRange(_, _, start, end, step, _, body, _, _) -> {
-            if sema_stmt_row_touches_shared(program, environment, check, start) || sema_stmt_row_touches_shared(program, environment, check, end) {
+            if sema_stmt_row_touches_shared(type_delta, program, environment, check, start) || sema_stmt_row_touches_shared(type_delta, program, environment, check, end) {
                 return true
             }
-            if step == .Val(nested) && sema_stmt_row_touches_shared(program, environment, check, nested) { return true }
-            return sema_stmt_rows_touch_shared(program, environment, check, body)
+            if step == .Val(nested) && sema_stmt_row_touches_shared(type_delta, program, environment, check, nested) { return true }
+            return sema_stmt_rows_touch_shared(type_delta, program, environment, check, body)
         }
         .Range(_, _, source, start, end, step, _, _, body, _) -> {
-            if source == .Val(nested) && sema_stmt_row_touches_shared(program, environment, check, nested) { return true }
-            if sema_stmt_row_touches_shared(program, environment, check, start) || sema_stmt_row_touches_shared(program, environment, check, end) {
+            if source == .Val(nested) && sema_stmt_row_touches_shared(type_delta, program, environment, check, nested) { return true }
+            if sema_stmt_row_touches_shared(type_delta, program, environment, check, start) || sema_stmt_row_touches_shared(type_delta, program, environment, check, end) {
                 return true
             }
-            if step == .Val(nested) && sema_stmt_row_touches_shared(program, environment, check, nested) { return true }
-            return sema_stmt_rows_touch_shared(program, environment, check, body)
+            if step == .Val(nested) && sema_stmt_row_touches_shared(type_delta, program, environment, check, nested) { return true }
+            return sema_stmt_rows_touch_shared(type_delta, program, environment, check, body)
         }
         .If(condition, then_body, else_body, _, _) -> {
-            if sema_stmt_row_condition_touches_shared(program, environment, check, condition) { return true }
-            if sema_stmt_rows_touch_shared(program, environment, check, then_body) { return true }
-            return if else_body == .Val(else_statements) { sema_stmt_rows_touch_shared(program, environment, check, else_statements) } else { false }
+            if sema_stmt_row_condition_touches_shared(type_delta, program, environment, check, condition) { return true }
+            if sema_stmt_rows_touch_shared(type_delta, program, environment, check, then_body) { return true }
+            return if else_body == .Val(else_statements) { sema_stmt_rows_touch_shared(type_delta, program, environment, check, else_statements) } else { false }
         }
         .While(_, condition, body, _) -> {
-            if sema_stmt_row_touches_shared(program, environment, check, condition) { return true }
-            return sema_stmt_rows_touch_shared(program, environment, check, body)
+            if sema_stmt_row_touches_shared(type_delta, program, environment, check, condition) { return true }
+            return sema_stmt_rows_touch_shared(type_delta, program, environment, check, body)
         }
         .Match(subject, arms, _, _) -> {
-            if sema_stmt_row_touches_shared(program, environment, check, subject) { return true }
+            if sema_stmt_row_touches_shared(type_delta, program, environment, check, subject) { return true }
             loop arm in arms {
-                if sema_stmt_row_pattern_touches_shared(program, environment, check, arm.pattern) { return true }
-                if sema_stmt_rows_touch_shared(program, environment, check, arm.body) { return true }
+                if sema_stmt_row_pattern_touches_shared(type_delta, program, environment, check, arm.pattern) { return true }
+                if sema_stmt_rows_touch_shared(type_delta, program, environment, check, arm.body) { return true }
             }
             return false
         }
         .EnumMatch(scrutinee, arms, else_body, _, _) -> {
-            if sema_stmt_row_touches_shared(program, environment, check, scrutinee) { return true }
+            if sema_stmt_row_touches_shared(type_delta, program, environment, check, scrutinee) { return true }
             loop arm in arms {
-                if sema_stmt_row_pattern_touches_shared(program, environment, check, arm.pattern) { return true }
-                if sema_stmt_rows_touch_shared(program, environment, check, arm.body) { return true }
+                if sema_stmt_row_pattern_touches_shared(type_delta, program, environment, check, arm.pattern) { return true }
+                if sema_stmt_rows_touch_shared(type_delta, program, environment, check, arm.body) { return true }
             }
-            return if else_body == .Val(else_statements) { sema_stmt_rows_touch_shared(program, environment, check, else_statements) } else { false }
+            return if else_body == .Val(else_statements) { sema_stmt_rows_touch_shared(type_delta, program, environment, check, else_statements) } else { false }
         }
         .RangeSwitch(subject, arms, else_body, _) -> {
-            if sema_stmt_row_touches_shared(program, environment, check, subject) { return true }
+            if sema_stmt_row_touches_shared(type_delta, program, environment, check, subject) { return true }
             loop arm in arms {
-                if sema_stmt_rows_touch_shared(program, environment, check, arm.body) { return true }
+                if sema_stmt_rows_touch_shared(type_delta, program, environment, check, arm.body) { return true }
             }
-            return sema_stmt_rows_touch_shared(program, environment, check, else_body)
+            return sema_stmt_rows_touch_shared(type_delta, program, environment, check, else_body)
         }
         .ForIn(_, _, _, source, collection, step, _, _, _, _, body, _) -> {
-            if sema_stmt_row_touches_shared(program, environment, check, source) || sema_stmt_row_touches_shared(program, environment, check, collection) {
+            if sema_stmt_row_touches_shared(type_delta, program, environment, check, source) || sema_stmt_row_touches_shared(type_delta, program, environment, check, collection) {
                 return true
             }
-            if step == .Val(nested) && sema_stmt_row_touches_shared(program, environment, check, nested) { return true }
-            return sema_stmt_rows_touch_shared(program, environment, check, body)
+            if step == .Val(nested) && sema_stmt_row_touches_shared(type_delta, program, environment, check, nested) { return true }
+            return sema_stmt_rows_touch_shared(type_delta, program, environment, check, body)
         }
-        .Loop(_, body, _) | .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) | .Impure(body, _) | .Region(body, _) | .Live(body, _) | .Shield(body, _) | .Defer(body, _) | .Unsafe(_, body) | .UnsafeBlock(_, body, _) | .SentryPolicy(_, body, _) | .Layout(_, _, body, _) -> return sema_stmt_rows_touch_shared(program, environment, check, body)
+        .Loop(_, body, _) | .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) | .Impure(body, _) | .Region(body, _) | .Live(body, _) | .Shield(body, _) | .Defer(body, _) | .Unsafe(_, body) | .UnsafeBlock(_, body, _) | .SentryPolicy(_, body, _) | .Layout(_, _, body, _) -> return sema_stmt_rows_touch_shared(type_delta, program, environment, check, body)
         .MixedSwitch(subject, _, arms, else_body, _) -> {
-            if sema_stmt_row_touches_shared(program, environment, check, subject) { return true }
+            if sema_stmt_row_touches_shared(type_delta, program, environment, check, subject) { return true }
             loop arm in arms {
-                if sema_stmt_row_touches_shared(program, environment, check, arm.condition) { return true }
-                if sema_stmt_rows_touch_shared(program, environment, check, arm.body) { return true }
+                if sema_stmt_row_touches_shared(type_delta, program, environment, check, arm.condition) { return true }
+                if sema_stmt_rows_touch_shared(type_delta, program, environment, check, arm.body) { return true }
             }
-            return if else_body == .Val(else_statements) { sema_stmt_rows_touch_shared(program, environment, check, else_statements) } else { false }
+            return if else_body == .Val(else_statements) { sema_stmt_rows_touch_shared(type_delta, program, environment, check, else_statements) } else { false }
         }
         .ContextBlock(guards, body, _) -> {
             loop guard in guards {
-                if sema_stmt_row_touches_shared(program, environment, check, guard.value) { return true }
+                if sema_stmt_row_touches_shared(type_delta, program, environment, check, guard.value) { return true }
             }
-            return sema_stmt_rows_touch_shared(program, environment, check, body)
+            return sema_stmt_rows_touch_shared(type_delta, program, environment, check, body)
         }
         .ScopeMember(kind, body, _) -> {
-            if kind == .Timeout(duration) && sema_stmt_row_touches_shared(program, environment, check, duration) {
+            if kind == .Timeout(duration) && sema_stmt_row_touches_shared(type_delta, program, environment, check, duration) {
                 return true
             }
-            return sema_stmt_rows_touch_shared(program, environment, check, body)
+            return sema_stmt_rows_touch_shared(type_delta, program, environment, check, body)
         }
         .Contract(_) | .Let(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Assign(_, _, _, _, _) | .ExprStmt(_, _) | .Return(_, _) | .TaskGroup(_, _, _, _) | .DeferClose(_, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) -> {}
     }
     ^found: false
     body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], fn(child: Int) {
-        if !found && sema_stmt_row_touches_shared(program, environment, check, child) { found = true }
+        if !found && sema_stmt_row_touches_shared(type_delta, program, environment, check, child) { found = true }
     })
     found
 }
 
-sema_stmt_rows_touch_shared: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, statements: [Int]) -> Bool {
+sema_stmt_rows_touch_shared: fn(type_delta: [InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, statements: [Int]) -> Bool {
     loop item in statements {
-        if sema_stmt_row_statement_touches_shared(program, environment, check, item) { return true }
+        if sema_stmt_row_statement_touches_shared(type_delta, program, environment, check, item) { return true }
     }
     false
 }
 
-sema_stmt_check_transaction: fn(tables: ASTTables, name: String?, name_span: Span?, body: [StmtNode], implicit: Bool, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
+sema_stmt_check_transaction: fn(type_delta: ^[InternerDelta], tables: ASTTables, name: String?, name_span: Span?, body: [StmtNode], implicit: Bool, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
     ^roots: [String]{}
     sema_stmt_transaction_collect_roots(tables, check.tables_own, body, ^roots)
-    snapshots: sema_stmt_transaction_snapshots(roots, program, environment, check)
+    snapshots: sema_stmt_transaction_snapshots(^type_delta, roots, program, environment, check)
     return_type: check.scopes.return_type
     loop_depth: check.scopes.loop_depth
     inside_transaction: implicit && check.scopes.transaction_depth > 0
@@ -890,7 +908,7 @@ sema_stmt_check_transaction: fn(tables: ASTTables, name: String?, name_span: Spa
         local_module: sema_scope_environment_module_text(environment, program)
         key: symbol_key_text(SymbolKind.Local, local_module, owner, handle_name)
         id: sema_symbol_id_of(program, ^check.context, key)
-        symbol: Symbol{id: id, kind: SymbolKind.Local, name: handle_name, module_identity: environment.module_identity, owner: Val(owner), span: handle_span, ty: Val(Type.Named{name: "Transaction"}), visibility: 0}
+        symbol: Symbol{id: id, kind: SymbolKind.Local, name: handle_name, module_identity: environment.module_identity, owner: Val(owner), span: handle_span, ty: Val(types_syntax(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "Transaction"}))), visibility: 0}
         if !sema_scope_declare_local(^check.scopes, symbol, key, true, AccessConvention.Read, None, false) {
             check.diagnostics.push(sema_already_defined(handle_name, handle_span))
             sema_scope_leave(^check.scopes, ^check.state)
@@ -899,7 +917,7 @@ sema_stmt_check_transaction: fn(tables: ASTTables, name: String?, name_span: Spa
         sema_ownership_declare_binding(^check.state, symbol, false)
         // A scope head's handle names the scope; holding it is its use.
         check.state.used_ids[id.id] = true
-        ^local: checked_symbol_local(handle_name, handle_span, symbol.id, Type.Named{name: "Transaction"})
+        ^local: checked_symbol_local(handle_name, handle_span, symbol.id, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "Transaction"}))
         local.mutable = true
         handle = Val(local)
     }
@@ -907,20 +925,20 @@ sema_stmt_check_transaction: fn(tables: ASTTables, name: String?, name_span: Spa
     previous_transaction_wall_depth: check.scopes.transaction_wall_depth
     check.scopes.transaction_depth += 1
     if !implicit { check.scopes.transaction_wall_depth += 1 }
-    nested: sema_check_statements(tables, body, return_type, program, environment, ^check, loop_depth)
+    nested: sema_check_statements(^type_delta, tables, body, return_type, program, environment, ^check, loop_depth)
     check.scopes.transaction_depth = previous_transaction_depth
     check.scopes.transaction_wall_depth = previous_transaction_wall_depth
     sema_single_use_leave_scope(^check)
     if !nested.complete { return None }
     if inside_transaction { return Val(TStmt.Region{body: nested.value, span: span}) }
     if handle == None && snapshots.len() > 0 {
-        ^synthesized: checked_generated_local("txn", span, Type.Named{name: "Transaction"})
+        ^synthesized: checked_generated_local("txn", span, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "Transaction"}))
         synthesized.mutable = true
         handle = Val(synthesized)
     }
     ^stm: TLocal?{None}
-    if sema_stmt_tree_statements_touch_shared(nested.value, program, environment, check) {
-        stm = Val(sema_stmt_transaction_stm_local(span))
+    if sema_stmt_tree_statements_touch_shared(type_delta, nested.value, program, environment, check) {
+        stm = Val(sema_stmt_transaction_stm_local(program.registration_graph.interner, ^type_delta, span))
     }
     Val(TStmt.Transact{handle: handle, snapshots: snapshots, stm: stm, body: nested.value, span: span})
 }
@@ -945,7 +963,7 @@ sema_stmt_defer_close_resource: fn(tables: ASTTables, own: ASTTables, close: Exp
     }
 }
 
-sema_stmt_check_defer_close: fn(tables: ASTTables, close: ExprNode, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
+sema_stmt_check_defer_close: fn(type_delta: ^[InternerDelta], tables: ASTTables, close: ExprNode, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
     if ast_over_expr_kind(tables, check.tables_own, close) == {
         .Call -> {
             call_view: ast_over_expr_call(tables, check.tables_own, close)
@@ -953,11 +971,11 @@ sema_stmt_check_defer_close: fn(tables: ASTTables, close: ExprNode, span: Span, 
             if call.name != "close" { return None }
             if call.args.len() != 1 {
                 check.diagnostics.push(sema_error("E0104", call.name_span, "`close` takes exactly one resource, got {call.args.len()}", "`close` takes one value through its nominal `Close` implementation", "write `defer close(resource)`"))
-                loop argument in call.args { ^_: sema_check_expression(tables, argument.expr, None, program, environment, ^check) }
+                loop argument in call.args { ^_: sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check) }
                 return None
             }
             argument: call.args[0]
-            resource_value: sema_check_expression(tables, argument.expr, None, program, environment, ^check)
+            resource_value: sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check)
             if argument.convention == AccessConvention.Write {
                 check.diagnostics.push(sema_error("E0201", argument.span, "`close` takes ownership of its resource", "`Close.close(^^self)` takes its receiver, so cleanup runs on exactly one owner; `^` would only lend it", "write `defer close(resource)`"))
                 return None
@@ -965,19 +983,19 @@ sema_stmt_check_defer_close: fn(tables: ASTTables, close: ExprNode, span: Span, 
             value: resource_value ?? return None
             resource_id: sema_stmt_defer_close_resource(tables, check.tables_own, close, check.scopes) ?? return None
             graph: program.registration_graph
-            satisfies_close: sema_type_bound_satisfied_at(graph, value.ty, "Close", sema_scope_caller_row(environment, graph), check.context.generic_params)
+            satisfies_close: sema_type_bound_satisfied_at(^type_delta, graph, value.ty, "Close", sema_scope_caller_row(environment, graph), check.context.generic_params)
             if satisfies_close == None { return None }
             close_valid: satisfies_close == (Val(true))
             if !close_valid {
-                shown: type_name(value.ty)
+                shown: type_name(types_syntax(program.registration_graph.interner, type_delta, value.ty))
                 check.diagnostics.push(sema_error("E0905", ast_over_expr_span(tables, check.tables_own, argument.expr), "`{shown}` isn't `Close`", "`{shown}` would need to implement `Close` before it can be used here", "write `impl {shown}.Close {{ … }}` with every required method"))
             }
             moved_before: check.state.moved.len()
-            if !sema_stmt_move_direct(tables, argument.expr, program, environment, ^check, "the deferred `close`") || !close_valid {
+            if !sema_stmt_move_direct(^type_delta, tables, argument.expr, program, environment, ^check, "the deferred `close`") || !close_valid {
                 return None
             }
             sema_ownership_defer_moves(^check.state, moved_before)
-            closed: sema_tree_node(Type.Named{name: "Unit"}, TExprKind.Close{value: value}, span)
+            closed: sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_UNIT, TExprKind.Close{value: value}, span)
             Val(TStmt.DeferClose{close: closed, resource: resource_id, span: span})
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
@@ -1112,7 +1130,7 @@ sema_body_sealed_error: fn(jump: String, construct: String, span: Span) -> Diagn
     sema_error("E0519", span, "{jump} can't leave a `{construct}` body", "A sealed body is not the code around it: `#Off` is in some builds and not others, `#run` runs while building, and a `#Pre` or `#Post` condition is a claim checked around a call, so none of them can choose how that code goes on.", "Choose the exit outside the `{construct}` body, and handle a failure inside it with `!!` or `or`.")
 }
 
-sema_stmt_check_reactive: fn(tables: ASTTables, body: [StmtNode], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TLambda? {
+sema_stmt_check_reactive: fn(type_delta: ^[InternerDelta], tables: ASTTables, body: [StmtNode], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TLambda? {
     forbidden: check.scopes.comptime_execution_depth > 0
     if forbidden {
         check.diagnostics.push(sema_error("E2914", span, "`#Reactive` can't run at comptime", "reactive effects subscribe to runtime signals and re-run when they change", "move `#Reactive {{ … }}` out of the `#run` block"))
@@ -1129,7 +1147,8 @@ sema_stmt_check_reactive: fn(tables: ASTTables, body: [StmtNode], span: Span, pr
     }
     previous_escapes: check.context.lambda_escapes
     check.context.lambda_escapes = Val(true)
-    checked: sema_expression_lambda(tables, lambda, Val(Type.Fn{params: [Type]{}, ret: Val(Type.Named{name: "Unit"}), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}), program, environment, ^check)
+    fn_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Fn{params: [TypeID]{}, ret: TYPE_ID_UNIT, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
+    checked: sema_expression_lambda(^type_delta, tables, lambda, fn_id, program, environment, ^check)
     check.context.lambda_escapes = previous_escapes
     if forbidden { return None }
     expression: checked ?? return None
@@ -1162,7 +1181,7 @@ sema_expect_fail_code: fn(tables: ASTTables, own: ASTTables, argument: ExprNode)
     None
 }
 
-sema_stmt_check_scope_member: fn(tables: ASTTables, name: String, args: [ExprNode], args_span: Span?, body: [StmtNode], dsl: Bool, span: Span, return_type: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, loop_depth: Int) -> TStmt? {
+sema_stmt_check_scope_member: fn(type_delta: ^[InternerDelta], tables: ASTTables, name: String, args: [ExprNode], args_span: Span?, body: [StmtNode], dsl: Bool, span: Span, return_type: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, loop_depth: Int) -> TStmt? {
     if dsl {
         type_header: sema_marker_rules_type_header(program, name)
         ^dsl_args_valid: args.len() == 0
@@ -1202,12 +1221,12 @@ sema_stmt_check_scope_member: fn(tables: ASTTables, name: String, args: [ExprNod
             row_span: row_view.span
             generic_names: [loop parameter in environment.generic_params { parameter.name }]
             caller: sema_scope_caller_row(environment, graph)
-            if sema_type_written_name_unknown(graph, caller, row_name, generic_names) {
+            if sema_type_written_name_unknown(^type_delta, graph, caller, row_name, generic_names) {
                 check.diagnostics.push(sema_unknown_type_name(row_name, row_span, sema_type_declared_names(graph, caller), sema_source_word_span(graph, caller, row_span, row_name)))
                 dsl_args_valid = false
             }
         }
-        nested: sema_stmt_check_block(tables, body, return_type, program, environment, ^check, "scope-dsl@{span.start}", loop_depth)
+        nested: sema_stmt_check_block(^type_delta, tables, body, return_type, program, environment, ^check, "scope-dsl@{span.start}", loop_depth)
         if !dsl_args_valid || !nested.complete { return None }
         return Val(TStmt.Region{body: nested.value, span: span})
     }
@@ -1283,7 +1302,8 @@ sema_stmt_check_scope_member: fn(tables: ASTTables, name: String, args: [ExprNod
             if args.len() == 1 {
                 ^checked: [Diagnostic]{}
                 sema_body_check_swap_diagnostics(^check, ^checked)
-                duration: sema_check_expression(tables, args[0], Val(Type.Named{name: SEMA_CORE_DURATION}), program, environment, ^check)
+                named_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: SEMA_CORE_DURATION})
+                duration: sema_check_expression(^type_delta, tables, args[0], named_id, program, environment, ^check)
                 sema_body_check_swap_diagnostics(^check, ^checked)
                 if !sema_has_error_since(checked, 0) {
                     loop diagnostic in checked { check.diagnostics.push(diagnostic) }
@@ -1316,7 +1336,7 @@ sema_stmt_check_scope_member: fn(tables: ASTTables, name: String, args: [ExprNod
                     if ast_over_expr_kind(tables, check.tables_own, args[0]) == {
                         .Str -> {
                             kind = Val(TScopeMemberKind.Skip)
-                            sema_expr_mark_text_reads(tables, check.tables_own, args[0], check.scopes, ^check.state)
+                            sema_expr_mark_text_reads(program.registration_graph.interner, ^type_delta, tables, check.tables_own, args[0], check.scopes, ^check.state)
                         }
                         .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
                     }
@@ -1335,22 +1355,22 @@ sema_stmt_check_scope_member: fn(tables: ASTTables, name: String, args: [ExprNod
     repeats: name == "measure"
     moved_before: if repeats { check.state.moved.copy() } else { [SemaOwnershipMovedPlace]{} }
     entry_depth: check.state.scope_depth
-    nested: if name == "setup" { sema_check_statements(tables, body, return_type, program, environment, ^check, loop_depth) } else { sema_stmt_check_block(tables, body, return_type, program, environment, ^check, "scope-member@{span.start}", loop_depth) }
+    nested: if name == "setup" { sema_check_statements(^type_delta, tables, body, return_type, program, environment, ^check, loop_depth) } else { sema_stmt_check_block(^type_delta, tables, body, return_type, program, environment, ^check, "scope-member@{span.start}", loop_depth) }
     if repeats && nested.complete && sema_stmt_tree_block_can_fall_through(nested.value) {
-        sema_ownership_check_loop_move_backedge(^check.state, SemaLoopValueFrame{label: None, kind: SemaLoopValueKind.Effect, ty: None, moved_before: moved_before, scope_depth: entry_depth}, ^check.diagnostics)
+        sema_ownership_check_loop_move_backedge(program.registration_graph.interner, type_delta, ^check.state, SemaLoopValueFrame{label: None, kind: SemaLoopValueKind.Effect, ty: type_none(), moved_before: moved_before, scope_depth: entry_depth}, ^check.diagnostics)
     }
     if !nested.complete || kind == None { return None }
     member: kind ?? return None
     Val(TStmt.ScopeMember{kind: member, body: nested.value, span: span})
 }
 
-sema_stmt_check_shared_transaction: fn(tables: ASTTables, transaction: StmtNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
+sema_stmt_check_shared_transaction: fn(type_delta: ^[InternerDelta], tables: ASTTables, transaction: StmtNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
     if ast_over_stmt_kind(tables, check.tables_own, transaction) == {
         .Transact -> {
             transact_view: ast_over_stmt_transact(tables, check.tables_own, transaction)
             body: transact_view.body
             span: transact_view.span
-            sema_stmt_check_transaction(tables, None, None, body, true, span, program, environment, ^check)
+            sema_stmt_check_transaction(^type_delta, tables, None, None, body, true, span, program, environment, ^check)
         }
         .Expr | .Val | .Assign | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Yield | .ScopeMember | .DeferClose -> None
     }
@@ -1360,15 +1380,15 @@ sema_stmt_check_shared_transaction: fn(tables: ASTTables, transaction: StmtNode,
 // (SemaSharedBound): in one implicit transaction when a bound value reads
 // shared state, so the read and the edit stay one atomic step; otherwise in a
 // plain block, as if the bindings were written ahead of the statement.
-sema_stmt_check_shared_bound: fn(tables: ASTTables, bound: SemaSharedBound, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
+sema_stmt_check_shared_bound: fn(type_delta: ^[InternerDelta], tables: ASTTables, bound: SemaSharedBound, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
     if bound.reads {
         // copy: `bound` is a read parameter the caller keeps; the transaction owns its statements
         transaction: ast_add_stmt_transact(^check.tables_own, None, None, bound.body.copy(), true, bound.span)
-        return sema_stmt_check_shared_transaction(tables, transaction, program, environment, ^check)
+        return sema_stmt_check_shared_transaction(^type_delta, tables, transaction, program, environment, ^check)
     }
     return_type: check.scopes.return_type
     loop_depth: check.scopes.loop_depth
-    nested: sema_stmt_check_block(tables, bound.body, return_type, program, environment, ^check, "shared-edit@{bound.span.start}", loop_depth)
+    nested: sema_stmt_check_block(^type_delta, tables, bound.body, return_type, program, environment, ^check, "shared-edit@{bound.span.start}", loop_depth)
     if !nested.complete { return None }
     Val(TStmt.Region{body: nested.value, span: bound.span})
 }
@@ -1376,15 +1396,15 @@ sema_stmt_check_shared_bound: fn(tables: ASTTables, bound: SemaSharedBound, prog
 // When the right side or an index below the cell may lock, the statement
 // binds its values first (SemaSharedBound): the right side, then each index,
 // the order an assignment runs them (sema_shared_access_bind_first).
-sema_stmt_check_shared_place_assignment: fn(tables: ASTTables, handle: ExprNode, place: ExprNode, op: BinOp?, op_span: Span, expr: ExprNode, span: Span, payload: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
-    if !sema_shared_access_expr_may_lock(tables, check.tables_own, expr, check.scopes) && !sema_shared_access_target_may_lock(ast_over_lvalue(tables, check.tables_own, place), check.scopes, tables, check.tables_own) {
+sema_stmt_check_shared_place_assignment: fn(type_delta: ^[InternerDelta], tables: ASTTables, handle: ExprNode, place: ExprNode, op: BinOp?, op_span: Span, expr: ExprNode, span: Span, payload: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
+    if !sema_shared_access_expr_may_lock(program.registration_graph.interner, ^type_delta, tables, check.tables_own, expr, check.scopes) && !sema_shared_access_target_may_lock(program.registration_graph.interner, ^type_delta, ast_over_lvalue(tables, check.tables_own, place), check.scopes, tables, check.tables_own) {
         rewritten_expr: sema_shared_access_desugar_place_write(^check.tables_own, handle, place, op, op_span, expr, span, payload)
-        checked: sema_check_expression(tables, rewritten_expr, Val(Type.Named{name: "Unit"}), program, environment, ^check) ?? return None
+        checked: sema_check_expression(^type_delta, tables, rewritten_expr, TYPE_ID_UNIT, program, environment, ^check) ?? return None
         return Val(TStmt.ExprStmt{value: checked, span: ast_over_expr_span(tables, check.tables_own, rewritten_expr)})
     }
     ^bound: SemaSharedBound{body: [Stmt]{}, reads: false, span: Span{start: span.start, end: ast_over_expr_span(tables, check.tables_own, expr).end}}
-    value: sema_shared_access_bind_first(tables, ^check.tables_own, expr, ^bound, check.scopes)
-    bound_target: sema_shared_access_bind_first_target(tables, ^check.tables_own, place, ^bound, check.scopes)
+    value: sema_shared_access_bind_first(program.registration_graph.interner, ^type_delta, tables, ^check.tables_own, expr, ^bound, check.scopes)
+    bound_target: sema_shared_access_bind_first_target(program.registration_graph.interner, ^type_delta, tables, ^check.tables_own, place, ^bound, check.scopes)
     if value == .Val(bound_value) {
         if bound_target == .Val(bound_place) {
             write: sema_shared_access_desugar_place_write(^check.tables_own, handle, bound_place, op, op_span, bound_value, span, payload)
@@ -1402,10 +1422,10 @@ sema_stmt_check_shared_place_assignment: fn(tables: ASTTables, handle: ExprNode,
             bound.body.push(ast_add_stmt_expr(^check.tables_own, write))
         }
     }
-    sema_stmt_check_shared_bound(tables, bound, program, environment, ^check)
+    sema_stmt_check_shared_bound(^type_delta, tables, bound, program, environment, ^check)
 }
 
-sema_stmt_check_assignment_place: fn(tables: ASTTables, target: LValue, compound: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_stmt_check_assignment_place: fn(type_delta: ^[InternerDelta], tables: ASTTables, target: LValue, compound: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     if target == {
         .Field(base, member, span) -> {
             // A plain assignment writes the field, so its base answers only for
@@ -1413,23 +1433,24 @@ sema_stmt_check_assignment_place: fn(tables: ASTTables, target: LValue, compound
             // `env.graph.move()`).
             previous_root_read: check.context.suppress_partial_move_root_read
             if !compound { check.context.suppress_partial_move_root_read = true }
-            checked_base_value: sema_check_expression(tables, base, None, program, environment, ^check)
+            checked_base_value: sema_check_expression(^type_delta, tables, base, type_none(), program, environment, ^check)
             check.context.suppress_partial_move_root_read = previous_root_read
             checked_base: checked_base_value ?? return None
             // A Dyn member write is a path step, not a field of a nominal
             // owner.
-            if sema_dyn_is_type(sema_expr_expected_type(checked_base.ty, environment, program)) {
+            if sema_dyn_is_type(program.registration_graph.interner, type_delta, sema_expr_expected_type(^type_delta, checked_base.ty, environment, program)) {
                 if sema_dyn_is_member(member) {
                     check.diagnostics.push(sema_dyn_member_error(member, span))
                     return None
                 }
-                key: sema_tree_node(Type.String, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Literal{text: member}}}, span)
+                key: sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_STRING, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Literal{text: member}}}, span)
                 operation: BodyHandleOp.DynIndexKey{site: "{sema_dyn_site(tables, check.tables_own, base)}.{member}", location: sema_expression_panic_location(environment, program, check.scopes, span)}
-                return Val(sema_tree_node(sema_dyn_type(), TExprKind.HandleMethod{receiver: checked_base, operation: operation, args: [TExpr]{key}}, span))
+                _df_1447_1: sema_dyn_type(program.registration_graph.interner, ^type_delta)
+                return Val(sema_tree_node(program.registration_graph.interner, type_delta, _df_1447_1, TExprKind.HandleMethod{receiver: checked_base, operation: operation, args: [TExpr]{key}}, span))
             }
-            return sema_expression_field_checked(tables, check.tables_own, checked_base, member, span, None, environment, program, ^check.scopes, ^check.context, ^check.diagnostics)
+            return sema_expression_field_checked(^type_delta, tables, check.tables_own, checked_base, member, span, type_none(), environment, program, ^check.scopes, ^check.context, ^check.diagnostics)
         }
-        .Index(base, index, span, kind) -> sema_expression_index_for_write(tables, base, index, kind, span, None, program, environment, ^check)
+        .Index(base, index, span, kind) -> sema_expression_index_for_write(^type_delta, tables, base, index, kind, span, type_none(), program, environment, ^check)
         .Local(_, _) -> None
     }
 }
@@ -1464,16 +1485,16 @@ sema_stmt_dyn_path_root: fn(place: ^^TExpr, keys: ^[Bool], steps: ^[TExpr]) -> T
 }
 
 // `target` is the LValue view of the written `place_node` (ast_over_lvalue).
-sema_stmt_check_projected_assignment: fn(tables: ASTTables, place_node: ExprNode, target: LValue, op: BinOp?, op_span: Span, expr: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
+sema_stmt_check_projected_assignment: fn(type_delta: ^[InternerDelta], tables: ASTTables, place_node: ExprNode, target: LValue, op: BinOp?, op_span: Span, expr: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
     exit_diagnostics: check.diagnostics.len()
     exit_reasons: check.context.incomplete_reasons.len()
     // Keep nested fields and indexes below the cell inside its locked edit.
-    projected: sema_shared_access_write_place(tables, place_node, target, program, environment, ^check)
+    projected: sema_shared_access_write_place(^type_delta, tables, place_node, target, program, environment, ^check)
     if projected == .Val(place) {
-        return sema_stmt_check_shared_place_assignment(tables, place.handle, place.place, op, op_span, expr, place.span, place.name, program, environment, ^check)
+        return sema_stmt_check_shared_place_assignment(^type_delta, tables, place.handle, place.place, op, op_span, expr, place.span, place.name, program, environment, ^check)
     }
     if target == .Index(kp_base, kp_index, kp_span, _) {
-        kp_written: sema_key_path_try_assign(tables, kp_base, kp_index, op, op_span, expr, kp_span, program, environment, ^check)
+        kp_written: sema_key_path_try_assign(^type_delta, tables, kp_base, kp_index, op, op_span, expr, kp_span, program, environment, ^check)
         if kp_written.handled {
             if kp_written.stmt == None {
                 return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "projected_assignment key path")
@@ -1497,10 +1518,11 @@ sema_stmt_check_projected_assignment: fn(tables: ASTTables, place_node: ExprNode
     // `base[key] = value` on a type with an `Index` impl is its `IndexMut`
     // `set(key, value)`.
     if target == .Index(hook_base, hook_index, hook_span, _) {
-        if sema_stmt_return_known_type(tables, check.tables_own, hook_base, environment, check.scopes) == .Val(hook_ty) {
-            if sema_expression_index_hook(program, environment, check, hook_ty, OWNED_ROLE_INDEX) {
-                if !sema_expression_index_hook(program, environment, check, hook_ty, OWNED_ROLE_INDEX_MUT) {
-                    shown: type_name(hook_ty)
+        hook_ty: sema_stmt_return_known_type(program.registration_graph.interner, ^type_delta, tables, check.tables_own, hook_base, environment, check.scopes)
+        if !type_is_none(hook_ty) {
+            if sema_expression_index_hook(^type_delta, program, environment, check, hook_ty, OWNED_ROLE_INDEX) {
+                if !sema_expression_index_hook(^type_delta, program, environment, check, hook_ty, OWNED_ROLE_INDEX_MUT) {
+                    shown: type_name(types_syntax(program.registration_graph.interner, type_delta, hook_ty))
                     check.diagnostics.push(sema_error("E0505", hook_span, "`{shown}` can be read with `[ ]` but not written — it has no `IndexMut` impl", "bracket assignment needs `impl Type.IndexMut {{ set: fn(^self, k, v) }}` with the write-access marker `^`", "use `.set(key, value)` instead, or add `impl {shown}.IndexMut`"))
                     return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "projected_assignment index hook")
                 }
@@ -1508,7 +1530,7 @@ sema_stmt_check_projected_assignment: fn(tables: ASTTables, place_node: ExprNode
                 // copy: the assignment target keeps its base; the `set` call owns its receiver.
                 receiver: ast_add_expr_place(^check.tables_own, hook_base.copy(), PlaceAccess.Write, receiver_span, AST_NODE_GENERATED)
                 call: sema_expression_index_hook_call(tables, receiver, sema_expression_index_hook_method(OWNED_ROLE_INDEX_MUT), [Expr]{hook_index, expr}, hook_span, ^check)
-                checked: sema_check_expression(tables, call, Val(Type.Named{name: "Unit"}), program, environment, ^check) ?? return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "projected_assignment index hook set")
+                checked: sema_check_expression(^type_delta, tables, call, TYPE_ID_UNIT, program, environment, ^check) ?? return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "projected_assignment index hook set")
                 return Val(TStmt.ExprStmt{value: checked, span: Span{start: hook_span.start, end: ast_over_expr_span(tables, check.tables_own, expr).end}})
             }
         }
@@ -1518,7 +1540,7 @@ sema_stmt_check_projected_assignment: fn(tables: ASTTables, place_node: ExprNode
     // place when it has one, else as a write of the slots. `v.xy += value`
     // writes `v.xy + value`.
     if target == .Field(swizzle_base, member, swizzle_span) && sema_stmt_swizzle_member(member) {
-        found: sema_stmt_swizzle_base_slots(tables, swizzle_base, program, environment, ^check)
+        found: sema_stmt_swizzle_base_slots(^type_delta, tables, swizzle_base, program, environment, ^check)
         if found == .Val(slots) {
             parsed: sema_expression_math_swizzle_parse(slots, member, swizzle_span, ^check.diagnostics)
             if parsed == .InvalidLane {
@@ -1542,12 +1564,12 @@ sema_stmt_check_projected_assignment: fn(tables: ASTTables, place_node: ExprNode
                 }
                 value_span: ast_over_expr_span(tables, check.tables_own, value)
                 if !slots.lanes || slots.declared & (1 << (SEMA_SWIZZLE_SET_BIT + count)) == 0 {
-                    write_opt: sema_stmt_swizzle_slots_write(tables, swizzle_base, slots, packed, count, value, swizzle_span, ^check)
+                    write_opt: sema_stmt_swizzle_slots_write(program.registration_graph.interner, ^type_delta, tables, swizzle_base, slots, packed, count, value, swizzle_span, ^check)
                     write: write_opt ?? {
                         check.diagnostics.push(sema_error("E0111", ast_over_expr_span(tables, check.tables_own, swizzle_base), "this write needs a place, not a temporary", "write access can only be granted to stable storage, not a temporary expression", "bind the value to a changeable name first, then pass the name"))
                         return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "projected_assignment swizzle place")
                     }
-                    return sema_stmt_check_assignment_target(tables, write.place, ast_over_lvalue(tables, check.tables_own, write.place), None, op_span, write.value, program, environment, ^check)
+                    return sema_stmt_check_assignment_target(^type_delta, tables, write.place, ast_over_lvalue(tables, check.tables_own, write.place), None, op_span, write.value, program, environment, ^check)
                 }
                 ^args: [CallArg]{}
                 loop index in 0..<count {
@@ -1558,7 +1580,7 @@ sema_stmt_check_projected_assignment: fn(tables: ASTTables, place_node: ExprNode
                 // copy: `target` is a read parameter the caller keeps; the setter call owns its receiver
                 receiver: ast_add_expr_place(^check.tables_own, swizzle_base.copy(), PlaceAccess.Write, ast_over_expr_span(tables, check.tables_own, swizzle_base), AST_NODE_GENERATED)
                 call: ast_add_expr_method_call(^check.tables_own, receiver, "__swizzle_set{count}", swizzle_span, [Type]{}, [Type]{}, args, AST_NODE_GENERATED)
-                checked: sema_check_expression(tables, call, Val(Type.Named{name: "Unit"}), program, environment, ^check) ?? return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "projected_assignment swizzle set")
+                checked: sema_check_expression(^type_delta, tables, call, TYPE_ID_UNIT, program, environment, ^check) ?? return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "projected_assignment swizzle set")
                 return Val(TStmt.ExprStmt{value: checked, span: Span{start: swizzle_span.start, end: value_span.end}})
             }
         }
@@ -1568,15 +1590,16 @@ sema_stmt_check_projected_assignment: fn(tables: ASTTables, place_node: ExprNode
     if target == .Field(field_base, field, field_span) && ast_over_expr_kind(tables, check.tables_own, field_base) == .Index && sema_stmt_for_in_expr_root_ident(tables, check.tables_own, ast_over_expr_index(tables, check.tables_own, field_base).base) == .Val(root) {
         // copy: the report below names `root` too
         root_ident: ast_add_expr_ident(^check.tables_own, root.copy(), field_span, AST_NODE_GENERATED)
-        root_type: sema_stmt_return_known_type(tables, check.tables_own, root_ident, environment, check.scopes)
-        if root_type == .Val(root_ty) && sema_columnar_list_element(program, environment, check, root_ty) == .Val(element) {
+        root_type: sema_stmt_return_known_type(program.registration_graph.interner, ^type_delta, tables, check.tables_own, root_ident, environment, check.scopes)
+        if !type_is_none(root_type) && sema_columnar_list_element(^type_delta, program, environment, check, root_type) == .Val(element) {
+            root_ty: root_type
             check.diagnostics.push(sema_error("E1108", field_span, "writing `{root}[i].{field}` isn't supported on a columnar list yet", "`#Layout(columnar)` lists support reading a field (`xs[i].f`) in v1; writing one is deferred", "drop `#Layout(columnar)` from `{element}` to write fields in place, or rebuild the element with `push`"))
             return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "projected_assignment exit 2")
         }
     }
     place_diagnostics: check.diagnostics.len()
     place_reasons: check.context.incomplete_reasons.len()
-    place: sema_stmt_check_assignment_place(tables, target, op != None, program, environment, ^check) ?? {
+    place: sema_stmt_check_assignment_place(^type_delta, tables, target, op != None, program, environment, ^check) ?? {
         if !sema_has_error_since(check.diagnostics, place_diagnostics) && check.context.incomplete_reasons.len() == place_reasons {
             sema_check_unsupported(^check.context, "the assignment place at offset {op_span.start} checked to no place without a report")
         }
@@ -1585,7 +1608,7 @@ sema_stmt_check_projected_assignment: fn(tables: ASTTables, place_node: ExprNode
     // A computed field has no storage to assign. This is
     // decided before the place's mutability, so it is the one report.
     write: if op == None { "assigned" } else { "updated" }
-    if sema_expression_refuse_computed_place(place, write, program, environment, ^check) {
+    if sema_expression_refuse_computed_place(^type_delta, place, write, program, environment, ^check) {
         return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "projected_assignment computed field")
     }
     // A stored view field keeps the owner relationship it was constructed
@@ -1593,18 +1616,18 @@ sema_stmt_check_projected_assignment: fn(tables: ASTTables, place_node: ExprNode
     view_graph: program.registration_graph
     if target == .Field(_, view_field, view_field_span) {
         ^seen: [U32:Bool]{}
-        if sema_check_type_contains_view(view_graph, environment.module_identity, place.ty, ^seen) {
+        if sema_check_type_contains_view(^type_delta, view_graph, environment.module_identity, place.ty, ^seen) {
             check.diagnostics.push(sema_error("E2305", view_field_span, "view field `{view_field}` cannot be assigned a new source", "a stored view field has one stabilized owner relationship; overwriting it would erase or change that public provenance", "construct a new value with the new view, or keep the original field source unchanged"))
             return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "projected_assignment view field")
         }
     }
     // This rule on a field of a local: the type of the place just checked
     // decides the route, so the field expression is checked once.
-    hooked: sema_stmt_compound_field_hook_value(tables, ^check.tables_own, target, op, op_span, expr, place.ty)
+    hooked: sema_stmt_compound_field_hook_value(program.registration_graph.interner, type_delta, tables, ^check.tables_own, target, op, op_span, expr, place.ty)
     if hooked == .Val(binary) {
-        return sema_stmt_check_place_assignment(tables, target, place, None, op_span, binary, program, environment, ^check)
+        return sema_stmt_check_place_assignment(^type_delta, tables, target, place, None, op_span, binary, program, environment, ^check)
     }
-    sema_stmt_check_place_assignment(tables, target, place, op, op_span, expr, program, environment, ^check)
+    sema_stmt_check_place_assignment(^type_delta, tables, target, place, op, op_span, expr, program, environment, ^check)
 }
 
 // A field name that spells a swizzle: one to four of x, y, z and w, or of
@@ -1619,16 +1642,17 @@ sema_stmt_swizzle_member: fn(member: String) -> Bool {
 
 // The slots a swizzle write's base has (Places.jet), probed without keeping
 // the check.
-sema_stmt_swizzle_base_slots: fn(tables: ASTTables, base: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaSwizzleSlots? {
-    probed: sema_expr_probe_type(tables, base, false, program, environment, ^check) ?? return None
-    sema_expression_swizzle_slots(probed, program, environment, check)
+sema_stmt_swizzle_base_slots: fn(type_delta: ^[InternerDelta], tables: ASTTables, base: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaSwizzleSlots? {
+    probed: sema_expr_probe_type(^type_delta, tables, base, false, program, environment, ^check)
+    if type_is_none(probed) { return None }
+    sema_expression_swizzle_slots(^type_delta, probed, program, environment, check)
 }
 
 // `base.xy = value` on slots whose declaration has no `__swizzle_setK`. One
 // slot is written as an item. Several are written whole: each named slot
 // takes its part of `value`, which is evaluated once, and every other slot
 // keeps its value. None when `base` is not a place.
-sema_stmt_swizzle_slots_write: fn(tables: ASTTables, base: ExprNode, slots: SemaSwizzleSlots, packed: Int, count: Int, value: ^^ExprNode, span: Span, check: ^SemaBodyCheck) -> {place: ExprNode, value: ExprNode}? {
+sema_stmt_swizzle_slots_write: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, base: ExprNode, slots: SemaSwizzleSlots, packed: Int, count: Int, value: ^^ExprNode, span: Span, check: ^SemaBodyCheck) -> {place: ExprNode, value: ExprNode}? {
     path: sema_stmt_swizzle_path(tables, ^check.tables_own, base) ?? return None
     if count == 1 {
         owner: sema_expression_swizzle_owner(path, slots, span, ^check)
@@ -1657,7 +1681,7 @@ sema_stmt_swizzle_slots_write: fn(tables: ASTTables, base: ExprNode, slots: Sema
     place: sema_expression_swizzle_owner(path, slots, span, ^check)
     // A written number is no place: only a name, its fields and its items are.
     if ast_over_expr_kind(tables, check.tables_own, place) == .Int { return None }
-    literal: sema_expression_swizzle_literal(slots.element, elements, span, ^check)
+    literal: sema_expression_swizzle_literal(type_table, ^type_delta, slots.element, elements, span, ^check)
     Val({place: place, value: sema_expression_swizzle_bound(value, name, count, literal, span, ^check)})
 }
 
@@ -1705,14 +1729,14 @@ sema_stmt_swizzle_path: fn(tables: ASTTables, own: ^ASTTables, value: ExprNode) 
 // value edits the window's owner, not the carrier: `borrowed.values[0] = 3`
 // with `values: ViewMut<Int>`, or `pinned.hops += 1` with `pinned: Pin<Node>`,
 // needs no write marker on the carrier.
-sema_stmt_place_writes_through_view: fn(place: TExpr) -> Bool {
+sema_stmt_place_writes_through_view: fn(type_table: Interner, type_delta: [InternerDelta], place: TExpr) -> Bool {
     if place.kind == {
         .Index(base, _, _, _, _, _) | .Field(base, _) -> {
-            if sema_pin_target(base.ty) != None { return true }
-            if sema_expr_unwrap_tag(base.ty) == .Apply(name, _) {
+            if !type_is_none(sema_pin_target(type_table, type_delta, base.ty)) { return true }
+            if types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, base.ty)) == .Apply(name, _) {
                 if name == "ViewMut" { return true }
             }
-            sema_stmt_place_writes_through_view(base)
+            sema_stmt_place_writes_through_view(type_table, type_delta, base)
         }
         .IntLit(_, _) | .StrLit(_) | .Local(_) | .InlineBlock(_) | .CtLit(_) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .FnValue(_) | .Flat(_) -> false
     }
@@ -1720,11 +1744,11 @@ sema_stmt_place_writes_through_view: fn(place: TExpr) -> Bool {
 
 // A write whose checked place dereferences a raw `Ptr<T>` mutates pointee
 // memory inside `#Unsafe`, not the pointer variable or a temporary pointer expression.
-sema_stmt_place_writes_through_raw_ptr: fn(place: TExpr) -> Bool {
+sema_stmt_place_writes_through_raw_ptr: fn(type_table: Interner, type_delta: [InternerDelta], place: TExpr) -> Bool {
     if place.kind == {
-        .Index(base, _, _, _, _, _) | .Field(base, _) -> sema_stmt_place_writes_through_raw_ptr(base)
+        .Index(base, _, _, _, _, _) | .Field(base, _) -> sema_stmt_place_writes_through_raw_ptr(type_table, type_delta, base)
         .Deref(pointer) -> {
-            if sema_expr_unwrap_tag(pointer.ty) == .Apply(name, args) {
+            if types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, pointer.ty)) == .Apply(name, args) {
                 if name == "Ptr" && args.len() == 1 { return true }
             }
             false
@@ -1734,7 +1758,7 @@ sema_stmt_place_writes_through_raw_ptr: fn(place: TExpr) -> Bool {
 }
 
 // The write of `expr` (combined by `op`) through the checked `place` of `target`.
-sema_stmt_check_place_assignment: fn(tables: ASTTables, target: LValue, checked_place: ^^TExpr, op: BinOp?, op_span: Span, expr: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
+sema_stmt_check_place_assignment: fn(type_delta: ^[InternerDelta], tables: ASTTables, target: LValue, checked_place: ^^TExpr, op: BinOp?, op_span: Span, expr: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
     exit_diagnostics: check.diagnostics.len()
     exit_reasons: check.context.incomplete_reasons.len()
     ^place: checked_place.move()
@@ -1753,50 +1777,52 @@ sema_stmt_check_place_assignment: fn(tables: ASTTables, target: LValue, checked_
             .DurationNew(_, _) | .LinesIter | .DataStreamNext | .RealtimeNextDeadline | .RealtimeReceipt | .RealtimeCancel | .RealtimeIsCanceled | .GameSceneNew | .GameReplayRecord | .GameBackendHeadless | .GameBackendShouldContinue | .GameBackendPresent | .GameSceneOnFrame(_, _) | .GameSceneComponent | .GameSceneQuery | .GameAssetsImage | .GameAssetsSound | .GameInputBind | .GameInputPressed | .DurationNsValue | .DurationScale | .DurationDivide | .AllocAlloc | .AllocTryAlloc | .AllocReset | .PreciseMethod(_, _) | .ReflectValueRead(_) | .ReflectValueFields | .ReflectFieldName | .ReflectFieldValue | .TaskJoin | .TaskDetach | .TaskPause | .TaskResume | .TaskCancel | .ChannelReceive | .ChannelTryReceive | .ChannelIsTimer | .ChannelIsInterval | .ChannelIsCanceled | .ChannelIsReady | .ChannelDelayMs | .ChannelClose | .SenderSend | .SenderTrySend | .ReactiveGet | .ReactiveSet | .ReactiveEffectMethod | .EventMethod(_) | .LayoutMethod(_) | .DynField | .DynAt | .DynInt | .DynText | .DynBool | .DynFloat | .DynToText | .DynEqualUnordered | .DynDecode(_, _) | .DynGetKey | .DynGetAt | .DynHas | .DynKeys | .DynLen(_, _) | .DynRemove | .DynBinary(_, _, _) | .DynCompare(_, _, _) | .DynSetPath(_, _, _) | .SerdeEncode(_) | .JSONField | .JSONAt | .JSONInt | .JSONText | .JSONBool | .JSONFloat | .JSONToText | .JSONEqualUnordered | .PluginInvoke(_, _) | .ReaderOver(_) | .ReaderReadU8 | .ReaderReadI8 | .ReaderReadU16Le | .ReaderReadU16Be | .ReaderReadI16Le | .ReaderReadI16Be | .ReaderReadU32Le | .ReaderReadU32Be | .ReaderReadI32Le | .ReaderReadI32Be | .ReaderReadU64Le | .ReaderReadU64Be | .ReaderReadI64Le | .ReaderReadI64Be | .ReaderReadF32Le | .ReaderReadF32Be | .ReaderReadF64Le | .ReaderReadF64Be | .ReaderPeek | .ReaderSeek | .ReaderSkip | .ReaderTake | .ReaderRemaining | .ReaderAtEnd | .CursorOver | .CursorTakeUntil | .CursorSkipWs | .CursorTakePattern(_, _) | .ReaderTakePattern(_, _) | .ProcessLines -> "…"
         }
         root: sema_stmt_dyn_path_root(place, ^keys, ^steps)
-        checked: sema_check_expression(tables, expr, Val(sema_dyn_type()), program, environment, ^check) ?? return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "place_assignment exit 8")
-        if sema_copy_site_check_assignment(tables, expr, program, environment, ^check) {
+        _df_1778_2: sema_dyn_type(program.registration_graph.interner, ^type_delta)
+        checked: sema_check_expression(^type_delta, tables, expr, _df_1778_2, program, environment, ^check) ?? return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "place_assignment exit 8")
+        if sema_copy_site_check_assignment(^type_delta, tables, expr, program, environment, ^check) {
             return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "place_assignment exit 1")
         }
-        if !sema_ownership_check_lvalue_write(tables, ^check.tables_own, program, environment, ^check.state, target, check.scopes, ^check.diagnostics) {
+        if !sema_ownership_check_lvalue_write(^type_delta, tables, ^check.tables_own, program, environment, ^check.state, target, check.scopes, ^check.diagnostics) {
             return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "place_assignment exit 2")
         }
-        if !sema_stmt_move_direct(tables, expr, program, environment, ^check, "the assignment") {
+        if !sema_stmt_move_direct(^type_delta, tables, expr, program, environment, ^check, "the assignment") {
             return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "place_assignment exit 3")
         }
         steps.push(checked)
         set: BodyHandleOp.DynSetPath{keys: keys, site: site, location: sema_expression_panic_location(environment, program, check.scopes, span)}
-        value: sema_tree_node(Type.Named{name: "Unit"}, TExprKind.HandleMethod{receiver: root, operation: set, args: steps}, span)
+        value: sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_UNIT, TExprKind.HandleMethod{receiver: root, operation: set, args: steps}, span)
         return Val(TStmt.ExprStmt{value: value, span: Span{start: span.start, end: ast_over_expr_span(tables, check.tables_own, expr).end}})
     }
     // E0362: a compound operator hook on a field below a nested owner has no
     // operator-place lowering.
     if op != None && target == .Field(field_base, _, field_span) {
-        if sema_stmt_compound_nested_hook(tables, op, field_base, place.ty, program, environment, check) {
+        if sema_stmt_compound_nested_hook(^type_delta, tables, op, field_base, place.ty, program, environment, check) {
             check.diagnostics.push(sema_error("E0362", field_span, "compound assignment can't target a nested operator field", "the current operator-place lowering supports one named owner and one field", "bind the inner value, update it, then assign the whole inner value back"))
-            ^_: sema_check_expression(tables, expr, Val(place.ty), program, environment, ^check)
+            ^_: sema_check_expression(^type_delta, tables, expr, place.ty, program, environment, ^check)
             return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "place_assignment exit 13")
         }
     }
     if target == .Index(index_base, _, index_span, _) && place.kind == .Index(checked_base, _, _, _, _, _) {
-        if sema_columnar_list_element(program, environment, check, checked_base.ty) == .Val(element) {
-            check.diagnostics.push(sema_error("E1108", index_span, "writing through `[ ]` isn't supported on a columnar list `{sema_type_show(sema_expr_unwrap_tag(checked_base.ty))}` yet", "`#Layout(columnar)` lists support reading in v1 (indexing, field access, `len`, `is_empty`, `push`, iteration); index-write is deferred", "drop `#Layout(columnar)` from `{element}` to assign through `[ ]`, or rebuild the list with `push`"))
+        if sema_columnar_list_element(^type_delta, program, environment, check, checked_base.ty) == .Val(element) {
+            check.diagnostics.push(sema_error("E1108", index_span, "writing through `[ ]` isn't supported on a columnar list `{sema_type_show(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, checked_base.ty))}` yet", "`#Layout(columnar)` lists support reading in v1 (indexing, field access, `len`, `is_empty`, `push`, iteration); index-write is deferred", "drop `#Layout(columnar)` from `{element}` to assign through `[ ]`, or rebuild the list with `push`"))
             return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "place_assignment exit 14")
         }
-        if sema_stmt_index_write_is_collection(checked_base.ty) && sema_expr_place_root_ident(tables, check.tables_own, index_base) == .Val(root) && check.context.iter_borrowed.contains(root) {
+        if sema_stmt_index_write_is_collection(program.registration_graph.interner, type_delta, checked_base.ty) && sema_expr_place_root_ident(tables, check.tables_own, index_base) == .Val(root) && check.context.iter_borrowed.contains(root) {
             check.diagnostics.push(sema_collection_changed_in_loop(root, "a mutation of `{root}`", index_span))
         }
     }
     ^expected: Type?{None}
-    plain_self_typed: op == None && sema_stmt_numeric_slot_self_typed(tables, expr, place.ty, program, environment, check)
-    if op == None && !plain_self_typed { expected = Val(place.ty) }
+    plain_self_typed: op == None && sema_stmt_numeric_slot_self_typed(^type_delta, tables, expr, place.ty, program, environment, check)
+    if op == None && !plain_self_typed { expected = Val(types_syntax(program.registration_graph.interner, type_delta, place.ty)) }
     // Same compound contract as `sema_stmt_check_local_assignment`.
-    if op != None && sema_expr_decimal_literal_operand(tables, check.tables_own, expr, true) && (sema_expr_expects_machine_float(Val(place.ty)) || sema_expr_expects_decimal(Val(place.ty))) {
-        expected = Val(place.ty)
+    if op != None && sema_expr_decimal_literal_operand(tables, check.tables_own, expr, true) && (sema_expr_expects_machine_float(program.registration_graph.interner, ^type_delta, place.ty) || sema_expr_expects_decimal(program.registration_graph.interner, type_delta, place.ty)) {
+        expected = Val(types_syntax(program.registration_graph.interner, type_delta, place.ty))
     }
     value_diagnostics: check.diagnostics.len()
     value_reasons: check.context.incomplete_reasons.len()
     value_references: check.state.references.len()
-    checked_value_or: sema_check_expression(tables, expr, expected, program, environment, ^check)
+    expected_id: if expected == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
+    checked_value_or: sema_check_expression(^type_delta, tables, expr, expected_id, program, environment, ^check)
     if sema_stmt_get_place_collection(tables, check.tables_own, target) == .Val(collection) {
         if sema_stmt_value_changes_root(tables, collection, value_references, check) {
             name: sema_ownership_expr_root_name(tables, check.tables_own, collection) ?? "the collection"
@@ -1805,7 +1831,7 @@ sema_stmt_check_place_assignment: fn(tables: ASTTables, target: LValue, checked_
         }
     }
     if op == None {
-        sema_stmt_field_write_mismatch(tables, target, place.ty, expr, value_diagnostics, program, environment, ^check)
+        sema_stmt_field_write_mismatch(^type_delta, tables, target, place.ty, expr, value_diagnostics, program, environment, ^check)
     }
     checked_value: checked_value_or ?? {
         if !sema_has_error_since(check.diagnostics, value_diagnostics) && check.context.incomplete_reasons.len() == value_reasons {
@@ -1813,21 +1839,21 @@ sema_stmt_check_place_assignment: fn(tables: ASTTables, target: LValue, checked_
         }
         return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "place_assignment exit 15")
     }
-    if !sema_copy_site_check_guard_owned(tables, checked_value, program, environment, ^check, false) {
+    if !sema_copy_site_check_guard_owned(^type_delta, tables, checked_value, program, environment, ^check, false) {
         return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "place_assignment exit 4")
     }
-    if op == None && !sema_copy_site_refuse_borrowed_copy(tables, expr, "the assignment", program, environment, ^check) {
+    if op == None && !sema_copy_site_refuse_borrowed_copy(^type_delta, tables, expr, "the assignment", program, environment, ^check) {
         return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "place_assignment exit 4")
     }
     ^checked: checked_value
-    if op != None && sema_stmt_compound_widens(checked, place.ty) {
+    if op != None && sema_stmt_compound_widens(program.registration_graph.interner, type_delta, checked, place.ty) {
         widen_line: sema_source_line_at(environment.source_segments, checked.span) ?? 0
-        checked = sema_expr_numeric_literal_conversion(checked, place.ty, checked.span, widen_line, ^check.diagnostics) ?? return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "place_assignment exit 9")
+        checked = sema_expr_numeric_literal_conversion(program.registration_graph.interner, type_delta, checked, place.ty, checked.span, widen_line, ^check.diagnostics) ?? return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "place_assignment exit 9")
     }
     if plain_self_typed {
-        checked = sema_stmt_numeric_slot_value(checked, place.ty, program, environment, ^check) ?? return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "place_assignment exit 10")
+        checked = sema_stmt_numeric_slot_value(^type_delta, checked, place.ty, program, environment, ^check) ?? return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "place_assignment exit 10")
     }
-    if op == None && sema_copy_site_check_assignment(tables, expr, program, environment, ^check) {
+    if op == None && sema_copy_site_check_assignment(^type_delta, tables, expr, program, environment, ^check) {
         return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "place_assignment exit 5")
     }
     ^tree_op: BinOp?{None}
@@ -1835,22 +1861,23 @@ sema_stmt_check_place_assignment: fn(tables: ASTTables, target: LValue, checked_
         operator: op
         // A record place whose type implements no hook for this operator has no
         // arithmetic.
-        if sema_stmt_compound_missing_struct_hook(operator, place.ty, program, environment, check) {
-            check.diagnostics.push(sema_expr_missing_operator_hook(operator, place.ty, op_span))
+        if sema_stmt_compound_missing_struct_hook(^type_delta, operator, place.ty, program, environment, check) {
+            check.diagnostics.push(sema_expr_missing_operator_hook(program.registration_graph.interner, type_delta, operator, place.ty, op_span))
             return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "place_assignment exit 11")
         }
-        result: sema_stmt_compound_result(tables, operator, place.ty, checked.ty, expr, op_span, ^check) ?? return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "place_assignment exit 11")
-        if !sema_type_assignable(place.ty, result) {
-            check.diagnostics.push(if target == .Field(_, member, _) { sema_slot_holds_mismatch("field `{member}`", "field", place.ty, result, op_span) } else { sema_type_mismatch(place.ty, result, op_span, program) })
+        result: sema_stmt_compound_result(program.registration_graph.interner, ^type_delta, tables, operator, place.ty, checked.ty, expr, op_span, ^check)
+        if type_is_none(result) { return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "place_assignment exit 11") }
+        if !sema_type_assignable(program.registration_graph.interner, type_delta, place.ty, result) {
+            check.diagnostics.push(if target == .Field(_, member, _) { sema_slot_holds_mismatch(program.registration_graph.interner, ^type_delta, "field `{member}`", "field", place.ty, result, op_span) } else { sema_type_mismatch(^type_delta, place.ty, result, op_span, program) })
             return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "place_assignment exit 16")
         }
         tree_op = Val(operator)
     }
-    sema_ownership_release_value_only_views(tables, ^check, target)
-    if !sema_stmt_place_writes_through_raw_ptr(place) && !sema_ownership_check_lvalue_write_as(tables, ^check.tables_own, program, environment, ^check.state, target, !sema_stmt_place_writes_through_view(place), check.scopes, ^check.diagnostics) {
+    sema_ownership_release_value_only_views(program.registration_graph.interner, ^type_delta, tables, ^check, target)
+    if !sema_stmt_place_writes_through_raw_ptr(program.registration_graph.interner, type_delta, place) && !sema_ownership_check_lvalue_write_as(^type_delta, tables, ^check.tables_own, program, environment, ^check.state, target, !sema_stmt_place_writes_through_view(program.registration_graph.interner, type_delta, place), check.scopes, ^check.diagnostics) {
         return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "place_assignment exit 6")
     }
-    if !sema_stmt_move_direct(tables, expr, program, environment, ^check, "the assignment") {
+    if !sema_stmt_move_direct(^type_delta, tables, expr, program, environment, ^check, "the assignment") {
         return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "place_assignment exit 7")
     }
     // A compound update under an `#Overflow` mode reads the place as a
@@ -1871,7 +1898,7 @@ sema_stmt_check_place_assignment: fn(tables: ASTTables, target: LValue, checked_
     ^assigned: checked
     if op != None {
         operator: op
-        if read == .Val(current) && sema_stmt_policy_compound(operator, place.ty, current, checked, line, assign_span, check.context) == .Val(policed) {
+        if read == .Val(current) && sema_stmt_policy_compound(type_delta, program.registration_graph.interner, operator, place.ty, current, checked, line, assign_span, check.context) == .Val(policed) {
             assigned = policed
             tree_op = None
         }
@@ -1978,13 +2005,13 @@ sema_stmt_link_guard: fn(tables: ASTTables, own: ^ASTTables, place: ExprNode, op
 // arguments run only when the link finds its target. The link is the last
 // `?.` step of the receiver; any other subject keeps the optional read its
 // `?.` is.
-sema_stmt_link_call: fn(tables: ASTTables, call: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SwitchArm? {
+sema_stmt_link_call: fn(type_delta: ^[InternerDelta], tables: ASTTables, call: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SwitchArm? {
     if ast_over_expr_kind(tables, check.tables_own, call) == .MethodCall {
         method_call_view: ast_over_expr_method_call(tables, check.tables_own, call)
         found: sema_stmt_link_step(tables, check.tables_own, method_call_view.receiver) ?? return None
         ^probe_diagnostics: [Diagnostic]{}
-        probed: sema_probe_expression(tables, found.link, None, program, environment, ^check, ^probe_diagnostics) ?? return None
-        if sema_expression_weak_target(probed.ty) == None { return None }
+        probed: sema_probe_expression(^type_delta, tables, found.link, type_none(), program, environment, ^check, ^probe_diagnostics) ?? return None
+        if type_is_none(sema_expression_weak_target(program.registration_graph.interner, type_delta, probed.ty)) { return None }
         name: "{SEMA_LINK_PLACE_PREFIX}{found.span.start}"
         guard_span: found.span
         // copy: the present pattern and the rewritten receiver each store the generated link name.
@@ -1992,7 +2019,9 @@ sema_stmt_link_call: fn(tables: ASTTables, call: ExprNode, program: SemaProgramT
         test: ast_add_expr_pattern_test(^check.tables_own, found.link, found_pattern, guard_span, AST_NODE_GENERATED)
         written_receiver: sema_stmt_link_step_rewrite(tables, ^check.tables_own, method_call_view.receiver, name) ?? return None
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        written: ast_add_expr_method_call(^check.tables_own, written_receiver, method_call_view.method.move(), method_call_view.method_span, method_call_view.owner_type_args.copy(), method_call_view.type_args.copy(), method_call_view.args.copy(), method_call_view.id)
+        copy_id2: [loop each_type in method_call_view.type_args.copy() { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
+        copy_id: [loop each_type in method_call_view.owner_type_args.copy() { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
+        written: ast_add_expr_method_call(^check.tables_own, written_receiver, method_call_view.method.move(), method_call_view.method_span, [loop each_type in copy_id { types_syntax(program.registration_graph.interner, type_delta, each_type) }], [loop each_type in copy_id2 { types_syntax(program.registration_graph.interner, type_delta, each_type) }], method_call_view.args.copy(), method_call_view.id)
         return Val(SwitchArm{cond: test, body: [Stmt]{ast_add_stmt_expr(^check.tables_own, written)}, span: guard_span})
     }
     None
@@ -2102,13 +2131,15 @@ sema_stmt_value_changes_root: fn(tables: ASTTables, collection: ExprNode, first:
 
 // A plain field write whose value doesn't fit the field reports about the
 // field, with the value's own type inferred without the field as a target.
-sema_stmt_field_write_mismatch: fn(tables: ASTTables, target: LValue, required: Type, value: ExprNode, diagnostic_start: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+sema_stmt_field_write_mismatch: fn(type_delta: ^[InternerDelta], tables: ASTTables, target: LValue, required: TypeID, value: ExprNode, diagnostic_start: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
     if target == .Field(_, member, _) {
         value_span: ast_over_expr_span(tables, check.tables_own, value)
         mismatch_index: sema_value_mismatch_index(check.diagnostics, diagnostic_start, value_span) ?? return
         ^probe_diagnostics: [Diagnostic]{}
-        offered: sema_probe_expression(tables, value, None, program, environment, ^check, ^probe_diagnostics) ?? return
-        check.diagnostics[mismatch_index] = sema_slot_holds_mismatch("field `{member}`", "field", sema_expr_expected_type(required, environment, program), sema_expr_expected_type(offered.ty, environment, program), value_span)
+        offered: sema_probe_expression(^type_delta, tables, value, type_none(), program, environment, ^check, ^probe_diagnostics) ?? return
+        expected_type2: sema_expr_expected_type(^type_delta, offered.ty, environment, program)
+        expected_type: sema_expr_expected_type(^type_delta, required, environment, program)
+        check.diagnostics[mismatch_index] = sema_slot_holds_mismatch(program.registration_graph.interner, ^type_delta, "field `{member}`", "field", expected_type, expected_type2, value_span)
     }
 }
 
@@ -2123,22 +2154,22 @@ sema_stmt_field_write_mismatch: fn(tables: ASTTables, target: LValue, required: 
 // place whose second read could differ from the first (a call on its path);
 // those keep the compound form, which JetIR checks for overflow (BuildTypes
 // ir_assign_overflow).
-sema_stmt_policy_compound: fn(op: BinOp, ty: Type, read: TExpr, value: TExpr, line: Int, span: Span, context: SemaCheckContext) -> TExpr? {
+sema_stmt_policy_compound: fn(type_delta: [InternerDelta], type_table: Interner, op: BinOp, ty: TypeID, read: TExpr, value: TExpr, line: Int, span: Span, context: SemaCheckContext) -> TExpr? {
     if (op == BinOp.Add || op == BinOp.Sub || op == BinOp.Mul) && sema_stmt_pure_place(read, context) {
-        precise: sema_expr_precise_name(ty) ?? ""
-        if precise != "" && (sema_expr_precise_name(value.ty) ?? "") == precise {
+        precise: sema_expr_precise_name(type_table, type_delta, ty) ?? ""
+        if precise != "" && (sema_expr_precise_name(type_table, type_delta, value.ty) ?? "") == precise {
             function: if op == .Add { "add" } else if op == .Sub { "sub" } else { "mul" }
-            return Val(sema_tree_node(Type.Named{name: precise}, TExprKind.PreciseBuiltin{type_name: precise, function: function, args: [TExpr]{read, value}}, span))
+            return Val(sema_tree_node(type_table, type_delta, ty, TExprKind.PreciseBuiltin{type_name: precise, function: function, args: [TExpr]{read, value}}, span))
         }
     }
-    if (op == BinOp.Add || op == BinOp.Sub || op == BinOp.Mul || op == BinOp.Pow) && ty == .IntN(_, _) && sema_stmt_pure_place(read, context) && context.arithmetic_policy == .Val(policy) {
+    if (op == BinOp.Add || op == BinOp.Sub || op == BinOp.Mul || op == BinOp.Pow) && types_view(type_table, type_delta, ty) == .IntN(_, _) && sema_stmt_pure_place(read, context) && context.arithmetic_policy == .Val(policy) {
         operation: if op == {
             .Add -> ArithmeticOperation.Add
             .Sub -> ArithmeticOperation.Sub
             .Mul -> ArithmeticOperation.Mul
             .Div | .FloorDiv | .Mod | .Rem | .Pow | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Gt | .Le | .Ge | .Compare | .And | .Or -> ArithmeticOperation.Pow
         }
-        return Val(sema_expr_arithmetic_policy_value(policy, operation, ty, span, line, read, value))
+        return Val(sema_expr_arithmetic_policy_value(type_table, type_delta, policy, operation, ty, span, line, read, value))
     }
     None
 }
@@ -2160,19 +2191,19 @@ sema_stmt_pure_place: fn(place: TExpr, context: SemaCheckContext) -> Bool {
     }
 }
 
-sema_stmt_compound_nested_hook: fn(tables: ASTTables, op: BinOp, base: ExprNode, field_ty: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+sema_stmt_compound_nested_hook: fn(type_delta: ^[InternerDelta], tables: ASTTables, op: BinOp, base: ExprNode, field_ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     trait_name: sema_expr_operator_trait(op) ?? return false
     if !owned_trait_arithmetic(trait_name) { return false }
-    if field_ty == {
+    if types_view(program.registration_graph.interner, type_delta, field_ty) == {
         .Int | .Float | .IntN(_, _) | .Float32 -> return false
         .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
-    if !sema_comparability_implements(environment, program, field_ty, trait_name) {
+    if !sema_comparability_implements(^type_delta, environment, program, field_ty, trait_name) {
         return false
     }
     if ast_over_expr_kind(tables, check.tables_own, base) == {
         .Ident -> false
-        .Index -> if field_ty == {
+        .Index -> if types_view(program.registration_graph.interner, type_delta, field_ty) == {
             .Named(_) | .Never | .Apply(_, _) -> true
             .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
         }
@@ -2180,16 +2211,16 @@ sema_stmt_compound_nested_hook: fn(tables: ASTTables, op: BinOp, base: ExprNode,
     }
 }
 
-sema_stmt_compound_missing_struct_hook: fn(op: BinOp, place: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+sema_stmt_compound_missing_struct_hook: fn(type_delta: ^[InternerDelta], op: BinOp, place: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     if op != BinOp.Add && op != BinOp.Sub && op != BinOp.Mul && op != BinOp.Div { return false }
     trait_name: sema_expr_operator_trait(op) ?? return false
-    if !sema_stmt_compound_nominal(place) { return false }
+    if !sema_stmt_compound_nominal(program.registration_graph.interner, type_delta, place) { return false }
     graph: program.registration_graph
-    row: sema_type_resolve_nominal_row(graph, place, environment.module_identity) ?? return false
+    row: sema_type_resolve_nominal_row(^type_delta, graph, place, environment.module_identity) ?? return false
     if graph.modules[row.module_index].nominals[row.row].kind != SemaRegistrationNominalKind.Struct {
         return false
     }
-    !sema_comparability_implements(environment, program, place, trait_name)
+    !sema_comparability_implements(^type_delta, environment, program, place, trait_name)
 }
 
 // Compound arithmetic is the same operator as its binary form, so on a place
@@ -2212,12 +2243,12 @@ sema_stmt_compound_hook_operator: fn(op: BinOp?) -> BinOp? {
 }
 
 // A local reads its binding's declared type.
-sema_stmt_compound_hook_value: fn(target: LValue, op: BinOp?, op_span: Span, expr: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> ExprNode? {
+sema_stmt_compound_hook_value: fn(type_delta: ^[InternerDelta], target: LValue, op: BinOp?, op_span: Span, expr: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> ExprNode? {
     operator: sema_stmt_compound_hook_operator(op) ?? return None
     if target == .Local(name, name_span) {
         index: sema_scope_resolve_index(check.scopes, name) ?? return None
-        place_ty: sema_scope_binding_row(environment, check.scopes, index).symbol.ty ?? return None
-        if !sema_stmt_compound_hooked_place(place_ty) { return None }
+        place_ty: sema_scope_binding_row(program.registration_graph.interner, ^type_delta, environment, check.scopes, index).symbol.ty ?? return None
+        if !sema_stmt_compound_hooked_place(program.registration_graph.interner, type_delta, types_intern_syntax(program.registration_graph.interner, ^type_delta, place_ty)) { return None }
         // copy: `target` and `expr` are read parameters the caller keeps when no hook applies
         current: ast_add_expr_ident(^check.tables_own, name.copy(), name_span, AST_NODE_GENERATED)
         return Val(ast_add_expr_binary(^check.tables_own, operator, current, expr.copy(), op_span, AST_NODE_GENERATED))
@@ -2227,10 +2258,10 @@ sema_stmt_compound_hook_value: fn(target: LValue, op: BinOp?, op_span: Span, exp
 
 // A field of a local reads the type of the place the projected assignment
 // already checked (`sema_stmt_check_projected_assignment`).
-sema_stmt_compound_field_hook_value: fn(tables: ASTTables, own: ^ASTTables, target: LValue, op: BinOp?, op_span: Span, expr: ExprNode, place_ty: Type) -> ExprNode? {
+sema_stmt_compound_field_hook_value: fn(type_table: Interner, type_delta: [InternerDelta], tables: ASTTables, own: ^ASTTables, target: LValue, op: BinOp?, op_span: Span, expr: ExprNode, place_ty: TypeID) -> ExprNode? {
     operator: sema_stmt_compound_hook_operator(op) ?? return None
     if target == .Field(base, field, span) {
-        if ast_over_expr_kind(tables, own, base) == .Ident && sema_stmt_compound_hooked_place(place_ty) {
+        if ast_over_expr_kind(tables, own, base) == .Ident && sema_stmt_compound_hooked_place(type_table, type_delta, place_ty) {
             // copy: `target` and `expr` are read parameters the caller keeps when no hook applies
             current: ast_add_expr_field(^own, base.copy(), field.copy(), span, AST_NODE_GENERATED)
             return Val(ast_add_expr_binary(^own, operator, current, expr.copy(), op_span, AST_NODE_GENERATED))
@@ -2239,15 +2270,15 @@ sema_stmt_compound_field_hook_value: fn(tables: ASTTables, own: ^ASTTables, targ
     None
 }
 
-sema_stmt_compound_nominal: fn(ty: Type) -> Bool {
-    if ty == {
+sema_stmt_compound_nominal: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    if types_view(type_table, type_delta, ty) == {
         .Named(_) | .Never | .Apply(_, _) -> true
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
 }
 
-sema_stmt_compound_hooked_place: fn(ty: Type) -> Bool {
-    sema_stmt_compound_nominal(ty) && !sema_expr_is_numeric(ty) && ty != Type.String
+sema_stmt_compound_hooked_place: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    sema_stmt_compound_nominal(type_table, type_delta, ty) && !sema_expr_is_numeric(type_table, type_delta, ty) && ty != TYPE_ID_STRING
 }
 
 // A silent exit of an assignment check: when nothing since `diagnostics`/
@@ -2261,14 +2292,14 @@ sema_stmt_assign_exit: fn(check: ^SemaBodyCheck, diagnostics_start: Int, reasons
 }
 
 // `target` is the LValue view of the written `place_node` (ast_over_lvalue).
-sema_stmt_check_assignment: fn(tables: ASTTables, place_node: ExprNode, target: LValue, op: BinOp?, op_span: Span, expr: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
+sema_stmt_check_assignment: fn(type_delta: ^[InternerDelta], tables: ASTTables, place_node: ExprNode, target: LValue, op: BinOp?, op_span: Span, expr: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
     diagnostics_before: check.diagnostics.len()
     reasons_before: check.context.incomplete_reasons.len()
-    checked: sema_stmt_check_assignment_target(tables, place_node, target, op, op_span, expr, program, environment, ^check)
+    checked: sema_stmt_check_assignment_target(^type_delta, tables, place_node, target, op, op_span, expr, program, environment, ^check)
     if op == None && check.context.rule_tables.heard.len() > 0 && sema_stmt_transaction_lvalue_root(tables, check.tables_own, target) == .Val(root) {
         sema_rule_table_assigned(root, op_span, ^check)
     }
-    sema_shared_cycle_check_write(tables, target, expr, program, environment, ^check)
+    sema_shared_cycle_check_write(^type_delta, tables, target, expr, program, environment, ^check)
     // Collect-all: an assignment that checks to nothing names its step when
     // no error report or recorded reason already explains it.
     if checked == None && !sema_has_error_since(check.diagnostics, diagnostics_before) && check.context.incomplete_reasons.len() == reasons_before {
@@ -2277,27 +2308,27 @@ sema_stmt_check_assignment: fn(tables: ASTTables, place_node: ExprNode, target: 
     checked
 }
 
-sema_stmt_check_assignment_target: fn(tables: ASTTables, place_node: ExprNode, target: LValue, op: BinOp?, op_span: Span, expr: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
+sema_stmt_check_assignment_target: fn(type_delta: ^[InternerDelta], tables: ASTTables, place_node: ExprNode, target: LValue, op: BinOp?, op_span: Span, expr: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
     exit_diagnostics: check.diagnostics.len()
     exit_reasons: check.context.incomplete_reasons.len()
-    if sema_ownership_report_lending_view_escape(tables, expr, "replace another value", ^check) {
+    if sema_ownership_report_lending_view_escape(program.registration_graph.interner, ^type_delta, tables, expr, "replace another value", ^check) {
         return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "assignment_target exit 1")
     }
-    hooked: sema_stmt_compound_hook_value(target, op, op_span, expr, program, environment, ^check)
+    hooked: sema_stmt_compound_hook_value(^type_delta, target, op, op_span, expr, program, environment, ^check)
     if hooked == .Val(binary) {
-        return sema_stmt_check_assignment_target(tables, place_node, target, None, op_span, binary, program, environment, ^check)
+        return sema_stmt_check_assignment_target(^type_delta, tables, place_node, target, None, op_span, binary, program, environment, ^check)
     }
     checked: if target == {
         .Local(name, name_span) -> {
             written: check.diagnostics.len()
-            local: sema_stmt_check_local_assignment(tables, name, name_span, op, op_span, expr, program, environment, ^check)
+            local: sema_stmt_check_local_assignment(^type_delta, tables, name, name_span, op, op_span, expr, program, environment, ^check)
             // A changeable number name's decided type that refuses the value names its deciding use too.
             if local == None {
-                sema_expr_number_label_write(name, name_span, ast_over_expr_span(tables, check.tables_own, expr), written, ^check)
+                sema_expr_number_label_write(program.registration_graph.interner, type_delta, name, name_span, ast_over_expr_span(tables, check.tables_own, expr), written, ^check)
             }
             local
         }
-        .Field(_, _, _) -> sema_stmt_check_projected_assignment(tables, place_node, target, op, op_span, expr, program, environment, ^check)
+        .Field(_, _, _) -> sema_stmt_check_projected_assignment(^type_delta, tables, place_node, target, op, op_span, expr, program, environment, ^check)
         .Index(base, index, _, _) -> {
             // A plain `buf[i] = …` fills one slot of a fixed
             // `Type{ uninit }` list, so the base is not read while the
@@ -2306,13 +2337,13 @@ sema_stmt_check_assignment_target: fn(tables: ASTTables, place_node: ExprNode, t
             if op == None && ast_over_expr_kind(tables, check.tables_own, base) == .Ident && sema_scope_resolve_index(check.scopes, ast_over_expr_ident(tables, check.tables_own, base).name) == .Val(root_index) {
                 taken = sema_ownership_uninit_take(^check.state, check.scopes.bindings[root_index].key)
             }
-            projected: sema_stmt_check_projected_assignment(tables, place_node, target, op, op_span, expr, program, environment, ^check)
+            projected: sema_stmt_check_projected_assignment(^type_delta, tables, place_node, target, op, op_span, expr, program, environment, ^check)
             if taken == .Val(fact) { sema_stmt_uninit_note_slot_write(tables, check.tables_own, ^check.state, fact, index) }
             projected
         }
     }
     // An ExpiringSecret loan lives only while its `.with` callback runs.
-    if op == None && checked == .Val(.Assign(_, _, value, _, _)) && sema_contains_expiring_secret_loan(value.ty) {
+    if op == None && checked == .Val(.Assign(_, _, value, _, _)) && sema_contains_expiring_secret_loan(program.registration_graph.interner, type_delta, value.ty) {
         check.diagnostics.push(sema_error("E0201", ast_over_expr_span(tables, check.tables_own, expr), "an ExpiringSecret loan cannot replace an owned value", "the callback parameter is a temporary read-only loan that ends when `.with` returns", "use the loan inside the callback and assign only a non-secret result"))
     }
     checked

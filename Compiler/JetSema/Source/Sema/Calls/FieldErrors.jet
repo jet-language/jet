@@ -18,6 +18,16 @@ use jet_foundation.[
     ast_over_expr_kind,
     ast_over_expr_span,
     ast_over_expr_str,
+    TypeID,
+    Interner,
+    InternerDelta,
+    interner,
+    type_is_none,
+    type_none,
+    type_view,
+    types_intern_syntax,
+    types_syntax,
+    types_view,
 ]
 
 SEMA_FIELD_ERROR_MEMBER: "field_error"
@@ -41,12 +51,12 @@ SemaFieldErrorPath: struct {
 // Whether `module_name.member` is `app.field_error` with an `at:` path that
 // names no field of an argument of the function being checked. The refusal
 // is reported (E2813), so the caller checks the call no further.
-sema_app_field_error_refused: fn(tables: ASTTables, module_name: String, member: String, args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+sema_app_field_error_refused: fn(type_delta: ^[InternerDelta], tables: ASTTables, module_name: String, member: String, args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     if module_name != SEMA_APP_MARKER_MODULE || member != SEMA_FIELD_ERROR_MEMBER { return false }
     graph: program.registration_graph
     at_index: sema_field_error_at(args) ?? return false
     at_span: ast_over_expr_span(tables, check.tables_own, args[at_index].expr)
-    roots: sema_field_error_roots(graph, program, environment, check)
+    roots: sema_field_error_roots(^type_delta, graph, program, environment, check)
     path: sema_field_error_path(tables, check.tables_own, args[at_index].expr) ?? {
         check.diagnostics.push(sema_field_error_computed(graph, roots, at_span))
         return true
@@ -60,8 +70,9 @@ sema_app_field_error_refused: fn(tables: ASTTables, module_name: String, member:
         ^found: Type?{None}
         ^owner: -1
         loop row in holders {
-            if sema_field_error_field(graph, row, step.name) == .Val(declared) {
-                found = Val(declared)
+            declared: sema_field_error_field(^type_delta, graph, row, step.name)
+            if !type_is_none(declared) {
+                found = Val(types_syntax(program.registration_graph.interner, type_delta, declared))
                 owner = row.module_index
                 break
             }
@@ -72,15 +83,17 @@ sema_app_field_error_refused: fn(tables: ASTTables, module_name: String, member:
         }
         ^indexes: step.indexes
         loop indexes > 0 {
-            element: sema_field_error_element(ty) ?? {
+            element: sema_field_error_element(program.registration_graph.interner, type_delta, types_intern_syntax(program.registration_graph.interner, ^type_delta, ty))
+            if type_is_none(element) {
                 check.diagnostics.push(sema_field_error_unknown(graph, path.shown, holders, at_span))
                 return true
             }
-            ty = element
+            ty = types_syntax(program.registration_graph.interner, type_delta, element)
             indexes -= 1
         }
         if position + 1 == steps.len() { return false }
-        inner: sema_field_error_struct_row(graph, ty, owner) ?? {
+        ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, ty)
+        inner: sema_field_error_struct_row(^type_delta, graph, ty_id, owner) ?? {
             check.diagnostics.push(sema_field_error_unknown(graph, path.shown, holders, at_span))
             return true
         }
@@ -156,7 +169,7 @@ sema_field_error_steps: fn(path: String) -> [SemaFieldErrorStep]? {
 }
 
 // The structs the parameters visible here take, `self` aside, each once.
-sema_field_error_roots: fn(graph: SemaRegistrationGraph, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> [SemaRegistrationRowRef] {
+sema_field_error_roots: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> [SemaRegistrationRowRef] {
     ^roots: [SemaRegistrationRowRef]{}
     caller: sema_type_module_row(graph, environment.module_identity)
     ^frame: check.scopes.current
@@ -166,7 +179,8 @@ sema_field_error_roots: fn(graph: SemaRegistrationGraph, program: SemaProgramTab
                 skip
             }
             ty: binding.symbol.ty ?? skip
-            row: sema_field_error_struct_row(graph, ty, caller) ?? skip
+            ty_id: types_intern_syntax(graph.interner, ^type_delta, ty)
+            row: sema_field_error_struct_row(^type_delta, graph, ty_id, caller) ?? skip
             known: loop root in roots {
                 if root.module_index == row.module_index && root.row == row.row {
                     break true
@@ -181,9 +195,9 @@ sema_field_error_roots: fn(graph: SemaRegistrationGraph, program: SemaProgramTab
 
 // The struct row `ty` names (through optionals) from the module row `caller`,
 // or None when it names no struct.
-sema_field_error_struct_row: fn(graph: SemaRegistrationGraph, ty: Type, caller: Int) -> SemaRegistrationRowRef? {
-    if ty == .Option(inner) { return sema_field_error_struct_row(graph, inner, caller) }
-    row: sema_type_resolve_nominal_row_at(graph, ty, caller) ?? return None
+sema_field_error_struct_row: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, ty: TypeID, caller: Int) -> SemaRegistrationRowRef? {
+    if types_view(graph.interner, type_delta, ty) == .Option(inner) { return sema_field_error_struct_row(^type_delta, graph, inner, caller) }
+    row: sema_type_resolve_nominal_row_at(^type_delta, graph, ty, caller) ?? return None
     if graph.modules[row.module_index].nominals[row.row].source == .SourceAST(item) {
         if item == .Struct(_) { return Val(row) }
     }
@@ -191,15 +205,15 @@ sema_field_error_struct_row: fn(graph: SemaRegistrationGraph, ty: Type, caller: 
 }
 
 // The declared type of the stored field `name` of the struct at `row`.
-sema_field_error_field: fn(graph: SemaRegistrationGraph, row: SemaRegistrationRowRef, name: String) -> Type? {
+sema_field_error_field: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, row: SemaRegistrationRowRef, name: String) -> TypeID {
     if graph.modules[row.module_index].nominals[row.row].source == .SourceAST(item) {
         if item == .Struct(definition) {
             loop field in definition.fields {
-                if field.name == name && field.computed == None { return Val(field.ty.copy()) }  // copy: the graph keeps its declaration
+                if field.name == name && field.computed == None { return if Val(field.ty.copy()) == .Val(each_type) { types_intern_syntax(graph.interner, ^type_delta, each_type) } else { type_none() } }  // copy: the graph keeps its declaration
             }
         }
     }
-    None
+    type_none()
 }
 
 // The stored field names of the structs at `rows`, each once.
@@ -220,11 +234,11 @@ sema_field_error_field_names: fn(graph: SemaRegistrationGraph, rows: [SemaRegist
 }
 
 // The element type of the list `ty` names, through an optional.
-sema_field_error_element: fn(ty: Type) -> Type? {
-    if ty == {
-        .Option(inner) -> sema_field_error_element(inner)
-        .List(element) -> Val(element.copy())  // copy: the caller walks on from it
-        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+sema_field_error_element: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> TypeID {
+    if types_view(type_table, type_delta, ty) == {
+        .Option(inner) -> sema_field_error_element(type_table, type_delta, inner)
+        .List(element) -> element.copy()  // copy: the caller walks on from it
+        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> type_none()
     }
 }
 

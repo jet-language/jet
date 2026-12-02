@@ -52,6 +52,17 @@ use {
         ast_over_expr_span,
         ast_over_stmt_kind,
         ast_over_stmt_val,
+        TypeID,
+        Interner,
+        InternerDelta,
+        interner,
+        type_is_none,
+        type_none,
+        TypeView,
+        types_make,
+        types_intern_syntax,
+        types_syntax,
+        types_view,
     ]
     jet_lexer.[lex_generated, token_shift_spans]
     jet_parser.[parse_lexed]
@@ -82,7 +93,7 @@ SemaEvalProbeAnswer: struct {
     exact: Bool,
     span: Span,
     complete: Bool,
-    value_type: Type?,
+    value_type: TypeID,
     captures: [TCapture],
     refusals: [Diagnostic],
     effects: TEffectFacts,
@@ -137,15 +148,16 @@ SEMA_EVAL_PROBE_SELF: "jet_debug_self"
 // carrier, which shows as `Ok(…)` or `Err(…)`. The text's own `self` reads
 // the parameter SEMA_EVAL_PROBE_SELF, and a lent name (the answer's `lent`)
 // is a parameter the function takes. None for an expression with no value.
-sema_eval_probe_function: fn(answer: SemaEvalProbeAnswer, text: String, name: String) -> String? {
-    value: answer.value_type ?? return None
+sema_eval_probe_function: fn(type_table: Interner, type_delta: [InternerDelta], answer: SemaEvalProbeAnswer, text: String, name: String) -> String? {
+    value: answer.value_type
+    if type_is_none(value) { return None }
     params: [loop capture in answer.captures {
         shown: if capture.source == "self" { SEMA_EVAL_PROBE_SELF } else { capture.source }
         taken: if answer.lent { "^^" } else { "" }
-        "{shown}: {taken}{type_name(type_unqualified_nominals(capture.ty))}"
+        "{shown}: {taken}{type_name(type_unqualified_nominals(types_syntax(type_table, type_delta, capture.ty)))}"
     }]
-    success: if value == .Result(ok, _) { ok } else { value }
-    Val("{name}: fn({params.join(", ")}) -> {type_marked_name(type_unqualified_nominals(success))} {{\n    {sema_eval_probe_without_self(text)}\n}}\n")
+    success: if types_view(type_table, type_delta, value) == .Result(ok, _) { ok } else { value }
+    Val("{name}: fn({params.join(", ")}) -> {type_marked_name(type_unqualified_nominals(types_syntax(type_table, type_delta, success)))} {{\n    {sema_eval_probe_without_self(text)}\n}}\n")
 }
 
 // `text` with each `self` that names a value (not a field or part of a
@@ -265,9 +277,9 @@ sema_eval_walk_for: fn(probes: SemaEvalProbes, module_identity: ModuleID, span: 
 
 // The node at `span` is about to be checked: a statement when `statement`,
 // otherwise an expression. Each probe it answers checks its expressions here.
-sema_eval_probe_visit: fn(tables: ASTTables, span: Span, statement: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+sema_eval_probe_visit: fn(type_delta: ^[InternerDelta], tables: ASTTables, span: Span, statement: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
     loop asked in sema_eval_walk_matches(check.context.eval_walk, program, span, statement) {
-        answers: [loop (expression, value) in asked.expressions { sema_eval_probe_check(tables, value, asked.row, expression, asked.exact, program, environment, ^check) }]
+        answers: [loop (expression, value) in asked.expressions { sema_eval_probe_check(^type_delta, tables, value, asked.row, expression, asked.exact, program, environment, ^check) }]
         sema_eval_walk_store(^check.context.eval_walk, asked.local, asked.exact, answers)
     }
 }
@@ -358,7 +370,7 @@ sema_eval_answer_put: fn(answers: ^[SemaEvalProbeAnswer], answer: ^^SemaEvalProb
 // solve settles the compiled function's failure (sema_eval_probe_function).
 // A bare name of a non-scalar local is lent (sema_eval_probe_lends): the
 // compiled function takes it, so returning it as-is is no refusal (E0120).
-sema_eval_probe_check: fn(tables: ASTTables, value: ExprNode, probe: Int, expression: Int, exact: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaEvalProbeAnswer {
+sema_eval_probe_check: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, probe: Int, expression: Int, exact: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaEvalProbeAnswer {
     ^probe_state: sema_ownership_state_snapshot(check.state)
     ^probe_context: sema_check_context_snapshot(check.context)
     // The probe's own check answers no probe.
@@ -366,16 +378,16 @@ sema_eval_probe_check: fn(tables: ASTTables, value: ExprNode, probe: Int, expres
     probe_context.fresh_expr_ids = true
     probe_context.lambda_escapes = Val(false)
     span: ast_over_expr_span(tables, check.tables_own, value)
-    lent: sema_eval_probe_lends(tables, value, check)
+    lent: sema_eval_probe_lends(program.registration_graph.interner, ^type_delta, tables, value, check)
     lambda: Lambda{take_names: [NamedSpan]{}, params: [LambdaParam]{}, effects: None, body: LambdaBody.Expr{value: value}, span: span, meta: ast_empty_lambda_meta()}
-    expected: Type.Fn{params: [Type]{}, ret: None, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}
+    expected: types_make(program.registration_graph.interner, ^type_delta, TypeView.Fn{params: [TypeID]{}, ret: type_none(), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
     ^diagnostics: [Diagnostic]{}
     sema_body_check_swap(^check, ^probe_state, ^probe_context)
     sema_body_check_swap_diagnostics(^check, ^diagnostics)
-    checked: sema_expression_lambda_with_host(tables, lambda, Val(expected), program, environment, ^check, false, false, false, true)
+    checked: sema_expression_lambda_with_host(^type_delta, tables, lambda, expected, program, environment, ^check, false, false, false, true)
     sema_body_check_swap_diagnostics(^check, ^diagnostics)
     sema_body_check_swap(^check, ^probe_state, ^probe_context)
-    ^answer: SemaEvalProbeAnswer{probe: probe, expression: expression, function: check.context.eval_walk.function, exact: exact, span: span, complete: false, value_type: None, captures: [TCapture]{}, refusals: [Diagnostic]{}, effects: TEffectFacts{direct: [String]{}, solved: [String]{}, call_edges: [String]{}, maximal: false, direct_spans: [TEffectSpan]{}}, lent: lent}
+    ^answer: SemaEvalProbeAnswer{probe: probe, expression: expression, function: check.context.eval_walk.function, exact: exact, span: span, complete: false, value_type: type_none(), captures: [TCapture]{}, refusals: [Diagnostic]{}, effects: TEffectFacts{direct: [String]{}, solved: [String]{}, call_edges: [String]{}, maximal: false, direct_spans: [TEffectSpan]{}}, lent: lent}
     loop diagnostic in diagnostics.move() {
         if diagnostic.severity != DIAGNOSTIC_ERROR || (diagnostic.detail ?? "").starts_with(sema_failure_obligation_mark()) || (lent && diagnostic.code == "E0120") {
             skip
@@ -398,13 +410,13 @@ sema_eval_probe_check: fn(tables: ASTTables, value: ExprNode, probe: Int, expres
 // (`^^`) and returns it. A debugger passes the stopped frame's value and
 // drops nothing of the result, so the frame keeps its value and nothing is
 // copied. A value of a generic parameter's type is returned as-is.
-sema_eval_probe_lends: fn(tables: ASTTables, value: ExprNode, check: SemaBodyCheck) -> Bool {
+sema_eval_probe_lends: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, check: SemaBodyCheck) -> Bool {
     if ast_over_expr_kind(tables, check.tables_own, value) == .Ident {
         ident_view: ast_over_expr_ident(tables, check.tables_own, value)
         name: ident_view.name
         index: sema_scope_resolve_index(check.scopes, name) ?? return false
         ty: check.scopes.bindings[index].symbol.ty ?? return false
-        return !sema_ownership_type_is_scalar(ty) && !sema_copy_site_is_type_parameter(ty, check.context)
+        return !sema_ownership_type_is_scalar(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, ty)) && !sema_copy_site_is_type_parameter(type_delta, type_table, types_intern_syntax(type_table, ^type_delta, ty), check.context)
     }
     false
 }
@@ -490,7 +502,7 @@ sema_eval_held_row: fn(by_key: SemaEvalHeldRows, key: String) -> Int? {
 // infallible takes the `T Never!` carrier, as the solve projects one
 // (sema_failure_reconcile_function). Otherwise, or with no facts, it keeps
 // its declared carrier.
-sema_eval_held_failure_settle: fn(function: ^FnBody, candidate: Bool, failure: SemaFunctionFailureFacts?, functions: [FnBody], by_key: SemaEvalHeldRows) {
+sema_eval_held_failure_settle: fn(type_table: Interner, type_delta: ^[InternerDelta], function: ^FnBody, candidate: Bool, failure: SemaFunctionFailureFacts?, functions: [FnBody], by_key: SemaEvalHeldRows) {
     facts: failure ?? return
     if !candidate || facts.direct {
         return
@@ -502,7 +514,7 @@ sema_eval_held_failure_settle: fn(function: ^FnBody, candidate: Bool, failure: S
             return
         }
     }
-    sema_failure_reconcile_function(^function)
+    sema_failure_reconcile_function(type_table, ^type_delta, ^function)
 }
 
 // The effect pass's verdict (sema_eval_probe_effect_refusals) on a function

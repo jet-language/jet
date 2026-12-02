@@ -11,6 +11,10 @@ use jet_foundation.[
     TypeParam,
     module_none,
     type_identity_equal,
+    TypeID,
+    Interner,
+    InternerDelta,
+    types_syntax,
 ]
 
 SemaInferenceTypeParam: struct {
@@ -25,21 +29,21 @@ SemaInferenceTypeParam: struct {
 
 SemaInferenceBinding: struct {
     name: String,
-    ty: Type,
+    ty: TypeID,
     source: String,
 }
 
 SemaInferenceConflict: struct {
     param: String,
-    first: Type,
+    first: TypeID,
     first_source: String,
-    second: Type,
+    second: TypeID,
     second_source: String,
 }
 
 SemaInferenceBoundEvidence: struct {
     param: String,
-    actual: Type,
+    actual: TypeID,
     bound: String,
     satisfied: Bool,
     source: Span,
@@ -52,14 +56,14 @@ SemaInferenceContext: struct {
     caller_package_identity: String,
     type_params: [SemaInferenceTypeParam],
     lexical_generic_params: [TGenericParam],
-    expected: Type?,
+    expected: TypeID,
 }
 
 SemaInferenceResult: struct {
     substitutions: [SemaInferenceBinding],
-    type_args: [Type],
-    parameters: [Type],
-    return_type: Type?,
+    type_args: [TypeID],
+    parameters: [TypeID],
+    return_type: TypeID,
     evidence: [SemaInferenceBoundEvidence],
     complete: Bool,
     compatible: Bool,
@@ -75,13 +79,13 @@ sema_inference_registration_params: fn(parameters: [SemaRegistrationGenericParam
     result
 }
 
-sema_inference_bindings_for_type_args: fn(parameters: [SemaInferenceTypeParam], type_args: [Type]) -> [SemaInferenceBinding] {
+sema_inference_bindings_for_type_args: fn(parameters: [SemaInferenceTypeParam], type_args: [TypeID]) -> [SemaInferenceBinding] {
     if parameters.len() != type_args.len() { return [SemaInferenceBinding]{} }
     result: [loop (index, parameter) in parameters { SemaInferenceBinding{name: parameter.name, ty: type_args[index], source: "explicit type argument"} }]
     result
 }
 
-sema_inference_context: fn(caller_module_identity: ModuleID, caller_package_identity: String, type_params: [SemaInferenceTypeParam], lexical_generic_params: [TGenericParam], expected: Type?) -> SemaInferenceContext {
+sema_inference_context: fn(caller_module_identity: ModuleID, caller_package_identity: String, type_params: [SemaInferenceTypeParam], lexical_generic_params: [TGenericParam], expected: TypeID) -> SemaInferenceContext {
     SemaInferenceContext{caller_module_identity: caller_module_identity, caller_package_identity: caller_package_identity, type_params: type_params, lexical_generic_params: lexical_generic_params, expected: expected}
 }
 
@@ -92,7 +96,7 @@ sema_inference_binding_at: fn(bindings: [SemaInferenceBinding], name: String) ->
     None
 }
 
-sema_inference_bounds_checked: fn(parameters: [SemaInferenceTypeParam], evidence: [SemaInferenceBoundEvidence], substitutions: [SemaInferenceBinding]) -> Bool {
+sema_inference_bounds_checked: fn(type_table: Interner, type_delta: [InternerDelta], parameters: [SemaInferenceTypeParam], evidence: [SemaInferenceBoundEvidence], substitutions: [SemaInferenceBinding]) -> Bool {
     ^required_count: 0
     loop parameter in parameters {
         loop bound in parameter.bounds {
@@ -105,7 +109,7 @@ sema_inference_bounds_checked: fn(parameters: [SemaInferenceTypeParam], evidence
                     if expected == {
                         .Val(binding) -> {
                             // A result binding is already resolved (sema_inference_declared_bindings).
-                            if !type_identity_equal(row.actual, binding.ty) { found = false }
+                            if !type_identity_equal(types_syntax(type_table, type_delta, row.actual), types_syntax(type_table, type_delta, binding.ty)) { found = false }
                         }
                         .None -> { found = false }
                     }

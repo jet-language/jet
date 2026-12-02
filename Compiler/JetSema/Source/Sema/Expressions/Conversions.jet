@@ -14,18 +14,30 @@ use jet_foundation.[
     type_identity_equal,
     type_name,
     type_written_head,
+    TYPE_ID_FLOAT,
+    TYPE_ID_INT,
+    TYPE_ID_STRING,
+    TypeID,
+    Interner,
+    InternerDelta,
+    TYPE_ID_FLOAT32,
+    type_none,
+    TypeView,
+    types_make,
+    types_syntax,
+    types_view,
 ]
 
-sema_expr_is_integer: fn(ty: Type) -> Bool {
-    if ty == {
+sema_expr_is_integer: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    if types_view(type_table, type_delta, ty) == {
         .Int | .IntN(_, _) | .InlineRange(_, _, _) -> true
-        .Tagged(_, inner) -> sema_expr_is_integer(inner)
+        .Tagged(_, inner) -> sema_expr_is_integer(type_table, type_delta, inner)
         .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
 }
 
-sema_expr_is_numeric: fn(ty: Type) -> Bool {
-    if ty == {
+sema_expr_is_numeric: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    if types_view(type_table, type_delta, ty) == {
         .Int -> true
         .IntN(_, _) -> true
         .Float -> true
@@ -34,8 +46,8 @@ sema_expr_is_numeric: fn(ty: Type) -> Bool {
     }
 }
 
-sema_expr_has_numeric_overload: fn(ty: Type) -> Bool {
-    if ty == {
+sema_expr_has_numeric_overload: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    if types_view(type_table, type_delta, ty) == {
         .Named(_) | .Never -> true
         .Apply(_, _) -> true
         .Quantity(_, _) -> true
@@ -43,10 +55,10 @@ sema_expr_has_numeric_overload: fn(ty: Type) -> Bool {
     }
 }
 
-sema_expr_numeric_base: fn(ty: Type) -> Type {
-    if ty == {
-        .Tagged(_, inner) -> return sema_expr_numeric_base(inner)
-        .InlineRange(base, _, _) -> return sema_expr_numeric_base(base)
+sema_expr_numeric_base: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> TypeID {
+    if types_view(type_table, type_delta, ty) == {
+        .Tagged(_, inner) -> return sema_expr_numeric_base(type_table, type_delta, inner)
+        .InlineRange(base, _, _) -> return sema_expr_numeric_base(type_table, type_delta, base)
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
     // copy: the numeric base is a new owned Type. For a non-unit type it equals `ty`, the caller's
@@ -54,21 +66,21 @@ sema_expr_numeric_base: fn(ty: Type) -> Type {
     ty.copy()
 }
 
-sema_expr_integer_range_for_type: fn(ty: Type) -> SemaIntegerRange? {
-    if ty == {
+sema_expr_integer_range_for_type: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> SemaIntegerRange? {
+    if types_view(type_table, type_delta, ty) == {
         .IntN(signed, bits) -> return Val(sema_expr_integer_range(signed, bits))
         .InlineRange(_, lo, hi) -> return Val(SemaIntegerRange{lo: lo, hi: hi})
-        .Tagged(_, inner) -> return sema_expr_integer_range_for_type(inner)
+        .Tagged(_, inner) -> return sema_expr_integer_range_for_type(type_table, type_delta, inner)
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
     }
 }
 
-sema_expr_numeric_widening_to: fn(source: Type, target: Type) -> Bool? {
-    source_base: sema_expr_numeric_base(source)
-    target_base: sema_expr_numeric_base(target)
-    if type_identity_equal(source, target) && sema_expr_is_numeric(source) { return Val(false) }
-    source_bounds: sema_expr_integer_range_for_type(source)
-    target_bounds: sema_expr_integer_range_for_type(target)
+sema_expr_numeric_widening_to: fn(type_table: Interner, type_delta: [InternerDelta], source: TypeID, target: TypeID) -> Bool? {
+    source_base: sema_expr_numeric_base(type_table, type_delta, source)
+    target_base: sema_expr_numeric_base(type_table, type_delta, target)
+    if type_identity_equal(types_syntax(type_table, type_delta, source), types_syntax(type_table, type_delta, target)) && sema_expr_is_numeric(type_table, type_delta, source) { return Val(false) }
+    source_bounds: sema_expr_integer_range_for_type(type_table, type_delta, source)
+    target_bounds: sema_expr_integer_range_for_type(type_table, type_delta, target)
     if source_bounds != None && target_bounds != None {
         source_range: source_bounds
         target_range: target_bounds
@@ -80,46 +92,46 @@ sema_expr_numeric_widening_to: fn(source: Type, target: Type) -> Bool? {
         return None
     }
     if source != source_base {
-        if type_identity_equal(source_base, target) { return Val(false) }
-        return sema_expr_numeric_widening_to(source_base, target)
+        if type_identity_equal(types_syntax(type_table, type_delta, source_base), types_syntax(type_table, type_delta, target)) { return Val(false) }
+        return sema_expr_numeric_widening_to(type_table, type_delta, source_base, target)
     }
     if target != target_base { return None }
-    if type_identity_equal(source_base, target_base) && sema_expr_is_numeric(source_base) {
+    if type_identity_equal(types_syntax(type_table, type_delta, source_base), types_syntax(type_table, type_delta, target_base)) && sema_expr_is_numeric(type_table, type_delta, source_base) {
         return Val(false)
     }
-    if source_base == {
+    if types_view(type_table, type_delta, source_base) == {
         .IntN(_, _) -> {
-            if target_base == Type.Int { return Val(false) }
+            if target_base == TYPE_ID_INT { return Val(false) }
         }
         // `Int` holds every 64-bit signed value, so only `I64` holds all of
         // it; any narrower width never takes an `Int` implicitly. A
         // whole-number literal still adopts a width it fits
         // (`sema_expr_numeric_value_widening`).
         .Int -> {
-            if target_base == .IntN(signed, bits) {
+            if types_view(type_table, type_delta, target_base) == .IntN(signed, bits) {
                 if signed && bits >= 64 { return Val(true) }
                 return None
             }
         }
         .Float32 -> {
-            if target_base == Type.Float { return Val(false) }
+            if target_base == TYPE_ID_FLOAT { return Val(false) }
         }
         .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
-    if source_base == Type.Int && (target_base == Type.Float || target_base == Type.Float32) {
+    if source_base == TYPE_ID_INT && (target_base == TYPE_ID_FLOAT || target_base == TYPE_ID_FLOAT32) {
         return Val(true)
     }
-    if sema_expr_is_integer(source_base) && (target_base == Type.Float || target_base == Type.Float32) {
+    if sema_expr_is_integer(type_table, type_delta, source_base) && (target_base == TYPE_ID_FLOAT || target_base == TYPE_ID_FLOAT32) {
         ^bits: 64
         ^signed: true
-        if source_base == {
+        if types_view(type_table, type_delta, source_base) == {
             .IntN(source_signed, source_bits) -> {
                 bits = source_bits
                 signed = source_signed
             }
             .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
         }
-        precision: if target_base == Type.Float32 { 24 } else { 53 }
+        precision: if target_base == TYPE_ID_FLOAT32 { 24 } else { 53 }
         exact: if signed { bits <= precision + 1 } else { bits <= precision }
         return Val(!exact)
     }
@@ -128,56 +140,56 @@ sema_expr_numeric_widening_to: fn(source: Type, target: Type) -> Bool? {
 
 // A lossless direction wins over a checked one in either operand order, so
 // `cp & 63` with `63: U8` joins at `Int` instead of narrowing `cp`.
-sema_expr_numeric_join: fn(left: Type, right: Type) -> Type? {
-    forward: sema_expr_numeric_widening_to(left, right)
-    backward: sema_expr_numeric_widening_to(right, left)
-    if !(forward ?? true) { return Val(right) }
-    if !(backward ?? true) { return Val(left) }
-    if forward != None { return Val(right) }
-    if backward != None { return Val(left) }
-    None
+sema_expr_numeric_join: fn(type_table: Interner, type_delta: [InternerDelta], left: TypeID, right: TypeID) -> TypeID {
+    forward: sema_expr_numeric_widening_to(type_table, type_delta, left, right)
+    backward: sema_expr_numeric_widening_to(type_table, type_delta, right, left)
+    if !(forward ?? true) { return TypeID{id: right.id} }
+    if !(backward ?? true) { return TypeID{id: left.id} }
+    if forward != None { return TypeID{id: right.id} }
+    if backward != None { return TypeID{id: left.id} }
+    type_none()
 }
 
-sema_expr_numeric_join_values: fn(left: TExpr, right: TExpr) -> Type? {
+sema_expr_numeric_join_values: fn(type_table: Interner, type_delta: [InternerDelta], left: TExpr, right: TExpr) -> TypeID {
     left_literal: sema_expr_integer_literal_value(left)
     right_literal: sema_expr_integer_literal_value(right)
     if left_literal != None {
-        if right.ty == {
+        if types_view(type_table, type_delta, right.ty) == {
             .IntN(signed, bits) -> {
-                if sema_expr_integer_fits(left_literal, signed, bits) { return Val(right.ty) }
-                return Val(Type.Int)
+                if sema_expr_integer_fits(left_literal, signed, bits) { return right.ty }
+                return TYPE_ID_INT
             }
             .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
         }
     }
     if right_literal != None {
-        if left.ty == {
+        if types_view(type_table, type_delta, left.ty) == {
             .IntN(signed, bits) -> {
-                if sema_expr_integer_fits(right_literal, signed, bits) { return Val(left.ty) }
-                return Val(Type.Int)
+                if sema_expr_integer_fits(right_literal, signed, bits) { return left.ty }
+                return TYPE_ID_INT
             }
             .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
         }
     }
-    sema_expr_numeric_join(left.ty, right.ty)
+    sema_expr_numeric_join(type_table, type_delta, left.ty, right.ty)
 }
 
 // `sema_expr_numeric_widening_to` for a checked value: an untyped
 // whole-number literal also takes any fixed width it fits, so `byte += 1`
 // stays a `U8` update while `byte += count` with `count: Int` is refused.
-sema_expr_numeric_value_widening: fn(value: TExpr, target: Type) -> Bool? {
-    widening: sema_expr_numeric_widening_to(value.ty, target)
+sema_expr_numeric_value_widening: fn(type_table: Interner, type_delta: [InternerDelta], value: TExpr, target: TypeID) -> Bool? {
+    widening: sema_expr_numeric_widening_to(type_table, type_delta, value.ty, target)
     if widening != None { return widening }
     literal: sema_expr_integer_literal_value(value) ?? return None
-    if target == .IntN(signed, bits) && sema_expr_integer_fits(literal, signed, bits) {
+    if types_view(type_table, type_delta, target) == .IntN(signed, bits) && sema_expr_integer_fits(literal, signed, bits) {
         return Val(true)
     }
     None
 }
 
-sema_expr_numeric_rust_type: fn(ty: Type) -> String? {
-    base: sema_expr_numeric_base(ty)
-    if base == {
+sema_expr_numeric_rust_type: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> String? {
+    base: sema_expr_numeric_base(type_table, type_delta, ty)
+    if types_view(type_table, type_delta, base) == {
         .Int -> return Val("i64")
         .Float -> return Val("f64")
         .Float32 -> return Val("f32")
@@ -190,9 +202,9 @@ sema_expr_numeric_rust_type: fn(ty: Type) -> String? {
     None
 }
 
-sema_expr_numeric_host_kind: fn(ty: Type) -> Int? {
-    base: sema_expr_numeric_base(ty)
-    if base == {
+sema_expr_numeric_host_kind: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Int? {
+    base: sema_expr_numeric_base(type_table, type_delta, ty)
+    if types_view(type_table, type_delta, base) == {
         .IntN(signed, bits) -> {
             if {
                 signed -> {
@@ -216,9 +228,9 @@ sema_expr_numeric_host_kind: fn(ty: Type) -> Int? {
 
 // Whether every value of the fixed-width integer `source` is a value of the
 // fixed-width integer `destination`, so converting needs no range check.
-sema_expr_fixed_holds: fn(destination: Type, source: Type) -> Bool {
-    if destination == .IntN(destination_signed, destination_bits) {
-        if source == .IntN(source_signed, source_bits) {
+sema_expr_fixed_holds: fn(type_table: Interner, type_delta: [InternerDelta], destination: TypeID, source: TypeID) -> Bool {
+    if types_view(type_table, type_delta, destination) == .IntN(destination_signed, destination_bits) {
+        if types_view(type_table, type_delta, source) == .IntN(source_signed, source_bits) {
             if destination_signed == source_signed { return destination_bits >= source_bits }
             return destination_signed && destination_bits > source_bits
         }
@@ -262,9 +274,9 @@ sema_expr_is_narrowing: fn(converted: TExpr) -> Bool {
 // `outcome` for a value that doesn't fit; `Absent` makes its type `T?`.
 // None when `converted` is no narrowing numeric method: `try_int` already
 // carries its own outcome (sema_expression_typed_literal_precise_int).
-sema_expr_narrowing_with: fn(converted: TExpr, outcome: TNarrowOutcome, line: Int) -> TExpr? {
+sema_expr_narrowing_with: fn(type_table: Interner, type_delta: ^[InternerDelta], converted: TExpr, outcome: TNarrowOutcome, line: Int) -> TExpr? {
     if !sema_expr_is_narrowing(converted) { return None }
-    ty: if outcome == TNarrowOutcome.Absent { Type.Option{inner: converted.ty} } else { converted.ty }
+    ty: if outcome == TNarrowOutcome.Absent { types_make(type_table, ^type_delta, TypeView.Option{inner: converted.ty}) } else { converted.ty }
     if converted.kind == .NumericMethod(receiver, _) {
         return Val(TExpr{ty: ty, kind: TExprKind.NumericMethod{receiver: receiver, operation: TNumericOp.FixedNarrow{outcome: outcome, line: line}}, span: converted.span})
     }
@@ -289,45 +301,45 @@ sema_expr_integer_literal_value: fn(value: TExpr) -> Int? {
     None
 }
 
-sema_expr_numeric_conversion: fn(value: TExpr, target: Type, span: Span, line: Int) -> TExpr? {
-    source: sema_expr_numeric_base(value.ty)
-    destination: sema_expr_numeric_base(target)
+sema_expr_numeric_conversion: fn(type_table: Interner, type_delta: [InternerDelta], value: TExpr, target: TypeID, span: Span, line: Int) -> TExpr? {
+    source: sema_expr_numeric_base(type_table, type_delta, value.ty)
+    destination: sema_expr_numeric_base(type_table, type_delta, target)
     // A transparent fact tag (`#Raw Int`) has its inner type's identity; the
     // operand still takes the plain numeric type the operator computes in.
-    tagged: value.ty == .Tagged(_, _)
-    if type_identity_equal(value.ty, target) && !tagged { return Val(value) }
-    if type_identity_equal(source, destination) {
+    tagged: types_view(type_table, type_delta, value.ty) == .Tagged(_, _)
+    if type_identity_equal(types_syntax(type_table, type_delta, value.ty), types_syntax(type_table, type_delta, target)) && !tagged { return Val(value) }
+    if type_identity_equal(types_syntax(type_table, type_delta, source), types_syntax(type_table, type_delta, destination)) {
         return Val(TExpr{ty: target, kind: value.kind, span: span})
     }
     ^operation: TNumericOp?{None}
-    if destination == Type.Float || destination == Type.Float32 {
-        if sema_expr_is_integer(source) {
+    if destination == TYPE_ID_FLOAT || destination == TYPE_ID_FLOAT32 {
+        if sema_expr_is_integer(type_table, type_delta, source) {
             ^source_signed: true
-            if source == .IntN(signed, _) { source_signed = signed }
-            operation = Val(TNumericOp.CheckedIntToFloat{source_signed: source_signed, target_f32: destination == Type.Float32, line: line})
+            if types_view(type_table, type_delta, source) == .IntN(signed, _) { source_signed = signed }
+            operation = Val(TNumericOp.CheckedIntToFloat{source_signed: source_signed, target_f32: destination == TYPE_ID_FLOAT32, line: line})
         }
     }
-    destination_is_fixed: if destination == {
+    destination_is_fixed: if types_view(type_table, type_delta, destination) == {
         .IntN(_, _) -> true
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
-    if destination_is_fixed && source == Type.Int {
-        host_kind: sema_expr_numeric_host_kind(destination) ?? return None
+    if destination_is_fixed && source == TYPE_ID_INT {
+        host_kind: sema_expr_numeric_host_kind(type_table, type_delta, destination) ?? return None
         operation = Val(TNumericOp.CheckedIntToFixed{host_kind: host_kind, line: line})
     }
     // A fixed-width source the destination can't hold every value of is
     // range-checked where it converts, and stops with E3010 when it doesn't
     // fit, exactly as a conversion from Int does.
-    if destination_is_fixed && operation == None && source == .IntN(_, _) && !sema_expr_fixed_holds(destination, source) {
+    if destination_is_fixed && operation == None && types_view(type_table, type_delta, source) == .IntN(_, _) && !sema_expr_fixed_holds(type_table, type_delta, destination, source) {
         operation = Val(TNumericOp.FixedNarrow{outcome: TNarrowOutcome.Stop, line: line})
     }
     if operation == None {
         if {
-            destination == Type.Float32 && source == Type.Float -> {
+            destination == TYPE_ID_FLOAT32 && source == TYPE_ID_FLOAT -> {
                 operation = Val(TNumericOp.FloatNarrow)
             }
             else -> {
-                rust_type: sema_expr_numeric_rust_type(destination) ?? return None
+                rust_type: sema_expr_numeric_rust_type(type_table, type_delta, destination) ?? return None
                 operation = Val(TNumericOp.CastAs{dst_rust: rust_type})
             }
         }
@@ -335,20 +347,20 @@ sema_expr_numeric_conversion: fn(value: TExpr, target: Type, span: Span, line: I
     TExpr{ty: target, kind: TExprKind.NumericMethod{receiver: value, operation: operation ?? TNumericOp.CastAs{dst_rust: ""}}, span: span}
 }
 
-sema_expr_numeric_literal_conversion: fn(value: TExpr, target: Type, span: Span, line: Int, diagnostics: ^[Diagnostic]) -> TExpr? {
-    if !sema_expr_float_literal_fits(value, target, span, ^diagnostics) { return None }
-    sema_expr_numeric_conversion(value, target, span, line)
+sema_expr_numeric_literal_conversion: fn(type_table: Interner, type_delta: [InternerDelta], value: TExpr, target: TypeID, span: Span, line: Int, diagnostics: ^[Diagnostic]) -> TExpr? {
+    if !sema_expr_float_literal_fits(type_table, type_delta, value, target, span, ^diagnostics) { return None }
+    sema_expr_numeric_conversion(type_table, type_delta, value, target, span, line)
 }
 
 // E1003: a whole-number literal crossing into Float or F32 must have an exact
 // value there, for `Float{n}` and `Float.from_int(n)` alike.
-sema_expr_float_literal_fits: fn(value: TExpr, target: Type, span: Span, diagnostics: ^[Diagnostic]) -> Bool {
+sema_expr_float_literal_fits: fn(type_table: Interner, type_delta: [InternerDelta], value: TExpr, target: TypeID, span: Span, diagnostics: ^[Diagnostic]) -> Bool {
     literal: sema_expr_integer_literal_value(value) ?? return true
-    if target != Type.Float && target != Type.Float32 { return true }
-    limit: if target == Type.Float32 { 1 << 24 } else { 1 << 53 }
+    if target != TYPE_ID_FLOAT && target != TYPE_ID_FLOAT32 { return true }
+    limit: if target == TYPE_ID_FLOAT32 { 1 << 24 } else { 1 << 53 }
     lower: -limit
     if literal >= lower && literal <= limit { return true }
-    diagnostics.push(sema_error("E1003", span, "{literal} does not fit exactly in {type_name(target)}", "{type_name(target)} holds every whole number only from {lower} through {limit}", "use a whole-number type, or write a value from {lower} through {limit}"))
+    diagnostics.push(sema_error("E1003", span, "{literal} does not fit exactly in {type_name(types_syntax(type_table, type_delta, target))}", "{type_name(types_syntax(type_table, type_delta, target))} holds every whole number only from {lower} through {limit}", "use a whole-number type, or write a value from {lower} through {limit}"))
     false
 }
 
@@ -356,10 +368,10 @@ sema_expr_float_literal_fits: fn(value: TExpr, target: Type, span: Span, diagnos
 // (`Decimal`) and the canonical Core identity a `core.math` hook returns
 // (`core.math.Decimal`) are one type. Intrinsics.rows `precise_types` names
 // the exact numbers.
-sema_expr_precise_name: fn(ty: Type) -> String? {
-    if ty == {
+sema_expr_precise_name: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> String? {
+    if types_view(type_table, type_delta, ty) == {
         .Named(_) | .Never -> {
-            name: type_written_head(ty)
+            name: type_written_head(types_syntax(type_table, type_delta, ty))
             ^leaf: name
             if name.cut_last(".") == .Val(parts) && core_source_owns_type(name) {
                 leaf = parts.after
@@ -371,39 +383,39 @@ sema_expr_precise_name: fn(ty: Type) -> String? {
     None
 }
 
-sema_expr_precise_integer: fn(value: TExpr, type_name_value: String, span: Span) -> TExpr? {
+sema_expr_precise_integer: fn(type_table: Interner, type_delta: ^[InternerDelta], value: TExpr, type_name_value: String, span: Span) -> TExpr? {
     literal: sema_expr_integer_literal_value(value) ?? return None
     if type_name_value == "Fraction" {
-        one: sema_tree_node(Type.Int, TExprKind.IntLit{value: 1, width: None}, span)
+        one: sema_tree_node(type_table, type_delta, TYPE_ID_INT, TExprKind.IntLit{value: 1, width: None}, span)
         numerator: sema_expr_unbounded_integer_literal(literal, span)
-        return Val(sema_tree_node(Type.Named{name: SEMA_CORE_FRACTION}, TExprKind.PreciseBuiltin{type_name: "Fraction", function: "from_parts", args: [TExpr]{numerator, one}}, span))
+        return Val(sema_tree_node(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_CORE_FRACTION}), TExprKind.PreciseBuiltin{type_name: "Fraction", function: "from_parts", args: [TExpr]{numerator, one}}, span))
     }
     if type_name_value == "Decimal" {
-        text: sema_tree_node(Type.String, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Literal{text: "{literal}"}}}, span)
-        return Val(sema_tree_node(Type.Named{name: SEMA_CORE_DECIMAL}, TExprKind.PreciseBuiltin{type_name: "Decimal", function: "from_str", args: [TExpr]{text}}, span))
+        text: sema_tree_node(type_table, type_delta, TYPE_ID_STRING, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Literal{text: "{literal}"}}}, span)
+        return Val(sema_tree_node(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_CORE_DECIMAL}), TExprKind.PreciseBuiltin{type_name: "Decimal", function: "from_str", args: [TExpr]{text}}, span))
     }
     None
 }
 
-sema_expr_decimal_from_int: fn(value: TExpr, span: Span) -> TExpr {
-    sema_tree_node(Type.Named{name: SEMA_CORE_DECIMAL}, TExprKind.PreciseBuiltin{type_name: "Decimal", function: "from_int", args: [TExpr]{value}}, span)
+sema_expr_decimal_from_int: fn(type_table: Interner, type_delta: ^[InternerDelta], value: TExpr, span: Span) -> TExpr {
+    sema_tree_node(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_CORE_DECIMAL}), TExprKind.PreciseBuiltin{type_name: "Decimal", function: "from_int", args: [TExpr]{value}}, span)
 }
 
-sema_expr_precise_complex: fn(value: TExpr, span: Span, line: Int, check: ^SemaBodyCheck) -> TExpr? {
-    if !sema_expr_is_numeric(value.ty) { return None }
-    real: sema_expr_numeric_literal_conversion(value, Type.Float, span, line, ^check.diagnostics) ?? return None
-    imaginary: sema_node(^check.context, Type.Float, NodeKind.FloatLit{value: 0.0}, span)
-    Val(sema_tree_node(Type.Named{name: "Complex"}, TExprKind.PreciseBuiltin{type_name: "Complex", function: "from_parts", args: [TExpr]{real, imaginary}}, span))
+sema_expr_precise_complex: fn(type_table: Interner, type_delta: ^[InternerDelta], value: TExpr, span: Span, line: Int, check: ^SemaBodyCheck) -> TExpr? {
+    if !sema_expr_is_numeric(type_table, type_delta, value.ty) { return None }
+    real: sema_expr_numeric_literal_conversion(type_table, type_delta, value, TYPE_ID_FLOAT, span, line, ^check.diagnostics) ?? return None
+    imaginary: sema_node(type_table, ^check.context, TYPE_ID_FLOAT, NodeKind.FloatLit{value: 0.0}, span)
+    Val(sema_tree_node(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.Named{name: "Complex"}), TExprKind.PreciseBuiltin{type_name: "Complex", function: "from_parts", args: [TExpr]{real, imaginary}}, span))
 }
 
-sema_expr_precise_quaternion: fn(value: TExpr, span: Span, line: Int, check: ^SemaBodyCheck) -> TExpr? {
-    if sema_expr_precise_name(value.ty) == (Val("Complex")) {
-        return Val(sema_tree_node(Type.Named{name: SEMA_CORE_QUATERNION}, TExprKind.PreciseBuiltin{type_name: "Quaternion", function: "from_complex", args: [TExpr]{value}}, span))
+sema_expr_precise_quaternion: fn(type_table: Interner, type_delta: ^[InternerDelta], value: TExpr, span: Span, line: Int, check: ^SemaBodyCheck) -> TExpr? {
+    if sema_expr_precise_name(type_table, type_delta, value.ty) == (Val("Complex")) {
+        return Val(sema_tree_node(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_CORE_QUATERNION}), TExprKind.PreciseBuiltin{type_name: "Quaternion", function: "from_complex", args: [TExpr]{value}}, span))
     }
-    if !sema_expr_is_numeric(value.ty) { return None }
-    real: sema_expr_numeric_literal_conversion(value, Type.Float, span, line, ^check.diagnostics) ?? return None
-    zero_x: sema_node(^check.context, Type.Float, NodeKind.FloatLit{value: 0.0}, span)
-    zero_y: sema_node(^check.context, Type.Float, NodeKind.FloatLit{value: 0.0}, span)
-    zero_z: sema_node(^check.context, Type.Float, NodeKind.FloatLit{value: 0.0}, span)
-    Val(sema_tree_node(Type.Named{name: SEMA_CORE_QUATERNION}, TExprKind.PreciseBuiltin{type_name: "Quaternion", function: "from_parts", args: [TExpr]{real, zero_x, zero_y, zero_z}}, span))
+    if !sema_expr_is_numeric(type_table, type_delta, value.ty) { return None }
+    real: sema_expr_numeric_literal_conversion(type_table, type_delta, value, TYPE_ID_FLOAT, span, line, ^check.diagnostics) ?? return None
+    zero_x: sema_node(type_table, ^check.context, TYPE_ID_FLOAT, NodeKind.FloatLit{value: 0.0}, span)
+    zero_y: sema_node(type_table, ^check.context, TYPE_ID_FLOAT, NodeKind.FloatLit{value: 0.0}, span)
+    zero_z: sema_node(type_table, ^check.context, TYPE_ID_FLOAT, NodeKind.FloatLit{value: 0.0}, span)
+    Val(sema_tree_node(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_CORE_QUATERNION}), TExprKind.PreciseBuiltin{type_name: "Quaternion", function: "from_parts", args: [TExpr]{real, zero_x, zero_y, zero_z}}, span))
 }

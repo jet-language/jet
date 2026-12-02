@@ -31,6 +31,8 @@ use jet_foundation.[
     decl_table_find,
     name_find,
     symbol_table_key,
+    InternerDelta,
+    interner,
 ]
 
 // The flag letters of a seal line (above).
@@ -93,7 +95,7 @@ sema_core_seal_row: fn(graph: SemaRegistrationGraph, key: String) -> Int? {
 // function taken as a value, so each key's verdict depends on its own reach
 // alone; the union rows are sema_failure_union_infer's, joined over their
 // edges.
-sema_core_seal_failure: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult]) -> SemaCoreSealFailure {
+sema_core_seal_failure: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult]) -> SemaCoreSealFailure {
     ^seal: sema_core_seal_failure_none()
     entry_index: sema_registration_module_index(graph, graph.entry_module_identity) ?? -1
     // The solve's candidates, each with its edges' rows (-1: no callable).
@@ -110,7 +112,7 @@ sema_core_seal_failure: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModu
         loop facts in module_result.failure_facts {
             if facts.direct { skip }
             callable: sema_registration_callable_row(graph, facts.function_key) ?? skip
-            if !sema_failure_row_in_module(graph, callable, source_index) || !sema_failure_row_candidate(graph, callable) {
+            if !sema_failure_row_in_module(graph, callable, source_index) || !sema_failure_row_candidate(^type_delta, graph, callable) {
                 skip
             }
             row: sema_core_seal_row(graph, facts.function_key) ?? skip
@@ -127,7 +129,7 @@ sema_core_seal_failure: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModu
         if seal.infallible.get(row) ?? false { inferred.push(key) }
     }
     seal.keys = inferred.move()
-    sema_core_seal_unions(graph, modules, ^seal)
+    sema_core_seal_unions(^type_delta, graph, modules, ^seal)
     seal
 }
 
@@ -173,14 +175,14 @@ sema_core_seal_fixpoint: fn(inferred: ^[Int:Bool], rows: [Int], edges: [[Int]]) 
 // is unclean when it, or a row it reaches, holds a member or mints a case,
 // and general when it is, or an edge leaves the rows or reaches a general
 // one.
-sema_core_seal_unions: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], seal: ^SemaCoreSealFailure) {
+sema_core_seal_unions: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], seal: ^SemaCoreSealFailure) {
     ^rows: [Int]{}
     ^edges: [[Int]]{}
     loop module_result in modules {
         module_index: sema_registration_module_index(graph, module_result.module_identity) ?? skip
         loop facts in module_result.failure_facts {
             function_row: sema_failure_function_row(graph, module_index, facts.function_key)
-            if function_row < 0 || !sema_failure_inference_candidate(graph.modules[module_index].functions[function_row].declaration) {
+            if function_row < 0 || !sema_failure_inference_candidate(graph.interner, ^type_delta, graph.modules[module_index].functions[function_row].declaration) {
                 skip
             }
             row: sema_core_seal_row(graph, facts.function_key) ?? skip

@@ -22,7 +22,14 @@ use {
         TCostState,
         TIndexKind,
         TIntegerBounds,
+        InternerDelta,
+        TYPE_ID_INT,
+        TYPE_ID_STRING,
         Type,
+        TypeID,
+        type_is_none,
+        type_syntax,
+        type_view,
         body_cost_fact,
         body_cost_int_policy_operator,
         body_cost_integer_bounds,
@@ -157,7 +164,7 @@ jet_driver_cost_reports: fn(function: FnBody) -> Bool {
 // generic function of the program that a covered body calls, named
 // `name__generic__<type arguments>`. A direct call from a covered body to a
 // declaration with no checked body that is not foreign is a gap.
-jet_driver_cost_cover: fn(functions: [FnBody], callees: JetDriverCostCallees) -> JetDriverCostCover {
+jet_driver_cost_cover: fn(functions: [FnBody], callees: JetDriverCostCallees, interner: Interner) -> JetDriverCostCover {
     ^cover: JetDriverCostCover{covered: [JetDriverCostCovered]{}, gaps: [JetDriverCostGap]{}}
     loop position in 0..<functions.len() {
         if jet_driver_cost_reports(functions[position]) && functions[position].generic_params.len() == 0 {
@@ -180,7 +187,7 @@ jet_driver_cost_cover: fn(functions: [FnBody], callees: JetDriverCostCallees) ->
                 row: callee.row.index()
                 if callees.bodies[row] == .Val(target) {
                     if jet_driver_cost_reports(functions[target]) && functions[target].generic_params.len() > 0 {
-                        specialization: "{functions[target].name}__generic__{jet_driver_cost_type_suffix(type_args)}"
+                        specialization: "{functions[target].name}__generic__{jet_driver_cost_type_suffix(interner, type_args)}"
                         key: (target << 32) | name_index(name_intern(^specializations, specialization))
                         if covered.get(key) == None {
                             covered[key] = true
@@ -421,12 +428,12 @@ jet_driver_cost_tidy_function_sites: fn(function: FnBody, interner: Interner, si
         ^shares_text: false
         if node.kind == .MaterializeView(value) {
             made: body_type(interner, tree, value)
-            view = type_name(made)
-            shares_text = made == Type.String
+            view = type_name(type_syntax(interner, made))
+            shares_text = made == TYPE_ID_STRING
         } else if node.kind == .Clone(value, _) {
-            view = type_name(body_type(interner, tree, value))
+            view = type_name(type_syntax(interner, body_type(interner, tree, value)))
         } else if node.kind == .BuiltinMethod(receiver, _, _) && fact.kind == TCostKind.ViewMaterialization {
-            view = type_name(body_type(interner, tree, receiver))
+            view = type_name(type_syntax(interner, body_type(interner, tree, receiver)))
         }
         sites.push(TCostSite{function: function.name, module_identity: function.module_identity, span: span, loop_depth: depth, kind: fact.kind, state: fact.state, view: view, shared: is_shared, written: fact.written, grows: grows, shares_text: shares_text})
     }
@@ -578,11 +585,11 @@ jet_driver_cost_nodes: fn(function: FnBody) -> [Int] {
 
 // The suffix a specialization at `type_args` carries: each type's name with
 // every character but letters and digits spelled `_`, joined by `__`.
-jet_driver_cost_type_suffix: fn(type_args: [Type]) -> String {
+jet_driver_cost_type_suffix: fn(interner: Interner, type_args: [TypeID]) -> String {
     ^parts: [String]{}
     loop argument in type_args {
         ^part: ""
-        loop scalar in unicode.scalars(type_name(argument)) {
+        loop scalar in unicode.scalars(type_name(type_syntax(interner, argument))) {
             part = if sema_casing_is_alphanumeric(scalar) { "{part}{scalar}" } else { "{part}_" }
         }
         parts.push(part)
@@ -698,12 +705,12 @@ jet_driver_cost_function_sites: fn(function: FnBody, interner: Interner, name: S
         ^shares_text: false
         if node.kind == .MaterializeView(value) {
             made: body_type(interner, tree, value)
-            view = type_name(made)
-            shares_text = made == Type.String
+            view = type_name(type_syntax(interner, made))
+            shares_text = made == TYPE_ID_STRING
         } else if node.kind == .Clone(value, _) {
-            view = type_name(body_type(interner, tree, value))
+            view = type_name(type_syntax(interner, body_type(interner, tree, value)))
         } else if node.kind == .BuiltinMethod(receiver, _, _) && fact.kind == TCostKind.ViewMaterialization {
-            view = type_name(body_type(interner, tree, receiver))
+            view = type_name(type_syntax(interner, body_type(interner, tree, receiver)))
         }
         sites.push(TCostSite{function: name, module_identity: function.module_identity, span: span, loop_depth: depths.get(id) ?? 0, kind: fact.kind, state: state, view: view, shared: shared.get(id) != None, written: fact.written, grows: fact.kind == TCostKind.ExactIntSpill && grown_nodes.get(id) != None, shares_text: shares_text})
     }
@@ -910,9 +917,11 @@ jet_driver_cost_turn_key: fn(tree: BodyTree, id: Int, turn: [Int:Bool], binds: J
 
 // Whether assignment place `place` of `tree` stores an exact Int.
 jet_driver_cost_int_place: fn(tree: BodyTree, interner: Interner, place: BodyPlace) -> Bool {
-    if place == .Local(local) { return local.ty == Type.Int }
-    if place == .Expr(expression) && body_cost_type(interner, tree, expression) == .Val(stored) {
-        return stored == Type.Int
+    if place == .Local(local) { return local.ty == TYPE_ID_INT }
+    if place == .Expr(expression) {
+        ^td: [InternerDelta]{}
+        stored: body_cost_type(^td, interner, tree, expression)
+        if !type_is_none(stored) { return stored == TYPE_ID_INT }
     }
     false
 }
@@ -1002,8 +1011,10 @@ jet_driver_cost_shared_edits: fn(tree: BodyTree, interner: Interner) -> [Int:Boo
         }
         if shares.len() == 0 { skip }
         loop id in iterated {
-            if body_node(tree, id).kind == .BuiltinMethod(receiver, operation, _) && checked_builtin_mutates_receiver(operation) && body_cost_type(interner, tree, receiver) == .Val(receiver_type) {
-                if receiver_type == .Map(_, _, _) && jet_driver_cost_shares_place(tree, receiver, shares) {
+            if body_node(tree, id).kind == .BuiltinMethod(receiver, operation, _) && checked_builtin_mutates_receiver(operation) {
+                ^td: [InternerDelta]{}
+                receiver_type: body_cost_type(^td, interner, tree, receiver)
+                if !type_is_none(receiver_type) && type_view(interner, receiver_type) == .Map(_, _, _) && jet_driver_cost_shares_place(tree, receiver, shares) {
                     edits[id] = true
                 }
             }
@@ -1072,10 +1083,11 @@ jet_driver_cost_assign_fact: fn(tree: BodyTree, interner: Interner, place: BodyP
                 return Val(TCostFact{kind: TCostKind.CollectionCopyOnWrite, state: TCostState.SemanticRemainder})
             }
         }
-        if body_cost_type(interner, tree, expression) != .Val(Type.Int) { return None }
+        ^td: [InternerDelta]{}
+        if body_cost_type(^td, interner, tree, expression) != TYPE_ID_INT { return None }
         target = body_cost_integer_bounds(interner, tree, expression)
     } else if place == .Local(local) {
-        if local.ty != Type.Int { return None }
+        if local.ty != TYPE_ID_INT { return None }
         target = local.integer_bounds
     }
     operator: op ?? return None

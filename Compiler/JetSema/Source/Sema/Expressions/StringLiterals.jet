@@ -5,9 +5,15 @@ use jet_foundation.[
     StrPart,
     Type,
     ASTTables,
+    TYPE_ID_STRING,
+    TypeID,
+    InternerDelta,
+    interner,
+    type_is_none,
+    type_none,
 ]
 
-sema_expr_check_string: fn(tables: ASTTables, parts: [StrPart], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+sema_expr_check_string: fn(type_delta: ^[InternerDelta], tables: ASTTables, parts: [StrPart], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     sema_expr_lint_raw_multiline_html(parts, span, expected, program, environment, ^check)
     triple: sema_expr_parts_may_indent(parts) && sema_expr_is_triple_quoted(span, program, environment, check)
     ^indent_state: SemaStringIndentState{indent: "", leading_ws: true}
@@ -32,7 +38,7 @@ sema_expr_check_string: fn(tables: ASTTables, parts: [StrPart], span: Span, expe
                 // Interpolation reads a string view through Display.
                 previous_string_view_read: check.context.allow_string_view_read
                 check.context.allow_string_view_read = true
-                checked_value: sema_check_expression(tables, value, None, program, environment, ^check)
+                checked_value: sema_check_expression(^type_delta, tables, value, type_none(), program, environment, ^check)
                 check.context.allow_string_view_read = previous_string_view_read
                 // The selector's computed arguments are the parts after the
                 // value; the selector takes them with it.
@@ -47,39 +53,40 @@ sema_expr_check_string: fn(tables: ASTTables, parts: [StrPart], span: Span, expe
                 checked: checked_value
                 // Formatting a value that holds an observable Clock reads ambient
                 // time (E3403 `Clock formatting` in a pure body).
-                if sema_copy_observable_clock(checked.ty, program, environment, check, check.context.generic_params) {
+                if sema_copy_observable_clock(^type_delta, checked.ty, program, environment, check, check.context.generic_params) {
                     ^_: sema_effect_record_intrinsic_effects(program, environment, ^check, "Clock formatting", checked.span, [EffectRowEntry]{EffectRowEntry{name: "Time", span: checked.span}})
                 }
                 if format == .Val(selector) {
-                    selected: sema_expr_check_selected(tables, value, checked, selector, parts, index + 1, program, environment, ^check) ?? return None
-                    emitted: if triple && indent_state.indent != "" { sema_expr_indent_selected_parts(selected, indent_state.indent, span, index, ^check.context) } else { selected }
+                    selected: sema_expr_check_selected(^type_delta, tables, value, checked, selector, parts, index + 1, program, environment, ^check) ?? return None
+                    emitted: if triple && indent_state.indent != "" { sema_expr_indent_selected_parts(^type_delta, program.registration_graph.interner, selected, indent_state.indent, span, index, ^check.context) } else { selected }
                     loop part in emitted { tree_parts.push(part) }
                     index += 1 + taken
                     skip
                 }
-                if !sema_expression_interpolation_display(checked, program, environment, ^check) { return None }
+                if !sema_expression_interpolation_display(^type_delta, checked, program, environment, ^check) { return None }
                 shown_span: checked.span
-                formatted: if sema_expr_measurement_type(checked.ty) { sema_expression_measurement_source_call("MeasurementShow", [TExpr]{checked.move()}, Type.String, shown_span, program, environment, ^check) ?? return None } else { checked }
+                formatted: if sema_expr_measurement_type(program.registration_graph.interner, type_delta, checked.ty) { sema_expression_measurement_source_call(^type_delta, "MeasurementShow", [TExpr]{checked.move()}, TYPE_ID_STRING, shown_span, program, environment, ^check) ?? return None } else { checked }
                 if triple && indent_state.indent != "" {
-                    tree_parts.push(sema_expr_indent_plain_part(formatted, indent_state.indent, shown_span, index, ^check.context))
+                    tree_parts.push(sema_expr_indent_plain_part(^type_delta, program.registration_graph.interner, formatted, indent_state.indent, shown_span, index, ^check.context))
                 } else { tree_parts.push(TStrPart.Interpolation{value: formatted, debug: false}) }
             }
         }
         index += 1
     }
     if failed { return None }
-    sema_expr_expected_owned(sema_tree_node(Type.String, TExprKind.StrLit{parts: tree_parts}, span), expected, environment, program, ^check.diagnostics)
+    sema_expr_expected_owned(^type_delta, sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_STRING, TExprKind.StrLit{parts: tree_parts}, span), expected, environment, program, ^check.diagnostics)
 }
 
 // L0524: a multiline literal that holds an HTML tag and stays a plain String.
 // The AST keeps no quote form, so the literal whose span crosses a line is the
 // triple-quoted one; the report points at its opening `"""`.
-sema_expr_lint_raw_multiline_html: fn(parts: [StrPart], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+sema_expr_lint_raw_multiline_html: fn(parts: [StrPart], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
     if check.context.compiler_generated {
         return
     }
-    if expected == .Val(wanted) {
-        if wanted != Type.String {
+    if !type_is_none(expected) {
+        wanted: TypeID{id: expected.id}
+        if wanted != TYPE_ID_STRING {
             return
         }
     }

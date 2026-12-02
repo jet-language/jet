@@ -2,7 +2,7 @@
 // The host supplies owning package policies and external lock/trust/build facts;
 // no CLI reader re-scans source text to discover an unsafe operation.
 use {
-    jet_foundation.[GateLedger, Diagnostic, Item, Program, Stmt, ast_program, compiler_transfer_rows, diagnostic_with_source_path, gate_ledger_sort, name_column, name_column_get, name_column_set, name_column_table]
+    jet_foundation.[InternerDelta, interner, GateLedger, Diagnostic, Item, Program, Stmt, ast_program, compiler_transfer_rows, diagnostic_with_source_path, gate_ledger_sort, name_column, name_column_get, name_column_set, name_column_table]
     jet_sema.[SemaGateModule, SemaGraphResult, SemaRegistrationGraph, SemaSourceOrigin, SemaUnitMap, sema_gate_ledger_collect, sema_gate_dsl_string_names, sema_gate_policy_diagnostics, sema_gate_source_policy_diagnostics, sema_unsafe_inspect, sema_unsafe_unit_map]
 }
 
@@ -34,7 +34,8 @@ jet_driver_doc_gate_projection: fn(docs: [JetDriverDocModule], name_ledger: Name
         return None
     }
     if name_ledger == .Val(ledger) {
-        return Val(sema_gate_ledger_collect(modules, ledger, request.gate_set, request.external_gate_entries, sema_gate_dsl_string_names(graph.programs)))
+        ^td: [InternerDelta]{}
+        return Val(sema_gate_ledger_collect(interner(), ^td, modules, ledger, request.gate_set, request.external_gate_entries, sema_gate_dsl_string_names(graph.programs)))
     }
     None
 }
@@ -68,7 +69,8 @@ jet_driver_gate_query: fn(request: JetDriverCompileRequest) -> JetDriverGateQuer
         programs.push(module_row.program)
     }
     names: source.names ?? panic("completed load lost its canonical name facts")
-    ^ledger: sema_gate_ledger_collect(modules, names, request.gate_set, request.external_gate_entries, sema_gate_dsl_string_names(programs))
+    ^td: [InternerDelta]{}
+    ^ledger: sema_gate_ledger_collect(interner(), ^td, modules, names, request.gate_set, request.external_gate_entries, sema_gate_dsl_string_names(programs))
     loop diagnostic in sema_gate_policy_diagnostics(ledger, modules, entry_index) {
         ledger.diagnostic_rows.push(diagnostic)
     }
@@ -158,8 +160,9 @@ jet_driver_unsafe_check: fn(request: JetDriverCompileRequest, load: ^JetDriverLo
     if modules.len() == 0 {
         return
     }
-    inspection: sema_unsafe_inspect(modules, request.gate_set)
-    refusals: sema_gate_source_policy_diagnostics(modules)
+    ^td: [InternerDelta]{}
+    inspection: sema_unsafe_inspect(interner(), ^td, modules, request.gate_set)
+    refusals: sema_gate_source_policy_diagnostics(interner(), ^td, modules)
     loop position in 0..<owners.len() {
         compiler_transfer_rows<Item>(^load.modules[owners[position]].program.items, ^modules[position].program.items)
         compiler_transfer_rows<Stmt>(^load.modules[owners[position]].program.script_body, ^modules[position].program.script_body)

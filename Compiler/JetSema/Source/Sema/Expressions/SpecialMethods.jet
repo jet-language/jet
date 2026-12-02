@@ -25,6 +25,21 @@ use jet_foundation.[
     ast_over_expr_span,
     ast_over_expr_str_match_lit,
     ast_over_expr_unary,
+    TYPE_ID_FLOAT,
+    TYPE_ID_INT,
+    TYPE_ID_STRING,
+    TYPE_ID_UNIT,
+    TypeID, TypeIDTupleField,
+    Interner,
+    InternerDelta,
+    interner,
+    type_none,
+    type_syntax,
+    TYPE_ID_U8,
+    TypeView,
+    types_make,
+    types_syntax,
+    types_view,
 ]
 
 sema_expr_unit_rounding_mode: fn(tables: ASTTables, own: ASTTables, value: ExprNode) -> TUnitRoundingMode? {
@@ -45,25 +60,25 @@ sema_expr_unit_rounding_mode: fn(tables: ASTTables, own: ASTTables, value: ExprN
     None
 }
 
-sema_expr_check_unit_conversion_source: fn(tables: ASTTables, argument: ExprNode, method: String, rounded: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, rounded_allowed: ^Bool) -> TExpr? {
+sema_expr_check_unit_conversion_source: fn(type_delta: ^[InternerDelta], tables: ASTTables, argument: ExprNode, method: String, rounded: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, rounded_allowed: ^Bool) -> TExpr? {
     rounded_allowed = !rounded
     if rounded {
         gate: sema_call_method_gate(method) ?? SemaKnowledgeGate.RoundedConversion
         gate_scope: sema_call_enter_gate(^check.scopes, gate)
         rounded_allowed = sema_scope_knowledge_gate_allows(check.scopes, SemaKnowledgePlane.Unit, SemaKnowledgeGate.RoundedConversion)
         check.scopes.ownership_call_depth += 1
-        checked: sema_check_expression(tables, argument, None, program, environment, ^check)
+        checked: sema_check_expression(^type_delta, tables, argument, type_none(), program, environment, ^check)
         check.scopes.ownership_call_depth -= 1
         sema_call_leave_gate(^check.scopes, gate_scope)
         return checked
     }
     check.scopes.ownership_call_depth += 1
-    checked: sema_check_expression(tables, argument, None, program, environment, ^check)
+    checked: sema_check_expression(^type_delta, tables, argument, type_none(), program, environment, ^check)
     check.scopes.ownership_call_depth -= 1
     checked
 }
 
-sema_expr_try_explicit_unit_method: fn(tables: ASTTables, receiver: ExprNode, method: String, method_span: Span, args: [CallArg], expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_expr_try_explicit_unit_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, method: String, method_span: Span, args: [CallArg], expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     ^destination_name: ""
     if ast_over_expr_kind(tables, check.tables_own, receiver) == {
         .Ident -> {
@@ -74,7 +89,7 @@ sema_expr_try_explicit_unit_method: fn(tables: ASTTables, receiver: ExprNode, me
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> return SemaMethodSpecialCheck{handled: false, value: None}
     }
     if !method.starts_with("from_") { return SemaMethodSpecialCheck{handled: false, value: None} }
-    destination_fact: sema_expr_unit_fact(Type.Named{name: destination_name}, environment, program) ?? return SemaMethodSpecialCheck{handled: false, value: None}
+    destination_fact: sema_expr_unit_fact(type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: destination_name}), environment, program) ?? return SemaMethodSpecialCheck{handled: false, value: None}
     rounded: sema_call_method_gate(method) != None
     if {
         rounded -> {
@@ -100,14 +115,14 @@ sema_expr_try_explicit_unit_method: fn(tables: ASTTables, receiver: ExprNode, me
     // frames in `context` index it.
     ^probe_rounded_allowed: false
     sema_body_check_swap_diagnostics(^check, ^probe_diagnostics)
-    probe_source: sema_expr_check_unit_conversion_source(tables, args[0].expr, method, rounded, program, environment, ^check, ^probe_rounded_allowed)
+    probe_source: sema_expr_check_unit_conversion_source(^type_delta, tables, args[0].expr, method, rounded, program, environment, ^check, ^probe_rounded_allowed)
     sema_body_check_swap_diagnostics(^check, ^probe_diagnostics)
     sema_ownership_fork_rollback(^check.state, probe_fork)
     sema_ownership_fork_close(^check.state, probe_fork)
     sema_check_context_rollback(^check.context, probe_context_mark.move())
     sema_scope_rollback(^check.scopes, probe_scope_mark)
     source_probe: probe_source ?? return SemaMethodSpecialCheck{handled: false, value: None}
-    source_fact: sema_expr_unit_fact(source_probe.ty, environment, program) ?? return SemaMethodSpecialCheck{handled: false, value: None}
+    source_fact: sema_expr_unit_fact(type_delta, source_probe.ty, environment, program) ?? return SemaMethodSpecialCheck{handled: false, value: None}
     expected_method: sema_expr_unit_conversion_method(source_fact)
     if !rounded && method != expected_method {
         return SemaMethodSpecialCheck{handled: false, value: None}
@@ -130,7 +145,7 @@ sema_expr_try_explicit_unit_method: fn(tables: ASTTables, receiver: ExprNode, me
     conversion_span: Span{start: ast_over_expr_source_start(tables, check.tables_own, receiver), end: conversion_end}
 
     ^rounded_allowed: false
-    source_value: sema_expr_check_unit_conversion_source(tables, args[0].expr, method, rounded, program, environment, ^check, ^rounded_allowed) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    source_value: sema_expr_check_unit_conversion_source(^type_delta, tables, args[0].expr, method, rounded, program, environment, ^check, ^rounded_allowed) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     if rounded && !rounded_allowed { return SemaMethodSpecialCheck{handled: true, value: None} }
     if !sema_expr_unit_conversion_value_is_finite(source_fact, destination_fact) {
         check.diagnostics.push(sema_error("E0127", conversion_span, "this unit conversion overflows its runtime representation", "the declared exact scale or offset is outside Float's finite range", "choose units with a finite conversion boundary"))
@@ -138,7 +153,7 @@ sema_expr_try_explicit_unit_method: fn(tables: ASTTables, receiver: ExprNode, me
     }
     ^digits_value: TExpr?{None}
     if rounded {
-        checked_digits: sema_check_expression(tables, args[2].expr, Val(Type.Int), program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+        checked_digits: sema_check_expression(^type_delta, tables, args[2].expr, TYPE_ID_INT, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
         digits_value = Val(checked_digits)
         if ast_over_expr_kind(tables, check.tables_own, args[2].expr) == {
             .Unary -> {
@@ -165,17 +180,17 @@ sema_expr_try_explicit_unit_method: fn(tables: ASTTables, receiver: ExprNode, me
     }
     scale: sema_expr_unit_ratio_div(source_fact.scale, destination_fact.scale) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     offset: sema_expr_unit_ratio_div(sema_expr_unit_ratio_sub(source_fact.offset, destination_fact.offset), destination_fact.scale) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    converted: if measured_crossing { Type.Apply{name: SEMA_CORE_MEASUREMENT, args: [Type]{Type.Float}} } else { Type.Named{name: destination_name} }
-    result_ty: Type.Result{ok: converted, err: Type.String}
+    converted: if measured_crossing { types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: SEMA_CORE_MEASUREMENT, args: [TypeID]{TYPE_ID_FLOAT}}) } else { types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: destination_name}) }
+    result_ty: types_make(program.registration_graph.interner, ^type_delta, TypeView.Result{ok: converted, err: TYPE_ID_STRING})
     relative_uncertainty: sema_expr_unit_relative_uncertainty(source_fact, destination_fact)
     line: sema_source_line_at(environment.source_segments, conversion_span) ?? 0
-    scalar_ty: if measured_crossing { Type.Result{ok: Type.Float, err: Type.String} } else { result_ty }
-    ^value: sema_tree_node(scalar_ty, TExprKind.UnitConvert{argument: source_value, scale: sema_expr_unit_ratio_text(scale), offset: sema_expr_unit_ratio_text(offset), rounding: rounding, fallible: true, relative_uncertainty: None, file: environment.source_file, line: line}, conversion_span)
+    scalar_ty: if measured_crossing { types_make(program.registration_graph.interner, ^type_delta, TypeView.Result{ok: TYPE_ID_FLOAT, err: TYPE_ID_STRING}) } else { result_ty }
+    ^value: sema_tree_node(program.registration_graph.interner, type_delta, scalar_ty, TExprKind.UnitConvert{argument: source_value, scale: sema_expr_unit_ratio_text(scale), offset: sema_expr_unit_ratio_text(offset), rounding: rounding, fallible: true, relative_uncertainty: None, file: environment.source_file, line: line}, conversion_span)
     if measured_crossing {
-        relative: sema_node(^check.context, Type.Float, NodeKind.FloatLit{value: relative_uncertainty ?? 0.0}, conversion_span)
-        value = sema_expression_measurement_source_call("MeasurementResult", [TExpr]{value, relative}, result_ty, conversion_span, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+        relative: sema_node(program.registration_graph.interner, ^check.context, TYPE_ID_FLOAT, NodeKind.FloatLit{value: relative_uncertainty ?? 0.0}, conversion_span)
+        value = sema_expression_measurement_source_call(^type_delta, "MeasurementResult", [TExpr]{value, relative}, result_ty, conversion_span, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    checked: sema_expr_expected(value, expected, environment, program, ^check.diagnostics)
+    checked: sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)
     SemaMethodSpecialCheck{handled: true, value: checked}
 }
 
@@ -183,8 +198,8 @@ sema_expr_try_explicit_unit_method: fn(tables: ASTTables, receiver: ExprNode, me
 // `Reader` handle (Val(false)), by the runtime handle its type names. A
 // constructor gives the bare `Reader`; a written `Reader` annotation names its
 // Core declaration `<corelib>/core.term.Reader`. Both are one handle.
-sema_expr_take_pattern_cursor: fn(ty: Type) -> Bool? {
-    if ty == .Named(name) {
+sema_expr_take_pattern_cursor: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool? {
+    if types_view(type_table, type_delta, ty) == .Named(name) {
         row: ir_runtime_handle_row(name) ?? return None
         if IR_RUNTIME_HANDLES[row].runtime == "JetCursor" { return Val(true) }
         if IR_RUNTIME_HANDLES[row].runtime == "JetReader" { return Val(false) }
@@ -192,13 +207,13 @@ sema_expr_take_pattern_cursor: fn(ty: Type) -> Bool? {
     None
 }
 
-sema_expr_check_take_pattern_method: fn(tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_expr_check_take_pattern_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     if method != "take_pattern" { return SemaMethodSpecialCheck{handled: false, value: None} }
-    is_cursor: sema_expr_take_pattern_cursor(receiver_value.ty) ?? return SemaMethodSpecialCheck{handled: false, value: None}
+    is_cursor: sema_expr_take_pattern_cursor(program.registration_graph.interner, type_delta, receiver_value.ty) ?? return SemaMethodSpecialCheck{handled: false, value: None}
     // `take_pattern` resolves beside `Arena.alloc` with no receiver gate: the
     // cursor's position is runtime-owned handle state, so the unmarked
     // receiver of a `:` Cursor or Reader binding is read here.
-    if !sema_ownership_check_call_receiver(tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
+    if !sema_ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     if args.len() != 1 {
@@ -211,18 +226,18 @@ sema_expr_check_take_pattern_method: fn(tables: ASTTables, receiver: ExprNode, r
                 str_match_lit_view: ast_over_expr_str_match_lit(tables, check.tables_own, args[0].expr)
                 parts: str_match_lit_view.parts
                 lit_span: str_match_lit_view.span
-                validation: sema_pattern_text(Type.String, parts, lit_span, ^check, false, false)
+                validation: sema_pattern_text(program.registration_graph.interner, ^type_delta, TYPE_ID_STRING, parts, lit_span, ^check, false, false)
                 if !validation.complete { return SemaMethodSpecialCheck{handled: true, value: None} }
                 ^canonical: [TCanonicalField]{}
                 tuple_fields: [loop binding in validation.bindings {
                     canonical.push(TCanonicalField{name: binding.name, ty: binding.ty})
-                    TypeTupleField{name: binding.name, ty: binding.ty}
+                    TypeIDTupleField{name: binding.name, ty: binding.ty}
                 }]
-                ok_ty: if tuple_fields.len() == 0 { Type.Named{name: "Unit"} } else { Type.Tuple{fields: tuple_fields} }
-                result_ty: Type.Result{ok: ok_ty, err: Type.String}
+                ok_ty: if tuple_fields.len() == 0 { TYPE_ID_UNIT } else { types_make(program.registration_graph.interner, ^type_delta, TypeView.Tuple{fields: tuple_fields}) }
+                result_ty: types_make(program.registration_graph.interner, ^type_delta, TypeView.Result{ok: ok_ty, err: TYPE_ID_STRING})
                 operation: BodyHandleOp.CursorTakePattern{parts: parts, canonical: canonical}
-                value: sema_tree_node(result_ty, TExprKind.HandleMethod{receiver: receiver_value, operation: operation, args: [TExpr]{}}, span)
-                checked: sema_expr_expected(value, expected, environment, program, ^check.diagnostics)
+                value: sema_tree_node(program.registration_graph.interner, type_delta, result_ty, TExprKind.HandleMethod{receiver: receiver_value, operation: operation, args: [TExpr]{}}, span)
+                checked: sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)
                 return SemaMethodSpecialCheck{handled: true, value: checked}
             }
             .Str | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {
@@ -236,19 +251,19 @@ sema_expr_check_take_pattern_method: fn(tables: ASTTables, receiver: ExprNode, r
             bin_match_lit_view: ast_over_expr_bin_match_lit(tables, check.tables_own, args[0].expr)
             parts: bin_match_lit_view.parts
             lit_span: bin_match_lit_view.span
-            byte_type: Type.List{element: Type.IntN{signed: false, bits: 8}}
-            validation: sema_pattern_binary(byte_type, parts, lit_span, ^check, false, false)
+            byte_type: types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: TYPE_ID_U8})
+            validation: sema_pattern_binary(program.registration_graph.interner, ^type_delta, byte_type, parts, lit_span, ^check, false, false)
             if !validation.complete { return SemaMethodSpecialCheck{handled: true, value: None} }
             ^canonical: [TCanonicalField]{}
             tuple_fields: [loop binding in validation.bindings {
                 canonical.push(TCanonicalField{name: binding.name, ty: binding.ty})
-                TypeTupleField{name: binding.name, ty: binding.ty}
+                TypeIDTupleField{name: binding.name, ty: binding.ty}
             }]
-            ok_ty: if tuple_fields.len() == 0 { Type.Named{name: "Unit"} } else { Type.Tuple{fields: tuple_fields} }
-            result_ty: Type.Result{ok: ok_ty, err: Type.String}
+            ok_ty: if tuple_fields.len() == 0 { TYPE_ID_UNIT } else { types_make(program.registration_graph.interner, ^type_delta, TypeView.Tuple{fields: tuple_fields}) }
+            result_ty: types_make(program.registration_graph.interner, ^type_delta, TypeView.Result{ok: ok_ty, err: TYPE_ID_STRING})
             operation: BodyHandleOp.ReaderTakePattern{parts: parts, canonical: canonical}
-            value: sema_tree_node(result_ty, TExprKind.HandleMethod{receiver: receiver_value, operation: operation, args: [TExpr]{}}, span)
-            checked: sema_expr_expected(value, expected, environment, program, ^check.diagnostics)
+            value: sema_tree_node(program.registration_graph.interner, type_delta, result_ty, TExprKind.HandleMethod{receiver: receiver_value, operation: operation, args: [TExpr]{}}, span)
+            checked: sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)
             SemaMethodSpecialCheck{handled: true, value: checked}
         }
         .Str | .StrMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {

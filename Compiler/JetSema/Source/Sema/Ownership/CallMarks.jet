@@ -31,6 +31,8 @@ use jet_foundation.[
     ast_over_expr_slice,
     ast_over_expr_source_span,
     ast_over_expr_source_start,
+    Interner,
+    InternerDelta,
 ]
 
 // The mark a receiver written `^xs.push(4)` / `^^buf.seal()` carries: the
@@ -151,7 +153,7 @@ sema_call_marks_is_movable_field: fn(tables: ASTTables, own: ASTTables, expr: Ex
 // is the ownership walk's Copy judgment of its type
 // (sema_ownership_state_type_is_copy); `signature` is built only when a
 // report needs it.
-sema_call_marks_check_argument: fn(tables: ASTTables, own: ASTTables, scopes: SemaScopeTable, callee: String, receiver: AccessConvention?, params: [SemaCallParam], param: SemaCallParam, arg: CallArg, copied: Bool, diagnostics: ^[Diagnostic]) {
+sema_call_marks_check_argument: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, scopes: SemaScopeTable, callee: String, receiver: AccessConvention?, params: [SemaCallParam], param: SemaCallParam, arg: CallArg, copied: Bool, diagnostics: ^[Diagnostic]) {
     if ast_over_expr_id(tables, own, arg.expr) == AST_NODE_GENERATED {
         return
     }
@@ -175,7 +177,7 @@ sema_call_marks_check_argument: fn(tables: ASTTables, own: ASTTables, scopes: Se
                     if !pipe_value_is_name(name) && !copied && !sema_call_marks_ident_is_function_item(name, span, scopes) {
                         shown: sema_call_marks_shown_root(scopes, name)
                         place_span: ast_over_expr_source_span(tables, own, arg.expr)
-                        signature: sema_ownership_signature_line(callee, receiver, params)
+                        signature: sema_ownership_signature_line(type_table, ^type_delta, callee, receiver, params)
                         reported: sema_error("E0225", place_span, "write `^^{shown}` instead of `{shown}.move()` for a `^^` parameter", "{signature} takes this input, and a call into a `^^` parameter spells a whole-name move as `^^{shown}` (or plain `{shown}`), not `{shown}.move()`", "write `^^{shown}`")
                         diagnostics.push(diagnostic_with_edit_grade(reported, TextEdit{span: place_span, new_text: "^^{shown}"}, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving))
                         return
@@ -186,7 +188,7 @@ sema_call_marks_check_argument: fn(tables: ASTTables, own: ASTTables, scopes: Se
     }
     root: sema_receiver_mark_place_root(tables, own, arg.expr) ?? {
         if arg.mark == .Val(mark) {
-            diagnostics.push(sema_call_marks_unused(call_name, "", mark.access, mark.span, sema_ownership_signature_line(callee, receiver, params), SemaCallMarkExtraKind.NotNamedPlace, param.convention))
+            diagnostics.push(sema_call_marks_unused(call_name, "", mark.access, mark.span, sema_ownership_signature_line(type_table, ^type_delta, callee, receiver, params), SemaCallMarkExtraKind.NotNamedPlace, param.convention))
         }
         return
     }
@@ -196,13 +198,13 @@ sema_call_marks_check_argument: fn(tables: ASTTables, own: ASTTables, scopes: Se
         shown_place: if place_text != "" { place_text } else { shown }
         if arg.mark == .Val(mark) {
             if mark.access == PlaceAccess.Write { return }
-            signature: sema_ownership_signature_line(callee, receiver, params)
+            signature: sema_ownership_signature_line(type_table, ^type_delta, callee, receiver, params)
             diagnostic: sema_error("E0228", mark.span, "{call_name} changes `{shown_place}`, so its mark is `^`, not `^^`", "{signature} changes this input, so the call writes `^`", "write `^{shown_place}`")
             diagnostics.push(diagnostic_with_edit_grade(diagnostic, TextEdit{span: mark.span, new_text: "^"}, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving))
             return
         }
         at: ast_over_expr_source_start(tables, own, arg.expr)
-        signature: sema_ownership_signature_line(callee, receiver, params)
+        signature: sema_ownership_signature_line(type_table, ^type_delta, callee, receiver, params)
         diagnostic: sema_error("E0228", ast_over_expr_source_span(tables, own, arg.expr), "{call_name} changes `{shown_place}`, so the call writes `^{shown_place}`", "{signature} changes this input, and every call writes `^` before a named argument it changes", "write `^{shown_place}`, or run `jet fmt` / `jet fix`")
         diagnostics.push(diagnostic_with_edit_grade(diagnostic, TextEdit{span: Span{start: at, end: at}, new_text: "^"}, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving))
         return
@@ -211,20 +213,20 @@ sema_call_marks_check_argument: fn(tables: ASTTables, own: ASTTables, scopes: Se
         mark: arg.mark ?? return
         if ast_over_expr_kind(tables, own, arg.expr) == .Ident {
             if copied {
-                diagnostics.push(sema_call_marks_unused(call_name, shown, mark.access, mark.span, sema_ownership_signature_line(callee, receiver, params), SemaCallMarkExtraKind.MoveCopyType, param.convention))
+                diagnostics.push(sema_call_marks_unused(call_name, shown, mark.access, mark.span, sema_ownership_signature_line(type_table, ^type_delta, callee, receiver, params), SemaCallMarkExtraKind.MoveCopyType, param.convention))
                 return
             }
             if sema_ownership_argument_is_function_item(tables, own, arg, scopes) {
-                diagnostics.push(sema_call_marks_unused(call_name, shown, mark.access, mark.span, sema_ownership_signature_line(callee, receiver, params), SemaCallMarkExtraKind.MoveFunctionItem, param.convention))
+                diagnostics.push(sema_call_marks_unused(call_name, shown, mark.access, mark.span, sema_ownership_signature_line(type_table, ^type_delta, callee, receiver, params), SemaCallMarkExtraKind.MoveFunctionItem, param.convention))
                 return
             }
             if mark.access == PlaceAccess.Take { return }
-            signature: sema_ownership_signature_line(callee, receiver, params)
+            signature: sema_ownership_signature_line(type_table, ^type_delta, callee, receiver, params)
             diagnostic: sema_error("E0228", mark.span, "{call_name} takes `{shown}`, so its mark is `^^`, not `^`", "{signature} takes this input rather than changing it in place; omit the mark or write `^^`", "write `^^{shown}` or remove `^`")
             diagnostics.push(diagnostic_with_edit_grade(diagnostic, TextEdit{span: mark.span, new_text: "^^"}, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving))
             return
         }
-        signature: sema_ownership_signature_line(callee, receiver, params)
+        signature: sema_ownership_signature_line(type_table, ^type_delta, callee, receiver, params)
         if mark.access == PlaceAccess.Take && !copied && sema_call_marks_is_movable_field(tables, own, arg.expr) {
             place_end: ast_over_expr_source_span(tables, own, arg.expr).end
             reported: sema_error("E0225", mark.span, "`^^` marks a whole name, not a field of `{shown}`", "{signature} takes this input, and a field moves out with `.move()`, not a leading `^^`", "write `.move()` on the field instead of `^^`")
@@ -237,7 +239,7 @@ sema_call_marks_check_argument: fn(tables: ASTTables, own: ASTTables, scopes: Se
         return
     }
     mark: arg.mark ?? return
-    diagnostics.push(sema_call_marks_unused(call_name, shown, mark.access, mark.span, sema_ownership_signature_line(callee, receiver, params), SemaCallMarkExtraKind.ReadInput, param.convention))
+    diagnostics.push(sema_call_marks_unused(call_name, shown, mark.access, mark.span, sema_ownership_signature_line(type_table, ^type_delta, callee, receiver, params), SemaCallMarkExtraKind.ReadInput, param.convention))
 }
 
 // The receiver of a checked method call: receivers are never marked in Jet, so

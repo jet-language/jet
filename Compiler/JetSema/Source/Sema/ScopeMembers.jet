@@ -46,6 +46,13 @@ use jet_foundation.[
     ast_stmt_transact,
     ast_stmt_unsafe,
     ast_stmt_while,
+    TypeID,
+    Interner,
+    InternerDelta,
+    interner,
+    TypeView,
+    types_make,
+    types_syntax,
 ]
 
 SemaScopeMembersMarkerRule: struct {
@@ -74,7 +81,7 @@ SemaScopeMembersMarkerRegistry: struct {
 
 SemaScopeMembersDeclaredTypeArgument: struct {
     name: String,
-    ty: Type,
+    ty: TypeID,
     span: Span,
 }
 
@@ -142,21 +149,21 @@ sema_scope_members_declared_repeatable: fn(tables: ASTTables, declaration: Marke
     Val(false)
 }
 
-sema_scope_members_first_parameter_is_type: fn(declaration: MarkerDecl) -> Bool {
+sema_scope_members_first_parameter_is_type: fn(type_table: Interner, type_delta: ^[InternerDelta], declaration: MarkerDecl) -> Bool {
     loop parameter_index in 0..<declaration.params.len() {
         if declaration.params[parameter_index].name.starts_with("$") { skip }
-        return declaration.params[parameter_index].ty == (Val(Type.Named{name: SEMA_CORE_TYPE}))
+        return declaration.params[parameter_index].ty == (Val(types_syntax(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_CORE_TYPE}))))
     }
     false
 }
 
-sema_scope_members_registry_add_declaration: fn(registry: ^SemaScopeMembersMarkerRegistry, tables: ASTTables, declaration: MarkerDecl) -> Bool {
-    sema_scope_members_registry_add_identity(^registry, tables, declaration, None, None)
+sema_scope_members_registry_add_declaration: fn(type_table: Interner, type_delta: ^[InternerDelta], registry: ^SemaScopeMembersMarkerRegistry, tables: ASTTables, declaration: MarkerDecl) -> Bool {
+    sema_scope_members_registry_add_identity(type_table, ^type_delta, ^registry, tables, declaration, None, None)
 }
 
 // Registers `declaration`, read through `tables`, the AST tables of the
 // module that declares it.
-sema_scope_members_registry_add_identity: fn(registry: ^SemaScopeMembersMarkerRegistry, tables: ASTTables, declaration: MarkerDecl, identity: ModuleID?, span: Span?) -> Bool {
+sema_scope_members_registry_add_identity: fn(type_table: Interner, type_delta: ^[InternerDelta], registry: ^SemaScopeMembersMarkerRegistry, tables: ASTTables, declaration: MarkerDecl, identity: ModuleID?, span: Span?) -> Bool {
     loop existing in registry.marker_rules {
         if existing.name == declaration.name && existing.declaration_module == identity && existing.declaration_span == span {
             return identity != None
@@ -184,7 +191,7 @@ sema_scope_members_registry_add_identity: fn(registry: ^SemaScopeMembersMarkerRe
         SemaScopeMembersMarkerRule{
             name: declaration.name,
             sites: sites,
-            first_parameter_is_type: sema_scope_members_first_parameter_is_type(declaration),
+            first_parameter_is_type: sema_scope_members_first_parameter_is_type(type_table, ^type_delta, declaration),
             repeatable: repeatable,
             params: declaration.params,
             declaration_module: identity,
@@ -203,9 +210,9 @@ sema_scope_members_registry_add_identity: fn(registry: ^SemaScopeMembersMarkerRe
     true
 }
 
-sema_scope_members_registry_add_program: fn(registry: ^SemaScopeMembersMarkerRegistry, program: Program) -> Bool {
+sema_scope_members_registry_add_program: fn(type_table: Interner, type_delta: ^[InternerDelta], registry: ^SemaScopeMembersMarkerRegistry, program: Program) -> Bool {
     loop declaration in sema_marker_module_declarations(program.items, "", false) {
-        if !sema_scope_members_registry_add_declaration(^registry, program.tables, declaration) { return false }
+        if !sema_scope_members_registry_add_declaration(type_table, ^type_delta, ^registry, program.tables, declaration) { return false }
     }
     true
 }
@@ -234,7 +241,7 @@ sema_scope_members_registry_add_applied_catalog: fn(registry: ^SemaScopeMembersM
 // module's package and every module it imports
 // (sema_scope_members_marker_rows_settled). Occurrence facts never authorize
 // marker sites.
-sema_scope_members_build_marker_registry: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, program: Program, catalog: TAppliedRuleCatalog) -> SemaScopeMembersMarkerRegistry? {
+sema_scope_members_build_marker_registry: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_identity: ModuleID, program: Program, catalog: TAppliedRuleCatalog) -> SemaScopeMembersMarkerRegistry? {
     if !sema_scope_members_marker_rows_settled(graph, module_identity) { return None }
     ^registry: SemaScopeMembersMarkerRegistry{
         applied_rules: catalog.rows,
@@ -253,12 +260,12 @@ sema_scope_members_build_marker_registry: fn(graph: SemaRegistrationGraph, modul
         // below.
         if graph.modules[module_row_index].module_identity == module_identity {
             current_module_found = true
-            if !sema_scope_members_registry_add_program(^registry, program) { return None }
+            if !sema_scope_members_registry_add_program(graph.interner, ^type_delta, ^registry, program) { return None }
         }
     }
     if !current_module_found { return None }
     loop row in sema_marker_module_visible_declarations(graph, module_identity) {
-        if !sema_scope_members_registry_add_declaration(^registry, graph.modules[row.module_index].program.tables, row.declaration) { return None }
+        if !sema_scope_members_registry_add_declaration(graph.interner, ^type_delta, ^registry, graph.modules[row.module_index].program.tables, row.declaration) { return None }
     }
     // A group's members may have the same written name as caller-local rows.
     // Their canonical identity selects the declaration, never that name.
@@ -270,7 +277,7 @@ sema_scope_members_build_marker_registry: fn(graph: SemaRegistrationGraph, modul
         ^declaration: resolved.declaration ?? skip
         declaring_index: sema_registration_module_index(graph, resolved.declaring_module_identity) ?? return None
         declaration.name = marker.name
-        if !sema_scope_members_registry_add_identity(^registry, graph.modules[declaring_index].program.tables, declaration, marker.declaration_module, marker.declaration_span) {
+        if !sema_scope_members_registry_add_identity(graph.interner, ^type_delta, ^registry, graph.modules[declaring_index].program.tables, declaration, marker.declaration_module, marker.declaration_span) {
             return None
         }
     }
@@ -350,9 +357,9 @@ sema_scope_members_vocabulary: fn(marker: String) -> [String]? {
 // `check`: a dot member is legal only as a direct statement of a
 // member-declaring marker block (E0614/E0616), never nested (E0618) and never
 // in an ordinary function or method body (E0615).
-sema_scope_members_check: fn(tables: ASTTables, items: [Item], has_scope_member: Bool{true}) -> [Diagnostic] {
+sema_scope_members_check: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, items: [Item], has_scope_member: Bool{true}) -> [Diagnostic] {
     ^diagnostics: [Diagnostic]{}
-    sema_scope_members_check_assertionless_tests(tables, items, ^diagnostics)
+    sema_scope_members_check_assertionless_tests(type_table, ^type_delta, tables, items, ^diagnostics)
     if !has_scope_member { return diagnostics }
     loop item in items {
         if item == {
@@ -392,7 +399,7 @@ sema_scope_members_check: fn(tables: ASTTables, items: [Item], has_scope_member:
 // A top-level `#Test` whose body never calls `assert`/`assert_eq` or
 // `expect(…).snapshot` is L2901. The walk reads every expression the body
 // holds, nested blocks and lambdas included.
-sema_scope_members_check_assertionless_tests: fn(tables: ASTTables, items: [Item], diagnostics: ^[Diagnostic]) {
+sema_scope_members_check_assertionless_tests: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, items: [Item], diagnostics: ^[Diagnostic]) {
     loop item in items {
         if item == .Test(test) {
             ^found: false

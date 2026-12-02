@@ -17,6 +17,19 @@ use jet_foundation.[
     type_written_head,
     ExprNode,
     ASTTables,
+    TYPE_ID_BOOL,
+    TYPE_ID_INT,
+    TYPE_ID_STRING,
+    TypeID,
+    Interner,
+    InternerDelta,
+    interner,
+    type_none,
+    TypeView,
+    types_make,
+    types_syntax,
+    types_view,
+    type_is_none,
 ]
 
 // A `core.compiler` query result or one of its records. The compiler answers
@@ -36,24 +49,24 @@ sema_compiler_host_value_name: fn(name: String) -> Bool {
 
 // The compiler value (sema_compiler_host_value_name) `ty` holds anywhere:
 // itself, or an element, payload or member of it.
-sema_compiler_host_value_held: fn(ty: Type) -> String? {
-    if ty == {
-        .Tagged(_, inner) -> return sema_compiler_host_value_held(inner)
+sema_compiler_host_value_held: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> String? {
+    if types_view(type_table, type_delta, ty) == {
+        .Tagged(_, inner) -> return sema_compiler_host_value_held(type_table, type_delta, inner)
         .Named(_) | .Never -> {
-            name: type_written_head(ty)
+            name: type_written_head(types_syntax(type_table, type_delta, ty))
             if ir_host_value_leaf(name) == .Val(leaf) && sema_compiler_host_value_name(leaf) {
                 return Val(leaf)
             }
         }
-        .List(element) -> return sema_compiler_host_value_held(element)
-        .Option(inner) -> return sema_compiler_host_value_held(inner)
+        .List(element) -> return sema_compiler_host_value_held(type_table, type_delta, element)
+        .Option(inner) -> return sema_compiler_host_value_held(type_table, type_delta, inner)
         .Result(ok, err) -> {
-            if sema_compiler_host_value_held(ok) == .Val(name) { return Val(name) }
-            return sema_compiler_host_value_held(err)
+            if sema_compiler_host_value_held(type_table, type_delta, ok) == .Val(name) { return Val(name) }
+            return sema_compiler_host_value_held(type_table, type_delta, err)
         }
         .Tuple(fields) -> {
             loop field in fields {
-                if sema_compiler_host_value_held(field.ty) == .Val(name) { return Val(name) }
+                if sema_compiler_host_value_held(type_table, type_delta, field.ty) == .Val(name) { return Val(name) }
             }
         }
         .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
@@ -71,9 +84,9 @@ sema_compiler_host_value_runtime_read: fn(name: String, held: String, span: Span
     diagnostics.push(sema_error("E0956", span, "`{name}` holds a compiler value (`{held}`), which exists only while compiling", "comptime code and `build: fn` read compiler values; the running program has no compiler to answer them", "compute the plain value you need (a Bool, number or String) inside a `#run` block and read that at runtime"))
 }
 
-sema_call_compiler_value_owner: fn(ty: Type) -> String? {
-    if ty == {
-        .Tagged(_, inner) -> return sema_call_compiler_value_owner(inner)
+sema_call_compiler_value_owner: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> String? {
+    if types_view(type_table, type_delta, ty) == {
+        .Tagged(_, inner) -> return sema_call_compiler_value_owner(type_table, type_delta, inner)
         .Never -> { return Val(symbol_key_leaf("Never")) }
         .Named(name) | .Apply(name, _) -> { return Val(symbol_key_leaf(name)) }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
@@ -151,159 +164,185 @@ sema_call_compiler_value_expected_args: fn(owner: String, method: String) -> Int
     None
 }
 
-sema_call_compiler_value_string_list: fn() -> Type { Type.List{element: Type.String} }
+sema_call_compiler_value_string_list: fn(type_table: Interner, type_delta: ^[InternerDelta]) -> TypeID { types_make(type_table, ^type_delta, TypeView.List{element: TYPE_ID_STRING}) }
 
-sema_call_compiler_value_method_type: fn(owner: String, method: String) -> Type? {
+sema_call_compiler_value_method_type: fn(type_table: Interner, type_delta: ^[InternerDelta], owner: String, method: String) -> TypeID {
     if owner == "ProgramInfo" {
-        if method == "types" { return Val(Type.List{element: Type.Named{name: "TypeInfo"}}) }
-        if method == "functions" { return Val(Type.List{element: Type.Named{name: "FunctionInfo"}}) }
-        if method == "traits" { return Val(Type.List{element: Type.Named{name: "TraitInfo"}}) }
-        if method == "constants" { return Val(Type.List{element: Type.Named{name: "ConstantInfo"}}) }
-        if method == "packages" { return Val(Type.List{element: Type.Named{name: "PackageInfo"}}) }
-        if method == "foreign" { return Val(Type.List{element: Type.Named{name: "ForeignInfo"}}) }
+        named_id: types_make(type_table, ^type_delta, TypeView.Named{name: "TypeInfo"})
+        if method == "types" { return types_make(type_table, ^type_delta, TypeView.List{element: named_id}) }
+        named_id2: types_make(type_table, ^type_delta, TypeView.Named{name: "FunctionInfo"})
+        if method == "functions" { return types_make(type_table, ^type_delta, TypeView.List{element: named_id2}) }
+        named_id3: types_make(type_table, ^type_delta, TypeView.Named{name: "TraitInfo"})
+        if method == "traits" { return types_make(type_table, ^type_delta, TypeView.List{element: named_id3}) }
+        named_id4: types_make(type_table, ^type_delta, TypeView.Named{name: "ConstantInfo"})
+        if method == "constants" { return types_make(type_table, ^type_delta, TypeView.List{element: named_id4}) }
+        named_id5: types_make(type_table, ^type_delta, TypeView.Named{name: "PackageInfo"})
+        if method == "packages" { return types_make(type_table, ^type_delta, TypeView.List{element: named_id5}) }
+        named_id6: types_make(type_table, ^type_delta, TypeView.Named{name: "ForeignInfo"})
+        if method == "foreign" { return types_make(type_table, ^type_delta, TypeView.List{element: named_id6}) }
         if method == "definitions" {
-            return Val(Type.List{element: Type.Named{name: "CompilerDefinition"}})
+            named_id7: types_make(type_table, ^type_delta, TypeView.Named{name: "CompilerDefinition"})
+            return types_make(type_table, ^type_delta, TypeView.List{element: named_id7})
         }
         if method == "references" {
-            return Val(Type.List{element: Type.Named{name: "CompilerReference"}})
+            named_id8: types_make(type_table, ^type_delta, TypeView.Named{name: "CompilerReference"})
+            return types_make(type_table, ^type_delta, TypeView.List{element: named_id8})
         }
         if method == "call_edges" {
-            return Val(Type.List{element: Type.Named{name: "CompilerCall"}})
+            named_id9: types_make(type_table, ^type_delta, TypeView.Named{name: "CompilerCall"})
+            return types_make(type_table, ^type_delta, TypeView.List{element: named_id9})
         }
         if method == "structural_nodes" {
-            return Val(Type.List{element: Type.Named{name: "CompilerStructuralNode"}})
+            named_id10: types_make(type_table, ^type_delta, TypeView.Named{name: "CompilerStructuralNode"})
+            return types_make(type_table, ^type_delta, TypeView.List{element: named_id10})
         }
-        if method == "revision" { return Val(Type.String) }
-        if method == "complete" { return Val(Type.Bool) }
+        if method == "revision" { return TYPE_ID_STRING }
+        if method == "complete" { return TYPE_ID_BOOL }
     }
-    if owner == "FunctionInfo" && method == "reaches_panic" { return Val(Type.Bool) }
-    if owner == "EffectInfo" && method == "has" { return Val(Type.Bool) }
+    if owner == "FunctionInfo" && method == "reaches_panic" { return TYPE_ID_BOOL }
+    if owner == "EffectInfo" && method == "has" { return TYPE_ID_BOOL }
     if owner == "CompilerLexed" {
-        if method == "source" { return Val(Type.String) }
-        if method == "tokens" { return Val(Type.List{element: Type.Named{name: "CompilerToken"}}) }
+        if method == "source" { return TYPE_ID_STRING }
+        named_id11: types_make(type_table, ^type_delta, TypeView.Named{name: "CompilerToken"})
+        if method == "tokens" { return types_make(type_table, ^type_delta, TypeView.List{element: named_id11}) }
         if method == "diagnostics" {
-            return Val(Type.List{element: Type.Named{name: "CompilerDiagnostic"}})
+            named_id12: types_make(type_table, ^type_delta, TypeView.Named{name: "CompilerDiagnostic"})
+            return types_make(type_table, ^type_delta, TypeView.List{element: named_id12})
         }
     }
     if owner == "CompilerSyntaxTree" {
-        if method == "source" { return Val(Type.String) }
-        if method == "items" { return Val(Type.List{element: Type.Named{name: "CompilerNode"}}) }
+        if method == "source" { return TYPE_ID_STRING }
+        named_id13: types_make(type_table, ^type_delta, TypeView.Named{name: "CompilerNode"})
+        if method == "items" { return types_make(type_table, ^type_delta, TypeView.List{element: named_id13}) }
         if method == "diagnostics" {
-            return Val(Type.List{element: Type.Named{name: "CompilerDiagnostic"}})
+            named_id14: types_make(type_table, ^type_delta, TypeView.Named{name: "CompilerDiagnostic"})
+            return types_make(type_table, ^type_delta, TypeView.List{element: named_id14})
         }
     }
     if owner == "CompilerChecked" {
-        if method == "source" { return Val(Type.String) }
-        if method == "syntax" { return Val(Type.Named{name: "CompilerSyntaxTree"}) }
+        if method == "source" { return TYPE_ID_STRING }
+        if method == "syntax" { return types_make(type_table, ^type_delta, TypeView.Named{name: "CompilerSyntaxTree"}) }
         if method == "diagnostics" {
-            return Val(Type.List{element: Type.Named{name: "CompilerDiagnostic"}})
+            named_id15: types_make(type_table, ^type_delta, TypeView.Named{name: "CompilerDiagnostic"})
+            return types_make(type_table, ^type_delta, TypeView.List{element: named_id15})
         }
-        if method == "functions" { return Val(Type.List{element: Type.Named{name: "FunctionInfo"}}) }
-        if method == "effects" { return Val(Type.List{element: Type.Named{name: "EffectInfo"}}) }
+        named_id16: types_make(type_table, ^type_delta, TypeView.Named{name: "FunctionInfo"})
+        if method == "functions" { return types_make(type_table, ^type_delta, TypeView.List{element: named_id16}) }
+        named_id17: types_make(type_table, ^type_delta, TypeView.Named{name: "EffectInfo"})
+        if method == "effects" { return types_make(type_table, ^type_delta, TypeView.List{element: named_id17}) }
         if method == "semantic_index" {
-            return Val(Type.Option{inner: Type.Named{name: "CompilerSemanticIndex"}})
+            named_id18: types_make(type_table, ^type_delta, TypeView.Named{name: "CompilerSemanticIndex"})
+            return types_make(type_table, ^type_delta, TypeView.Option{inner: named_id18})
         }
     }
     if owner == "CompilerSourceMap" {
-        if method == "sources" { return Val(sema_call_compiler_value_string_list()) }
+        if method == "sources" { return sema_call_compiler_value_string_list(type_table, ^type_delta) }
         if method == "generated_lines" {
-            return Val(Type.List{element: Type.Named{name: "CompilerGeneratedLine"}})
+            named_id19: types_make(type_table, ^type_delta, TypeView.Named{name: "CompilerGeneratedLine"})
+            return types_make(type_table, ^type_delta, TypeView.List{element: named_id19})
         }
     }
     if owner == "CompilerPackageError" {
         if method == "code" || method == "message" || method == "file" || method == "cause" {
-            return Val(Type.String)
+            return TYPE_ID_STRING
         }
     }
     if owner == "CompilerDependency" {
-        if method == "name" || method == "source" { return Val(Type.String) }
+        if method == "name" || method == "source" { return TYPE_ID_STRING }
     }
     if owner == "CompilerPackageTarget" {
-        if method == "name" { return Val(Type.String) }
-        if method == "targets" { return Val(sema_call_compiler_value_string_list()) }
+        if method == "name" { return TYPE_ID_STRING }
+        if method == "targets" { return sema_call_compiler_value_string_list(type_table, ^type_delta) }
     }
     if owner == "CompilerPackageOutput" {
-        if method == "name" || method == "kind" { return Val(Type.String) }
-        if method == "entry" { return Val(Type.Option{inner: Type.String}) }
+        if method == "name" || method == "kind" { return TYPE_ID_STRING }
+        if method == "entry" { return types_make(type_table, ^type_delta, TypeView.Option{inner: TYPE_ID_STRING}) }
     }
     if owner == "CompilerBuildProfile" {
-        if method == "name" || method == "optimize" { return Val(Type.String) }
-        if method == "debug_info" || method == "small" { return Val(Type.Bool) }
-        if method == "panic" { return Val(Type.Option{inner: Type.String}) }
+        if method == "name" || method == "optimize" { return TYPE_ID_STRING }
+        if method == "debug_info" || method == "small" { return TYPE_ID_BOOL }
+        if method == "panic" { return types_make(type_table, ^type_delta, TypeView.Option{inner: TYPE_ID_STRING}) }
     }
     if owner == "CompilerManifest" || owner == "CompilerPackage" {
-        if method == "schema_version" { return Val(Type.Int) }
+        if method == "schema_version" { return TYPE_ID_INT }
         if method == "file" || method == "jet" || method == "edition" || method == "description" || method == "license" || method == "repository" || method == "layer" || method == "target" {
-            return Val(if method == "file" { Type.String } else { Type.Option{inner: Type.String} })
+            return if method == "file" { TYPE_ID_STRING } else { types_make(type_table, ^type_delta, TypeView.Option{inner: TYPE_ID_STRING}) }
         }
         if method == "dependencies" {
-            return Val(Type.List{element: Type.Named{name: "CompilerDependency"}})
+            named_id20: types_make(type_table, ^type_delta, TypeView.Named{name: "CompilerDependency"})
+            return types_make(type_table, ^type_delta, TypeView.List{element: named_id20})
         }
         if method == "packages" {
-            return Val(Type.List{element: Type.Named{name: "CompilerPackageTarget"}})
+            named_id21: types_make(type_table, ^type_delta, TypeView.Named{name: "CompilerPackageTarget"})
+            return types_make(type_table, ^type_delta, TypeView.List{element: named_id21})
         }
         if method == "outputs" {
-            return Val(Type.List{element: Type.Named{name: "CompilerPackageOutput"}})
+            named_id22: types_make(type_table, ^type_delta, TypeView.Named{name: "CompilerPackageOutput"})
+            return types_make(type_table, ^type_delta, TypeView.List{element: named_id22})
         }
         if method == "build_profiles" {
-            return Val(Type.List{element: Type.Named{name: "CompilerBuildProfile"}})
+            named_id23: types_make(type_table, ^type_delta, TypeView.Named{name: "CompilerBuildProfile"})
+            return types_make(type_table, ^type_delta, TypeView.List{element: named_id23})
         }
     }
     if owner == "CompilerLockedPackage" {
         if method == "name" || method == "version" || method == "source_kind" || method == "fingerprint" {
-            return Val(Type.String)
+            return TYPE_ID_STRING
         }
         if method == "source" || method == "revision" || method == "content_hash" || method == "layer" || method == "inferred_layer" {
-            return Val(Type.Option{inner: Type.String})
+            return types_make(type_table, ^type_delta, TypeView.Option{inner: TYPE_ID_STRING})
         }
-        if method == "dependencies" { return Val(sema_call_compiler_value_string_list()) }
+        if method == "dependencies" { return sema_call_compiler_value_string_list(type_table, ^type_delta) }
     }
     if owner == "CompilerLock" {
-        if method == "schema_version" || method == "version" { return Val(Type.Int) }
-        if method == "file" { return Val(Type.String) }
-        if method == "root_dependencies" { return Val(sema_call_compiler_value_string_list()) }
+        if method == "schema_version" || method == "version" { return TYPE_ID_INT }
+        if method == "file" { return TYPE_ID_STRING }
+        if method == "root_dependencies" { return sema_call_compiler_value_string_list(type_table, ^type_delta) }
         if method == "packages" {
-            return Val(Type.List{element: Type.Named{name: "CompilerLockedPackage"}})
+            named_id24: types_make(type_table, ^type_delta, TypeView.Named{name: "CompilerLockedPackage"})
+            return types_make(type_table, ^type_delta, TypeView.List{element: named_id24})
         }
     }
     if owner == "CompilerKeyValue" {
-        if method == "key" || method == "value" { return Val(Type.String) }
+        if method == "key" || method == "value" { return TYPE_ID_STRING }
     }
     if owner == "CompilerProfile" {
-        if method == "name" { return Val(Type.String) }
+        if method == "name" { return TYPE_ID_STRING }
         if method == "extends" || method == "packages" || method == "sources" {
-            return Val(sema_call_compiler_value_string_list())
+            return sema_call_compiler_value_string_list(type_table, ^type_delta)
         }
         if method == "collisions" {
-            return Val(Type.List{element: Type.Named{name: "CompilerKeyValue"}})
+            named_id25: types_make(type_table, ^type_delta, TypeView.Named{name: "CompilerKeyValue"})
+            return types_make(type_table, ^type_delta, TypeView.List{element: named_id25})
         }
     }
     if owner == "CompilerProfileSet" {
-        if method == "schema_version" { return Val(Type.Int) }
-        if method == "file" { return Val(Type.String) }
+        if method == "schema_version" { return TYPE_ID_INT }
+        if method == "file" { return TYPE_ID_STRING }
         if method == "profiles" {
-            return Val(Type.List{element: Type.Named{name: "CompilerProfile"}})
+            named_id26: types_make(type_table, ^type_delta, TypeView.Named{name: "CompilerProfile"})
+            return types_make(type_table, ^type_delta, TypeView.List{element: named_id26})
         }
     }
-    None
+    type_none()
 }
 
-sema_call_try_compiler_value_method: fn(tables: ASTTables, 
+sema_call_try_compiler_value_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
     receiver: ExprNode,
     receiver_value: TExpr,
     method: String,
     args: [CallArg],
     span: Span,
-    expected: Type?,
+    expected: TypeID,
     program: SemaProgramTables,
     environment: SemaScopeEnvironment,
     check: ^SemaBodyCheck,
 ) -> SemaMethodSpecialCheck {
-    owner: sema_call_compiler_value_owner(receiver_value.ty) ?? return SemaMethodSpecialCheck{handled: false, value: None}
+    owner: sema_call_compiler_value_owner(program.registration_graph.interner, type_delta, receiver_value.ty) ?? return SemaMethodSpecialCheck{handled: false, value: None}
     expected_args: sema_call_compiler_value_expected_args(owner, method) ?? return SemaMethodSpecialCheck{handled: false, value: None}
     if args.len() != expected_args {
-        loop argument in args { ^_: sema_check_expression(tables, argument.expr, None, program, environment, ^check) }
-        if !sema_ownership_check_call_receiver(tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
+        loop argument in args { ^_: sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check) }
+        if !sema_ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
         check.diagnostics.push(sema_error("E0104", span, "`{owner}.{method}` expects {expected_args} argument{if expected_args == 1 { "" } else { "s" }}, got {args.len()}", "compiler query values expose fixed read-only projections", "call the compiler value method with its declared arguments"))
@@ -311,26 +350,27 @@ sema_call_try_compiler_value_method: fn(tables: ASTTables,
     }
     ^params: [SemaCallParam]{}
     if expected_args == 1 {
-        params.push(SemaCallParam{label: "name", name: "name", zone: ParamZone.PositionalOnly, default: None, default_ref: None, convention: AccessConvention.Read, ty: Val(Type.String), variadic: false})
+        params.push(SemaCallParam{label: "name", name: "name", zone: ParamZone.PositionalOnly, default: None, default_ref: None, convention: AccessConvention.Read, ty: TYPE_ID_STRING, variadic: false})
     }
     ^checked_args: args
     ^typed_values: [TExpr]{}
     if expected_args > 0 {
-        binding: sema_call_bind_args(tables, check.tables_own, "{owner}.{method}", params, ^checked_args, span, ^check.diagnostics) ?? {
-            loop argument in checked_args { ^_: sema_check_expression(tables, argument.expr, None, program, environment, ^check) }
+        binding: sema_call_bind_args(program.registration_graph.interner, type_delta, tables, check.tables_own, "{owner}.{method}", params, ^checked_args, span, ^check.diagnostics) ?? {
+            loop argument in checked_args { ^_: sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check) }
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
-        typed: sema_call_typecheck_bound_arguments(tables, "{owner}.{method}", params, None, false, binding, ^checked_args, program, environment, ^check, span, true) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+        typed: sema_call_typecheck_bound_arguments(^type_delta, tables, "{owner}.{method}", params, None, false, binding, ^checked_args, program, environment, ^check, span, true) ?? return SemaMethodSpecialCheck{handled: true, value: None}
         typed_values = typed.values
     }
-    ownership: sema_ownership_check_method_call(tables, program, environment, ^check, "{owner}.{method}", receiver, AccessConvention.Read, params, ^checked_args, span)
+    ownership: sema_ownership_check_method_call(^type_delta, tables, program, environment, ^check, "{owner}.{method}", receiver, AccessConvention.Read, params, ^checked_args, span)
     if !ownership.accepted || !ownership.complete {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     if !sema_effect_record_intrinsic_effects(program, environment, ^check, "{owner}.{method}", span, [EffectRowEntry]{}) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    result_type: sema_call_compiler_value_method_type(owner, method) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    value: sema_tree_node(result_type, TExprKind.HostCall{call: THostCall.Method{receiver: receiver_value, method: method, args: typed_values}}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, environment, program, ^check.diagnostics)}
+    result_type: sema_call_compiler_value_method_type(program.registration_graph.interner, ^type_delta, owner, method)
+    if type_is_none(result_type) { return SemaMethodSpecialCheck{handled: true, value: None} }
+    value: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.HostCall{call: THostCall.Method{receiver: receiver_value, method: method, args: typed_values}}, span)
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)}
 }

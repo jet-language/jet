@@ -28,6 +28,15 @@ use jet_foundation.[
     ast_add_expr_ident,
     ast_over_expr_ident,
     ast_over_expr_kind,
+    TypeID,
+    Interner,
+    InternerDelta,
+    interner,
+    type_view,
+    type_is_none,
+    types_intern_syntax,
+    types_syntax,
+    types_view,
 ]
 
 SemaSendCrossing: enum {
@@ -97,6 +106,7 @@ SemaCrossingWalk: struct {
     // crosses there is decided by each call's type argument
     // (Ownership/GenericCrossings.jet).
     generic: [SemaCrossingGenericReach]{[SemaCrossingGenericReach]{}},
+    type_delta: [InternerDelta]{[InternerDelta]{}},
 }
 
 // A type parameter a crossing reaches, and whether it is the crossing value's
@@ -106,9 +116,9 @@ SemaCrossingGenericReach: struct {
     whole: Bool,
 }
 
-sema_ownership_crossing_walk_key: fn(identity: String, type_args: [Type]) -> String {
-    if type_args.len() == 0 { return identity.copy() }
-    names: ([loop arg in type_args { type_name(arg) }])
+sema_ownership_crossing_walk_key: fn(type_table: Interner, type_delta: [InternerDelta], identity: String, type_args: [TypeID]) -> String {
+    if type_args.len() == 0 { return "{identity}" }
+    names: ([loop arg in type_args { type_name(types_syntax(type_table, type_delta, arg)) }])
     joined: names.join(", ")
     "{identity}<{joined}>"
 }
@@ -117,9 +127,9 @@ sema_ownership_crossing_strict_callable: fn(crossing: SemaSendCrossing) -> Bool 
     crossing == SemaSendCrossing.ParallelWorker || crossing == SemaSendCrossing.Kernel || crossing == SemaSendCrossing.HTTPHandler
 }
 
-sema_ownership_crossing_stored_types: fn(types: [Type], crossing: SemaSendCrossing, strict_callable: Bool, cell_only: Bool, environment: SemaScopeEnvironment, program: SemaProgramTables, context: SemaCheckContext, walk: ^SemaCrossingWalk) -> SemaSendabilityProblem? {
+sema_ownership_crossing_stored_types: fn(type_delta: [InternerDelta], types: [TypeID], crossing: SemaSendCrossing, strict_callable: Bool, cell_only: Bool, environment: SemaScopeEnvironment, program: SemaProgramTables, context: SemaCheckContext, walk: ^SemaCrossingWalk) -> SemaSendabilityProblem? {
     loop ty in types {
-        problem: sema_ownership_crossing_type_inner(ty, crossing, true, strict_callable, cell_only, environment, program, context, ^walk)
+        problem: sema_ownership_crossing_type_inner(type_delta, ty, crossing, true, strict_callable, cell_only, environment, program, context, ^walk)
         if problem != None { return problem }
     }
     None
@@ -130,23 +140,23 @@ sema_ownership_crossing_type_leaf: fn(name: String) -> String {
     parts.pop() ?? ""
 }
 
-sema_ownership_crossing_intrinsic_apply: fn(ty: Type, name: String, environment: SemaScopeEnvironment, program: SemaProgramTables, allow_without_nominal: Bool) -> Bool {
+sema_ownership_crossing_intrinsic_apply: fn(type_delta: ^[InternerDelta], ty: TypeID, name: String, environment: SemaScopeEnvironment, program: SemaProgramTables, allow_without_nominal: Bool) -> Bool {
     graph: program.registration_graph
     // Snapshot: a lone program registers no intrinsic owner.
     if graph.mode == .Snapshot { return false }
-    nominal_row: sema_type_resolve_nominal_row_at(graph, ty, sema_scope_caller_row(environment, graph))
+    nominal_row: sema_type_resolve_nominal_row_at(^type_delta, graph, ty, sema_scope_caller_row(environment, graph))
     if nominal_row == .Val(row) {
         value: graph.modules[row.module_index].nominals[row.row]
         return value.symbol.name == name && (value.compiler_owned || module_text(graph.module_table, value.symbol.module_identity).starts_with("core."))
     }
     if !allow_without_nominal { return false }
-    if ty == {
+    if types_view(program.registration_graph.interner, type_delta, ty) == {
         .Apply(actual, _) -> actual == name
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
 }
 
-sema_ownership_crossing_named: fn(ty: Type, nominal: SemaRegistrationNominal, crossing: SemaSendCrossing, strict_callable: Bool, cell_only: Bool, environment: SemaScopeEnvironment, program: SemaProgramTables, context: SemaCheckContext, walk: ^SemaCrossingWalk) -> SemaSendabilityProblem? {
+sema_ownership_crossing_named: fn(type_delta: [InternerDelta], ty: TypeID, nominal: SemaRegistrationNominal, crossing: SemaSendCrossing, strict_callable: Bool, cell_only: Bool, environment: SemaScopeEnvironment, program: SemaProgramTables, context: SemaCheckContext, walk: ^SemaCrossingWalk) -> SemaSendabilityProblem? {
     if nominal.kind == SemaRegistrationNominalKind.Trait {
         return Val(sema_ownership_crossing_new_problem(SemaSendProblemKind.TraitValue{name: nominal.symbol.name}))
     }
@@ -166,11 +176,11 @@ sema_ownership_crossing_named: fn(ty: Type, nominal: SemaRegistrationNominal, cr
             .SourceAST(_) | .CompilerBuiltinTrait(_) -> return Val(sema_ownership_crossing_new_problem(SemaSendProblemKind.UnknownType{name: nominal.symbol.name}))
         }
     }
-    type_args: if ty == {
+    type_args: if types_view(program.registration_graph.interner, walk.type_delta, ty) == {
         .Apply(_, args) -> args
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> [Type]{}
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> [TypeID]{}
     }
-    key: sema_ownership_crossing_walk_key(nominal.identity_key, type_args)
+    key: sema_ownership_crossing_walk_key(program.registration_graph.interner, walk.type_delta, nominal.identity_key, type_args)
     if walk.active.contains(nominal.identity_key) {
         if !walk.active_keys.contains(key) { walk.widened = true }
         return None
@@ -178,7 +188,7 @@ sema_ownership_crossing_named: fn(ty: Type, nominal: SemaRegistrationNominal, cr
     if name_find(walk.finished, key) != None { return None }
     walk.active.push(nominal.identity_key)
     walk.active_keys.push(key)
-    found: sema_ownership_crossing_members(nominal, type_args, crossing, strict_callable, cell_only, environment, program, context, ^walk)
+    found: sema_ownership_crossing_members(type_delta, nominal, type_args, crossing, strict_callable, cell_only, environment, program, context, ^walk)
     ^_: walk.active.pop()
     finished_key: walk.active_keys.pop() ?? panic("a walked nominal left no active key")
     ^_: name_intern(^walk.finished, finished_key)
@@ -187,7 +197,7 @@ sema_ownership_crossing_named: fn(ty: Type, nominal: SemaRegistrationNominal, cr
 
 // The fields, payloads, or underlying type of one nominal instantiation, each
 // resolved in the nominal's own module before the type arguments bind.
-sema_ownership_crossing_members: fn(nominal: SemaRegistrationNominal, type_args: [Type], crossing: SemaSendCrossing, strict_callable: Bool, cell_only: Bool, environment: SemaScopeEnvironment, program: SemaProgramTables, context: SemaCheckContext, walk: ^SemaCrossingWalk) -> SemaSendabilityProblem? {
+sema_ownership_crossing_members: fn(type_delta: [InternerDelta], nominal: SemaRegistrationNominal, type_args: [TypeID], crossing: SemaSendCrossing, strict_callable: Bool, cell_only: Bool, environment: SemaScopeEnvironment, program: SemaProgramTables, context: SemaCheckContext, walk: ^SemaCrossingWalk) -> SemaSendabilityProblem? {
     params: sema_inference_registration_params(nominal.generic_params)
     if nominal.generic_params.len() != type_args.len() {
         return Val(sema_ownership_crossing_new_problem(SemaSendProblemKind.UnknownType{name: nominal.symbol.name}))
@@ -206,27 +216,34 @@ sema_ownership_crossing_members: fn(nominal: SemaRegistrationNominal, type_args:
             .ForeignHandle(_) | .CompilerBuiltinTrait(_) -> {}
         }
         if underlying == .Val(declared) {
-            instantiated: sema_inference_substitute_type_bindings(sema_type_resolve_member_type(program.registration_graph, nominal, declared), bindings)
-            return sema_ownership_crossing_type_inner(instantiated, crossing, true, strict_callable, cell_only, environment, program, context, ^walk)
+            declared_id: types_intern_syntax(program.registration_graph.interner, ^walk.type_delta, declared)
+            resolved_m: sema_type_resolve_member_type(^walk.type_delta, program.registration_graph, nominal, declared_id)
+            instantiated: sema_inference_substitute_type_bindings(program.registration_graph.interner, ^walk.type_delta, resolved_m, bindings)
+            return sema_ownership_crossing_type_inner(type_delta, instantiated, crossing, true, strict_callable, cell_only, environment, program, context, ^walk)
         }
         return Val(sema_ownership_crossing_new_problem(SemaSendProblemKind.UnknownType{name: nominal.symbol.name}))
     }
     loop field in nominal.fields {
-        instantiated: sema_inference_substitute_type_bindings(sema_type_resolve_member_type(program.registration_graph, nominal, field.ty), bindings)
-        problem: sema_ownership_crossing_type_inner(instantiated, crossing, true, strict_callable, cell_only, environment, program, context, ^walk) ?? skip
+        resolved_m: sema_type_resolve_member_type(^walk.type_delta, program.registration_graph, nominal, field.ty)
+        instantiated: sema_inference_substitute_type_bindings(program.registration_graph.interner, ^walk.type_delta, resolved_m, bindings)
+        problem: sema_ownership_crossing_type_inner(type_delta, instantiated, crossing, true, strict_callable, cell_only, environment, program, context, ^walk) ?? skip
         return Val(sema_ownership_crossing_prepend(nominal.symbol.name, field.symbol.name, problem))
     }
     loop variant in nominal.variants {
         if variant.payload == {
             .Single(payload, _) -> {
-                instantiated: sema_inference_substitute_type_bindings(sema_type_resolve_member_type(program.registration_graph, nominal, payload), bindings)
-                problem: sema_ownership_crossing_type_inner(instantiated, crossing, true, strict_callable, cell_only, environment, program, context, ^walk)
+                payload_id: types_intern_syntax(program.registration_graph.interner, ^walk.type_delta, payload)
+                    resolved_m: sema_type_resolve_member_type(^walk.type_delta, program.registration_graph, nominal, payload_id)
+        instantiated: sema_inference_substitute_type_bindings(program.registration_graph.interner, ^walk.type_delta, resolved_m, bindings)
+                problem: sema_ownership_crossing_type_inner(type_delta, instantiated, crossing, true, strict_callable, cell_only, environment, program, context, ^walk)
                 if problem != None { return problem }
             }
             .Named(fields) -> {
                 loop field in fields {
-                    instantiated: sema_inference_substitute_type_bindings(sema_type_resolve_member_type(program.registration_graph, nominal, field.ty), bindings)
-                    problem: sema_ownership_crossing_type_inner(instantiated, crossing, true, strict_callable, cell_only, environment, program, context, ^walk) ?? skip
+                    field_id: types_intern_syntax(program.registration_graph.interner, ^walk.type_delta, field.ty)
+                    resolved_m: sema_type_resolve_member_type(^walk.type_delta, program.registration_graph, nominal, field_id)
+        instantiated: sema_inference_substitute_type_bindings(program.registration_graph.interner, ^walk.type_delta, resolved_m, bindings)
+                    problem: sema_ownership_crossing_type_inner(type_delta, instantiated, crossing, true, strict_callable, cell_only, environment, program, context, ^walk) ?? skip
                     return Val(sema_ownership_crossing_prepend(nominal.symbol.name, field.name, problem))
                 }
             }
@@ -236,15 +253,15 @@ sema_ownership_crossing_members: fn(nominal: SemaRegistrationNominal, type_args:
     None
 }
 
-sema_ownership_crossing_named_type: fn(ty: Type, name: String, crossing: SemaSendCrossing, strict_callable: Bool, cell_only: Bool, environment: SemaScopeEnvironment, program: SemaProgramTables, context: SemaCheckContext, walk: ^SemaCrossingWalk) -> SemaSendabilityProblem? {
+sema_ownership_crossing_named_type: fn(type_delta: [InternerDelta], ty: TypeID, name: String, crossing: SemaSendCrossing, strict_callable: Bool, cell_only: Bool, environment: SemaScopeEnvironment, program: SemaProgramTables, context: SemaCheckContext, walk: ^SemaCrossingWalk) -> SemaSendabilityProblem? {
     graph: program.registration_graph
     caller: sema_scope_caller_row(environment, graph)
-    nominal_row: sema_type_resolve_nominal_row_at(graph, ty, caller)
+    nominal_row: sema_type_resolve_nominal_row_at(^walk.type_delta, graph, ty, caller)
     if nominal_row == .Val(row) {
-        return sema_ownership_crossing_named(ty, graph.modules[row.module_index].nominals[row.row], crossing, strict_callable, cell_only, environment, program, context, ^walk)
+        return sema_ownership_crossing_named(type_delta, ty, graph.modules[row.module_index].nominals[row.row], crossing, strict_callable, cell_only, environment, program, context, ^walk)
     }
-    resolved: sema_type_graph_resolve_named(graph, name, caller)
-    if resolved == {
+    resolved: sema_type_graph_resolve_named(^walk.type_delta, graph, name, caller)
+    if types_view(program.registration_graph.interner, walk.type_delta, resolved) == {
         .TraitObject(bounds) -> {
             return Val(sema_ownership_crossing_new_problem(SemaSendProblemKind.TraitValue{name: bounds.join(" + ")}))
         }
@@ -270,7 +287,7 @@ sema_ownership_crossing_named_type: fn(ty: Type, name: String, crossing: SemaSen
         }
         return None
     }
-    parts: sema_ownership_crossing_core_row_parts(name) ?? return Val(sema_ownership_crossing_new_problem(SemaSendProblemKind.UnknownType{name: name}))
+    parts: sema_ownership_crossing_core_row_parts(program.registration_graph.interner, type_delta, name) ?? return Val(sema_ownership_crossing_new_problem(SemaSendProblemKind.UnknownType{name: name}))
     key: "<core-row>.{name}"
     if walk.active.contains(key) || name_find(walk.finished, key) != None { return None }
     walk.active.push(key.copy())
@@ -278,7 +295,9 @@ sema_ownership_crossing_named_type: fn(ty: Type, name: String, crossing: SemaSen
     loop part in parts {
         // A row names Core's types bare; they stay Core's beside a program
         // type of the same name (sema_type_core_row_form).
-        problem: sema_ownership_crossing_type_inner(sema_expr_core_row_type(part.ty, environment, program), crossing, true, strict_callable, cell_only, environment, program, context, ^walk) ?? skip
+        part_id: types_intern_syntax(program.registration_graph.interner, ^walk.type_delta, part.ty)
+        core_part: sema_expr_core_row_type(^walk.type_delta, part_id, environment, program)
+        problem: sema_ownership_crossing_type_inner(type_delta, core_part, crossing, true, strict_callable, cell_only, environment, program, context, ^walk) ?? skip
         found = Val(sema_ownership_crossing_prepend(name, part.name, problem))
         break
     }
@@ -291,43 +310,45 @@ sema_ownership_crossing_named_type: fn(ty: Type, name: String, crossing: SemaSen
 // nominal row (`IOError`, `IOContext`) is declared by its generated
 // payload/field rows, so it crosses exactly when its parts do (the copy facts
 // walk the same rows: `sema_copy_core_row_facts`).
-sema_ownership_crossing_core_row_parts: fn(name: String) -> [TypeTupleField]? {
+sema_ownership_crossing_core_row_parts: fn(type_table: Interner, type_delta: [InternerDelta], name: String) -> [TypeTupleField]? {
     if core_enum_payload_variants(name) == .Val(variants) {
         ^parts: [TypeTupleField]{}
         loop variant in variants {
             payload: core_enum_variant_payload(name, variant) ?? skip
-            loop part in payload { parts.push(TypeTupleField{name: variant.copy(), ty: part}) }
+            loop part in payload { parts.push(TypeTupleField{name: "{variant}", ty: part.copy()}) }
         }
         return Val(parts)
     }
     core_record_literal_fields(name)
 }
 
-sema_ownership_crossing_type_inner: fn(ty: Type, crossing: SemaSendCrossing, closure_taken: Bool, strict_callable: Bool, cell_only: Bool, environment: SemaScopeEnvironment, program: SemaProgramTables, context: SemaCheckContext, walk: ^SemaCrossingWalk) -> SemaSendabilityProblem? {
-    return if ty == {
+sema_ownership_crossing_type_inner: fn(type_delta: [InternerDelta], ty: TypeID, crossing: SemaSendCrossing, closure_taken: Bool, strict_callable: Bool, cell_only: Bool, environment: SemaScopeEnvironment, program: SemaProgramTables, context: SemaCheckContext, walk: ^SemaCrossingWalk) -> SemaSendabilityProblem? {
+    return if types_view(program.registration_graph.interner, walk.type_delta, ty) == {
         .Int | .Float | .Bool | .String | .Char | .IntN(_, _) | .Float32 | .Measure(_) -> None
         .InlineRange(base, _, _) -> {
-            return if cell_only { sema_ownership_crossing_type_inner(base, crossing, true, strict_callable, cell_only, environment, program, context, ^walk) } else { None }
+            return if cell_only { sema_ownership_crossing_type_inner(type_delta, base, crossing, true, strict_callable, cell_only, environment, program, context, ^walk) } else { None }
         }
-        .List(inner) | .Option(inner) -> sema_ownership_crossing_type_inner(inner, crossing, true, strict_callable, cell_only, environment, program, context, ^walk)
-        .Shared(inner) -> if crossing == SemaSendCrossing.FrozenSnapshot { Val(sema_ownership_crossing_new_problem(SemaSendProblemKind.SharedMutation)) } else { sema_ownership_crossing_type_inner(inner, crossing, true, strict_callable, cell_only, environment, program, context, ^walk) }
+        .List(inner) | .Option(inner) -> sema_ownership_crossing_type_inner(type_delta, inner, crossing, true, strict_callable, cell_only, environment, program, context, ^walk)
+        .Shared(inner) -> if crossing == SemaSendCrossing.FrozenSnapshot { Val(sema_ownership_crossing_new_problem(SemaSendProblemKind.SharedMutation)) } else { sema_ownership_crossing_type_inner(type_delta, inner, crossing, true, strict_callable, cell_only, environment, program, context, ^walk) }
         .Map(key, _, value) -> {
-            key_problem: sema_ownership_crossing_type_inner(key, crossing, true, strict_callable, cell_only, environment, program, context, ^walk)
+            key_problem: sema_ownership_crossing_type_inner(type_delta, key, crossing, true, strict_callable, cell_only, environment, program, context, ^walk)
             if key_problem != None { return key_problem }
-            sema_ownership_crossing_type_inner(value, crossing, true, strict_callable, cell_only, environment, program, context, ^walk)
+            sema_ownership_crossing_type_inner(type_delta, value, crossing, true, strict_callable, cell_only, environment, program, context, ^walk)
         }
         .Result(ok, err) -> {
-            ok_problem: sema_ownership_crossing_type_inner(ok, crossing, true, strict_callable, cell_only, environment, program, context, ^walk)
+            ok_problem: sema_ownership_crossing_type_inner(type_delta, ok, crossing, true, strict_callable, cell_only, environment, program, context, ^walk)
             if ok_problem != None { return ok_problem }
-            sema_ownership_crossing_type_inner(err, crossing, true, strict_callable, cell_only, environment, program, context, ^walk)
+            sema_ownership_crossing_type_inner(type_delta, err, crossing, true, strict_callable, cell_only, environment, program, context, ^walk)
         }
         .Fn(params, ret, _, _, _, _) -> if {
             cell_only -> {
-                problem: sema_ownership_crossing_stored_types(params, crossing, strict_callable, cell_only, environment, program, context, ^walk)
+                problem: sema_ownership_crossing_stored_types(type_delta, params, crossing, strict_callable, cell_only, environment, program, context, ^walk)
                 if problem != None { return problem }
-                if ret == {
-                    .Val(return_ty) -> sema_ownership_crossing_type_inner(return_ty, crossing, true, strict_callable, cell_only, environment, program, context, ^walk)
-                    .None -> None
+                if !type_is_none(ret) {
+                    return_ty: ret
+                    sema_ownership_crossing_type_inner(type_delta, return_ty, crossing, true, strict_callable, cell_only, environment, program, context, ^walk)
+                } else {
+                    None
                 }
             }
             else -> {
@@ -339,7 +360,7 @@ sema_ownership_crossing_type_inner: fn(ty: Type, crossing: SemaSendCrossing, clo
             }
         }
         .Named(_) | .Never -> {
-            name: type_written_head(ty)
+            name: type_written_head(types_syntax(program.registration_graph.interner, walk.type_delta, ty))
             // A type parameter's argument crosses in its place; a query that
             // starts with `closure_taken` false reaches it as the whole value
             // exactly when it still carries that false.
@@ -347,61 +368,61 @@ sema_ownership_crossing_type_inner: fn(ty: Type, crossing: SemaSendCrossing, clo
                 sema_ownership_crossing_note_generic(^walk, name, !closure_taken)
                 return None
             }
-            sema_ownership_crossing_named_type(ty, name, crossing, strict_callable, cell_only, environment, program, context, ^walk)
+            sema_ownership_crossing_named_type(type_delta, ty, name, crossing, strict_callable, cell_only, environment, program, context, ^walk)
         }
         .Apply(name, args) -> {
             leaf: sema_ownership_crossing_type_leaf(name)
-            view_apply: sema_ownership_crossing_intrinsic_apply(ty, leaf, environment, program, true) && (leaf == "View" || leaf == "ViewMut" || leaf == "Pin" || leaf == "ViewIter")
+            view_apply: sema_ownership_crossing_intrinsic_apply(^walk.type_delta, ty, leaf, environment, program, true) && (leaf == "View" || leaf == "ViewMut" || leaf == "Pin" || leaf == "ViewIter")
             if view_apply && cell_only { return None }
             if view_apply {
                 return Val(sema_ownership_crossing_new_problem(SemaSendProblemKind.ViewBorrow))
             }
-            if sema_ownership_crossing_intrinsic_apply(ty, leaf, environment, program, true) && (leaf == "Cell" || leaf == "CellReadGuard" || leaf == "CellEditGuard") {
+            if sema_ownership_crossing_intrinsic_apply(^walk.type_delta, ty, leaf, environment, program, true) && (leaf == "Cell" || leaf == "CellReadGuard" || leaf == "CellEditGuard") {
                 return Val(sema_ownership_crossing_new_problem(SemaSendProblemKind.ThreadConfined{name: leaf}))
             }
             // A weak link counts the same lock-backed cell a Shared cell does
             // and upgrades with a checked retain, so it crosses as a Shared cell.
             if name == SEMA_SHARED_WEAK_TYPE && args.len() == 1 {
-                return if crossing == SemaSendCrossing.FrozenSnapshot { Val(sema_ownership_crossing_new_problem(SemaSendProblemKind.SharedMutation)) } else { sema_ownership_crossing_type_inner(args[0], crossing, true, strict_callable, cell_only, environment, program, context, ^walk) }
+                return if crossing == SemaSendCrossing.FrozenSnapshot { Val(sema_ownership_crossing_new_problem(SemaSendProblemKind.SharedMutation)) } else { sema_ownership_crossing_type_inner(type_delta, args[0], crossing, true, strict_callable, cell_only, environment, program, context, ^walk) }
             }
             // A carrier the compiler types itself (`Atomic<Int>`,
             // `SharedGuard<T>`, `Task<T>`) has no nominal row, and a bare one
             // is the builtin even where the program declares a type of its
             // name. Its Core declaration says whether it is `#Local`; one that
             // isn't crosses with the values it stores, as a channel end does.
-            if builtin_carrier_named(leaf) && (sema_type_is_builtin_handle(ty, leaf) || sema_ownership_crossing_intrinsic_apply(ty, leaf, environment, program, true)) {
+            if builtin_carrier_named(leaf) && (sema_type_is_builtin_handle(program.registration_graph.interner, walk.type_delta, ty, leaf) || sema_ownership_crossing_intrinsic_apply(^walk.type_delta, ty, leaf, environment, program, true)) {
                 if !cell_only && builtin_carrier_declares(leaf, MarkerHook.Local) {
                     return Val(sema_ownership_crossing_new_problem(SemaSendProblemKind.DeclaredLocal{key: leaf}))
                 }
-                return sema_ownership_crossing_stored_types(args, crossing, strict_callable, cell_only, environment, program, context, ^walk)
+                return sema_ownership_crossing_stored_types(type_delta, args, crossing, strict_callable, cell_only, environment, program, context, ^walk)
             }
             graph: program.registration_graph
-            nominal_row: sema_type_resolve_nominal_row_at(graph, ty, sema_scope_caller_row(environment, graph)) ?? {
+            nominal_row: sema_type_resolve_nominal_row_at(^walk.type_delta, graph, ty, sema_scope_caller_row(environment, graph)) ?? {
                 return Val(sema_ownership_crossing_new_problem(SemaSendProblemKind.UnknownType{name: name}))
             }
-            return sema_ownership_crossing_named(ty, graph.modules[nominal_row.module_index].nominals[nominal_row.row], crossing, strict_callable, cell_only, environment, program, context, ^walk)
+            return sema_ownership_crossing_named(type_delta, ty, graph.modules[nominal_row.module_index].nominals[nominal_row.row], crossing, strict_callable, cell_only, environment, program, context, ^walk)
         }
         .TraitObject(bounds) -> {
             return if !cell_only { Val(sema_ownership_crossing_new_problem(SemaSendProblemKind.TraitValue{name: bounds.join(" + ")})) } else { None }
         }
         .Tuple(fields) -> {
             loop field in fields {
-                problem: sema_ownership_crossing_type_inner(field.ty, crossing, true, strict_callable, cell_only, environment, program, context, ^walk)
+                problem: sema_ownership_crossing_type_inner(type_delta, field.ty, crossing, true, strict_callable, cell_only, environment, program, context, ^walk)
                 if problem != None { return problem }
             }
             None
         }
-        .FixedList(inner, _) -> sema_ownership_crossing_type_inner(inner, crossing, true, strict_callable, cell_only, environment, program, context, ^walk)
-        .Tagged(_, inner) | .Case(_, inner) -> sema_ownership_crossing_type_inner(inner, crossing, closure_taken, strict_callable, cell_only, environment, program, context, ^walk)
+        .FixedList(inner, _) -> sema_ownership_crossing_type_inner(type_delta, inner, crossing, true, strict_callable, cell_only, environment, program, context, ^walk)
+        .Tagged(_, inner) | .Case(_, inner) -> sema_ownership_crossing_type_inner(type_delta, inner, crossing, closure_taken, strict_callable, cell_only, environment, program, context, ^walk)
         .Union(members) -> {
             loop member in members {
-                problem: sema_ownership_crossing_type_inner(member, crossing, closure_taken, strict_callable, cell_only, environment, program, context, ^walk)
+                problem: sema_ownership_crossing_type_inner(type_delta, member, crossing, closure_taken, strict_callable, cell_only, environment, program, context, ^walk)
                 if problem != None { return problem }
             }
             None
         }
         .Quantity(base, _) -> {
-            return if !cell_only { sema_ownership_crossing_type_inner(base, crossing, closure_taken, strict_callable, cell_only, environment, program, context, ^walk) } else { None }
+            return if !cell_only { sema_ownership_crossing_type_inner(type_delta, base, crossing, closure_taken, strict_callable, cell_only, environment, program, context, ^walk) } else { None }
         }
     }
 }
@@ -415,11 +436,15 @@ sema_ownership_crossing_note_generic: fn(walk: ^SemaCrossingWalk, param: String,
     walk.generic.push(SemaCrossingGenericReach{param: param.copy(), whole: whole})
 }
 
-sema_ownership_crossing_problem: fn(ty: Type, crossing: SemaSendCrossing, closure_taken: Bool, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable, context: SemaCheckContext) -> SemaSendabilityProblem? {
+sema_ownership_crossing_walk_new: fn(type_delta: [InternerDelta], context: SemaCheckContext) -> SemaCrossingWalk {
+    SemaCrossingWalk{active: [String]{}, finished: name_table_sized(16), type_delta: type_delta.copy()}
+}
+
+sema_ownership_crossing_problem: fn(type_delta: [InternerDelta], ty: TypeID, crossing: SemaSendCrossing, closure_taken: Bool, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable, context: SemaCheckContext) -> SemaSendabilityProblem? {
     strict_callable: sema_ownership_crossing_strict_callable(crossing)
     cell_only: crossing == SemaSendCrossing.SharedStorage
-    ^walk: SemaCrossingWalk{active: [String]{}, finished: name_table_sized(16)}
-    sema_ownership_crossing_type_inner(ty, crossing, closure_taken, strict_callable, cell_only, environment, program, context, ^walk)
+    ^walk: sema_ownership_crossing_walk_new(type_delta, context)
+    sema_ownership_crossing_type_inner(type_delta, ty, crossing, closure_taken, strict_callable, cell_only, environment, program, context, ^walk)
 }
 
 // The walks a checked body's generic calls make at one crossing
@@ -436,17 +461,24 @@ SemaCrossingBodyWalk: struct {
 // `context` checks, starting from the body's clean walk at `crossing`. Any
 // other walk is dropped: what it finished may reach its problem, or an
 // instantiation it assumed sendable.
-sema_ownership_crossing_body_problem: fn(ty: Type, crossing: SemaSendCrossing, closure_taken: Bool, environment: SemaScopeEnvironment, program: SemaProgramTables, context: ^SemaCheckContext) -> SemaSendabilityProblem? {
-    ^walk: SemaCrossingWalk{active: [String]{}, finished: name_table_sized(16)}
+sema_ownership_crossing_body_problem: fn(type_delta: [InternerDelta], ty: TypeID, crossing: SemaSendCrossing, closure_taken: Bool, environment: SemaScopeEnvironment, program: SemaProgramTables, context: ^SemaCheckContext) -> SemaSendabilityProblem? {
+    ^walk: sema_ownership_crossing_walk_new(type_delta, context)
     ^others: [SemaCrossingBodyWalk]{}
     loop {
         row: context.crossing_walks.pop() ?? break
-        if row.crossing == crossing { walk = row.walk.move() } else { others.push(row) }
+        if row.crossing == crossing {
+            fresh_delta: walk.type_delta.move()
+            walk = row.walk.move()
+            walk.type_delta = fresh_delta
+        } else {
+            others.push(row)
+        }
     }
     context.crossing_walks = others
-    problem: sema_ownership_crossing_type_inner(ty, crossing, closure_taken, sema_ownership_crossing_strict_callable(crossing), crossing == SemaSendCrossing.SharedStorage, environment, program, context, ^walk)
+    problem: sema_ownership_crossing_type_inner(type_delta, ty, crossing, closure_taken, sema_ownership_crossing_strict_callable(crossing), crossing == SemaSendCrossing.SharedStorage, environment, program, context, ^walk)
     if problem == None && !walk.widened {
         walk.generic = [SemaCrossingGenericReach]{}
+        walk.type_delta = [InternerDelta]{}
         context.crossing_walks.push(SemaCrossingBodyWalk{crossing: crossing, walk: walk.move()})
     }
     problem
@@ -455,16 +487,16 @@ sema_ownership_crossing_body_problem: fn(ty: Type, crossing: SemaSendCrossing, c
 // The checked function's own type parameters that `ty` reaches crossing
 // `crossing`. The walk stops at a concrete problem, which the site reports
 // itself.
-sema_ownership_crossing_generic_reach: fn(ty: Type, crossing: SemaSendCrossing, environment: SemaScopeEnvironment, program: SemaProgramTables, context: SemaCheckContext) -> [SemaCrossingGenericReach] {
-    if context.generic_params.len() == 0 || !sema_ownership_type_mentions_generic(ty, context.generic_params) {
+sema_ownership_crossing_generic_reach: fn(type_delta: [InternerDelta], ty: TypeID, crossing: SemaSendCrossing, environment: SemaScopeEnvironment, program: SemaProgramTables, context: SemaCheckContext) -> [SemaCrossingGenericReach] {
+    if context.generic_params.len() == 0 || !sema_ownership_type_mentions_generic(program.registration_graph.interner, type_delta, ty, context.generic_params) {
         return [SemaCrossingGenericReach]{}
     }
-    ^walk: SemaCrossingWalk{active: [String]{}, finished: name_table_sized(16)}
-    ^_: sema_ownership_crossing_type_inner(ty, crossing, false, sema_ownership_crossing_strict_callable(crossing), crossing == SemaSendCrossing.SharedStorage, environment, program, context, ^walk)
+    ^walk: sema_ownership_crossing_walk_new(type_delta, context)
+    ^_: sema_ownership_crossing_type_inner(type_delta, ty, crossing, false, sema_ownership_crossing_strict_callable(crossing), crossing == SemaSendCrossing.SharedStorage, environment, program, context, ^walk)
     walk.generic.move()
 }
 
-sema_ownership_crossing_problem_for_name: fn(tables: ASTTables, own: ^ASTTables, name: String, ty: Type, crossing: SemaSendCrossing, closure_taken: Bool, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable, state: SemaOwnershipState, context: SemaCheckContext) -> SemaSendabilityProblem? {
+sema_ownership_crossing_problem_for_name: fn(type_delta: [InternerDelta], tables: ASTTables, own: ^ASTTables, name: String, ty: TypeID, crossing: SemaSendCrossing, closure_taken: Bool, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable, state: SemaOwnershipState, context: SemaCheckContext) -> SemaSendabilityProblem? {
     index: sema_scope_resolve_index(scopes, name)
     if index == .Val(binding_index) {
         binding: scopes.bindings[binding_index]
@@ -478,33 +510,33 @@ sema_ownership_crossing_problem_for_name: fn(tables: ASTTables, own: ^ASTTables,
                 return Val(sema_ownership_crossing_new_problem(SemaSendProblemKind.ViewBorrow))
             }
         }
-        if (crossing == SemaSendCrossing.TaskCapture || crossing == SemaSendCrossing.ChannelSend || crossing == SemaSendCrossing.ParallelWorker || crossing == SemaSendCrossing.HTTPHandler) && sema_function_reactive_is_local(context, binding.symbol.id) && sema_function_reactive_handle_type(ty) {
-            return Val(sema_ownership_crossing_new_problem(SemaSendProblemKind.LocalReactive{name: type_name(ty)}))
+        if (crossing == SemaSendCrossing.TaskCapture || crossing == SemaSendCrossing.ChannelSend || crossing == SemaSendCrossing.ParallelWorker || crossing == SemaSendCrossing.HTTPHandler) && sema_function_reactive_is_local(context, binding.symbol.id) && sema_function_reactive_handle_type(program.registration_graph.interner, type_delta, ty) {
+            return Val(sema_ownership_crossing_new_problem(SemaSendProblemKind.LocalReactive{name: type_name(types_syntax(program.registration_graph.interner, type_delta, ty))}))
         }
     }
-    sema_ownership_crossing_problem(ty, crossing, closure_taken, environment, program, scopes, context)
+    sema_ownership_crossing_problem(type_delta, ty, crossing, closure_taken, environment, program, scopes, context)
 }
 
-sema_ownership_crossing_problem_for_expr: fn(tables: ASTTables, expr: ExprNode, ty: Type, crossing: SemaSendCrossing, closure_taken: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaSendabilityProblem? {
+sema_ownership_crossing_problem_for_expr: fn(type_delta: [InternerDelta], tables: ASTTables, expr: ExprNode, ty: TypeID, crossing: SemaSendCrossing, closure_taken: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaSendabilityProblem? {
     if ast_over_expr_kind(tables, check.tables_own, expr) == {
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, check.tables_own, expr)
             name: ident_view.name
             span: ident_view.span
             if sema_scope_resolve_index_at(check.scopes, name, span) != None {
-                return sema_ownership_crossing_problem_for_name(tables, ^check.tables_own, name, ty, crossing, closure_taken, environment, program, check.scopes, check.state, check.context)
+                return sema_ownership_crossing_problem_for_name(type_delta, tables, ^check.tables_own, name, ty, crossing, closure_taken, environment, program, check.scopes, check.state, check.context)
             }
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
     }
-    sema_ownership_crossing_problem(ty, crossing, closure_taken, environment, program, check.scopes, check.context)
+    sema_ownership_crossing_problem(type_delta, ty, crossing, closure_taken, environment, program, check.scopes, check.context)
 }
 
-sema_ownership_crossing_capture_taken: fn(lambda: TLambda, capture: TCapture, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam]) -> Bool {
+sema_ownership_crossing_capture_taken: fn(type_delta: ^[InternerDelta], lambda: TLambda, capture: TCapture, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam]) -> Bool {
     loop name in lambda.capture_facts.moved {
         if name == capture.source { return true }
     }
-    facts: sema_copy_classify(capture.ty, SemaCopyIntent.Clone, environment, program, generic_params, false)
+    facts: sema_copy_classify(^type_delta, capture.ty, SemaCopyIntent.Clone, environment, program, generic_params, false)
     !facts.cloneable
 }
 
@@ -546,20 +578,20 @@ sema_ownership_crossing_local_cell: fn(problem: SemaSendabilityProblem) -> Bool 
 // that identity or the bare name the compiler gives a constructed handle
 // (`Fixed`). Any other key is a spelling no source writes, so a value of that
 // type is named by its declared name (`Pool`, not `app.Pool`).
-sema_ownership_crossing_type_shown: fn(ty: Type, problem: SemaSendabilityProblem) -> String {
+sema_ownership_crossing_type_shown: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, problem: SemaSendabilityProblem) -> String {
     if problem.kind == .DeclaredLocal(key) {
         leaf: type_unqualified_name(key)
         shown: if sema_module_is_core_source(key) { key } else { leaf }
-        if ty == .Named(head) && (head == key || head == leaf) { return shown }
-        if ty == .Apply(head, _) && (head == key || head == leaf) {
-            return "{shown}{type_name(ty).removeprefix(head)}"
+        if types_view(type_table, type_delta, ty) == .Named(head) && (head == key || head == leaf) { return shown }
+        if types_view(type_table, type_delta, ty) == .Apply(head, _) && (head == key || head == leaf) {
+            return "{shown}{type_name(types_syntax(type_table, type_delta, ty)).removeprefix(head)}"
         }
     }
-    type_name(ty)
+    type_name(types_syntax(type_table, type_delta, ty))
 }
 
-sema_ownership_crossing_diagnostic: fn(value: String, ty: Type, problem: SemaSendabilityProblem, crossing: SemaSendCrossing, span: Span) -> Diagnostic {
-    type_name_value: sema_ownership_crossing_type_shown(ty, problem)
+sema_ownership_crossing_diagnostic: fn(type_table: Interner, type_delta: [InternerDelta], value: String, ty: TypeID, problem: SemaSendabilityProblem, crossing: SemaSendCrossing, span: Span) -> Diagnostic {
+    type_name_value: sema_ownership_crossing_type_shown(type_table, type_delta, ty, problem)
     value_text: if value == "this value" { value } else { "`{value}`" }
     description: sema_ownership_crossing_describe(problem)
     local_reactive: if problem.kind == {
@@ -621,7 +653,7 @@ sema_ownership_crossing_diagnostic: fn(value: String, ty: Type, problem: SemaSen
 
 // Only a lambda's captures cross the HTTP handler worker boundary; a named
 // function or callable value carries no captured state to prove.
-sema_ownership_check_http_handler_callback: fn(tables: ASTTables, value: TExpr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+sema_ownership_check_http_handler_callback: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: TExpr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     if value.kind == .Lambda(lambda) {
         ^updated_lambda: lambda
         ^valid: true
@@ -635,14 +667,14 @@ sema_ownership_check_http_handler_callback: fn(tables: ASTTables, value: TExpr, 
                 if name == capture.source { mutable = true }
             }
             if mutable { skip }
-            closure_taken: sema_ownership_crossing_capture_taken(updated_lambda, capture, environment, program, check.context.generic_params)
-            problem: sema_ownership_crossing_problem_for_name(tables, ^check.tables_own, capture.source, capture.ty, SemaSendCrossing.HTTPHandler, closure_taken, environment, program, check.scopes, check.state, check.context)
+            closure_taken: sema_ownership_crossing_capture_taken(^type_delta, updated_lambda, capture, environment, program, check.context.generic_params)
+            problem: sema_ownership_crossing_problem_for_name(type_delta, tables, ^check.tables_own, capture.source, capture.ty, SemaSendCrossing.HTTPHandler, closure_taken, environment, program, check.scopes, check.state, check.context)
             if problem == .Val(found) {
-                check.diagnostics.push(sema_ownership_crossing_diagnostic(capture.source, capture.ty, found, SemaSendCrossing.HTTPHandler, updated_lambda.source_span))
+                check.diagnostics.push(sema_ownership_crossing_diagnostic(program.registration_graph.interner, type_delta, capture.source, capture.ty, found, SemaSendCrossing.HTTPHandler, updated_lambda.source_span))
                 valid = false
                 skip
             }
-            sema_generic_crossing_note(capture.ty, SemaSendCrossing.HTTPHandler, sema_taskgroup_contains_name(updated_lambda.capture_facts.moved, capture.source), true, environment, program, ^check.context)
+            sema_generic_crossing_note(type_delta, capture.ty, SemaSendCrossing.HTTPHandler, sema_taskgroup_contains_name(updated_lambda.capture_facts.moved, capture.source), true, environment, program, ^check.context)
         }
         updated_lambda.is_move = true
         return valid
@@ -650,9 +682,9 @@ sema_ownership_check_http_handler_callback: fn(tables: ASTTables, value: TExpr, 
     true
 }
 
-sema_ownership_foreign_callback_diagnostic: fn(name: String?, ty: Type, problem: SemaSendabilityProblem, span: Span) -> Diagnostic {
+sema_ownership_foreign_callback_diagnostic: fn(type_table: Interner, type_delta: [InternerDelta], name: String?, ty: TypeID, problem: SemaSendabilityProblem, span: Span) -> Diagnostic {
     value_text: if name == .Val(named) { "`{named}`" } else { "this value" }
-    type_name_value: sema_ownership_crossing_type_shown(ty, problem)
+    type_name_value: sema_ownership_crossing_type_shown(type_table, type_delta, ty, problem)
     description: sema_ownership_crossing_describe(problem)
     local_reactive: if problem.kind == {
         .LocalReactive(_) -> true
@@ -675,7 +707,7 @@ sema_ownership_foreign_callback_diagnostic: fn(name: String?, ty: Type, problem:
 
 // A managed C callback closure is retained by the C library and may be invoked
 // on any foreign thread: every capture must be immutable, owned and sendable.
-sema_ownership_check_managed_foreign_callback: fn(tables: ASTTables, value: TExpr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+sema_ownership_check_managed_foreign_callback: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: TExpr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     if value.kind == .Lambda(lambda) {
         ^updated_lambda: lambda
         ^valid: true
@@ -689,21 +721,21 @@ sema_ownership_check_managed_foreign_callback: fn(tables: ASTTables, value: TExp
                 if name == capture.source { mutable = true }
             }
             if mutable { skip }
-            closure_taken: sema_ownership_crossing_capture_taken(updated_lambda, capture, environment, program, check.context.generic_params)
-            problem: sema_ownership_crossing_problem_for_name(tables, ^check.tables_own, capture.source, capture.ty, SemaSendCrossing.InterruptCallback, closure_taken, environment, program, check.scopes, check.state, check.context)
+            closure_taken: sema_ownership_crossing_capture_taken(^type_delta, updated_lambda, capture, environment, program, check.context.generic_params)
+            problem: sema_ownership_crossing_problem_for_name(type_delta, tables, ^check.tables_own, capture.source, capture.ty, SemaSendCrossing.InterruptCallback, closure_taken, environment, program, check.scopes, check.state, check.context)
             if problem == .Val(found) {
-                check.diagnostics.push(sema_ownership_foreign_callback_diagnostic(Val(capture.source), capture.ty, found, updated_lambda.source_span))
+                check.diagnostics.push(sema_ownership_foreign_callback_diagnostic(program.registration_graph.interner, type_delta, Val(capture.source), capture.ty, found, updated_lambda.source_span))
                 valid = false
                 skip
             }
-            sema_generic_crossing_note(capture.ty, SemaSendCrossing.InterruptCallback, sema_taskgroup_contains_name(updated_lambda.capture_facts.moved, capture.source), true, environment, program, ^check.context)
+            sema_generic_crossing_note(type_delta, capture.ty, SemaSendCrossing.InterruptCallback, sema_taskgroup_contains_name(updated_lambda.capture_facts.moved, capture.source), true, environment, program, ^check.context)
         }
         updated_lambda.is_move = true
         return valid
     }
     if value.kind == .FnValue(_) { return true }
-    if sema_ownership_crossing_body_problem(value.ty, SemaSendCrossing.InterruptCallback, true, environment, program, ^check.context) == .Val(found) {
-        check.diagnostics.push(sema_ownership_foreign_callback_diagnostic(None, value.ty, found, value.span))
+    if sema_ownership_crossing_body_problem(type_delta, value.ty, SemaSendCrossing.InterruptCallback, true, environment, program, ^check.context) == .Val(found) {
+        check.diagnostics.push(sema_ownership_foreign_callback_diagnostic(program.registration_graph.interner, type_delta, None, value.ty, found, value.span))
         return false
     }
     true

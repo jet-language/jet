@@ -59,6 +59,16 @@ use {
         ast_expr_kind,
         ast_expr_member_spread,
         ast_expr_method_call,
+        TypeID,
+        interner,
+        Interner,
+        InternerDelta,
+        TYPE_ID_INT,
+        TYPE_ID_STRING,
+        type_none,
+        type_or,
+        types_intern_syntax,
+        types_syntax,
     ]
     jet_parser.[parse_generated_source]
 }
@@ -166,7 +176,7 @@ sema_footprint_has_receiver: fn(method: Func) -> Bool {
     method.params[0].name == "self" && method.params[0].convention != AccessConvention.Move
 }
 
-sema_footprint_body_uses: fn(tables: ASTTables, method: Func, known: [String]) -> SemaFootprintUses {
+sema_footprint_body_uses: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, method: Func, known: [String]) -> SemaFootprintUses {
     ^uses: SemaFootprintUses{known: known, fields: [Int]{}, spans: [Span]{}, calls: [NamedSpan]{}, whole: None, settled: [Int:Bool]{}}
     loop statement in method.body {
         ast_visit_statement(tables, tables, statement, fn(expression: ExprNode) { uses.visit(tables, expression) }, true)
@@ -207,14 +217,14 @@ sema_footprint_format: fn(fields: [String]) -> String { "self.[{fields.join(", "
 
 // Check every stated footprint of the methods declared in `items` against its
 // solved body footprint, owner by owner in name order.
-sema_footprint_check: fn(tables: ASTTables, items: [Item]) -> [Diagnostic] {
-    sema_footprint_solve_module(tables, items).diagnostics
+sema_footprint_check: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, items: [Item]) -> [Diagnostic] {
+    sema_footprint_solve_module(type_table, ^type_delta, tables, items).diagnostics
 }
 
 // Solve every receiver method's footprint in `items` (stated when declared and
 // valid, else inferred to a fixpoint over sibling `self` calls), and check
 // every stated footprint against its body (E0231).
-sema_footprint_solve_module: fn(tables: ASTTables, items: [Item]) -> SemaFootprintModuleResult {
+sema_footprint_solve_module: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, items: [Item]) -> SemaFootprintModuleResult {
     ^diagnostics: [Diagnostic]{}
     ^footprints: [SemaSolvedMethodFootprint]{}
     ^has_methods: false
@@ -276,15 +286,15 @@ sema_footprint_solve_module: fn(tables: ASTTables, items: [Item]) -> SemaFootpri
     loop owner in owners {
         known_row: name_column_get(field_owners, field_rows, owner.name) ?? skip
         known: stored_fields[known_row]
-        sema_footprint_solve_owner(tables, items, owner, known, ^diagnostics, ^footprints)
+        sema_footprint_solve_owner(type_table, ^type_delta, tables, items, owner, known, ^diagnostics, ^footprints)
     }
     SemaFootprintModuleResult{diagnostics: diagnostics, footprints: footprints}
 }
 
 // Attach solved method footprints onto the matching registered struct and impl
 // methods in `module_row`.
-sema_footprint_populate_module: fn(module_row: ^SemaRegistrationModule) {
-    result: sema_footprint_solve_module(module_row.program.tables, module_row.program.items)
+sema_footprint_populate_module: fn(type_table: Interner, type_delta: ^[InternerDelta], module_row: ^SemaRegistrationModule) {
+    result: sema_footprint_solve_module(type_table, ^type_delta, module_row.program.tables, module_row.program.items)
     if result.footprints.len() == 0 {
         return
     }
@@ -367,7 +377,7 @@ sema_footprint_sorted_unique: fn(names: [String]) -> [String] {
 // each receiver method's effective footprint (stated when valid, else inferred).
 // A name declared twice (an inherent and a trait method) resolves to the whole
 // record at its call sites, as does a consuming, static or unknown callee.
-sema_footprint_solve_owner: fn(tables: ASTTables, items: [Item], owner: SemaFootprintOwner, known: [String], diagnostics: ^[Diagnostic], footprints: ^[SemaSolvedMethodFootprint]) {
+sema_footprint_solve_owner: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, items: [Item], owner: SemaFootprintOwner, known: [String], diagnostics: ^[Diagnostic], footprints: ^[SemaSolvedMethodFootprint]) {
     // The method position each name calls, or -1 when it has no footprint
     // receiver or is declared more than once.
     ^index_names: name_column_table()
@@ -398,7 +408,7 @@ sema_footprint_solve_owner: fn(tables: ASTTables, items: [Item], owner: SemaFoot
                 solved.push(None)
                 return
             }
-            body: sema_footprint_body_uses(tables, method, known)
+            body: sema_footprint_body_uses(type_table, ^type_delta, tables, method, known)
             solved.push(Val(SemaFootprint{fields: body.fields, spans: body.spans, whole: body.whole}))
             uses.push(Val(body))
         })
@@ -501,9 +511,11 @@ sema_footprint_solve_owner: fn(tables: ASTTables, items: [Item], owner: SemaFoot
     bad_field: fn(^self.missing) { self.hits += 1 }
     bad_escape: fn(^self.hits) { self.log.push("x") }
 }`
+    type_table: interner()
+    ^type_delta: [InternerDelta]{}
     parsed: parse_generated_source(source.bytes())
     assert(parsed.diagnostics.is_empty())
-    solved: sema_footprint_solve_module(parsed.program.tables, parsed.program.items)
+    solved: sema_footprint_solve_module(type_table, ^type_delta, parsed.program.tables, parsed.program.items)
     assert_eq(solved.diagnostics.len(), 2)
     assert_eq(solved.diagnostics[0].code, "E0231")
     assert_eq(solved.diagnostics[1].code, "E0231")
@@ -516,7 +528,7 @@ sema_footprint_solve_owner: fn(tables: ASTTables, items: [Item], owner: SemaFoot
     assert_eq(bump_fields, Val([String]{"hits"}))
     assert_eq(record_fields, Val([String]{"hits", "log"}))
     ^rows: [PublicAPIItem]{}
-    sema_public_api_items(parsed.program.tables, parsed.program.items, [FnBody]{}, "", ^rows)
+    sema_public_api_items(type_table, ^type_delta, parsed.program.tables, parsed.program.items, [FnBody]{}, "", ^rows)
     ^record_sig: ""
     loop row in rows {
         if row.name == "Counter.record" { record_sig = row.signature }
@@ -600,8 +612,8 @@ demo: fn() -> Int {
 
 // Clean human/source type spelling: strips internal `module:<id>:...::<file>.`
 // prefixes while preserving generics, lists, maps, and optionals.
-sema_footprint_display_type: fn(ty: Type) -> String {
-    raw: type_name(ty)
+sema_footprint_display_type: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> String {
+    raw: type_name(types_syntax(type_table, type_delta, ty))
     if !raw.contains("module:") { return raw }
     bytes: raw.bytes()
     ^out: ""
@@ -672,8 +684,8 @@ SemaFootprintEntry: struct {
     root_key: String,
     path: String,
     access: PlaceAccess,
-    ty: Type,
-    root_ty: Type,
+    ty: TypeID,
+    root_ty: TypeID,
     first_at: Int,
     // "param" for a parameter of the enclosing function, "local" for an outer local.
     origin: String,
@@ -684,7 +696,7 @@ SemaFootprintEntry: struct {
 SemaFootprintParam: struct {
     name: String,
     access: PlaceAccess,
-    ty: Type,
+    ty: TypeID,
     first_at: Int,
 }
 
@@ -731,15 +743,15 @@ SemaBlockFootprintCallableEffect: struct {
 // Each stored field of a record and its declared type, in declaration order.
 SemaFootprintFieldTypes: struct {
     names: [String]{[String]{}},
-    types: [Type]{[Type]{}},
+    types: [TypeID]{[TypeID]{}},
 }
 
 // The declared type of field `name`, or None when the record has no such field.
-sema_footprint_field_type: fn(fields: SemaFootprintFieldTypes, name: String) -> Type? {
+sema_footprint_field_type: fn(fields: SemaFootprintFieldTypes, name: String) -> TypeID {
     loop (index, field_name) in fields.names {
-        if field_name == name { return Val(fields.types[index]) }
+        if field_name == name { return fields.types[index] }
     }
-    None
+    type_none()
 }
 
 // Method metadata indexed once per footprint query across all checked modules.
@@ -755,7 +767,7 @@ SemaFootprintMethodInfo: struct {
 SemaFootprintPlace: struct {
     root: TLocal,
     fields: [String],
-    ty: Type,
+    ty: TypeID,
 }
 
 // Mutable accumulator for walking the selected checked statements. Every text
@@ -824,7 +836,7 @@ sema_footprint_record_effect: fn(walk: ^SemaFootprintWalk, name: String) {
     walk.effects.push("{name}")
 }
 
-sema_footprint_record: fn(walk: ^SemaFootprintWalk, root: TLocal, fields: [String], place_ty: Type, access: PlaceAccess, at: Int) {
+sema_footprint_record: fn(walk: ^SemaFootprintWalk, root: TLocal, fields: [String], place_ty: TypeID, access: PlaceAccess, at: Int) {
     if sema_footprint_is_internal(walk, root) { return }
     root_key: sema_footprint_local_key(root)
     path: if fields.len() == 0 { root.name } else { "{root.name}.{fields.join(".")}" }
@@ -1080,15 +1092,15 @@ sema_footprint_mark_pin_consumed: fn(tree: BodyTree, node_id: Int, walk: ^SemaFo
 
 // Walk index expressions embedded inside a place (e.g. `i` in `xs[i] = 1`) as
 // reads without re-recording the outer place root itself.
-sema_footprint_walk_place_indices: fn(tree: BodyTree, node_id: Int, symbols: SymbolTable?, walk: ^SemaFootprintWalk) {
+sema_footprint_walk_place_indices: fn(type_table: Interner, type_delta: ^[InternerDelta], tree: BodyTree, node_id: Int, symbols: SymbolTable?, walk: ^SemaFootprintWalk) {
     node: body_node(tree, node_id)
     if node.kind == {
-        .Field(receiver, _) -> sema_footprint_walk_place_indices(tree, receiver, symbols, ^walk)
+        .Field(receiver, _) -> sema_footprint_walk_place_indices(type_table, ^type_delta, tree, receiver, symbols, ^walk)
         .Index(base, index, _, _, _, _) -> {
-            sema_footprint_walk_place_indices(tree, base, symbols, ^walk)
-            sema_footprint_walk_expr(tree, index, PlaceAccess.Read, symbols, ^walk)
+            sema_footprint_walk_place_indices(type_table, ^type_delta, tree, base, symbols, ^walk)
+            sema_footprint_walk_expr(type_table, ^type_delta, tree, index, PlaceAccess.Read, symbols, ^walk)
         }
-        .Borrow(inner, _) | .Move(inner) | .Deref(inner) -> sema_footprint_walk_place_indices(tree, inner, symbols, ^walk)
+        .Borrow(inner, _) | .Move(inner) | .Deref(inner) -> sema_footprint_walk_place_indices(type_table, ^type_delta, tree, inner, symbols, ^walk)
         .Local(_) | .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .NumberParam(_) | .CopyPhase(_, _, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .RawAddressOf(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) -> {}
     }
 }
@@ -1116,94 +1128,94 @@ sema_footprint_handle_receiver_access: fn(op: BodyHandleOp) -> PlaceAccess {
     }
 }
 
-sema_footprint_walk_pattern: fn(tree: BodyTree, pattern: BodyPattern, symbols: SymbolTable?, walk: ^SemaFootprintWalk) {
+sema_footprint_walk_pattern: fn(type_table: Interner, type_delta: ^[InternerDelta], tree: BodyTree, pattern: BodyPattern, symbols: SymbolTable?, walk: ^SemaFootprintWalk) {
     loop binding in pattern.bindings {
         if binding.symbol_id == .Val(sid) && !symbol_is_none(sid) {
             name_column_set(^walk.keys, ^walk.internal_keys, "s:{Int{sid.id}}", 1)
         }
         name_column_set(^walk.keys, ^walk.internal_keys, "n:{binding.name}:{binding.span.start}", 1)
     }
-    sema_footprint_walk_pattern_shape(tree, pattern.shape, symbols, ^walk)
+    sema_footprint_walk_pattern_shape(type_table, ^type_delta, tree, pattern.shape, symbols, ^walk)
 }
 
-sema_footprint_walk_pattern_shape: fn(tree: BodyTree, shape: BodyPatternShape, symbols: SymbolTable?, walk: ^SemaFootprintWalk) {
+sema_footprint_walk_pattern_shape: fn(type_table: Interner, type_delta: ^[InternerDelta], tree: BodyTree, shape: BodyPatternShape, symbols: SymbolTable?, walk: ^SemaFootprintWalk) {
     if shape == {
         .Variant(_, bindings, _, _) -> {
-            loop item in bindings { sema_footprint_walk_pattern_binding(tree, item, symbols, ^walk) }
+            loop item in bindings { sema_footprint_walk_pattern_binding(type_table, ^type_delta, tree, item, symbols, ^walk) }
         }
         .Present(_, _, inner, _) | .Ok(_, _, inner, _) | .Err(_, _, inner, _) -> {
-            if inner == .Val(nested) { sema_footprint_walk_pattern_shape(tree, nested.shape, symbols, ^walk) }
+            if inner == .Val(nested) { sema_footprint_walk_pattern_shape(type_table, ^type_delta, tree, nested.shape, symbols, ^walk) }
         }
         .Or(alts, _) -> {
-            loop alt in alts { sema_footprint_walk_pattern_shape(tree, alt, symbols, ^walk) }
+            loop alt in alts { sema_footprint_walk_pattern_shape(type_table, ^type_delta, tree, alt, symbols, ^walk) }
         }
         .Struct(fields, _) -> {
             loop field in fields {
                 if field == {
-                    .Value(_, val_id, _) -> sema_footprint_walk_expr(tree, val_id, PlaceAccess.Read, symbols, ^walk)
-                    .Nested(_, nested, _) -> sema_footprint_walk_pattern_shape(tree, nested.shape, symbols, ^walk)
+                    .Value(_, val_id, _) -> sema_footprint_walk_expr(type_table, ^type_delta, tree, val_id, PlaceAccess.Read, symbols, ^walk)
+                    .Nested(_, nested, _) -> sema_footprint_walk_pattern_shape(type_table, ^type_delta, tree, nested.shape, symbols, ^walk)
                     .Bind(_, _, _) -> {}
                 }
             }
         }
         .List(items, _, _) -> {
-            loop item in items { sema_footprint_walk_pattern_binding(tree, item, symbols, ^walk) }
+            loop item in items { sema_footprint_walk_pattern_binding(type_table, ^type_delta, tree, item, symbols, ^walk) }
         }
         .Map(entries, _, _) -> {
             loop entry in entries {
-                sema_footprint_walk_expr(tree, entry.key, PlaceAccess.Read, symbols, ^walk)
-                sema_footprint_walk_pattern_binding(tree, entry.slot, symbols, ^walk)
+                sema_footprint_walk_expr(type_table, ^type_delta, tree, entry.key, PlaceAccess.Read, symbols, ^walk)
+                sema_footprint_walk_pattern_binding(type_table, ^type_delta, tree, entry.slot, symbols, ^walk)
             }
         }
         .Absent(_) | .Range(_, _, _) | .Text(_, _) | .Binary(_, _) -> {}
     }
 }
 
-sema_footprint_walk_pattern_binding: fn(tree: BodyTree, binding: BodyPatternBinding, symbols: SymbolTable?, walk: ^SemaFootprintWalk) {
+sema_footprint_walk_pattern_binding: fn(type_table: Interner, type_delta: ^[InternerDelta], tree: BodyTree, binding: BodyPatternBinding, symbols: SymbolTable?, walk: ^SemaFootprintWalk) {
     if binding == {
-        .Nested(nested) -> sema_footprint_walk_pattern_shape(tree, nested.shape, symbols, ^walk)
-        .Value(val_id) -> sema_footprint_walk_expr(tree, val_id, PlaceAccess.Read, symbols, ^walk)
+        .Nested(nested) -> sema_footprint_walk_pattern_shape(type_table, ^type_delta, tree, nested.shape, symbols, ^walk)
+        .Value(val_id) -> sema_footprint_walk_expr(type_table, ^type_delta, tree, val_id, PlaceAccess.Read, symbols, ^walk)
         .Wildcard | .Bind(_, _) | .Range(_, _) -> {}
     }
 }
 
-sema_footprint_walk_if_cond: fn(tree: BodyTree, cond: BodyIfCond, symbols: SymbolTable?, walk: ^SemaFootprintWalk) {
+sema_footprint_walk_if_cond: fn(type_table: Interner, type_delta: ^[InternerDelta], tree: BodyTree, cond: BodyIfCond, symbols: SymbolTable?, walk: ^SemaFootprintWalk) {
     if cond == {
-        .Plain(value) -> sema_footprint_walk_expr(tree, value, PlaceAccess.Read, symbols, ^walk)
+        .Plain(value) -> sema_footprint_walk_expr(type_table, ^type_delta, tree, value, PlaceAccess.Read, symbols, ^walk)
         .And(left, right) -> {
-            sema_footprint_walk_if_cond(tree, left, symbols, ^walk)
-            sema_footprint_walk_if_cond(tree, right, symbols, ^walk)
+            sema_footprint_walk_if_cond(type_table, ^type_delta, tree, left, symbols, ^walk)
+            sema_footprint_walk_if_cond(type_table, ^type_delta, tree, right, symbols, ^walk)
         }
         .IfLet(pattern, subj) -> {
-            sema_footprint_walk_expr(tree, subj, PlaceAccess.Read, symbols, ^walk)
-            sema_footprint_walk_pattern(tree, pattern, symbols, ^walk)
+            sema_footprint_walk_expr(type_table, ^type_delta, tree, subj, PlaceAccess.Read, symbols, ^walk)
+            sema_footprint_walk_pattern(type_table, ^type_delta, tree, pattern, symbols, ^walk)
         }
     }
 }
 
-sema_footprint_walk_call_args: fn(tree: BodyTree, args: [BodyCallArg], symbols: SymbolTable?, walk: ^SemaFootprintWalk) {
+sema_footprint_walk_call_args: fn(type_table: Interner, type_delta: ^[InternerDelta], tree: BodyTree, args: [BodyCallArg], symbols: SymbolTable?, walk: ^SemaFootprintWalk) {
     loop arg in args {
         access: if arg.mut_borrow { PlaceAccess.Write } else { PlaceAccess.Read }
-        sema_footprint_walk_expr(tree, arg.value, access, symbols, ^walk)
+        sema_footprint_walk_expr(type_table, ^type_delta, tree, arg.value, access, symbols, ^walk)
     }
 }
 
-sema_footprint_walk_lambda: fn(tree: BodyTree, lambda: BodyLambda, symbols: SymbolTable?, walk: ^SemaFootprintWalk) {
+sema_footprint_walk_lambda: fn(type_table: Interner, type_delta: ^[InternerDelta], tree: BodyTree, lambda: BodyLambda, symbols: SymbolTable?, walk: ^SemaFootprintWalk) {
     loop name in lambda.source_params { sema_footprint_push_internal_name(^walk, name) }
     loop sid in lambda.source_param_symbols {
         if !symbol_is_none(sid) { name_column_set(^walk.keys, ^walk.internal_keys, "s:{Int{sid.id}}", 1) }
     }
     if lambda.executable == {
-        .Expr(val_id) -> sema_footprint_walk_expr(tree, val_id, PlaceAccess.Read, symbols, ^walk)
+        .Expr(val_id) -> sema_footprint_walk_expr(type_table, ^type_delta, tree, val_id, PlaceAccess.Read, symbols, ^walk)
         .Block(stmts) -> {
-            loop idx in stmts { sema_footprint_walk_stmt(tree, idx, symbols, ^walk) }
+            loop idx in stmts { sema_footprint_walk_stmt(type_table, ^type_delta, tree, idx, symbols, ^walk) }
         }
     }
     loop name in lambda.source_params { sema_footprint_pop_internal_name(^walk, name) }
 }
 
-sema_footprint_type_owner: fn(ty: Type) -> String {
-    raw: type_name(ty)
+sema_footprint_type_owner: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> String {
+    raw: type_name(types_syntax(type_table, type_delta, ty))
     ^cut: raw
     if cut.contains("<") { cut = cut.before("<") }
     if cut.contains(".") {
@@ -1213,19 +1225,19 @@ sema_footprint_type_owner: fn(ty: Type) -> String {
     cut
 }
 
-sema_footprint_lookup_method: fn(tree: BodyTree, receiver_ty: Type, method_symbol: SymbolID, method_name: String, symbols: SymbolTable?, walk: SemaFootprintWalk) -> Int? {
+sema_footprint_lookup_method: fn(type_table: Interner, type_delta: [InternerDelta], tree: BodyTree, receiver_ty: TypeID, method_symbol: SymbolID, method_name: String, symbols: SymbolTable?, walk: SemaFootprintWalk) -> Int? {
     if symbols == .Val(table) && !symbol_is_none(method_symbol) {
         key: symbol_key(table, tree.symbols, method_symbol)
         if name_column_get(walk.keys, walk.methods_by_key, key) == .Val(idx) { return Val(idx) }
     }
-    owner: sema_footprint_type_owner(receiver_ty)
+    owner: sema_footprint_type_owner(type_table, type_delta, receiver_ty)
     if owner != "" {
         if name_column_get(walk.keys, walk.methods_by_owner_name, "{owner}.{method_name}") == .Val(idx) { return Val(idx) }
     }
     None
 }
 
-sema_footprint_walk_expr: fn(tree: BodyTree, node_id: Int, access: PlaceAccess, symbols: SymbolTable?, walk: ^SemaFootprintWalk) {
+sema_footprint_walk_expr: fn(type_table: Interner, type_delta: ^[InternerDelta], tree: BodyTree, node_id: Int, access: PlaceAccess, symbols: SymbolTable?, walk: ^SemaFootprintWalk) {
     node: body_node(tree, node_id)
     if node.kind == {
         .Local(local) -> {
@@ -1233,7 +1245,7 @@ sema_footprint_walk_expr: fn(tree: BodyTree, node_id: Int, access: PlaceAccess, 
                 key: sema_footprint_local_key(local)
                 if name_column_get(walk.keys, walk.pin_inits, key) == .Val(init_id) {
                     name_column_set(^walk.keys, ^walk.pin_consumed, key, 1)
-                    sema_footprint_walk_expr(tree, init_id, access, symbols, ^walk)
+                    sema_footprint_walk_expr(type_table, ^type_delta, tree, init_id, access, symbols, ^walk)
                 }
                 return
             }
@@ -1243,46 +1255,46 @@ sema_footprint_walk_expr: fn(tree: BodyTree, node_id: Int, access: PlaceAccess, 
             if sema_footprint_extract_place(tree, node_id, walk) == .Val(place) {
                 sema_footprint_mark_pin_consumed(tree, node_id, ^walk)
                 sema_footprint_record(^walk, place.root, place.fields, place.ty, access, node.span.start)
-                sema_footprint_walk_place_indices(tree, node_id, symbols, ^walk)
+                sema_footprint_walk_place_indices(type_table, ^type_delta, tree, node_id, symbols, ^walk)
                 return
             }
             if node.kind == .Field(receiver, _) {
-                sema_footprint_walk_expr(tree, receiver, access, symbols, ^walk)
+                sema_footprint_walk_expr(type_table, ^type_delta, tree, receiver, access, symbols, ^walk)
             }
         }
         .Index(base, index, _, idx_access, _, _) -> {
             effective: if sema_footprint_access_rank(access) > sema_footprint_access_rank(sema_footprint_access_from_convention(idx_access)) { access } else { sema_footprint_access_from_convention(idx_access) }
-            sema_footprint_walk_expr(tree, base, effective, symbols, ^walk)
-            sema_footprint_walk_expr(tree, index, PlaceAccess.Read, symbols, ^walk)
+            sema_footprint_walk_expr(type_table, ^type_delta, tree, base, effective, symbols, ^walk)
+            sema_footprint_walk_expr(type_table, ^type_delta, tree, index, PlaceAccess.Read, symbols, ^walk)
         }
         .Borrow(place_id, borrow_access) -> {
             mapped: sema_footprint_access_from_convention(borrow_access)
             effective: if sema_footprint_access_rank(access) > sema_footprint_access_rank(mapped) { access } else { mapped }
-            sema_footprint_walk_expr(tree, place_id, effective, symbols, ^walk)
+            sema_footprint_walk_expr(type_table, ^type_delta, tree, place_id, effective, symbols, ^walk)
         }
         .Move(inner) | .Drop(inner) | .Close(inner) -> {
-            sema_footprint_walk_expr(tree, inner, PlaceAccess.Take, symbols, ^walk)
+            sema_footprint_walk_expr(type_table, ^type_delta, tree, inner, PlaceAccess.Take, symbols, ^walk)
         }
         .Clone(inner, _) | .ExplicitCopy(inner) -> {
-            sema_footprint_walk_expr(tree, inner, PlaceAccess.Read, symbols, ^walk)
+            sema_footprint_walk_expr(type_table, ^type_delta, tree, inner, PlaceAccess.Read, symbols, ^walk)
         }
         .Print(value) -> {
             sema_footprint_record_effect(^walk, "IO")
-            sema_footprint_walk_expr(tree, value, PlaceAccess.Read, symbols, ^walk)
+            sema_footprint_walk_expr(type_table, ^type_delta, tree, value, PlaceAccess.Read, symbols, ^walk)
         }
         .Call(_, _, args) | .StaticCall(_, _, _, _, args) | .AllocNew(_, args) -> {
-            sema_footprint_walk_call_args(tree, args, symbols, ^walk)
+            sema_footprint_walk_call_args(type_table, ^type_delta, tree, args, symbols, ^walk)
         }
         .IndirectCall(callee, _, args, _) -> {
-            sema_footprint_walk_expr(tree, callee, PlaceAccess.Read, symbols, ^walk)
-            sema_footprint_walk_call_args(tree, args, symbols, ^walk)
+            sema_footprint_walk_expr(type_table, ^type_delta, tree, callee, PlaceAccess.Read, symbols, ^walk)
+            sema_footprint_walk_call_args(type_table, ^type_delta, tree, args, symbols, ^walk)
         }
         .MethodCall(receiver, method, _, args) -> {
             ^recv_access: PlaceAccess.Read
             ^method_idx: Int?{None}
             place_opt: sema_footprint_extract_place(tree, receiver, walk)
             if place_opt == .Val(place) {
-                method_idx = sema_footprint_lookup_method(tree, place.ty, method.symbol, method.name, symbols, walk)
+                method_idx = sema_footprint_lookup_method(type_table, type_delta, tree, place.ty, method.symbol, method.name, symbols, walk)
                 if method_idx == .Val(mi) {
                     recv_access = walk.methods[mi].receiver_access
                     loop eff in walk.methods[mi].effects { sema_footprint_record_effect(^walk, eff) }
@@ -1291,11 +1303,11 @@ sema_footprint_walk_expr: fn(tree: BodyTree, node_id: Int, access: PlaceAccess, 
             ^expanded_any: false
             if place_opt == .Val(place) && method_idx == .Val(mi) && recv_access != PlaceAccess.Take {
                 ^field_names: [String]{}
-                ^field_tys: [Type]{}
+                ^field_tys: [TypeID]{}
                 if walk.methods[mi].receiver_footprint == .Val(fields) {
                     loop field_name in fields {
                         field_names.push("{field_name}")
-                        field_tys.push(sema_footprint_field_type(walk.methods[mi].receiver_field_types, field_name) ?? place.ty)
+                        field_tys.push(type_or(sema_footprint_field_type(walk.methods[mi].receiver_field_types, field_name), place.ty))
                     }
                 }
                 if field_names.len() > 0 {
@@ -1303,111 +1315,112 @@ sema_footprint_walk_expr: fn(tree: BodyTree, node_id: Int, access: PlaceAccess, 
                     loop i in 0..<field_names.len() {
                         ^expanded: place.fields
                         expanded.push("{field_names[i]}")
-                        sema_footprint_record(^walk, place.root, expanded, field_tys[i], recv_access, node.span.start)
+                        i_id: types_intern_syntax(type_table, ^type_delta, types_syntax(type_table, type_delta, field_tys[i]))
+                        sema_footprint_record(^walk, place.root, expanded, i_id, recv_access, node.span.start)
                     }
-                    sema_footprint_walk_place_indices(tree, receiver, symbols, ^walk)
+                    sema_footprint_walk_place_indices(type_table, ^type_delta, tree, receiver, symbols, ^walk)
                     expanded_any = true
                 }
             }
             if !expanded_any {
-                sema_footprint_walk_expr(tree, receiver, recv_access, symbols, ^walk)
+                sema_footprint_walk_expr(type_table, ^type_delta, tree, receiver, recv_access, symbols, ^walk)
             }
-            sema_footprint_walk_call_args(tree, args, symbols, ^walk)
+            sema_footprint_walk_call_args(type_table, ^type_delta, tree, args, symbols, ^walk)
         }
         .BuiltinMethod(receiver, op, args) -> {
             recv_access: sema_footprint_builtin_receiver_access(op)
-            sema_footprint_walk_expr(tree, receiver, recv_access, symbols, ^walk)
-            loop arg in args { sema_footprint_walk_expr(tree, arg, PlaceAccess.Read, symbols, ^walk) }
+            sema_footprint_walk_expr(type_table, ^type_delta, tree, receiver, recv_access, symbols, ^walk)
+            loop arg in args { sema_footprint_walk_expr(type_table, ^type_delta, tree, arg, PlaceAccess.Read, symbols, ^walk) }
         }
         .HandleMethod(receiver, op, args) -> {
             recv_access: sema_footprint_handle_receiver_access(op)
-            sema_footprint_walk_expr(tree, receiver, recv_access, symbols, ^walk)
-            loop arg in args { sema_footprint_walk_expr(tree, arg, PlaceAccess.Read, symbols, ^walk) }
+            sema_footprint_walk_expr(type_table, ^type_delta, tree, receiver, recv_access, symbols, ^walk)
+            loop arg in args { sema_footprint_walk_expr(type_table, ^type_delta, tree, arg, PlaceAccess.Read, symbols, ^walk) }
         }
         .SharedGuardMap(guard, _, editable) | .SharedGuardSplit(guard, _, _, editable) -> {
-            sema_footprint_walk_expr(tree, guard, if editable { PlaceAccess.Write } else { PlaceAccess.Read }, symbols, ^walk)
+            sema_footprint_walk_expr(type_table, ^type_delta, tree, guard, if editable { PlaceAccess.Write } else { PlaceAccess.Read }, symbols, ^walk)
         }
         .SharedGuardWait(guard, condition, predicate) -> {
-            sema_footprint_walk_expr(tree, guard, PlaceAccess.Write, symbols, ^walk)
-            sema_footprint_walk_expr(tree, condition, PlaceAccess.Read, symbols, ^walk)
-            sema_footprint_walk_lambda(tree, predicate, symbols, ^walk)
+            sema_footprint_walk_expr(type_table, ^type_delta, tree, guard, PlaceAccess.Write, symbols, ^walk)
+            sema_footprint_walk_expr(type_table, ^type_delta, tree, condition, PlaceAccess.Read, symbols, ^walk)
+            sema_footprint_walk_lambda(type_table, ^type_delta, tree, predicate, symbols, ^walk)
         }
         .PoolSlot(pool, id, mutable, _, _, _) -> {
-            sema_footprint_walk_expr(tree, pool, if mutable { PlaceAccess.Write } else { PlaceAccess.Read }, symbols, ^walk)
-            sema_footprint_walk_expr(tree, id, PlaceAccess.Read, symbols, ^walk)
+            sema_footprint_walk_expr(type_table, ^type_delta, tree, pool, if mutable { PlaceAccess.Write } else { PlaceAccess.Read }, symbols, ^walk)
+            sema_footprint_walk_expr(type_table, ^type_delta, tree, id, PlaceAccess.Read, symbols, ^walk)
         }
         .Lambda(lambda) -> {
-            sema_footprint_walk_lambda(tree, lambda, symbols, ^walk)
+            sema_footprint_walk_lambda(type_table, ^type_delta, tree, lambda, symbols, ^walk)
         }
         .CoreClosureCall(kind) -> {
             if kind == {
                 .Spawn(group, _, _, executable) -> {
-                    if group == .Val(g) { sema_footprint_walk_expr(tree, g, PlaceAccess.Write, symbols, ^walk) }
-                    sema_footprint_walk_lambda(tree, executable, symbols, ^walk)
+                    if group == .Val(g) { sema_footprint_walk_expr(type_table, ^type_delta, tree, g, PlaceAccess.Write, symbols, ^walk) }
+                    sema_footprint_walk_lambda(type_table, ^type_delta, tree, executable, symbols, ^walk)
                 }
                 .Guard(executable) | .OnCommit(_, executable) | .OnRollback(_, executable) | .UIClickSlot(executable) | .UIDropSlot(executable) | .ReactiveDerived(executable) | .ReactiveEffect(executable) | .UIReactiveRender(executable) -> {
-                    sema_footprint_walk_lambda(tree, executable, symbols, ^walk)
+                    sema_footprint_walk_lambda(type_table, ^type_delta, tree, executable, symbols, ^walk)
                 }
             }
         }
         .InlineBlock(stmts) -> {
-            loop idx in stmts { sema_footprint_walk_stmt(tree, idx, symbols, ^walk) }
+            loop idx in stmts { sema_footprint_walk_stmt(type_table, ^type_delta, tree, idx, symbols, ^walk) }
         }
         .IfExpr(cond, then_body, then_val, else_body, else_val) -> {
-            sema_footprint_walk_if_cond(tree, cond, symbols, ^walk)
-            loop idx in then_body { sema_footprint_walk_stmt(tree, idx, symbols, ^walk) }
-            sema_footprint_walk_expr(tree, then_val, access, symbols, ^walk)
-            loop idx in else_body { sema_footprint_walk_stmt(tree, idx, symbols, ^walk) }
-            sema_footprint_walk_expr(tree, else_val, access, symbols, ^walk)
+            sema_footprint_walk_if_cond(type_table, ^type_delta, tree, cond, symbols, ^walk)
+            loop idx in then_body { sema_footprint_walk_stmt(type_table, ^type_delta, tree, idx, symbols, ^walk) }
+            sema_footprint_walk_expr(type_table, ^type_delta, tree, then_val, access, symbols, ^walk)
+            loop idx in else_body { sema_footprint_walk_stmt(type_table, ^type_delta, tree, idx, symbols, ^walk) }
+            sema_footprint_walk_expr(type_table, ^type_delta, tree, else_val, access, symbols, ^walk)
         }
         .OptMethodCall(base, binding, call, _) -> {
-            sema_footprint_walk_expr(tree, base, PlaceAccess.Read, symbols, ^walk)
+            sema_footprint_walk_expr(type_table, ^type_delta, tree, base, PlaceAccess.Read, symbols, ^walk)
             sema_footprint_note_internal_local(^walk, binding)
-            sema_footprint_walk_expr(tree, call, access, symbols, ^walk)
+            sema_footprint_walk_expr(type_table, ^type_delta, tree, call, access, symbols, ^walk)
         }
         .OrFallback(value, fallback, ambient_err) -> {
-            sema_footprint_walk_expr(tree, value, access, symbols, ^walk)
+            sema_footprint_walk_expr(type_table, ^type_delta, tree, value, access, symbols, ^walk)
             if ambient_err == .Val(err_local) { sema_footprint_note_internal_local(^walk, err_local) }
             if fallback == {
-                .Value(inner) -> sema_footprint_walk_expr(tree, inner, access, symbols, ^walk)
+                .Value(inner) -> sema_footprint_walk_expr(type_table, ^type_delta, tree, inner, access, symbols, ^walk)
                 .Return(ret_opt) -> {
-                    if ret_opt == .Val(inner) { sema_footprint_walk_expr(tree, inner, PlaceAccess.Read, symbols, ^walk) }
+                    if ret_opt == .Val(inner) { sema_footprint_walk_expr(type_table, ^type_delta, tree, inner, PlaceAccess.Read, symbols, ^walk) }
                 }
-                .Panic(msg, _) -> sema_footprint_walk_expr(tree, msg, PlaceAccess.Read, symbols, ^walk)
+                .Panic(msg, _) -> sema_footprint_walk_expr(type_table, ^type_delta, tree, msg, PlaceAccess.Read, symbols, ^walk)
                 .Break | .Continue | .BreakLabel(_) | .ContinueLabel(_) -> {}
             }
         }
         .FnValue(kind) -> {
             if kind == {
                 .NamedFn(_, lambda) -> {
-                    if lambda == .Val(lam) { sema_footprint_walk_lambda(tree, lam, symbols, ^walk) }
+                    if lambda == .Val(lam) { sema_footprint_walk_lambda(type_table, ^type_delta, tree, lam, symbols, ^walk) }
                 }
                 .Policy(_, policy_args, _, _, _, callee) -> {
-                    sema_footprint_walk_expr(tree, callee, PlaceAccess.Read, symbols, ^walk)
-                    sema_footprint_walk_call_args(tree, policy_args, symbols, ^walk)
+                    sema_footprint_walk_expr(type_table, ^type_delta, tree, callee, PlaceAccess.Read, symbols, ^walk)
+                    sema_footprint_walk_call_args(type_table, ^type_delta, tree, policy_args, symbols, ^walk)
                 }
                 .Call(callee, args) -> {
-                    sema_footprint_walk_expr(tree, callee, PlaceAccess.Read, symbols, ^walk)
-                    sema_footprint_walk_call_args(tree, args, symbols, ^walk)
+                    sema_footprint_walk_expr(type_table, ^type_delta, tree, callee, PlaceAccess.Read, symbols, ^walk)
+                    sema_footprint_walk_call_args(type_table, ^type_delta, tree, args, symbols, ^walk)
                 }
-                .Send(inner) -> sema_footprint_walk_expr(tree, inner, PlaceAccess.Take, symbols, ^walk)
+                .Send(inner) -> sema_footprint_walk_expr(type_table, ^type_delta, tree, inner, PlaceAccess.Take, symbols, ^walk)
             }
         }
         .RawAddressOf(place) -> {
             if place == {
                 .Local(local) -> sema_footprint_record(^walk, local, [String]{}, local.ty, PlaceAccess.Write, node.span.start)
-                .Expr(inner) -> sema_footprint_walk_expr(tree, inner, PlaceAccess.Write, symbols, ^walk)
+                .Expr(inner) -> sema_footprint_walk_expr(type_table, ^type_delta, tree, inner, PlaceAccess.Write, symbols, ^walk)
             }
         }
         .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Unit | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .NumberParam(_) | .CopyPhase(_, _, _, _) | .GlobalShared(_, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .ConditionNotify(_, _) | .HostCall(_) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .MaterializeView(_) | .DecodeUnder(_, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OptField(_, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) -> {
             ^children: [Int]{}
             body_each_node_kind_child(tree, node.kind, fn(child: Int) { children.push(child) })
-            loop child in children { sema_footprint_walk_expr(tree, child, PlaceAccess.Read, symbols, ^walk) }
+            loop child in children { sema_footprint_walk_expr(type_table, ^type_delta, tree, child, PlaceAccess.Read, symbols, ^walk) }
         }
     }
 }
 
-sema_footprint_walk_stmt: fn(tree: BodyTree, stmt_idx: Int, symbols: SymbolTable?, walk: ^SemaFootprintWalk) {
+sema_footprint_walk_stmt: fn(type_table: Interner, type_delta: ^[InternerDelta], tree: BodyTree, stmt_idx: Int, symbols: SymbolTable?, walk: ^SemaFootprintWalk) {
     stmt: body_stmt(tree, stmt_idx)
     if stmt == {
         .Let(local, _, init, _) -> {
@@ -1418,157 +1431,157 @@ sema_footprint_walk_stmt: fn(tree: BodyTree, stmt_idx: Int, symbols: SymbolTable
                 sema_footprint_note_internal_local(^walk, local)
                 return
             }
-            sema_footprint_walk_expr(tree, init, PlaceAccess.Read, symbols, ^walk)
+            sema_footprint_walk_expr(type_table, ^type_delta, tree, init, PlaceAccess.Read, symbols, ^walk)
             sema_footprint_note_internal_local(^walk, local)
         }
         .RefutableBind(pattern, init, fallback, _) -> {
-            sema_footprint_walk_expr(tree, init, PlaceAccess.Read, symbols, ^walk)
-            sema_footprint_walk_pattern(tree, pattern, symbols, ^walk)
-            loop idx in fallback { sema_footprint_walk_stmt(tree, idx, symbols, ^walk) }
+            sema_footprint_walk_expr(type_table, ^type_delta, tree, init, PlaceAccess.Read, symbols, ^walk)
+            sema_footprint_walk_pattern(type_table, ^type_delta, tree, pattern, symbols, ^walk)
+            loop idx in fallback { sema_footprint_walk_stmt(type_table, ^type_delta, tree, idx, symbols, ^walk) }
         }
         .TupleDestructure(temp, init, _, binds, _) | .StructDestructure(temp, init, _, binds, _) -> {
-            sema_footprint_walk_expr(tree, init, PlaceAccess.Read, symbols, ^walk)
+            sema_footprint_walk_expr(type_table, ^type_delta, tree, init, PlaceAccess.Read, symbols, ^walk)
             sema_footprint_note_internal_local(^walk, temp)
             loop bind in binds { sema_footprint_note_internal_local(^walk, bind.local) }
         }
         .ListDestructure(temp, init, _, _, elements, _) -> {
-            sema_footprint_walk_expr(tree, init, PlaceAccess.Read, symbols, ^walk)
+            sema_footprint_walk_expr(type_table, ^type_delta, tree, init, PlaceAccess.Read, symbols, ^walk)
             sema_footprint_note_internal_local(^walk, temp)
             loop elem in elements { sema_footprint_note_internal_local(^walk, elem) }
         }
         .Assign(place, _, value, _, span) -> {
             if place == {
                 .Local(local) -> sema_footprint_record(^walk, local, [String]{}, local.ty, PlaceAccess.Write, span.start)
-                .Expr(place_id) -> sema_footprint_walk_expr(tree, place_id, PlaceAccess.Write, symbols, ^walk)
+                .Expr(place_id) -> sema_footprint_walk_expr(type_table, ^type_delta, tree, place_id, PlaceAccess.Write, symbols, ^walk)
             }
-            sema_footprint_walk_expr(tree, value, PlaceAccess.Read, symbols, ^walk)
+            sema_footprint_walk_expr(type_table, ^type_delta, tree, value, PlaceAccess.Read, symbols, ^walk)
         }
-        .ExprStmt(value, _) -> sema_footprint_walk_expr(tree, value, PlaceAccess.Read, symbols, ^walk)
+        .ExprStmt(value, _) -> sema_footprint_walk_expr(type_table, ^type_delta, tree, value, PlaceAccess.Read, symbols, ^walk)
         .Return(value, _) -> {
-            if value == .Val(v) { sema_footprint_walk_expr(tree, v, PlaceAccess.Read, symbols, ^walk) }
+            if value == .Val(v) { sema_footprint_walk_expr(type_table, ^type_delta, tree, v, PlaceAccess.Read, symbols, ^walk) }
         }
         .If(cond, then_body, else_body, _, _) -> {
-            sema_footprint_walk_if_cond(tree, cond, symbols, ^walk)
-            loop idx in then_body { sema_footprint_walk_stmt(tree, idx, symbols, ^walk) }
+            sema_footprint_walk_if_cond(type_table, ^type_delta, tree, cond, symbols, ^walk)
+            loop idx in then_body { sema_footprint_walk_stmt(type_table, ^type_delta, tree, idx, symbols, ^walk) }
             if else_body == .Val(eb) {
-                loop idx in eb { sema_footprint_walk_stmt(tree, idx, symbols, ^walk) }
+                loop idx in eb { sema_footprint_walk_stmt(type_table, ^type_delta, tree, idx, symbols, ^walk) }
             }
         }
         .Loop(_, body, _) -> {
-            loop idx in body { sema_footprint_walk_stmt(tree, idx, symbols, ^walk) }
+            loop idx in body { sema_footprint_walk_stmt(type_table, ^type_delta, tree, idx, symbols, ^walk) }
         }
         .While(_, cond, body, _) -> {
-            sema_footprint_walk_expr(tree, cond, PlaceAccess.Read, symbols, ^walk)
-            loop idx in body { sema_footprint_walk_stmt(tree, idx, symbols, ^walk) }
+            sema_footprint_walk_expr(type_table, ^type_delta, tree, cond, PlaceAccess.Read, symbols, ^walk)
+            loop idx in body { sema_footprint_walk_stmt(type_table, ^type_delta, tree, idx, symbols, ^walk) }
         }
         .CountedLoop(_, init, cond, step, _, body, _) -> {
-            sema_footprint_walk_stmt(tree, init, symbols, ^walk)
-            sema_footprint_walk_expr(tree, cond, PlaceAccess.Read, symbols, ^walk)
-            if step == .Val(s) { sema_footprint_walk_stmt(tree, s, symbols, ^walk) }
-            loop idx in body { sema_footprint_walk_stmt(tree, idx, symbols, ^walk) }
+            sema_footprint_walk_stmt(type_table, ^type_delta, tree, init, symbols, ^walk)
+            sema_footprint_walk_expr(type_table, ^type_delta, tree, cond, PlaceAccess.Read, symbols, ^walk)
+            if step == .Val(s) { sema_footprint_walk_stmt(type_table, ^type_delta, tree, s, symbols, ^walk) }
+            loop idx in body { sema_footprint_walk_stmt(type_table, ^type_delta, tree, idx, symbols, ^walk) }
         }
         .ForRange(_, local, start, end, step, _, body, _, _) -> {
-            sema_footprint_walk_expr(tree, start, PlaceAccess.Read, symbols, ^walk)
-            sema_footprint_walk_expr(tree, end, PlaceAccess.Read, symbols, ^walk)
-            if step == .Val(s) { sema_footprint_walk_expr(tree, s, PlaceAccess.Read, symbols, ^walk) }
+            sema_footprint_walk_expr(type_table, ^type_delta, tree, start, PlaceAccess.Read, symbols, ^walk)
+            sema_footprint_walk_expr(type_table, ^type_delta, tree, end, PlaceAccess.Read, symbols, ^walk)
+            if step == .Val(s) { sema_footprint_walk_expr(type_table, ^type_delta, tree, s, PlaceAccess.Read, symbols, ^walk) }
             sema_footprint_note_internal_local(^walk, local)
-            loop idx in body { sema_footprint_walk_stmt(tree, idx, symbols, ^walk) }
+            loop idx in body { sema_footprint_walk_stmt(type_table, ^type_delta, tree, idx, symbols, ^walk) }
         }
         .Range(_, variable, source, start, end, step, _, _, body, _) -> {
-            if source == .Val(src) { sema_footprint_walk_expr(tree, src, PlaceAccess.Read, symbols, ^walk) }
-            sema_footprint_walk_expr(tree, start, PlaceAccess.Read, symbols, ^walk)
-            sema_footprint_walk_expr(tree, end, PlaceAccess.Read, symbols, ^walk)
-            if step == .Val(s) { sema_footprint_walk_expr(tree, s, PlaceAccess.Read, symbols, ^walk) }
+            if source == .Val(src) { sema_footprint_walk_expr(type_table, ^type_delta, tree, src, PlaceAccess.Read, symbols, ^walk) }
+            sema_footprint_walk_expr(type_table, ^type_delta, tree, start, PlaceAccess.Read, symbols, ^walk)
+            sema_footprint_walk_expr(type_table, ^type_delta, tree, end, PlaceAccess.Read, symbols, ^walk)
+            if step == .Val(s) { sema_footprint_walk_expr(type_table, ^type_delta, tree, s, PlaceAccess.Read, symbols, ^walk) }
             sema_footprint_note_internal_local(^walk, variable)
-            loop idx in body { sema_footprint_walk_stmt(tree, idx, symbols, ^walk) }
+            loop idx in body { sema_footprint_walk_stmt(type_table, ^type_delta, tree, idx, symbols, ^walk) }
         }
         .ForIn(_, variable, variable_two, source, collection, step, _, _, _, _, body, _) -> {
-            sema_footprint_walk_expr(tree, source, PlaceAccess.Read, symbols, ^walk)
-            sema_footprint_walk_expr(tree, collection, PlaceAccess.Read, symbols, ^walk)
-            if step == .Val(s) { sema_footprint_walk_expr(tree, s, PlaceAccess.Read, symbols, ^walk) }
+            sema_footprint_walk_expr(type_table, ^type_delta, tree, source, PlaceAccess.Read, symbols, ^walk)
+            sema_footprint_walk_expr(type_table, ^type_delta, tree, collection, PlaceAccess.Read, symbols, ^walk)
+            if step == .Val(s) { sema_footprint_walk_expr(type_table, ^type_delta, tree, s, PlaceAccess.Read, symbols, ^walk) }
             sema_footprint_note_internal_local(^walk, variable)
             if variable_two == .Val(v2) { sema_footprint_note_internal_local(^walk, v2) }
-            loop idx in body { sema_footprint_walk_stmt(tree, idx, symbols, ^walk) }
+            loop idx in body { sema_footprint_walk_stmt(type_table, ^type_delta, tree, idx, symbols, ^walk) }
         }
         .Match(subject, arms, _, _) -> {
-            sema_footprint_walk_expr(tree, subject, PlaceAccess.Read, symbols, ^walk)
+            sema_footprint_walk_expr(type_table, ^type_delta, tree, subject, PlaceAccess.Read, symbols, ^walk)
             loop arm in arms {
-                sema_footprint_walk_pattern(tree, arm.pattern, symbols, ^walk)
-                loop idx in arm.body { sema_footprint_walk_stmt(tree, idx, symbols, ^walk) }
+                sema_footprint_walk_pattern(type_table, ^type_delta, tree, arm.pattern, symbols, ^walk)
+                loop idx in arm.body { sema_footprint_walk_stmt(type_table, ^type_delta, tree, idx, symbols, ^walk) }
             }
         }
         .EnumMatch(scrutinee, arms, else_body, _, _) -> {
-            sema_footprint_walk_expr(tree, scrutinee, PlaceAccess.Read, symbols, ^walk)
+            sema_footprint_walk_expr(type_table, ^type_delta, tree, scrutinee, PlaceAccess.Read, symbols, ^walk)
             loop arm in arms {
-                sema_footprint_walk_pattern(tree, arm.pattern, symbols, ^walk)
-                loop idx in arm.body { sema_footprint_walk_stmt(tree, idx, symbols, ^walk) }
+                sema_footprint_walk_pattern(type_table, ^type_delta, tree, arm.pattern, symbols, ^walk)
+                loop idx in arm.body { sema_footprint_walk_stmt(type_table, ^type_delta, tree, idx, symbols, ^walk) }
             }
             if else_body == .Val(eb) {
-                loop idx in eb { sema_footprint_walk_stmt(tree, idx, symbols, ^walk) }
+                loop idx in eb { sema_footprint_walk_stmt(type_table, ^type_delta, tree, idx, symbols, ^walk) }
             }
         }
         .RangeSwitch(subject, arms, else_body, _) -> {
-            sema_footprint_walk_expr(tree, subject, PlaceAccess.Read, symbols, ^walk)
+            sema_footprint_walk_expr(type_table, ^type_delta, tree, subject, PlaceAccess.Read, symbols, ^walk)
             loop arm in arms {
-                sema_footprint_walk_expr(tree, arm.lo, PlaceAccess.Read, symbols, ^walk)
-                sema_footprint_walk_expr(tree, arm.hi, PlaceAccess.Read, symbols, ^walk)
-                loop idx in arm.body { sema_footprint_walk_stmt(tree, idx, symbols, ^walk) }
+                sema_footprint_walk_expr(type_table, ^type_delta, tree, arm.lo, PlaceAccess.Read, symbols, ^walk)
+                sema_footprint_walk_expr(type_table, ^type_delta, tree, arm.hi, PlaceAccess.Read, symbols, ^walk)
+                loop idx in arm.body { sema_footprint_walk_stmt(type_table, ^type_delta, tree, idx, symbols, ^walk) }
             }
-            loop idx in else_body { sema_footprint_walk_stmt(tree, idx, symbols, ^walk) }
+            loop idx in else_body { sema_footprint_walk_stmt(type_table, ^type_delta, tree, idx, symbols, ^walk) }
         }
         .MixedSwitch(subject, _, arms, else_body, _) -> {
-            sema_footprint_walk_expr(tree, subject, PlaceAccess.Read, symbols, ^walk)
+            sema_footprint_walk_expr(type_table, ^type_delta, tree, subject, PlaceAccess.Read, symbols, ^walk)
             loop arm in arms {
-                sema_footprint_walk_expr(tree, arm.condition, PlaceAccess.Read, symbols, ^walk)
-                loop idx in arm.body { sema_footprint_walk_stmt(tree, idx, symbols, ^walk) }
+                sema_footprint_walk_expr(type_table, ^type_delta, tree, arm.condition, PlaceAccess.Read, symbols, ^walk)
+                loop idx in arm.body { sema_footprint_walk_stmt(type_table, ^type_delta, tree, idx, symbols, ^walk) }
             }
             if else_body == .Val(eb) {
-                loop idx in eb { sema_footprint_walk_stmt(tree, idx, symbols, ^walk) }
+                loop idx in eb { sema_footprint_walk_stmt(type_table, ^type_delta, tree, idx, symbols, ^walk) }
             }
         }
         .TaskGroup(group, args, body, _) -> {
-            if args.limit == .Val(l) { sema_footprint_walk_expr(tree, l, PlaceAccess.Read, symbols, ^walk) }
-            if args.stack == .Val(s) { sema_footprint_walk_expr(tree, s, PlaceAccess.Read, symbols, ^walk) }
+            if args.limit == .Val(l) { sema_footprint_walk_expr(type_table, ^type_delta, tree, l, PlaceAccess.Read, symbols, ^walk) }
+            if args.stack == .Val(s) { sema_footprint_walk_expr(type_table, ^type_delta, tree, s, PlaceAccess.Read, symbols, ^walk) }
             sema_footprint_note_internal_local(^walk, group)
-            loop idx in body { sema_footprint_walk_stmt(tree, idx, symbols, ^walk) }
+            loop idx in body { sema_footprint_walk_stmt(type_table, ^type_delta, tree, idx, symbols, ^walk) }
         }
-        .DeferClose(close, _, _) -> sema_footprint_walk_expr(tree, close, PlaceAccess.Take, symbols, ^walk)
-        .BreakValue(_, value, _) -> sema_footprint_walk_expr(tree, value, PlaceAccess.Read, symbols, ^walk)
+        .DeferClose(close, _, _) -> sema_footprint_walk_expr(type_table, ^type_delta, tree, close, PlaceAccess.Take, symbols, ^walk)
+        .BreakValue(_, value, _) -> sema_footprint_walk_expr(type_table, ^type_delta, tree, value, PlaceAccess.Read, symbols, ^walk)
         .Contract(contract) -> {
-            sema_footprint_walk_expr(tree, contract.condition, PlaceAccess.Read, symbols, ^walk)
-            sema_footprint_walk_expr(tree, contract.message, PlaceAccess.Read, symbols, ^walk)
+            sema_footprint_walk_expr(type_table, ^type_delta, tree, contract.condition, PlaceAccess.Read, symbols, ^walk)
+            sema_footprint_walk_expr(type_table, ^type_delta, tree, contract.message, PlaceAccess.Read, symbols, ^walk)
         }
         .ContractScope(pre, body, post, _, _) -> {
             loop c in pre {
-                sema_footprint_walk_expr(tree, c.condition, PlaceAccess.Read, symbols, ^walk)
-                sema_footprint_walk_expr(tree, c.message, PlaceAccess.Read, symbols, ^walk)
+                sema_footprint_walk_expr(type_table, ^type_delta, tree, c.condition, PlaceAccess.Read, symbols, ^walk)
+                sema_footprint_walk_expr(type_table, ^type_delta, tree, c.message, PlaceAccess.Read, symbols, ^walk)
             }
-            loop idx in body { sema_footprint_walk_stmt(tree, idx, symbols, ^walk) }
+            loop idx in body { sema_footprint_walk_stmt(type_table, ^type_delta, tree, idx, symbols, ^walk) }
             loop c in post {
-                sema_footprint_walk_expr(tree, c.condition, PlaceAccess.Read, symbols, ^walk)
-                sema_footprint_walk_expr(tree, c.message, PlaceAccess.Read, symbols, ^walk)
+                sema_footprint_walk_expr(type_table, ^type_delta, tree, c.condition, PlaceAccess.Read, symbols, ^walk)
+                sema_footprint_walk_expr(type_table, ^type_delta, tree, c.message, PlaceAccess.Read, symbols, ^walk)
             }
         }
         .Layout(handle, _, body, _) -> {
             sema_footprint_note_internal_local(^walk, handle)
-            loop idx in body { sema_footprint_walk_stmt(tree, idx, symbols, ^walk) }
+            loop idx in body { sema_footprint_walk_stmt(type_table, ^type_delta, tree, idx, symbols, ^walk) }
         }
         .ContextBlock(guards, body, _) -> {
-            loop guard in guards { sema_footprint_walk_expr(tree, guard.value, PlaceAccess.Read, symbols, ^walk) }
-            loop idx in body { sema_footprint_walk_stmt(tree, idx, symbols, ^walk) }
+            loop guard in guards { sema_footprint_walk_expr(type_table, ^type_delta, tree, guard.value, PlaceAccess.Read, symbols, ^walk) }
+            loop idx in body { sema_footprint_walk_stmt(type_table, ^type_delta, tree, idx, symbols, ^walk) }
         }
         .Transact(handle, _, stm, body, _) -> {
             if handle == .Val(h) { sema_footprint_note_internal_local(^walk, h) }
             if stm == .Val(s) { sema_footprint_note_internal_local(^walk, s) }
-            loop idx in body { sema_footprint_walk_stmt(tree, idx, symbols, ^walk) }
+            loop idx in body { sema_footprint_walk_stmt(type_table, ^type_delta, tree, idx, symbols, ^walk) }
         }
-        .Reactive(executable, _) -> sema_footprint_walk_lambda(tree, executable, symbols, ^walk)
+        .Reactive(executable, _) -> sema_footprint_walk_lambda(type_table, ^type_delta, tree, executable, symbols, ^walk)
         .Unsafe(_, body) | .UnsafeBlock(_, body, _) -> {
             sema_footprint_record_effect(^walk, "Unsafe")
-            loop idx in body { sema_footprint_walk_stmt(tree, idx, symbols, ^walk) }
+            loop idx in body { sema_footprint_walk_stmt(type_table, ^type_delta, tree, idx, symbols, ^walk) }
         }
         .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) | .SentryPolicy(_, body, _) | .Impure(body, _) | .Region(body, _) | .Live(body, _) | .Shield(body, _) | .Defer(body, _) | .ScopeMember(_, body, _) -> {
-            loop idx in body { sema_footprint_walk_stmt(tree, idx, symbols, ^walk) }
+            loop idx in body { sema_footprint_walk_stmt(type_table, ^type_delta, tree, idx, symbols, ^walk) }
         }
         .Break(_, _) | .Continue(_, _) -> {}
     }
@@ -1577,7 +1590,7 @@ sema_footprint_walk_stmt: fn(tree: BodyTree, stmt_idx: Int, symbols: SymbolTable
 // Collect method receiver conventions, solved `^self.[a, b]` field footprints,
 // and solved capability effects across all checked modules and caller-supplied
 // cross-module rows.
-sema_footprint_index_methods: fn(modules: [SemaBlockFootprintModule], extra_methods: [SemaBlockFootprintMethodRow], walk: ^SemaFootprintWalk) {
+sema_footprint_index_methods: fn(type_table: Interner, type_delta: ^[InternerDelta], modules: [SemaBlockFootprintModule], extra_methods: [SemaBlockFootprintMethodRow], walk: ^SemaFootprintWalk) {
     // Each struct's field types: at the struct name's id in `owners`,
     // `owner_rows` holds its row in `struct_fields`.
     ^owners: name_column_table()
@@ -1589,7 +1602,7 @@ sema_footprint_index_methods: fn(modules: [SemaBlockFootprintModule], extra_meth
                 ^fields: SemaFootprintFieldTypes{}
                 loop field in definition.fields {
                     fields.names.push("{field.name}")
-                    fields.types.push(field.ty)
+                    fields.types.push(types_intern_syntax(type_table, ^type_delta, field.ty))
                 }
                 name_column_set(^owners, ^owner_rows, definition.name, struct_fields.len())
                 struct_fields.push(fields)
@@ -1619,17 +1632,17 @@ sema_footprint_index_methods: fn(modules: [SemaBlockFootprintModule], extra_meth
             if fn_body.kind == {
                 .Method(self_convention, owner_type) -> {
                     recv_conv = self_convention
-                    owner_ty = Val(owner_type)
+                    owner_ty = Val(types_syntax(type_table, type_delta, owner_type))
                 }
                 .TraitMethod(_, self_convention, owner_type, _, _) -> {
                     recv_conv = self_convention
-                    owner_ty = Val(owner_type)
+                    owner_ty = Val(types_syntax(type_table, type_delta, owner_type))
                 }
                 .TopLevel -> {}
             }
             conv: recv_conv ?? skip
             owner_type: owner_ty ?? skip
-            owner: sema_footprint_type_owner(owner_type)
+            owner: sema_footprint_type_owner(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, owner_type))
             ^method_leaf: fn_body.name
             if method_leaf.contains(".") {
                 parts: method_leaf.split(".").to_list()
@@ -1772,7 +1785,7 @@ sema_footprint_collect_effects: fn(
 // block-scoped capability effects) of the checked statements covered by `range`
 // in `target_path`. Returns `None` when `target_path` has no enclosing checked
 // function or no checked statements overlap `range`.
-sema_block_footprint: fn(
+sema_block_footprint: fn(type_table: Interner, type_delta: ^[InternerDelta],
     modules: [SemaBlockFootprintModule],
     extra_methods: [SemaBlockFootprintMethodRow],
     extra_effects: [SemaBlockFootprintCallableEffect],
@@ -1798,9 +1811,9 @@ sema_block_footprint: fn(
     loop param in fn_body.params {
         name_column_set(^walk.keys, ^walk.param_keys, sema_footprint_local_key(param.local), 1)
     }
-    sema_footprint_index_methods(modules, extra_methods, ^walk)
+    sema_footprint_index_methods(type_table, ^type_delta, modules, extra_methods, ^walk)
     loop stmt_idx in selected {
-        sema_footprint_walk_stmt(fn_body.tree, stmt_idx, target_mod.symbols, ^walk)
+        sema_footprint_walk_stmt(type_table, ^type_delta, fn_body.tree, stmt_idx, target_mod.symbols, ^walk)
     }
     // Any unconsumed generated binder_ref pin init still contributes its access.
     // The order list is read here only, so the loop takes its rows; a pin the
@@ -1808,7 +1821,7 @@ sema_block_footprint: fn(
     loop pin_key in compiler_take_rows<String>(^walk.pin_order) {
         init_id: name_column_get(walk.keys, walk.pin_inits, pin_key) ?? skip
         if name_column_get(walk.keys, walk.pin_consumed, pin_key) == Val(1) { skip }
-        sema_footprint_walk_expr(fn_body.tree, init_id, PlaceAccess.Read, target_mod.symbols, ^walk)
+        sema_footprint_walk_expr(type_table, ^type_delta, fn_body.tree, init_id, PlaceAccess.Read, target_mod.symbols, ^walk)
     }
     actual_span: sema_footprint_block_span(fn_body.tree, selected)
     whole_fn: selected.len() == fn_body.body.len() && fn_body.body.len() > 0
@@ -1899,9 +1912,9 @@ sema_block_footprint_summary: fn(footprint: SemaBlockFootprint) -> String {
 }
 
 #Test("sema_block_footprint_canonical_engine_and_block_scoped_effects") {
-    local_x: TLocal{name: "x", symbol_id: None, span: Span{start: 1, end: 2}, ty: Type.Int, generated: false, deref: false, address_lifetime: None, persist_key: None, persist_ty: None, mutable: true, string_bytes_source: None, integer_bounds: None, uninit_scalar: false, uninit_fixed: false}
-    local_step: TLocal{name: "step", symbol_id: None, span: Span{start: 3, end: 7}, ty: Type.Int, generated: false, deref: false, address_lifetime: None, persist_key: None, persist_ty: None, mutable: false, string_bytes_source: None, integer_bounds: None, uninit_scalar: false, uninit_fixed: false}
-    local_drop: TLocal{name: "drop_me", symbol_id: None, span: Span{start: 8, end: 15}, ty: Type.String, generated: false, deref: false, address_lifetime: None, persist_key: None, persist_ty: None, mutable: false, string_bytes_source: None, integer_bounds: None, uninit_scalar: false, uninit_fixed: false}
+    local_x: TLocal{name: "x", symbol_id: None, span: Span{start: 1, end: 2}, ty: TYPE_ID_INT, generated: false, deref: false, address_lifetime: None, persist_key: None, persist_ty: type_none(), mutable: true, string_bytes_source: None, integer_bounds: None, uninit_scalar: false, uninit_fixed: false}
+    local_step: TLocal{name: "step", symbol_id: None, span: Span{start: 3, end: 7}, ty: TYPE_ID_INT, generated: false, deref: false, address_lifetime: None, persist_key: None, persist_ty: type_none(), mutable: false, string_bytes_source: None, integer_bounds: None, uninit_scalar: false, uninit_fixed: false}
+    local_drop: TLocal{name: "drop_me", symbol_id: None, span: Span{start: 8, end: 15}, ty: TYPE_ID_STRING, generated: false, deref: false, address_lifetime: None, persist_key: None, persist_ty: type_none(), mutable: false, string_bytes_source: None, integer_bounds: None, uninit_scalar: false, uninit_fixed: false}
     tree: BodyTree{
         nodes: [BodyNode]{
             BodyNode{id: 0, kind: NodeKind.Local{local: local_x}, span: Span{start: 20, end: 21}},
@@ -1923,8 +1936,10 @@ sema_block_footprint_summary: fn(footprint: SemaBlockFootprint) -> String {
     ^sel1: [Int]{}
     sema_footprint_select_stmts(tree, all_stmts, Span{start: 20, end: 41}, ^sel1)
     assert_eq(sel1, [Int]{0, 1})
+    type_table: interner()
+    ^type_delta: [InternerDelta]{}
     ^walk1: SemaFootprintWalk{}
-    loop idx in sel1 { sema_footprint_walk_stmt(tree, idx, None, ^walk1) }
+    loop idx in sel1 { sema_footprint_walk_stmt(type_table, ^type_delta, tree, idx, None, ^walk1) }
     assert_eq(walk1.effects.len(), 0)
     entries1: walk1.entries.move()
     ^reads1: [SemaFootprintEntry]{}
@@ -1949,7 +1964,7 @@ sema_block_footprint_summary: fn(footprint: SemaBlockFootprint) -> String {
     sema_footprint_select_stmts(tree, all_stmts, Span{start: 60, end: 68}, ^sel2)
     assert_eq(sel2, [Int]{2})
     ^walk2: SemaFootprintWalk{}
-    loop idx in sel2 { sema_footprint_walk_stmt(tree, idx, None, ^walk2) }
+    loop idx in sel2 { sema_footprint_walk_stmt(type_table, ^type_delta, tree, idx, None, ^walk2) }
     assert_eq(walk2.effects, [String]{"IO"})
     entries2: walk2.entries.move()
     fp2: SemaBlockFootprint{module_path: "test.jet", function_name: "demo", span: Span{start: 60, end: 68}, entries: entries2, reads: entries2, writes: [SemaFootprintEntry]{}, takes: [SemaFootprintEntry]{}, effects: walk2.effects}
