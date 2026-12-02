@@ -125,8 +125,15 @@ RowsConstant: struct {
     value: Dyn,
 }
 
-add_extra_import: fn(out: ^RowsOut, name: String) {
-    if !out.extras.contains(name) { out.extras.push(name.copy()) }
+extra_handle_name: fn(name: String) -> String {
+    if name == "ExprNode" { return "ExprNode" }
+    if name == "StmtNode" { return "StmtNode" }
+    if name == "PatternNode" { return "PatternNode" }
+    "Name"
+}
+
+add_extra_import: fn(out: ^RowsOut, name: ^^String) {
+    if !out.extras.contains(name) { out.extras.push(name.move()) }
 }
 
 read_shapes: fn(out: ^RowsOut) -[FS]> PreludeRowsError! {
@@ -232,7 +239,7 @@ type_text: fn(out: ^RowsOut, ty: Type, at: String) -> String PreludeRowsError! {
     if ty == .Option(inner) { return Ok("{type_text(^out, inner, at) !! return Err(err)}?") }
     if ty == .Named(name) {
         if NODE_HANDLES.get(name) != None {
-            add_extra_import(^out, name)
+            add_extra_import(^out, extra_handle_name(name))
             return Ok("{name}")
         }
         if !fixed_int(name) {
@@ -528,7 +535,7 @@ soa_decode_field_lit: fn(out: ^RowsOut, ty: Type, tables_dyn: Dyn, w0: Int, w1: 
         if inner == .Bool { return Ok(if w0 == 2 { "Val(true)" } else { "Val(false)" }) }
         if inner == .Named(n) {
             if n == "ExprNode" || n == "StmtNode" || n == "PatternNode" {
-                add_extra_import(^out, n)
+                add_extra_import(^out, extra_handle_name(n))
                 return Ok("Val({n}{{id: U32{{{w0}}}}})")
             }
             if n == "Name" {
@@ -548,7 +555,7 @@ soa_decode_field_lit: fn(out: ^RowsOut, ty: Type, tables_dyn: Dyn, w0: Int, w1: 
     }
     if ty == .Named(name) {
         if name == "ExprNode" || name == "StmtNode" || name == "PatternNode" || name == "Name" {
-            add_extra_import(^out, name)
+            add_extra_import(^out, extra_handle_name(name))
             return Ok("{name}{{id: U32{{{w0}}}}}")
         }
         if name == "Span" {
@@ -568,7 +575,7 @@ soa_decode_field_lit: fn(out: ^RowsOut, ty: Type, tables_dyn: Dyn, w0: Int, w1: 
 // Emit a `#run <fn>()` builder function that populates `^t: ast_tables()` via
 // `ast_add_*` calls in exact row order (zero heap tree literals).
 emit_ast_tables_builder: fn(out: ^RowsOut, tables_dyn: Dyn, top: Bool, at: String, prefix: String) -> String PreludeRowsError! {
-    add_extra_import(^out, TABLES_TYPE)
+    add_extra_import(^out, "ASTTables")
     add_extra_import(^out, "ast_tables")
     expr_tags: dyn_array(dyn_field(tables_dyn, "expr_tag", at)!, at)!
     stmt_tags: dyn_array(dyn_field(tables_dyn, "stmt_tag", at)!, at)!
@@ -592,7 +599,6 @@ emit_ast_tables_builder: fn(out: ^RowsOut, tables_dyn: Dyn, top: Bool, at: Strin
         tag_name: dyn_text(expr_tags[row], "{at}.expr_tag[{row}]")!
         variant: find_variant(out.shapes[expr_pos].variants, tag_name, "{at}.Expr.{tag_name}")!
         builder: "ast_add_expr_{sema_casing_snake_words(tag_name)}"
-        add_extra_import(^out, builder)
         ^total_words: 0
         loop f in variant.fields {
             if soa_expr_primary(tag_name, f.name) != "" { skip }
@@ -624,6 +630,7 @@ emit_ast_tables_builder: fn(out: ^RowsOut, tables_dyn: Dyn, top: Bool, at: Strin
             cursor += wc
         }
         lines.push("    _: {builder}({args.join(", ")})")
+        add_extra_import(^out, builder.move())
     }
 
     // Statements
@@ -634,7 +641,6 @@ emit_ast_tables_builder: fn(out: ^RowsOut, tables_dyn: Dyn, top: Bool, at: Strin
         tag_name: dyn_text(stmt_tags[row], "{at}.stmt_tag[{row}]")!
         variant: find_variant(out.shapes[stmt_pos].variants, tag_name, "{at}.Stmt.{tag_name}")!
         builder: "ast_add_stmt_{sema_casing_snake_words(tag_name)}"
-        add_extra_import(^out, builder)
         ^total_words: 0
         loop f in variant.fields { total_words += soa_field_word_count(handle_type(f.ty)) }
         a_word: dyn_int(stmt_a[row], at)!
@@ -652,6 +658,7 @@ emit_ast_tables_builder: fn(out: ^RowsOut, tables_dyn: Dyn, top: Bool, at: Strin
             cursor += wc
         }
         lines.push("    _: {builder}({args.join(", ")})")
+        add_extra_import(^out, builder.move())
     }
 
     // Patterns
@@ -662,7 +669,6 @@ emit_ast_tables_builder: fn(out: ^RowsOut, tables_dyn: Dyn, top: Bool, at: Strin
         tag_name: dyn_text(pat_tags[row], "{at}.pattern_tag[{row}]")!
         variant: find_variant(out.shapes[pat_pos].variants, tag_name, "{at}.Pattern.{tag_name}")!
         builder: "ast_add_pattern_{sema_casing_snake_words(tag_name)}"
-        add_extra_import(^out, builder)
         ^total_words: 0
         loop f in variant.fields { total_words += soa_field_word_count(handle_type(f.ty)) }
         a_word: dyn_int(pat_a[row], at)!
@@ -680,6 +686,7 @@ emit_ast_tables_builder: fn(out: ^RowsOut, tables_dyn: Dyn, top: Bool, at: Strin
             cursor += wc
         }
         lines.push("    _: {builder}({args.join(", ")})")
+        add_extra_import(^out, builder.move())
     }
 
     if call_closes.len() > 0 {

@@ -153,12 +153,19 @@ jet_driver_check_schema_migrations: fn(request: JetDriverCompileRequest, registr
                 def_name: ast_name_text(registration.interner.names, definition.name)
                 if !sema_schema_published(definition) || name_column_get(seen_names, seen_rows, def_name) != None { skip }
                 name_column_set(^seen_names, ^seen_rows, def_name, 0)
-                read: jet_driver_read_schema_dependency(root, def_name)
-                if read.outcome == .Parsed(_, snapshot) {
-                    // copy: a retained read keeps its own snapshot
-                    sema_schema_snapshots_put(^snapshots, def_name, snapshot.copy())
+                if retain_inputs {
+                    read: jet_driver_read_schema_dependency(root, def_name)
+                    if read.outcome == .Parsed(raw, _) {
+                        if SchemaSnapshot.parse(raw) == .Ok(snapshot) {
+                            sema_schema_snapshots_put(^snapshots, def_name, snapshot.move())
+                        }
+                    }
+                    reads.push(read)
+                } else {
+                    if load_snapshot(root, def_name) == .Val(snapshot) {
+                        sema_schema_snapshots_put(^snapshots, def_name, snapshot.move())
+                    }
                 }
-                if retain_inputs { reads.push(read) }
             }
         }
     }

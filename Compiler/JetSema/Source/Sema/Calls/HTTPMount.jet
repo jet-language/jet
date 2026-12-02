@@ -461,14 +461,18 @@ sema_app_endpoints_no_service: fn(type_table: Interner, type_delta: [InternerDel
 }
 
 sema_app_remote_ident: fn(ast_names: NameTable, tables: ^ASTTables, context: ^SemaCheckContext, name: String, span: Span) -> ExprNode {
-    ast_add_expr_ident(^tables, sema_check_intern_name(ast_names, ^context, "{name}"), span, AST_NODE_GENERATED)
+    built: ast_add_expr_ident(^tables, sema_check_intern_name(ast_names, ^context, "{name}"), span, AST_NODE_GENERATED)
+    sema_sync_own_names_from_context(^tables, context)
+    built
 }
 
 // `remote.method<type_args>(args)`, where `remote` names the hidden local
 // or the caller's local that holds the Remote.
 sema_app_remote_method_call: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, tables: ^ASTTables, context: ^SemaCheckContext, remote: String, method: String, type_args: ^^[TypeID], args: ^^[CallArg], span: Span) -> ExprNode {
     receiver: sema_app_remote_ident(ast_names, ^tables, ^context, remote, span)
-    ast_add_expr_method_call(^tables, receiver, sema_check_intern_name(ast_names, ^context, "{method}"), span, [Type]{}, [loop each_type in type_args { types_syntax(type_table, type_delta, each_type) }], args, AST_NODE_GENERATED)
+    built: ast_add_expr_method_call(^tables, receiver, sema_check_intern_name(ast_names, ^context, "{method}"), span, [Type]{}, [loop each_type in type_args { types_syntax(type_table, type_delta, each_type) }], args, AST_NODE_GENERATED)
+    sema_sync_own_names_from_context(^tables, context)
+    built
 }
 
 // The endpoint method `declaration` of `S`, called through a Remote. The
@@ -874,8 +878,7 @@ sema_call_http_mount: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiv
                         ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, method.params[index].ty)
                         parameter_ty: sema_type_resolve_declared(^type_delta, graph, ty_id, method_module)
                         params.push(LambdaParam{name: method.params[index].name, name_span: method.params[index].name_span, ty: Val(types_syntax(program.registration_graph.interner, type_delta, parameter_ty)), ty_span: None, convention: AccessConvention.Read})
-                        // copy: the registered method keeps its parameter's name
-                        parameter_read: ast_add_expr_ident(^check.tables_own, method.params[index].name.copy(), method.params[index].name_span, AST_NODE_GENERATED)
+                        parameter_read: ast_add_expr_ident(^check.tables_own, Name{id: method.params[index].name.id}, method.params[index].name_span, AST_NODE_GENERATED)
                         ^argument: sema_http_mount_arg(parameter_read, method.params[index].name_span)
                         argument.convention = method.params[index].convention
                         argument
@@ -883,8 +886,7 @@ sema_call_http_mount: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiv
                     // copy: `ast_add_expr_ident` stores its own `value_name`; the caller keeps `value_name`.
                     interned_name_852_0: sema_intern_name(program, ^check.context, value_name)
                     receiver_read: ast_add_expr_ident(^check.tables_own, interned_name_852_0, span, AST_NODE_GENERATED)
-                    // copy: the registered method keeps its name
-                    invocation: ast_add_expr_method_call(^check.tables_own, receiver_read, method.name.copy(), method.name_span, [Type]{}, [Type]{}, call_args, AST_NODE_GENERATED)
+                    invocation: ast_add_expr_method_call(^check.tables_own, receiver_read, Name{id: method.name.id}, method.name_span, [Type]{}, [Type]{}, call_args, AST_NODE_GENERATED)
                     ^meta: ast_empty_lambda_meta()
                     nominal: graph.modules[nominal_row.module_index].nominals[nominal_row.row]
                     loop registered in nominal.methods {
@@ -895,6 +897,7 @@ sema_call_http_mount: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiv
                     handler_lambda: Lambda{take_names: [NamedSpan]{}, params: params, effects: None, body: LambdaBody.Expr{value: invocation}, span: marker.span, meta: meta}
                     handler: ast_add_expr_lambda(^check.tables_own, handler_lambda, AST_NODE_GENERATED)
                     marked.push(sema_http_mount_arg(handler, marker.span))
+                    sema_sync_own_names(^check)
                     // The marked method stands for the call `verb(path, handler)`
                     // at its marker, which the receiver's StaticRoutes rule hears.
                     stand_in_rules: if sema_call_rules_heard_here(check.scopes) { sema_call_rules_of_type(^type_delta, graph, receiver_value.ty, environment.module_row) } else { [SemaCallRule]{} }
@@ -1522,7 +1525,7 @@ sema_app_endpoint_limit: fn(type_delta: ^[InternerDelta], tables: ASTTables, mar
     ^calls: ExprNode?{None}
     ^window: ExprNode?{None}
     loop (index, argument) in marker.args {
-        written: if argument == .Expr(value) { value.copy() } else { skip }
+        written: if argument == .Expr(value) { ExprNode{id: value.id} } else { skip }
         // The first argument is `limit:` and the rest `per:` unless labeled.
         ^per: index != 0
         if index < marker.arg_labels.len() {

@@ -22,6 +22,8 @@ use {
         Diagnostic,
         NameTable,
         SourceFile,
+        module_index,
+        module_table,
         module_text,
         name_column,
         name_column_get,
@@ -358,6 +360,8 @@ jet_driver_compiler_check: fn(input: JetDriverCompilerCheckInput) -> JetDriverCo
     plugin_facts: jet_driver_plugin_facts(load.compilation_names, input.request, registration_inputs, load.package_identity)
     loaded_names: load.compilation_names.move()
     load.compilation_names = jet_driver_empty_compilation_names()
+    loaded_module_table: load.module_table.move()
+    load.module_table = module_table()
     ^td: [InternerDelta]{}
     ^registration: sema_registration_prepare_graph(
         registration_inputs,
@@ -365,7 +369,7 @@ jet_driver_compiler_check: fn(input: JetDriverCompilerCheckInput) -> JetDriverCo
         load.package_identity,
         load.entry_module_identity,
         canonical_identity,
-        load.module_table.copy(),
+        loaded_module_table.move(),
         providers,
         target,
         jet_driver_build_facts(load, input.request, target),
@@ -411,11 +415,13 @@ jet_driver_compiler_check: fn(input: JetDriverCompilerCheckInput) -> JetDriverCo
             provisional: provisional_run.result.move()
             sema_graph_trail_undo(^registration, ^trail)
             jet_driver_comptime_diagnostics_add(^load.diagnostics, provisional.diagnostics)
+            totality_problem: if !jet_driver_has_errors(load.diagnostics) { Val(jet_driver_totality_problem("semantic declaration checking did not return a complete resolved package graph ({stage.modules.len()} of {registration_count} modules checked)", "sema.check", stage.modules, registration.module_table)) } else { None }
             packet: jet_driver_compiler_check_diagnostic_packet(input, registration, provisional, module_sources, load.diagnostics, load.generated_source_files)
             if packet == .Val(result) { return result }
+            return jet_driver_compiler_check_failure(load, JetDriverStage.Check, totality_problem)
         }
         if !jet_driver_has_errors(load.diagnostics) {
-            return jet_driver_compiler_check_failure(load, JetDriverStage.Check, Val(jet_driver_totality_problem("semantic declaration checking did not return a complete resolved package graph ({stage.modules.len()} of {registration_count} modules checked)", "sema.check", stage.modules, load.module_table)))
+            return jet_driver_compiler_check_failure(load, JetDriverStage.Check, Val(jet_driver_totality_problem("semantic declaration checking did not return a complete resolved package graph ({stage.modules.len()} of {registration_count} modules checked)", "sema.check", stage.modules, registration.module_table)))
         }
         return jet_driver_compiler_check_failure(load, JetDriverStage.Check, None)
     }
@@ -542,6 +548,14 @@ jet_driver_compiler_check: fn(input: JetDriverCompilerCheckInput) -> JetDriverCo
     if input.retain_projection {
         schema_ingress: schema_check.ingress ?? return jet_driver_compiler_check_failure(load, JetDriverStage.Check, Val("the retained compiler query lost its actual schema input"))
         resolved_registration: sema_comptime_graph_with_values(registration, validation.values)
+        entry_slot: module_index(load.entry_module_identity)
+        if entry_slot > 0 {
+            entry_text: module_text(resolved_registration.module_table, load.entry_module_identity)
+            ^entry_table: module_table()
+            loop _ in 1..<entry_slot { entry_table.identities.texts.push("") }
+            entry_table.identities.texts.push(entry_text)
+            load.module_table = entry_table.move()
+        }
         projection: jet_driver_project_completed_check(input.request, load, resolved_registration, graph, validation.values, canonical_identity, schema_ingress, validation.trace)
         diagnostics: projection.compile.diagnostics
         generated_source_files: projection.compile.generated_source_files

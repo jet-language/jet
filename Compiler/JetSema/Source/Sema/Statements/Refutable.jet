@@ -2006,7 +2006,7 @@ sema_stmt_refutable_contextual_pattern: fn(type_table: Interner, type_delta: [In
             if variant == Name{id: U32{366}} && slots.len() == 1 {
                 if types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, subject_ty)) == {
                     .Option(_) -> {
-                        binding: sema_pattern_normalize_contextual_binding(ast_names, slots[0], span)
+                        binding: sema_pattern_normalize_contextual_binding(ast_names, context, slots[0], span)
                         bound_name: sema_check_intern_name(ast_names, ^context, binding.name)
                         sema_sync_own_names_from_context(^own, context)
                         return ast_add_pattern_present(^own, bound_name, binding.span, None, span)
@@ -2020,13 +2020,13 @@ sema_stmt_refutable_contextual_pattern: fn(type_table: Interner, type_delta: [In
     sema_pattern_normalize_contextual(type_table, type_delta, ast_names, tables, ^own, ^context, pattern, subject_ty)
 }
 
-sema_stmt_refutable_capture_fact: fn(ast_names: NameTable, facts: [TPatternBindingFact], name: BindName) -> TPatternBindingFact? {
+sema_stmt_refutable_capture_fact: fn(ast_names: NameTable, context: SemaCheckContext, facts: [TPatternBindingFact], name: BindName) -> TPatternBindingFact? {
     local_name: if name.rename == .Val(rename) { rename.name } else { name.name }
     loop fact in facts {
-        if fact.name == ast_name_text(ast_names, local_name) { return Val(fact) }
+        if fact.name == sema_check_name_text(ast_names, context, local_name) { return Val(fact) }
     }
     loop fact in facts {
-        if fact.name == ast_name_text(ast_names, name.name) { return Val(fact) }
+        if fact.name == sema_check_name_text(ast_names, context, name.name) { return Val(fact) }
     }
     None
 }
@@ -2052,11 +2052,11 @@ sema_stmt_refutable_capture_payload: fn(type_table: Interner, type_delta: [Inter
     type_none()
 }
 
-sema_stmt_refutable_assign_capture_identity: fn(ast_names: NameTable, pattern: ^TPattern, name: BindName, local: TLocal) {
+sema_stmt_refutable_assign_capture_identity: fn(ast_names: NameTable, context: SemaCheckContext, pattern: ^TPattern, name: BindName, local: TLocal) {
     local_name: if name.rename == .Val(rename) { rename.name } else { name.name }
     loop index in 0..<pattern.bindings.len() {
         fact: pattern.bindings[index]
-        if fact.name == ast_name_text(ast_names, local_name) || fact.name == ast_name_text(ast_names, name.name) {
+        if fact.name == sema_check_name_text(ast_names, context, local_name) || fact.name == sema_check_name_text(ast_names, context, name.name) {
             pattern.bindings[index].symbol_id = local.symbol_id
             return
         }
@@ -2283,7 +2283,7 @@ sema_stmt_check_refutable_binding: fn(type_delta: ^[InternerDelta], tables: ASTT
     ^locals: [TLocal]{}
     ^checked_pattern_tree: checked_pattern.checked
     loop name in names {
-        fact: sema_stmt_refutable_capture_fact(program.registration_graph.interner.names, checked_pattern.bindings, name)
+        fact: sema_stmt_refutable_capture_fact(program.registration_graph.interner.names, check.context, checked_pattern.bindings, name)
         // A refused hole has no binding fact; recovery must leave its
         // existing value visible rather than declaring it a second time.
         if fact == None && (if ast_over_pattern_kind(tables, check.tables_own, pattern) == {
@@ -2297,7 +2297,7 @@ sema_stmt_check_refutable_binding: fn(type_delta: ^[InternerDelta], tables: ASTT
         installed: sema_stmt_destructure_local(^type_delta, name, ty, binding.mutable, program, environment, ^check) ?? skip
         if checked_pattern_tree != None {
             ^typed: checked_pattern_tree ?? skip
-            sema_stmt_refutable_assign_capture_identity(program.registration_graph.interner.names, ^typed.pattern, name, installed)
+            sema_stmt_refutable_assign_capture_identity(program.registration_graph.interner.names, check.context, ^typed.pattern, name, installed)
             checked_pattern_tree = Val(typed)
         }
         locals.push(installed.move())
